@@ -21,7 +21,7 @@ Project creation installs `project_events` for project artifact changes and `pro
 Ori recognizes version 1 with the project application ID `0x4F525031` or the registry application ID `0x4F524831`. The file's role determines the expected pair. Registration reports the path and header values when a file needs separate manual conversion. The project sidecar `.ori/ledger.meta` derives from the committed database. For key `ORI` its fields look like this.
 
 ```json
-{"meta_version":1,"ori_version":"0.1.0","application_id":1330794545,"database_format":1,"project_key":"ORI"}
+{"meta_version":1,"ori_version":"0.1.1","application_id":1330794545,"database_format":1,"project_key":"ORI"}
 ```
 
 Registration checks the committed header, including changes in an active WAL. It leaves unsupported database files and their sidecars intact. A WAL containing only its header has no committed pages. If SQLite needs to recover a rollback journal or rebuild missing shared memory for a WAL containing frames, Ori checks a private copy. A concurrent change to those files interrupts that check. Retry registration after the writer finishes.
