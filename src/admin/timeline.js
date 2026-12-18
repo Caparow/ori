@@ -1,5 +1,5 @@
 // Timeline views, event rows and recent changes.
-import { actor, dayKey, disclosure, el, operationError, projectReadErrors, statusChip, time, zoneLabel } from "/admin/dom.js";
+import { actor, dayKey, disclosure, el, ico, inputWithClear, operationError, projectReadErrors, renderMarkdown, statusChip, time, zoneLabel } from "/admin/dom.js";
 
 const TIMELINE = "timeline";
 const CREATED = "created";
@@ -19,7 +19,7 @@ const CHIPS = Object.freeze({
   status: "Status", note: "Notes", log: "Logs", decision: "Decisions", artifact: "Files",
   flow: "Flows", structure: "Created, moved, archived",
 });
-const GLYPHS = Object.freeze({ status: "●", note: "✎", log: "≡", decision: "?", artifact: "▤", flow: "↻", structure: "+" });
+const TASK_DELAY = 150;
 const PERIODS = Object.freeze({ any: "Any time", "24h": "Last 24 hours", "7d": "Last 7 days", custom: "Custom range…" });
 const HOURS = Object.freeze({ "24h": 24, "7d": 168 });
 const VERBS = Object.freeze({
@@ -39,6 +39,10 @@ const EMPTY_WORKSPACE = "No events yet. Changes appear here as you and your agen
 const EMPTY_PROJECT = "Nothing has happened in this project yet.";
 const EMPTY_BRANCH = "Nothing has happened on this branch yet.";
 
+function categoryIcon(key) {
+  return ico("tl" + key[0].toUpperCase() + key.slice(1));
+}
+
 function category(item) {
   const type = item.type;
   if (type === CREATED) return item.task_type === DECISION ? DECISION : STRUCTURE;
@@ -48,13 +52,11 @@ function category(item) {
   return type === STATUS || type === NOTE || type === LOG ? type : STRUCTURE;
 }
 
-function statusTransition(ui, item, compact) {
+function statusTransition(ui, item) {
   return el("span", { class: "timeline-transition timeline-verb" },
     [item.previous_status, item.new_status].flatMap((status, i) => status ? [
       i && item.previous_status
-        ? compact
-          ? [el("span", { class: "faint", "aria-hidden": "true" }, "→"), el("span", { class: "sr" }, " to ")]
-          : el("span", { class: "faint" }, "to")
+        ? [el("span", { class: "faint", "aria-hidden": "true" }, "→"), el("span", { class: "sr" }, " to ")]
         : null,
       statusChip(ui.vocabulary, { status, type: item.task_type, resolution: null }, { fit: true }),
     ] : []));
@@ -68,12 +70,12 @@ function eventVerb(item) {
   return verb;
 }
 
-function eventBody(ui, item) {
+function eventBody(ui, item, mini) {
   const quoted = (value) => value ? el("div", { class: "timeline-quote" }, value) : null;
   switch (item.type) {
     case NOTE:
     case LOG:
-      return el("div", { class: "timeline-quote" }, item.text);
+      return el("div", { class: "timeline-quote" }, renderMarkdown(item.text, { allowLinks: !mini }));
     case STATUS:
       return quoted(item.reason);
     case "task_answer":
@@ -105,7 +107,7 @@ function eventDetails(item) {
     Recorded: item.recorded_at ?? item.recorded_date,
     Session: item.author?.session,
   };
-  const details = disclosure("Details", el("dl", {}, Object.entries(fields).flatMap(([label, value]) =>
+  const details = disclosure([ico("chevronRight"), "Details"], el("dl", {}, Object.entries(fields).flatMap(([label, value]) =>
     value == null ? [] : [el("dt", {}, label), el("dd", {}, value)])));
   details.firstElementChild.dataset.focus = "timeline-details:" + item.event_id;
   return details;
@@ -142,7 +144,7 @@ function expandEvent(ui, item, body) {
           json += page.text;
           cursor = page.next_cursor;
         } while (cursor !== null);
-        const full = eventBody(ui, JSON.parse(json));
+        const full = eventBody(ui, JSON.parse(json), false);
         const focused = button === button.ownerDocument.activeElement;
         body.replaceChildren(...(full === null ? [] : [full]));
         if (focused) {
@@ -166,9 +168,9 @@ export function eventRow(ui, item, { mini }) {
 
 function renderEvent(ui, item, mini, showProject) {
   const group = category(item);
-  const verb = item.type === STATUS ? statusTransition(ui, item, mini) : el("span", { class: "muted timeline-verb" }, eventVerb(item));
+  const verb = item.type === STATUS ? statusTransition(ui, item) : el("span", { class: "muted timeline-verb" }, eventVerb(item));
   const attributes = { "data-list": "preview", "data-project": item.project,
-    "data-task-id": item.task_id, "data-event-id": item.event_id, "data-event-type": item.type, "data-category": group };
+    "data-task-id": item.task_id, "data-event-id": item.event_id, "data-event-type": item.type, "data-category": group, "data-author-kind": item.author?.kind };
   if (mini) {
     const filters = {
       ...item.task_id ? { tl_task: item.task_id, tl_project: item.project } : {},
@@ -176,7 +178,7 @@ function renderEvent(ui, item, mini, showProject) {
     };
     const href = ui.router.href({ view: TIMELINE, project: null, tab: null, dialog: null, form: null, search: null,
       filters });
-    const body = eventBody(ui, item);
+    const body = eventBody(ui, item, mini);
     const target = item.task_id ? el("span", { class: "id" }, item.task_id) : eventTarget(ui, item);
     const line = item.type === STATUS
       ? [actor(item.author), el("span", { class: "sr" }, " changed"), " ", target,
@@ -184,14 +186,14 @@ function renderEvent(ui, item, mini, showProject) {
         el("span", { class: "sr" }, item.previous_status ? " from" : " to"), " ", verb]
       : [actor(item.author), " ", verb, " ", target];
     return el("a", { ...attributes, href, class: "timeline-mini", "data-preview": "event" },
-      eventTime(ui, item), el("div", {}, ...line,
+      eventTime(ui, item), el("div", {}, el("div", { class: "timeline-mini-line" }, line),
         body ? el("div", { class: "timeline-event-body" }, body) : null));
   }
-  const content = eventBody(ui, item);
+  const content = eventBody(ui, item, mini);
   const body = el("div", { class: "timeline-event-body" }, content);
   if (item.truncated && item.cursor) expandEvent(ui, item, body);
   return el("article", { ...attributes, class: "timeline-event" },
-    eventTime(ui, item), el("span", { class: "timeline-glyph", "aria-hidden": "true" }, GLYPHS[group]),
+    eventTime(ui, item), el("span", { class: "timeline-glyph", "aria-hidden": "true" }, categoryIcon(group)),
     el("div", {},
       el("div", { class: "timeline-line" }, actor(item.author), " ", verb,
         " ", showProject ? el("span", { class: "timeline-subject" }, eventTarget(ui, item),
@@ -326,23 +328,35 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
   let anchor = null;
   let seenSettings = getSettings();
   const chipButtons = Object.entries(CHIPS).map(([key, label]) => el("button", {
-    type: "button", class: "timeline-chip", "data-focus": "timeline-type:" + key,
+    type: "button", class: "filter-chip", "data-focus": "timeline-type:" + key,
     onClick: () => {
       const types = new Set(getSettings().types);
       if (types.has(key)) types.delete(key);
       else types.add(key);
       changeFilters({ types: encodeTypes(types) }, false, "timeline-type:" + key);
     },
-  }, el("span", { class: "timeline-chip-glyph", "aria-hidden": "true" }, GLYPHS[key]), label));
+  }, categoryIcon(key), label));
+  const view = panel.ownerDocument.defaultView;
+  let timer = null;
+  let typing = false;
   const taskInput = el("input", { type: "text", size: 9, placeholder: "Task ID", autocomplete: "off",
     "aria-label": "Task ID", "data-focus": "timeline-task",
-    onInput: () => changeFilters({ tl_task: taskInput.value || undefined, tl_project: undefined }, true, null),
+    onInput() {
+      typing = taskInput.value !== "";
+      changeTask();
+      typing = false;
+    },
   });
-  const period = el("select", { "data-focus": "timeline-period",
-    onChange: () => changeFilters({ period: period.value === ANY ? undefined : period.value }, false, "timeline-period"),
+  function changeTask() {
+    changeFilters({ tl_task: taskInput.value || undefined, tl_project: undefined }, true, null);
+  }
+  const taskField = inputWithClear(taskInput, changeTask);
+  const period = el("select", { class: "ctrl-select", "data-focus": "timeline-period",
+    onChange: () => changeFilters({ period: period.value === ANY ? undefined : period.value,
+      since: undefined, until: undefined }, false, "timeline-period"),
   }, Object.entries(PERIODS).map(([value, label]) => el("option", { value }, label)));
   const localInput = (key) => {
-    const input = el("input", { type: "datetime-local", "data-focus": "timeline-" + key,
+    const input = el("input", { type: "datetime-local", class: "ctrl-input", "data-focus": "timeline-" + key,
       onChange: () => changeFilters({ [key]: filterDate(ui.clock, input.value)?.toISOString() }, true, null),
     });
     return input;
@@ -352,7 +366,7 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
   const range = el("span", { class: "timeline-range" }, el("label", {}, "From", since), el("label", {}, "To", until));
   filters.append(...chipButtons);
   if (scope.task === null) {
-    filters.append(el("span", { class: "timeline-filter-space" }), el("label", {}, "Task", taskInput),
+    filters.append(el("span", { class: "timeline-filter-space" }), el("label", {}, "Task", taskField.wrap),
       el("label", {}, "Period", period), range);
   }
 
@@ -360,6 +374,7 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
     const selected = getSettings();
     Object.keys(CHIPS).forEach((key, index) => chipButtons[index].setAttribute("aria-pressed", String(selected.types.has(key))));
     if (taskInput.value !== selected.task) taskInput.value = selected.task;
+    taskField.sync();
     period.value = selected.period;
     range.hidden = selected.period !== CUSTOM;
     since.value = asLocal(ui.clock, selected.since);
@@ -442,8 +457,21 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
 
   return {
     panel,
-    controls,
+    update() {
+      controls();
+      view.clearTimeout(timer);
+      timer = null;
+      if (!typing) return reload();
+      timer = view.setTimeout(() => {
+        timer = null;
+        reload();
+      }, TASK_DELAY);
+    },
+    dispose() {
+      view.clearTimeout(timer);
+    },
     async refresh(projects, canApply, pages) {
+      if (timer !== null) return;
       const selected = getSettings();
       errorBox.replaceChildren();
       try {
@@ -459,7 +487,6 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
   async function read(projects, canApply, pages, selected) {
     if (selected !== seenSettings) {
       seenSettings = selected;
-      rows = [];
       cursor = null;
       loaded = 0;
       stale = false;
@@ -474,6 +501,12 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
     const task = await resolveTask(ui, scope, selected, projects);
     const current = () => canApply() && selected === getSettings();
     if (!current()) return;
+    if (task.issue === "partial") {
+      results.replaceChildren();
+      notice.replaceChildren(taskNotice(task));
+      footer.replaceChildren();
+      return;
+    }
     if (task.issue !== null || dates === null) {
       rows = [];
       cursor = null;
@@ -517,6 +550,12 @@ function focusControl(root, key) {
   if (control) control.focus({ preventScroll: true });
 }
 
+function sameSettings(incoming, selected) {
+  return incoming.task === selected.task && incoming.project === selected.project && incoming.period === selected.period &&
+    incoming.since === selected.since && incoming.until === selected.until &&
+    encodeTypes(incoming.types) === encodeTypes(selected.types);
+}
+
 function applyFilters(current, patch) {
   const filters = { ...current };
   for (const [key, value] of Object.entries(patch)) {
@@ -558,13 +597,10 @@ export function mountTimeline(ui, root, route) {
   return {
     update(next) {
       const incoming = settings(next.filters);
-      if (incoming.task === selected.task && incoming.project === selected.project && incoming.period === selected.period &&
-          incoming.since === selected.since && incoming.until === selected.until &&
-          encodeTypes(incoming.types) === encodeTypes(selected.types)) return true;
+      if (sameSettings(incoming, selected)) return true;
       selected = incoming;
       pages = ui.router.memory()?.pages ?? 1;
-      content.controls();
-      ui.live.reloadView();
+      content.update();
       return true;
     },
     async refresh(change) {
@@ -582,24 +618,36 @@ export function mountTimeline(ui, root, route) {
       }
     },
     dispose() {
+      content.dispose();
       root.replaceChildren();
     },
   };
 }
 
 export function timelinePanel(ui, scope) {
-  let filters = ui.router.route().filters;
+  const routed = scope.task === null;
+  let filters = routed ? ui.router.route().filters : {};
   let selected = settings(filters);
   let pages = 1;
   let disposed = false;
   const content = timelineContent(ui, scope, () => selected, (patch, replace, key) => {
-    filters = applyFilters(filters, patch);
-    selected = settings(filters);
-    pages = 1;
-    content.controls();
+    if (routed) {
+      const route = ui.router.route();
+      ui.router.go({ ...route, filters: applyFilters(route.filters, patch) }, { replace });
+    } else {
+      filters = applyFilters(filters, patch);
+      update(filters);
+    }
     if (key !== null) focusControl(content.panel, key);
-    reload();
   }, reload, (count) => { pages = count; });
+
+  function update(next) {
+    const incoming = settings(next);
+    if (sameSettings(incoming, selected)) return;
+    selected = incoming;
+    pages = 1;
+    content.update();
+  }
 
   function reload() {
     ui.live.refreshPanel(panel);
@@ -607,12 +655,17 @@ export function timelinePanel(ui, scope) {
 
   const panel = {
     el: content.panel,
+    update(next) {
+      if (routed) update(next.filters);
+      return true;
+    },
     async refresh(change) {
       const current = () => !disposed && content.panel.isConnected && change.canApply();
       await content.refresh([], current, pages);
     },
     dispose() {
       disposed = true;
+      content.dispose();
     },
   };
   return panel;

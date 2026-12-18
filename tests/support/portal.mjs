@@ -154,6 +154,19 @@ function consoleError(params) {
   return "console." + params.type + ": " + params.args.map((a) => a.value ?? a.description).join(" ");
 }
 
+/** Evaluated in the browser for tree IDs and status chips. */
+export function clippedByAncestor(node) {
+  const rect = node.getBoundingClientRect();
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const style = getComputedStyle(parent);
+    if (style.display === "contents") continue;
+    const box = parent.getBoundingClientRect();
+    if (style.overflowX !== "visible" && (rect.left < box.left - 0.5 || rect.right > box.right + 0.5)) return true;
+    if (style.overflowY !== "visible" && (rect.top < box.top - 0.5 || rect.bottom > box.bottom + 0.5)) return true;
+  }
+  return false;
+}
+
 export function portalSession(directory) {
   const browser = browserSession(directory);
   const { cdp, evaluate, wait, errors } = browser;
@@ -330,10 +343,13 @@ export function portalSession(directory) {
       ? "continue"
       : intercept.handler({ url: request.url, method: request.method, postData: request.postData ?? null }) ??
         "continue";
+    if (choice === "hold") intercept.held.push(requestId);
+    else await answerRequest(requestId, choice);
+  }
+
+  async function answerRequest(requestId, choice) {
     if (choice === "continue") {
       await endpoint.send("Fetch.continueRequest", { requestId }, main);
-    } else if (choice === "hold") {
-      intercept.held.push(requestId);
     } else {
       const { status, headers, body } = choice.fulfill;
       await endpoint.send("Fetch.fulfillRequest", {
@@ -348,15 +364,16 @@ export function portalSession(directory) {
   /**
    * Pause the main page's requests matching pattern at the response stage and pass each to handler({url, method,
    * postData}), which returns "continue", "hold" or {fulfill: {status, headers, body}}; nothing means continue.
-   * release() resumes the held requests; remove() releases them and stops intercepting.
+   * release() resumes held requests, or release({fulfill: {status, headers, body}}) answers them.
+   * remove() releases remaining requests and stops intercepting.
    */
   async function interceptRequests(pattern, handler) {
     const intercept = { pattern, handler, held: [], active: true };
     intercepts.push(intercept);
     await syncIntercepts();
-    async function release() {
+    async function release(choice = "continue") {
       const held = intercept.held.splice(0);
-      for (const requestId of held) await endpoint.send("Fetch.continueRequest", { requestId }, main);
+      for (const requestId of held) await answerRequest(requestId, choice);
     }
     return {
       release,
@@ -405,7 +422,10 @@ export function portalSession(directory) {
   async function replaceDocument(command) {
     await browser.captureCoverage();
     await evaluate("window." + DOCUMENT_MARK + "=true");
+    const before = browser.mainFrameNavigations();
     await command();
+    // Evaluating in the outgoing document can fail while Chrome destroys its execution context.
+    await wait(() => browser.mainFrameNavigations() > before, "Main frame navigation committed");
     await wait(
       () => evaluate("!window." + DOCUMENT_MARK + " && document.readyState==='complete'"),
       "The document was replaced",
@@ -452,6 +472,26 @@ export function portalSession(directory) {
       const box = toast.getBoundingClientRect();
       return toast.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
     })()`), "The toast receives the hit at its centre");
+  }
+
+  async function releaseResponse(hold, method, ...paths) {
+    await evaluate(`(()=>{
+      const method=${js(method)},read=Response.prototype[method],pending=${js(paths)};
+      window.responseConsumed=false;
+      Response.prototype[method]=async function(){
+        const data=await read.call(this);
+        const index=pending.indexOf(new URL(this.url).pathname);
+        if(index>=0)pending.splice(index,1);
+        if(!pending.length){
+          Response.prototype[method]=read;
+          requestAnimationFrame(()=>{window.responseConsumed=true;});
+        }
+        return data;
+      };
+    })()`);
+    await hold.release();
+    await wait(() => evaluate("window.responseConsumed"), paths.join(", ") + " responses consumed");
+    await evaluate("delete window.responseConsumed");
   }
 
   function rects(selector) {
@@ -605,7 +645,7 @@ export function portalSession(directory) {
       return e?.dataset.dialog==='task'?{task:e.dataset.task,tab:e.dataset.tab}:null})()`);
     assert(before, "D5 a task dialog is open");
     await open();
-    await wait(() => evaluate(`(()=>{const e=${root};return Boolean(e)&&e.dataset.dialog!=='task'})()`), "D5 secondary dialog");
+    await wait(() => evaluate(`(()=>{const e=${root};return Boolean(e)&&e.dataset.dialog!=='task'&&e.dataset.dialog!=='loading'})()`), "D5 secondary dialog");
     await singleDialog();
     await close();
     await wait(() =>
@@ -653,6 +693,6 @@ export function portalSession(directory) {
   return {
     start, close, cdp, evaluate, wait, errors, navigate, reload, clickByName, rects, checkToastPaint, forEachLayout, newTab,
     captureRequests, uniqueItems, systemDataHidden, localTimes, previewsActivate, singleDialog,
-    secondaryDialogReturns, checkScreen, expectDialog, interceptRequests, entry, declineTraversal, prompts: browser.prompts,
+    secondaryDialogReturns, checkScreen, expectDialog, interceptRequests, releaseResponse, entry, declineTraversal, prompts: browser.prompts,
   };
 }

@@ -20,6 +20,7 @@ export function browserSession(directory) {
   // Expected JavaScript prompts, answered in order; a prompt without one is an error.
   const expected = [];
   let prompts = 0;
+  let mainFrameNavigations = 0;
   let captureCoverage;
   async function wait(check, description) {
     const deadline = Date.now() + 15000;
@@ -88,6 +89,7 @@ export function browserSession(directory) {
     const scripts = new Map();
     ws.onmessage = ({ data }) => {
       const v = JSON.parse(data);
+      if (v.method === "Page.frameNavigated" && !v.params.frame.parentId) mainFrameNavigations++;
       if (v.id) {
         const p = pending.get(v.id);
         pending.delete(v.id);
@@ -139,6 +141,7 @@ export function browserSession(directory) {
     }
   }
   return { wait, cdp, evaluate, startBrowser, close, errors, expectDialog,
+    mainFrameNavigations() { return mainFrameNavigations; },
     prompts() { return prompts; },
     captureCoverage() { return captureCoverage(); } };
 }

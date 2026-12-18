@@ -1,6 +1,6 @@
 // Portal shell: router and history, top bar, sidebar, phone sheet, notices, live refresh and the modal layers.
 import { createApi, DAEMON_UNREACHABLE } from "/admin/api.js";
-import { createClock, createDrafts, createModalHost, createStorage, createToasts, dialogHead, el, focusableControls, focusHeading, operationError, plural, retryRead,
+import { createClock, createDrafts, createModalHost, createStorage, createToasts, dialogHead, el, focusableControls, focusHeading, ico, inputWithClear, operationError, plural, retryRead,
   time, zoneLabel } from "/admin/dom.js";
 import { mountProject } from "/admin/project.js";
 import { mountNeeds } from "/admin/needs.js";
@@ -29,19 +29,8 @@ const COUNT_TITLES = Object.freeze({
   flows: "active flows",
   projects: "registered projects",
 });
-const ICON_PATHS = Object.freeze({
-  needs: "M7 1.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11ZM7 4.2v3.3M7 9.6v.4",
-  decisions: "M4.8 4.8a2.3 2.3 0 0 1 4.4.8c0 1.4-2.2 1.8-2.2 3M7 10.6v.4",
-  timeline: "M7 1.8a5.2 5.2 0 1 0 0 10.4a5.2 5.2 0 1 0 0-10.4ZM7 4.2V7l2 1.4",
-  tasks: "M1.5 2.5h6M5.5 7h7M5.5 11.5h7M3 3v8.5h2.5M3 7h2.5",
-  flows: "M11.8 5.2A5 5 0 0 0 2.6 4M2.2 8.8a5 5 0 0 0 9.2 1.2M2.4 1.4V4.2h2.8M11.6 12.6V9.8H8.8",
-});
-// All projects icon: four rounded squares at these offsets in the 14 × 14 box (mock v2).
-const SQUARE_OFFSETS = Object.freeze([1.75, 7.75]);
-const SQUARE_SIZE = 4.5;
-const SQUARE_RADIUS = 1;
 const PROJECT_TABS = Object.freeze(["tasks", "decisions", "timeline", "files"]);
-const FILTER_KEYS = Object.freeze(["filter", "q", "scope", "types", "period", "since", "until", "tl_task", "tl_project",
+const FILTER_KEYS = Object.freeze(["filter", "q", "ptype", "pstatus", "pflow", "proot", "scope", "types", "period", "since", "until", "tl_task", "tl_project",
   "wfilter", "wq", "wtype", "wstatus", "wflow", "wroot", "fstate", "pfilter"]);
 const SEARCH_KEYS = Object.freeze(["search", "sscope", "mode", "stype", "sstatus", "sfield", "sactive"]);
 const VIEW_MEMORY_KEYS = Object.freeze(["selection", "expanded", "pages"]);
@@ -51,13 +40,16 @@ const NOT_FOUND = "not_found";
 const FORM_KEY = "form:";
 const SEARCH_KEY = "search";
 const PHONE = "(max-width: 760px)";
-const SVG = "http://www.w3.org/2000/svg";
 const BUSY_FORM = "form[aria-busy=true]";
 const EVENTS = "/admin/api/events";
 const READ_PREFIX = "Cannot read the project folder: ";
 const ZONE_ATTRIBUTES = Object.freeze(["hidden", "open", "class", "data-sheet"]);
 const SIDEBAR_LABEL = "Projects and workspace pages";
 const CONNECTING_DELAY = 150;
+const THEME_KEY = "theme";
+const THEMES = Object.freeze(["system", "light", "dark"]);
+const THEME_LABELS = Object.freeze({ system: "System", light: "Light", dark: "Dark" });
+const THEME_ICONS = Object.freeze({ system: "monitor", light: "sun", dark: "moon" });
 
 /**
  * @typedef {{kind: "task", project: string, id: string, tab: string}
@@ -180,25 +172,12 @@ function projectNames(paths) {
   return new Map(paths.map((path) => [path, suffixes(path).find((s) => counts.get(s) === 1) ?? path]));
 }
 
-function svgElement(document, tag, attributes) {
-  const node = document.createElementNS(SVG, tag);
-  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
-  return node;
-}
-
-function icon(document, view) {
-  const svg = svgElement(document, "svg", { viewBox: "0 0 14 14", width: 14, height: 14, fill: "none",
-    stroke: "currentColor", "stroke-width": 1.5, "aria-hidden": "true" });
-  if (Object.hasOwn(ICON_PATHS, view)) {
-    svg.append(svgElement(document, "path", { d: ICON_PATHS[view] }));
-  } else {
-    for (const y of SQUARE_OFFSETS) {
-      for (const x of SQUARE_OFFSETS) {
-        svg.append(svgElement(document, "rect", { x, y, width: SQUARE_SIZE, height: SQUARE_SIZE, rx: SQUARE_RADIUS }));
-      }
-    }
+function readSessionStorage(win) {
+  try {
+    return win.sessionStorage;
+  } catch {
+    return null;
   }
-  return svg;
 }
 
 function mountView(ui, root, route) {
@@ -222,10 +201,10 @@ function mountView(ui, root, route) {
   }
 }
 
-function openDialog(ui, host, ref) {
+function openDialog(ui, host, ref, isActive) {
   switch (ref.kind) {
     case "task":
-      return openTaskDialog(ui, host, ref);
+      return openTaskDialog(ui, host, ref, isActive);
     case "decision":
       return openDecisionDialog(ui, host, ref);
     case "artifact":
@@ -549,7 +528,7 @@ export function boot(window) {
     api,
     vocabulary,
     clock,
-    storage: createStorage(window.sessionStorage),
+    storage: createStorage(readSessionStorage(window)),
     router: Object.freeze(router),
     projects: Object.freeze({
       name: (path) => state.names.get(path) ?? path,
@@ -577,7 +556,10 @@ export function boot(window) {
   const scrim = byId("sheet-scrim");
   const banner = byId("banner");
   const notice = byId("notice");
-  const brand = () => el("div", { class: "brand" }, el("img", { src: "/favicon.svg", alt: "", width: 24, height: 24 }), "ori");
+  const brandLink = () => el("a", { class: "brand", href: "/", "aria-label": "Ori home" },
+    el("img", { src: "/favicon.svg", alt: "", width: 22, height: 22 }), el("span", {}, "ori"));
+  const sheetBrand = () => el("div", { class: "brand" },
+    el("img", { src: "/favicon.svg", alt: "", width: 22, height: 22 }), el("span", {}, "ori"));
   const browseBadge = el("span", {});
   const browse = el("button", {
     type: "button",
@@ -586,17 +568,41 @@ export function boot(window) {
     "aria-expanded": "false",
     "aria-controls": "sidebar",
     onClick: () => openSheet(),
-  }, el("span", { class: "bars", "aria-hidden": "true" }), "Browse", browseBadge);
+  }, ico("menu"), "Browse", browseBadge);
   const topViews = el("nav", { class: "views", "aria-label": "Views" });
-  top.replaceChildren(browse, brand(), topViews, el("div", { class: "spacer" }),
-    el("button", {
-      type: "button",
-      class: "search-trigger",
-      "aria-label": "Search all projects",
-      onClick: () => dialogs.openSearch({}),
-    }, el("span", { class: "sglyph", "aria-hidden": "true" }, "⌕"),
-    el("span", { class: "stext" }, "Search tasks, notes, logs, files"), el("kbd", { class: "kbd" }, "/")));
-  const sheetClose = el("button", { type: "button", class: "close-x", "aria-label": "Close navigation", onClick: () => closeSheet(true) }, "×");
+  let theme = "system";
+  const themeBtn = el("button", {
+    type: "button",
+    class: "theme-btn",
+    "data-focus": "theme",
+    onClick: () => applyTheme(THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length], true),
+  });
+  function applyTheme(next, persist) {
+    theme = next === "light" || next === "dark" ? next : "system";
+    if (theme === "system") {
+      delete document.documentElement.dataset.theme;
+      if (persist) ui.storage.remove(THEME_KEY);
+    } else {
+      document.documentElement.dataset.theme = theme;
+      if (persist) ui.storage.write(THEME_KEY, theme);
+    }
+    const label = THEME_LABELS[theme];
+    themeBtn.title = "Theme: " + label + " (click to switch)";
+    themeBtn.setAttribute("aria-label", "Switch theme, currently " + label);
+    themeBtn.replaceChildren(ico(THEME_ICONS[theme]), el("span", { class: "theme-label" }, label));
+  }
+  applyTheme(ui.storage.read(THEME_KEY), false);
+  top.replaceChildren(browse, brandLink(), topViews, el("div", { class: "spacer" }),
+    el("div", { class: "top-right" },
+      el("button", {
+        type: "button",
+        class: "search-trigger",
+        "aria-label": "Search all projects",
+        onClick: () => dialogs.openSearch({}),
+      }, ico("search"),
+      el("span", { class: "stext" }, "Search tasks, notes, logs, files"), el("kbd", { class: "kbd" }, "/")),
+      themeBtn));
+  const sheetClose = el("button", { type: "button", class: "close-x", "aria-label": "Close navigation", onClick: () => closeSheet(true) }, ico("close"));
   const sheetViews = el("div", { class: "wsnav sheet-only", role: "group", "aria-label": "Views" });
   const pages = el("div", { class: "wsnav", role: "group", "aria-label": "Workspace pages" });
   const find = el("input", {
@@ -607,9 +613,10 @@ export function boot(window) {
     autocomplete: "off",
     onInput: () => renderProjects(),
   });
+  const findWrap = inputWithClear(find, () => renderProjects());
   const projectList = el("div", { class: "projects", role: "list" });
   sidebar.replaceChildren(
-    el("div", { class: "sheet-head sheet-only" }, brand(), sheetClose),
+    el("div", { class: "sheet-head sheet-only" }, sheetBrand(), sheetClose),
     sheetViews,
     pages,
     el("div", { class: "side-head" }, el("h2", {}, "Projects"),
@@ -619,8 +626,8 @@ export function boot(window) {
         "aria-label": "Register a project from the sidebar",
         title: "Register a project",
         onClick: () => register(null),
-      }, "+")),
-    find,
+      }, ico("plus"))),
+    el("div", { class: "side-find" }, findWrap.wrap),
     projectList,
   );
 
@@ -694,6 +701,7 @@ export function boot(window) {
 
   function discardTop() {
     const layer = state.layers.pop();
+    layer.object?.dispose?.();
     host.close();
     if (state.layers.length === 0) focusHeading(document);
     layer.form?.resolve(layer.form.result);
@@ -713,9 +721,10 @@ export function boot(window) {
       state.pendingForm = null;
       layer.form = { resolve: pending === null ? () => {} : pending.resolve, result: null };
       const dialog = route.dialog;
+      const decisionForm = dialog !== null && dialog.kind === "decision" && (route.form === "edit" || route.form === "move");
       const context = pending !== null ? pending.context : Object.freeze({
         project: dialog !== null ? dialog.project : route.project,
-        task: dialog !== null && dialog.kind === "task" ? dialog.id : null,
+        task: dialog !== null && (dialog.kind === "task" || decisionForm) ? dialog.id : null,
         path: null,
       });
       openForm(ui, layer.handle, route.form, context).then((result) => {
@@ -734,9 +743,22 @@ export function boot(window) {
   }
 
   function runOpener(layer) {
-    openDialog(ui, layer.handle, layer.ref).then((object) => {
-      if (!state.layers.includes(layer)) return;
+    const head = dialogHead("Loading...", null, () => dialogs.close(), { hideTitle: true });
+    const close = head.querySelector(".close-x");
+    close.autofocus = true;
+    const skeleton = (kind) => el("div", { class: "skel skel-" + kind, "aria-hidden": "true" });
+    close.before(skeleton("title"));
+    head.prepend(el("div", { class: "muted" }, dialogLabel(layer.ref), " · Loading…"));
+    layer.handle.show(el("div", { class: "dlg-frame dlg-loading", "data-dialog": "loading", "aria-busy": "true" },
+      head, el("div", { class: "tabs" }, skeleton("line"), skeleton("line"), skeleton("line")),
+      el("div", { class: "dlg-body" }, el("div", { class: "task-work" },
+        el("div", {}, skeleton("block"), skeleton("line"), skeleton("line"), skeleton("line")),
+        el("div", {}, skeleton("block"), skeleton("line"))))),
+    { size: layer.ref.kind === "task" ? "wide" : layer.ref.kind });
+    openDialog(ui, layer.handle, layer.ref, () => state.layers.includes(layer)).then((object) => {
+      if (!state.layers.includes(layer) || object === null) return;
       layer.object = object;
+      if (layer === state.layers.at(-1) && layer.ref.kind === "task") object.update(state.route);
       // Changes that arrived while the opening fetch was in flight refresh the dialog once.
       const projects = layer.stale.size ? new Set(layer.stale) : new Set([layer.ref.project]);
       enqueue({ fetch: false, projects, view: false, layers: new Set([layer]) });
@@ -803,36 +825,46 @@ export function boot(window) {
     return { count: decisions + waiting, title: parts.join(", ") };
   }
 
-  function countYou(count, title) {
-    return el("span", { class: "count-you", title }, String(count));
+  function countBadge(count, title, cls) {
+    return el("span", { class: cls, title }, String(count));
   }
 
-  function viewLink(view, badge, title, withIcon) {
+  function viewLink(view, badge, title, withIcon, badgeClass) {
     const current = state.route.project === null && state.route.view === view;
-    const tag = badge > 0 ? countYou(badge, title) : null;
+    const tag = badge > 0 ? countBadge(badge, title, badgeClass) : null;
     return el("a", { href: routeHref(pageRoute(view, null)), "data-focus": "view:" + view,
       "aria-current": current ? "page" : null },
-    ...(withIcon ? [el("span", { class: "ic" }, icon(document, view)), el("span", {}, TITLES[view]), tag]
+    ...(withIcon ? [el("span", { class: "ic" }, ico(view)), el("span", {}, TITLES[view]), tag]
       : [TITLES[view], tag === null ? null : [" ", tag]]));
   }
 
   function renderNav() {
     const badge = badgeInfo();
     const counts = state.overview.status.counts;
+    const openDecisions = counts.open_decisions;
+    const decisionsTitle = openDecisions + plural(openDecisions, " open decision", " open decisions");
     const numbers = Object.freeze({
       tasks: counts.open_tasks,
       flows: state.overview.flows.filter((row) => row.state !== "closed").length,
       projects: counts.projects,
     });
-    if (badge.count > 0) browseBadge.replaceChildren(countYou(badge.count, badge.title));
+    if (badge.count > 0) browseBadge.replaceChildren(countBadge(badge.count, badge.title, "count-you"));
     else browseBadge.replaceChildren();
-    topViews.replaceChildren(...TOP_VIEWS.map((view) => viewLink(view, view === TOP_VIEWS[0] ? badge.count : 0, badge.title, false)));
-    sheetViews.replaceChildren(...TOP_VIEWS.map((view) => viewLink(view, view === TOP_VIEWS[0] ? badge.count : 0, badge.title, true)));
+    topViews.replaceChildren(...TOP_VIEWS.map((view) => view === TOP_VIEWS[0]
+      ? viewLink(view, badge.count, badge.title, false, "count-you")
+      : view === TOP_VIEWS[1]
+        ? viewLink(view, openDecisions, decisionsTitle, false, "count-neutral")
+        : viewLink(view, 0, "", false, "count-neutral")));
+    sheetViews.replaceChildren(...TOP_VIEWS.map((view) => view === TOP_VIEWS[0]
+      ? viewLink(view, badge.count, badge.title, true, "count-you")
+      : view === TOP_VIEWS[1]
+        ? viewLink(view, openDecisions, decisionsTitle, true, "n")
+        : viewLink(view, 0, "", true, "n")));
     pages.replaceChildren(...WORKSPACE_PAGES.map((view) => {
       const current = state.route.project === null && state.route.view === view;
       return el("a", { href: routeHref(pageRoute(view, null)), "data-focus": "view:" + view,
         "aria-current": current ? "page" : null },
-      el("span", { class: "ic" }, icon(document, view)), el("span", {}, TITLES[view]),
+      el("span", { class: "ic" }, ico(view)), el("span", {}, TITLES[view]),
       el("span", { class: "n", title: numbers[view] + " " + COUNT_TITLES[view] }, String(numbers[view])));
     }));
     renderProjects();
@@ -848,11 +880,16 @@ export function boot(window) {
 
   function projectEntry(row) {
     const error = row.error ?? null;
-    const line = error !== null
-      ? el("small", { class: "err" }, "Could not be read")
-      : row.last_activity_at
-        ? el("small", {}, "Last change ", time(row.last_activity_at, clock, { format: "relative" }))
-        : el("small", {}, "No tasks yet");
+    let line;
+    if (error !== null) {
+      line = el("small", { class: "err" }, "Could not be read");
+    } else if (row.last_activity_at) {
+      const ago = time(row.last_activity_at, clock, { format: "relative" });
+      ago.title = "Last change " + ago.title;
+      line = el("small", {}, ago);
+    } else {
+      line = el("small", {}, "No tasks yet");
+    }
     const key = ui.projects.key(row.project);
     const current = state.route.project === row.project;
     const decisions = error === null ? row.open_decisions : 0;
@@ -867,7 +904,7 @@ export function boot(window) {
       },
       el("span", { class: "mark", "aria-hidden": "true" }, key === null ? "··" : key.slice(0, 2)),
       el("span", { class: "proj-label" }, el("b", {}, ui.projects.name(row.project)), line),
-      decisions > 0 ? countYou(decisions, decisions + plural(decisions, " open decision", " open decisions")) : null),
+      decisions > 0 ? countBadge(decisions, decisions + plural(decisions, " open decision", " open decisions"), "count-you") : null),
       detail === null ? null : el("div", { class: "side-error readerr" },
         el("span", { class: "side-error-message", title: detail.title }, detail.text),
         el("span", {}, error.fix),
@@ -1283,8 +1320,11 @@ export function boot(window) {
       closeSheet(true);
       return;
     }
-    if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey || state.sheet || host.root() !== null ||
-      state.overview === null || event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+    const search = event.key === "/" ? !event.metaKey && !event.ctrlKey :
+      event.key.toLowerCase() === "k" && event.metaKey !== event.ctrlKey;
+    if (!search || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+        state.sheet || host.root() !== null || state.overview === null ||
+        event.target.closest("input,textarea,select") || event.target.isContentEditable) return;
     event.preventDefault();
     dialogs.openSearch({});
   });

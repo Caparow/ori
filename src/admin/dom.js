@@ -17,6 +17,36 @@ const DATE_ONLY = /^(\d{4})-(\d\d)-(\d\d)$/;
 // Builds YYYY-MM-DD day keys only; every displayed text uses clock.locale.
 const DAY_KEY_LOCALE = "en-CA";
 const DISCARD_QUESTION = "Discard your unsaved changes?";
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ICONS = Object.freeze({
+  needs: "c 7 7 5.5|p M7 4.2v3.2M7 9.8v.2",
+  decisions: "c 7 7 5.5|p M5.2 5.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.5-1.8 2.4M7 10.4v.2",
+  timeline: "c 7 7 5.5|p M7 4v3.2l2.2 1.3",
+  tasks: "p M2 2.5h5.5M5.5 7h6.5M5.5 11.5h6.5M3.2 2.5v9h2.3M3.2 7h2.3",
+  flows: "p M11.6 5.2A4.8 4.8 0 0 0 2.8 4M2.4 8.8a4.8 4.8 0 0 0 8.8 1.2M2.5 1.7v2.6h2.6M11.5 12.3V9.7H8.9",
+  projects: "r 1.8 1.8 4.4 4.4 1|r 7.8 1.8 4.4 4.4 1|r 1.8 7.8 4.4 4.4 1|r 7.8 7.8 4.4 4.4 1",
+  search: "c 6.2 6.2 4.3|p M9.6 9.6l2.8 2.8",
+  menu: "p M2 3.5h10M2 7h10M2 10.5h10",
+  plus: "p M7 2.5v9M2.5 7h9",
+  close: "p M3.2 3.2l7.6 7.6M10.8 3.2l-7.6 7.6",
+  chevronRight: "p M5.2 3.2L9 7l-3.8 3.8",
+  chevronDown: "p M3.2 5.2L7 9l3.8-3.8",
+  external: "p M5.5 3h5.5v5.5M11 3L5 9",
+  edit: "p M9.5 2.5l2 2-6.5 6.5H3v-2l6.5-6.5z",
+  reopen: "p M2.6 5.5A4.6 4.6 0 1 1 3.3 9.7M2.5 2.5v3.2h3.2",
+  more: "f 3 7 1|f 7 7 1|f 11 7 1",
+  help: "p M5.2 5.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.5-1.8 2.4M7 10.6v.2",
+  sun: "c 7 7 2.6|p M7 1.5v1.3M7 11.2v1.3M1.5 7h1.3M11.2 7h1.3M3.1 3.1l.9.9M10 10l.9.9M10.9 3.1l-.9.9M4 10l-.9.9",
+  moon: "p M11.4 8.5A4.8 4.8 0 0 1 5.5 2.6a5 5 0 1 0 5.9 5.9Z",
+  monitor: "r 1.8 2.3 10.4 7.2 1.2|p M5 12h4M7 9.5V12",
+  tlStatus: "p M2.5 5h9m-2-2.2L11.5 5l-2 2.2M11.5 9.2h-9m2-2.2l-2 2.2 2 2.2",
+  tlNote: "p M9.5 2.5l2 2-6.5 6.5H3v-2l6.5-6.5z",
+  tlLog: "p M2.5 3.5h9M2.5 7h7M2.5 10.5h9",
+  tlDecision: "c 7 7 5.2|p M5.4 5.3a1.7 1.7 0 0 1 3.2.6c0 1.1-1.6 1.4-1.6 2.2M7 10.2v.2",
+  tlArtifact: "p M3.5 1.8h4.5l2.5 2.5v7.9h-7V1.8z|p M8 1.8v2.5h2.5",
+  tlFlow: "p M11.4 5.2A4.6 4.6 0 0 0 2.9 4.1M2.6 8.8a4.6 4.6 0 0 0 8.5 1.1M2.7 1.9v2.4h2.4M11.3 12.1V9.7H8.9",
+  tlStructure: "r 2.2 2.2 9.6 9.6 1.8|p M7 4.7v4.6M4.7 7h4.6",
+});
 /** Selector of a layer root: the page view and each modal layer (3.3 Drafts notification). */
 export const LAYER = "[data-layer]";
 
@@ -43,6 +73,192 @@ export function el(tag, props, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
+}
+
+const MARKDOWN_URL = /^(?:https?:\/\/|mailto:)[^\s<>"'`\x00-\x1f\x7f-\x9f]+$/i;
+
+function inlineMarkdown(line) {
+  const result = [];
+  const tokens = [];
+  // Index closing delimiters once so failed openers never rescan a suffix.
+  let tick = -1;
+  let bracket = -1;
+  let end = -1;
+  for (let i = line.length - 1; i >= 0; i -= 1) {
+    if (line[i] === "`") {
+      tokens[i] = tick;
+      tick = i;
+    } else if (line[i] === ")") end = i;
+    else if (line[i] === "]") bracket = i;
+    else if (line[i] === "[") {
+      if (bracket > i && line[bracket + 1] === "(" && end > bracket && (tick < 0 || tick > end)) {
+        tokens[i] = { bracket, end };
+      }
+      bracket = -1;
+    }
+  }
+  const open = new Map();
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i];
+    if (char !== "*" && tokens[i] === undefined) continue;
+    if (i > start) result.push(line.slice(start, i));
+    if (char === "`" && tokens[i] > i) {
+      result.push({ tag: "code", children: [line.slice(i + 1, tokens[i])] });
+      i = tokens[i];
+    } else if (char === "[") {
+      const { bracket, end } = tokens[i];
+      const href = line.slice(bracket + 2, end);
+      result.push(MARKDOWN_URL.test(href)
+        ? { tag: "a", href, children: [line.slice(i + 1, bracket)] } : line.slice(i, end + 1));
+      i = end;
+    } else if (char === "*") {
+      const mark = line[i + 1] === "*" ? "**" : "*";
+      const pos = open.get(mark);
+      if (pos === undefined) {
+        open.set(mark, result.length);
+        result.push(mark);
+      } else {
+        const children = result.splice(pos + 1);
+        result[pos] = children.length ? { tag: mark === "*" ? "em" : "strong", children } : mark + mark;
+        for (const [key, index] of open) if (index >= pos) open.delete(key);
+      }
+      i += mark.length - 1;
+    } else result.push(char);
+    start = i + 1;
+  }
+  if (start < line.length) result.push(line.slice(start));
+  return result;
+}
+
+export function parseMarkdown(text) {
+  const blocks = [];
+  const lines = text.split(/\r?\n/);
+  let block = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      const start = ++i;
+      while (i < lines.length && !lines[i].startsWith("```")) i += 1;
+      blocks.push({ tag: "pre", children: [{ tag: "code", children: [lines.slice(start, i).join("\n")] }] });
+      block = null;
+    } else if (!line.trim()) block = null;
+    else {
+      const marker = /^(?:([-*])|\d+\.) +/.exec(line);
+      const tag = !marker ? "p" : marker[1] ? "ul" : "ol";
+      if (block === null || block.tag !== tag) {
+        block = { tag, children: [] };
+        blocks.push(block);
+      }
+      if (marker) block.children.push({ tag: "li", children: inlineMarkdown(line.slice(marker[0].length)) });
+      else {
+        if (block.children.length) block.children.push({ tag: "br", children: [] });
+        for (const part of inlineMarkdown(line)) block.children.push(part);
+      }
+    }
+  }
+  return blocks;
+}
+
+export function renderMarkdown(text, { allowLinks = true } = {}) {
+  function render(node) {
+    if (typeof node === "string") return node;
+    const children = node.children.map(render);
+    if (node.tag !== "a") return el(node.tag, {}, children);
+    return allowLinks ? el("a", { href: node.href, target: "_blank", rel: "noopener noreferrer" }, children) : children;
+  }
+  return el("div", { class: "md-prose" }, parseMarkdown(text).map(render));
+}
+
+export function ico(name, extraClass) {
+  if (!Object.hasOwn(ICONS, name)) throw new RangeError("Unknown icon: " + name);
+  const doc = el("span").ownerDocument;
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  const attrs = {
+    class: extraClass ? "ico " + extraClass : "ico",
+    viewBox: "0 0 14 14",
+    width: "14",
+    height: "14",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  };
+  for (const [key, value] of Object.entries(attrs)) svg.setAttribute(key, value);
+  for (const part of ICONS[name].split("|")) {
+    const kind = part[0];
+    const rest = part.slice(2);
+    let shape;
+    if (kind === "p") {
+      shape = doc.createElementNS(SVG_NS, "path");
+      shape.setAttribute("d", rest);
+    } else if (kind === "c" || kind === "f") {
+      const [cx, cy, r] = rest.split(" ");
+      shape = doc.createElementNS(SVG_NS, "circle");
+      shape.setAttribute("cx", cx);
+      shape.setAttribute("cy", cy);
+      shape.setAttribute("r", r);
+      if (kind === "f") {
+        shape.setAttribute("fill", "currentColor");
+        shape.setAttribute("stroke", "none");
+      }
+    } else {
+      const [x, y, width, height, rx] = rest.split(" ");
+      shape = doc.createElementNS(SVG_NS, "rect");
+      shape.setAttribute("x", x);
+      shape.setAttribute("y", y);
+      shape.setAttribute("width", width);
+      shape.setAttribute("height", height);
+      shape.setAttribute("rx", rx);
+    }
+    svg.append(shape);
+  }
+  return svg;
+}
+
+export function inputWithClear(input, onClear, { searchIcon = false, extraClass = null } = {}) {
+  const label = input.getAttribute("aria-label");
+  const clear = el("button", {
+    type: "button",
+    class: "input-clear",
+    "aria-label": label ? "Clear " + label : "Clear",
+    hidden: true,
+    onClick() {
+      input.value = "";
+      sync();
+      onClear();
+      input.focus();
+    },
+  }, ico("close"));
+  const classes = ["input-wrap"];
+  if (searchIcon) classes.push("has-ico");
+  if (extraClass) classes.push(extraClass);
+  const wrap = el("span", { class: classes.join(" ") },
+    searchIcon ? el("span", { class: "input-ico" }, ico("search")) : null,
+    input,
+    clear);
+  function sync() {
+    const has = input.value !== "";
+    wrap.classList.toggle("has-value", has);
+    clear.hidden = !has;
+  }
+  input.addEventListener("input", sync);
+  sync();
+  return { wrap, clear, sync };
+}
+
+export async function copyText(win, text, onToast, copiedMessage = "Copied: " + text) {
+  try {
+    await win.navigator.clipboard.writeText(text);
+  } catch (error) {
+    onToast(el("span", {}, "Could not copy (" + error.message + "). Copy it by hand: ",
+      el("code", { class: "copy-by-hand" }, text)));
+    return false;
+  }
+  onToast(copiedMessage);
+  return true;
 }
 
 export function routeLink(ui, route, props, label, onNavigate) {
@@ -196,14 +412,14 @@ function miniBudgetText(budget, clock) {
   return el("span", { class: "budget-text" }, budget.used - budget.open,
     budget.cap === null ? " rounds" : " of " + budget.cap + " rounds",
     budget.open ? ", " + budget.open + " in progress" : null,
-    budget.deadline ? [", due ", time(budget.deadline, clock, { format: "date" })] : null);
+    budget.deadline ? el("span", { class: "budget-due" }, ", due ", time(budget.deadline, clock, { format: "date" })) : null);
 }
 
 export function fullBudgetText(budget, clock) {
   return el("span", { class: "budget-text" }, budget.used - budget.open,
     budget.cap === null ? " rounds used, " : " of " + budget.cap + " rounds used, ",
     budget.open, " in progress. ", budget.cap === null ? "No round limit. " : null,
-    budget.deadline ? ["Deadline ", time(budget.deadline, clock, { format: "datetime" })] : "No deadline");
+    budget.deadline ? el("span", { class: "budget-due" }, "Deadline ", time(budget.deadline, clock, { format: "datetime" })) : "No deadline");
 }
 
 /** Budget meter: finished rounds solid, rounds in progress hatched, both over the cap. */
@@ -216,7 +432,7 @@ export function budgetMeter(budget, clock, { size }) {
     "data-size": size,
     role: "img",
     "aria-label": finished + " of " + budget.cap + " rounds finished, " + budget.open + " in progress",
-    style: { "--done": share(finished), "--open": share(budget.open) },
+    style: { "--meter-done": share(finished), "--meter-open": share(budget.open) },
   }, el("i", { class: "done" }), el("i", { class: "open" }));
   let text;
   if (size === "mini") {
@@ -363,6 +579,15 @@ export function operationError(title, error) {
     disclosure("Details", el("span", { class: "id" }, error.code)));
 }
 
+export function bindSubmitShortcut(form) {
+  form.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.key !== "Enter" ||
+        event.metaKey === event.ctrlKey || event.altKey || event.shiftKey || !event.target.matches("textarea")) return;
+    event.preventDefault();
+    form.requestSubmit();
+  });
+}
+
 /** Reuse a key after a lost reply until the payload changes or the submission succeeds. */
 export function submissionKey(form) {
   let previous = null;
@@ -436,7 +661,7 @@ export function dialogHead(title, sub, onClose, { hideTitle = false, focusTitle 
     el("div", { class: "dlg-title" },
       el("h2", { id: "modal-title", class: hideTitle ? "sr" : null, tabindex: focusTitle ? "-1" : null,
         autofocus: focusTitle || null }, title),
-      el("button", { type: "button", class: "close-x", "aria-label": "Close", onClick: onClose }, "×")),
+      el("button", { type: "button", class: "close-x", "aria-label": "Close", onClick: onClose }, ico("close"))),
     sub === null ? null : el("div", { class: "dlg-sub" }, sub));
 }
 
@@ -542,11 +767,41 @@ export function createModalHost(dialog, toasts) {
 /** Toasts: one at a time, five seconds. Returns toast(message). */
 export function createToasts(region) {
   const view = region.ownerDocument.defaultView;
-  const state = { timer: 0 };
+  let dismiss = null;
   return (message) => {
-    view.clearTimeout(state.timer);
-    region.replaceChildren(el("div", { class: "toast" }, message));
-    state.timer = view.setTimeout(() => region.replaceChildren(), TOAST_LIFETIME);
+    if (dismiss) dismiss();
+    let timer = null;
+    let remaining = TOAST_LIFETIME;
+    let started;
+    let hovered = false;
+    let focused = false;
+    function schedule() {
+      if (dismiss !== close) return;
+      if (hovered || focused) {
+        if (timer === null) return;
+        view.clearTimeout(timer);
+        timer = null;
+        remaining -= view.performance.now() - started;
+      } else if (timer === null) {
+        started = view.performance.now();
+        timer = view.setTimeout(close, remaining);
+      }
+    }
+    function close() {
+      view.clearTimeout(timer);
+      dismiss = null;
+      toast.remove();
+    }
+    const toast = el("div", { class: "toast",
+      onMouseEnter() { hovered = true; schedule(); },
+      onMouseLeave() { hovered = false; schedule(); },
+      onFocusIn() { focused = true; schedule(); },
+      onFocusOut() { focused = false; schedule(); },
+    }, message, el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss notification",
+      onClick: close }, ico("close")));
+    dismiss = close;
+    region.replaceChildren(toast);
+    schedule();
   };
 }
 
@@ -586,10 +841,16 @@ export function createDrafts(window, onSettled, roots) {
   };
 }
 
-/** One sessionStorage entry holding a JSON object; an invalid value is discarded. */
+/** One sessionStorage entry holding a JSON object; an invalid or unavailable storage is handled cleanly. */
 export function createStorage(sessionStorage) {
   function load() {
-    const text = sessionStorage.getItem(STORAGE_KEY);
+    if (sessionStorage === null || sessionStorage === undefined) return {};
+    let text;
+    try {
+      text = sessionStorage.getItem(STORAGE_KEY);
+    } catch {
+      return null;
+    }
     if (text === null) return {};
     let value;
     try {
@@ -599,7 +860,9 @@ export function createStorage(sessionStorage) {
       value = null;
     }
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      sessionStorage.removeItem(STORAGE_KEY);
+      try {
+        sessionStorage.removeItem(STORAGE_KEY);
+      } catch {}
       return {};
     }
     return value;
@@ -607,10 +870,25 @@ export function createStorage(sessionStorage) {
   return {
     read(key) {
       const value = load();
-      return Object.hasOwn(value, key) ? value[key] : null;
+      return value !== null && Object.hasOwn(value, key) ? value[key] : null;
     },
     write(key, value) {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...load(), [key]: value }));
+      if (sessionStorage === null || sessionStorage === undefined) return;
+      const record = load();
+      if (record === null) return;
+      try {
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...record, [key]: value }));
+      } catch {}
+    },
+    remove(key) {
+      if (sessionStorage === null || sessionStorage === undefined) return;
+      const value = load();
+      if (value === null || !Object.hasOwn(value, key)) return;
+      delete value[key];
+      try {
+        if (Object.keys(value).length) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+        else sessionStorage.removeItem(STORAGE_KEY);
+      } catch {}
     },
   };
 }

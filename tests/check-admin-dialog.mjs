@@ -194,6 +194,27 @@ async function workAndDecisions({ width }) {
   const next = mainColumn + " .task-next";
   const question = sideColumn + " .task-question[data-task-id=" + js(decision) + "]";
   await contains(next, "Verify the light sequence.");
+  const edit = TASK + " .dlg-title-controls > button";
+  const composer = BODY + " .task-composer";
+  for (const selector of [TITLE, STATUS, edit, ACTIONS + " button", CLOSE, tab("work"), composer + " textarea", composer + " button"]) {
+    await ready(selector);
+  }
+  const box = async selector => (await session.rects(selector))[0];
+  const title = await box(TITLE);
+  for (const selector of [tab("work"), next]) assert(Math.abs((await box(selector)).left - title.left) <= 1);
+  if (width > 760) {
+    const centers = await Promise.all([TITLE, STATUS, edit, ACTIONS + " button", CLOSE].map(async selector => {
+      const rect = await box(selector);
+      return rect.top + rect.height / 2;
+    }));
+    assert(Math.max(...centers) - Math.min(...centers) <= 2, JSON.stringify(centers));
+  } else {
+    const height = await evaluate("window.visualViewport?.height ?? innerHeight");
+    assert(Math.abs((await box(MODAL)).height - height) <= 2);
+    assert(await evaluate("document.documentElement.scrollWidth === innerWidth"));
+  }
+  for (const selector of [" textarea[name=text]", " button"]) assert(Math.abs((await box(composer + selector)).height - 32) <= 1);
+  await session.secondaryDialogReturns(() => click(edit), () => click(CLOSE));
   await contains(mainColumn + " .task-prose", "Ship the beacon firmware");
   await contains(mainColumn + " .task-facts", "Harbour engineer");
   await contains(mainColumn + " .task-notes", "No notes yet.");
@@ -251,6 +272,7 @@ async function workAndDecisions({ width }) {
   await ready(TASK + "[data-tab=work]");
   await click(BODY + " .task-question[data-task-id=" + js(decision) + "]");
   await ready(TASK + "[data-tab=decisions]");
+  assert(await evaluate("document.activeElement === " + query(TASK + " " + cardSelector + " .decision-open")));
   await session.secondaryDialogReturns(() => click(TASK + " " + cardSelector + " .decision-open"), () => click(CLOSE));
   assert(await evaluate("document.activeElement.matches('.decision-open')"), "The decision card regains focus");
   const option = TASK + " " + cardSelector + " [data-option]";
@@ -328,7 +350,12 @@ async function workAndDecisions({ width }) {
     const labels = await evaluate(`[...document.querySelectorAll(${js(TASK + " .task-history .task-transition")})]
       .map(row=>row.textContent.trim())`);
     assert.deepEqual(labels, ["Restored", "Archived", "Restored", "Archived as completed", "Disposition set to rejected",
-      "Decision reopened", "Answer recorded", "Planned to Closed"]);
+      "Decision reopened", "Answer recorded", "Planned→ to Closed"]);
+    const transition = TASK + " .task-transition:has(.chip)";
+    assert.equal(await text(transition + " [aria-hidden=true].faint"), "→");
+    assert.equal(await evaluate(query(transition + " .sr") + ".textContent"), " to ");
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(transition + " .chip")})].map(e=>e.innerText)`),
+      ["Planned", "Closed"]);
   } finally {
     await history.remove();
   }
@@ -372,6 +399,9 @@ async function noteAndLogViews() {
   await wait(async () => (await text(TASK + " [data-note]")).length > 1024 &&
     !(await text(TASK + " [data-note]")).includes("Read the whole entry"), "The complete note replaces its preview");
   const before = await count(TASK + " [data-note]");
+  assert.equal(before, 5);
+  await ready(BODY + " .task-requirements li");
+  assert.equal(await evaluate("getComputedStyle(" + query(BODY + " .task-requirements") + ").listStyleType"), "decimal");
   await click(TASK + " .task-notes .task-load-older button");
   await wait(async () => await count(TASK + " [data-note]") > before, "Older notes appear");
   await screen();
@@ -381,9 +411,175 @@ async function noteAndLogViews() {
   await wait(async () => (await text(TASK + " [data-log]")).length > 1024 &&
     !(await text(TASK + " [data-log]")).includes("Read the whole entry"), "The complete log replaces its preview");
   const beforeLog = await count(TASK + " [data-log]");
+  assert.equal(beforeLog, 25);
+  const logs = await api("timeline", { project, task: spec, event: ["log"], limit: 25 });
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(BODY + " [data-log]")})].map(e=>e.dataset.author)`),
+    logs.items.map(item => item.author.kind));
+  assert.equal(await count(BODY + " [data-log] .task-log-glyph svg"), logs.items.length);
   await named(BODY, "Load older entries");
   await wait(async () => await count(TASK + " [data-log]") > beforeLog, "Older log entries appear");
   await screen();
+}
+
+async function activityDuringRefresh() {
+  const scope = { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+  const { title, next } = await api("task_show", scope);
+  const longNext = "A long passage. ".repeat(600) + "Next end";
+  for (const [name, kind, size] of [["work", "note", 5], ["log", "log", 25]]) {
+    const entries = BODY + " [data-" + kind + "]";
+    const older = BODY + " .task-load-older button";
+    const { items } = await api("timeline", { ...scope, event: [kind], limit: size * 2 });
+    assert(items.length > size);
+    for (const refreshFirst of [false, true]) {
+      await openTask(scope.project, scope.task, name);
+      await ready(older);
+      assert.equal(await count(entries), size);
+      const changed = "Survey " + kind + (refreshFirst ? " refresh first" : " page first");
+      let held = false;
+      const operation = refreshFirst ? "timeline" : "task_history";
+      const hold = await interceptRequests("*/admin/api/call/" + operation + "*", ({ postData }) => {
+        const args = JSON.parse(postData);
+        if (held || args.task !== scope.task || (refreshFirst && (!args.cursor || !args.event.includes(kind)))) return "continue";
+        held = true;
+        return "hold";
+      });
+      const checkText = kind === "note" && !refreshFirst;
+      const edit = (value) => api("task_update", { ...scope, title: value, author: AGENT,
+        ...(checkText ? { next: value === title ? next ?? null : longNext } : {}) });
+      const bothPages = () => wait(async () => await count(entries) === items.length, "Two pages of " + kind);
+      try {
+        if (refreshFirst) await click(older);
+        else await edit(changed);
+        await wait(() => held, "Held " + operation);
+        if (refreshFirst) {
+          await edit(changed);
+          await contains(TITLE, changed);
+        } else {
+          await click(older);
+          await bothPages();
+        }
+        await hold.release();
+        await contains(TITLE, changed);
+        await bothPages();
+        if (checkText) {
+          const step = BODY + " .task-next p";
+          await ready(step);
+          assert.equal(await text(step), longNext);
+          const note = entries + ":first-child .task-prose";
+          await ready(note + " button");
+          assert(items[0].cursor);
+          const full = await api("task_read", { ...scope, cursor: items[0].cursor });
+          await named(BODY, "Read the whole entry");
+          await gone(note + " button");
+          await ready(note + " .md-prose");
+          assert.equal((await text(note)).trimEnd(), JSON.parse(full.text).text.trimEnd());
+        }
+      } finally {
+        await hold.remove();
+        await edit(title);
+        await contains(TITLE, title);
+      }
+      await click(CLOSE);
+      await gone(MODAL);
+    }
+  }
+}
+
+async function supersededActivityFailure() {
+  const scope = { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+  const { title } = await api("task_show", scope);
+  const edit = (value) => api("task_update", { ...scope, title: value, author: AGENT });
+  const older = BODY + " .task-notes .task-load-older button";
+  const notes = BODY + " [data-note]";
+  for (const operation of ["timeline", "task_history"]) {
+    await openTask(scope.project, scope.task);
+    await ready(older);
+    const size = await count(notes);
+    const changed = "Superseded " + operation;
+    let held = false;
+    const hold = await interceptRequests("*/admin/api/call/" + operation + "*", ({ postData }) => {
+      const args = JSON.parse(postData);
+      if (held || args.task !== scope.task) return "continue";
+      if (operation === "timeline" && (!args.cursor || !args.event.includes("note"))) return "continue";
+      held = true;
+      return "hold";
+    });
+    try {
+      await evaluate("window.pendingControl = " + query(older) + "; void 0");
+      if (operation === "timeline") await click(older);
+      else await edit(changed);
+      await wait(() => held, "Held " + operation);
+      if (operation === "timeline") {
+        await edit(changed);
+        await contains(TITLE, changed);
+      }
+      await click(older);
+      await wait(async () => await count(notes) === size * 2, "Second page loaded");
+      await hold.release({ fulfill: { status: 500, headers: { "content-type": "text/plain" }, body: "Failed" } });
+      await wait(() => evaluate("!window.pendingControl.disabled"), "First click settled");
+      await contains(TITLE, changed);
+      assert.equal(await exists(BODY + " .refusal"), false);
+      assert.equal(await count(notes), size * 2);
+      await click(older);
+      await wait(async () => await count(notes) === size * 3, "Third page loaded");
+    } finally {
+      await hold.remove();
+      await evaluate("delete window.pendingControl");
+      await edit(title);
+      await contains(TITLE, title);
+      await click(CLOSE);
+      await gone(MODAL);
+    }
+  }
+}
+
+async function olderNotesRefusal() {
+  const scope = { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+  const { title } = await api("task_show", scope);
+  const older = BODY + " .task-notes .task-load-older button";
+  const edit = (value) => api("task_update", { ...scope, title: value, author: AGENT });
+  for (const failRetry of [false, true]) {
+    await openTask(scope.project, scope.task);
+    await ready(older);
+    let reads = 0;
+    const hold = await interceptRequests("*/admin/api/call/timeline*", ({ postData }) => {
+      const args = JSON.parse(postData);
+      if (args.task !== scope.task || !args.cursor || !args.event.includes("note")) return "continue";
+      reads += 1;
+      if (failRetry && reads === 2) return { fulfill: { status: 500, headers: { "content-type": "text/plain" }, body: "Failed" } };
+      return "hold";
+    });
+    try {
+      await click(older);
+      const replacements = failRetry ? 1 : 2;
+      for (let i = 1; i <= replacements; i += 1) {
+        await wait(() => reads === i, "Held note page " + i);
+        const changed = "Replacing note controls " + i;
+        await edit(changed);
+        await contains(TITLE, changed);
+        await hold.release();
+      }
+      await ready(older + ":enabled + .refusal");
+      assert.equal(reads, 2);
+    } finally {
+      await hold.remove();
+      await edit(title);
+      await contains(TITLE, title);
+      await click(CLOSE);
+      await gone(MODAL);
+    }
+  }
+}
+
+async function submitTextarea(selector, modifier) {
+  await ready(selector);
+  assert(await evaluate(`(()=>{
+    const input=${query(selector)};
+    input.focus();
+    const enter=mods=>input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true,...mods}));
+    return input===document.activeElement && enter({}) && enter({ctrlKey:true,shiftKey:true}) &&
+      enter({altKey:true,metaKey:true}) && !enter({${modifier}:true});
+  })()`));
 }
 
 async function notesAndLog() {
@@ -392,7 +588,7 @@ async function notesAndLog() {
   await openTask(project, root);
   await type(BODY + " textarea[name=text]", "Portal note about the lantern.");
   await write(project, "note", async () => {
-    await named(BODY, "Add note");
+    await submitTextarea(BODY + " textarea[name=text]", "ctrlKey");
     await toast("Note added.");
     assert(await visible(MODAL));
     await session.checkToastPaint();
@@ -405,7 +601,7 @@ async function notesAndLog() {
   const option = await evaluate(`[...${query(pin)}.options].find(o=>o.text===${js(fixture.artifacts.stored.name)}).value`);
   await select(pin, option);
   await write(project, "log", async () => {
-    await named(BODY, "Append");
+    await submitTextarea(BODY + " textarea[name=text]", "metaKey");
     await toast("Log entry appended.");
     await contains(TASK + " .task-evidence", "Evidence " + fixture.artifacts.stored.name);
   });
@@ -510,6 +706,83 @@ async function statusAndDrafts() {
   const discard = session.expectDialog({ accept: true });
   await click(CLOSE);
   await discard.answered();
+  await gone(MODAL);
+}
+
+async function historyDuringOpen() {
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.spec;
+  for (const [first, second] of [["work", "log"], ["log", "work"]]) {
+    await openTask(project, task, first);
+    for (const name of [second, "decisions"]) {
+      await click(tab(name));
+      await ready(tab(name) + '[aria-selected="true"]');
+    }
+    await click(CLOSE);
+    await gone(MODAL);
+    let held = false;
+    const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
+      if (held || JSON.parse(postData).task !== task) return "continue";
+      held = true;
+      return "hold";
+    });
+    try {
+      await evaluate("history.back()");
+      await wait(async () => held && (await route()).dtab === second, "Opening " + second);
+      await ready(MODAL + " [data-dialog=loading]");
+      await evaluate("history.back()");
+      await wait(async () => (await route()).dtab === first, "Back to " + first);
+      await hold.release();
+      await ready(tab(first) + '[aria-selected="true"]');
+      assert.equal(await attr(TASK, "data-tab"), (await route()).dtab);
+    } finally {
+      await hold.remove();
+    }
+    await click(CLOSE);
+    await gone(MODAL);
+  }
+}
+
+async function markdownAndLoading() {
+  const project = fixture.projects.BCN;
+  const desc = "**Bold** and *italic*\n- `code`\n- [link](https://example.test)\n\n" +
+    "<img src=x onerror=alert(1)> [unsafe](javascript:alert) " + "word ".repeat(1000) + "\n\n```\n**literal**\n```";
+  const task = await create(project, "Markdown preview", { desc });
+  let held = false;
+  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
+    if (JSON.parse(postData).task !== task) return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    await navigate(url({ project, tproject: project, task }));
+    await wait(() => held, "Loading task detail");
+    await ready(MODAL + " [data-dialog=loading][aria-busy=true] .skel");
+    assert(await evaluate("document.activeElement === " + query(CLOSE)));
+    await key("Escape", 27);
+    await gone(MODAL);
+    await wait(async () => !("task" in await route()), "Escape removes the loading task from the route");
+    const reads = ["task_show", "task_decisions", "task_decisions", "artifact_list", "flow_status", "task_history"];
+    await session.releaseResponse(hold, "json", ...reads.map(name => "/admin/api/call/" + name));
+  } finally {
+    await hold.remove();
+  }
+  assert(!await exists(MODAL));
+  await openTask(project, task);
+  const prose = BODY + " .task-prose";
+  for (const tag of ["strong", "em", "ul li code", "a[target=_blank][rel='noopener noreferrer']"]) await ready(prose + " " + tag);
+  await named(prose, "Show the full description");
+  await contains(prose + " pre code", "**literal**");
+  assert.equal(await count(prose + " a"), 1);
+  assert.equal(await count(prose + " img"), 0);
+  await contains(prose, "<img src=x onerror=alert(1)>");
+  assert.deepEqual(await evaluate(`(async()=>{
+    const {renderMarkdown}=await import("/admin/dom.js");
+    const content=renderMarkdown("[label](https://example.test)",{allowLinks:false});
+    return [content.textContent,content.querySelectorAll("a").length];
+  })()`), ["label", 0]);
+  await session.secondaryDialogReturns(() => click(BODY + " .task-section-head button"), () => click(CLOSE));
+  await click(CLOSE);
   await gone(MODAL);
 }
 
@@ -794,6 +1067,7 @@ async function moveDone() {
   await submit("move");
   await named(form("move"), "Copy the list");
   await toast("Copied 1 line: old ID, new ID.");
+  await clipboardFailure(() => named(form("move"), "Copy the list"), id);
   await named(form("move"), "Done");
   await gone(MODAL);
   assert.equal(await evaluate("history.state.id"), entry, "Done returns to the original page entry");
@@ -1123,6 +1397,83 @@ async function fileViews({ width }) {
   }
 }
 
+async function previews() {
+  const project = fixture.projects.BCN;
+  const store = (name, bytes, revision) => api("artifact_add", { project, name, filename: name,
+    bytes_base64: Buffer.from(bytes).toString("base64"), author: OWNER, if_revision: revision });
+  const open = async name => {
+    await navigate(url({ project, tab: "files", tproject: project, artifact: name }));
+    await ready(ARTIFACT + "[data-artifact=" + js(name) + "] a[download]");
+  };
+  const preview = ARTIFACT + " .file-preview";
+  const download = ARTIFACT + " .file-actions a[download]";
+  const markdown = "preview.md";
+  await store(markdown, "**See** [report](https://example.test)\n1. first\n2. second\n```\nraw\n```");
+  await open(markdown);
+  await contains(preview + " pre code", "raw");
+  await contains(preview + " strong", "See");
+  assert.equal(await count(preview + " ol li"), 2);
+  assert.equal(await attr(preview + " a", "target"), "_blank");
+  await screen();
+  const limit = 65536;
+  const prefix = "a".repeat(limit - 1);
+  await store("split.txt", prefix + "€tail");
+  await open("split.txt");
+  await contains(preview + "-head", "Truncated");
+  assert.equal(await text(preview + " pre"), prefix);
+  assert.equal(await evaluate(`performance.getEntriesByType("resource").find(e=>e.name.includes("/artifacts/download?") &&
+    new URL(e.name).searchParams.get("name")==="split.txt")?.responseStatus`), 206);
+  await store("invalid.log", Buffer.concat([Buffer.from([65, 255]), Buffer.from(prefix)]));
+  await store("incomplete.txt", Buffer.from([65, 226]));
+  for (const name of ["invalid.log", "incomplete.txt"]) {
+    await open(name);
+    await contains(preview, "Preview unavailable");
+    await ready(download);
+  }
+  await store("unsupported.bin", Buffer.from([0, 1]));
+  await open("unsupported.bin");
+  assert(!await exists(preview));
+  const pattern = "*/admin/api/artifacts/download*";
+  const fail = await interceptRequests(pattern, () => ({ fulfill: { status: 503, headers: {}, body: "" } }));
+  try {
+    await open(markdown);
+    await contains(preview, "Preview unavailable");
+    await ready(download);
+  } finally {
+    await fail.remove();
+  }
+  const name = "updates.txt";
+  const first = await store(name, "Earlier text");
+  let held = false;
+  const hold = await interceptRequests(pattern, ({ url }) => {
+    if (new URL(url).searchParams.get("revision") !== String(first.revision)) return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    await open(name);
+    await wait(() => held, "First preview is pending");
+    await store(name, "Current text", first.revision);
+    await contains(preview + " pre", "Current text");
+    await session.releaseResponse(hold, "arrayBuffer", "/admin/api/artifacts/download");
+  } finally {
+    await hold.remove();
+  }
+  assert.equal(await text(preview + " pre"), "Current text");
+  await click(CLOSE);
+  await gone(MODAL);
+}
+
+async function clipboardFailure(action, expected) {
+  await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined});true");
+  try {
+    await action();
+    await contains(TOASTS + " .copy-by-hand", expected);
+  } finally {
+    await evaluate("delete navigator.clipboard");
+  }
+}
+
 async function fileActions() {
   const project = fixture.projects.BCN;
   const { stored, path, url: linked } = fixture.artifacts;
@@ -1131,6 +1482,7 @@ async function fileActions() {
   await named(fileRow(BODY, path.name), "Copy path");
   assert.equal(await evaluate("navigator.clipboard.readText()"), linkedPath.location);
   await toast("Copied: " + linkedPath.location);
+  await clipboardFailure(() => named(fileRow(BODY, path.name), "Copy path"), linkedPath.location);
   const artifact = await api("artifact_show", { project, name: stored.name, task: stored.task, versions: true });
   const destination = join(directory, "downloads");
   await mkdir(destination);
@@ -1317,6 +1669,9 @@ try {
     await flowViews();
   }, { phone: true });
   await heldDraft();
+  await activityDuringRefresh();
+  await supersededActivityFailure();
+  await olderNotesRefusal();
   await traversalDrafts();
   await liveFiles();
   await retryWrites();
@@ -1329,7 +1684,10 @@ try {
   await links();
   await fileActions();
   await histories();
+  await historyDuringOpen();
   await boundedDetail();
+  await markdownAndLoading();
+  await previews();
   assert.deepEqual(session.errors, [], "No browser errors");
   console.log("Verified task dialogs, forms, read-only files and flows, and modal history.");
 } catch (error) {

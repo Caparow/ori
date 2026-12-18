@@ -66,11 +66,15 @@ HOMES = {
     **{name: "base" for name in (".btn", ".link-btn", ".icon-btn", ".close-x", ".page-head", ".panel", ".calm", ".seg",
                                  ".cols", ".rail", ".rail-sec", ".chip", ".need", ".tag", ".sev", ".who", ".actor", ".fstate",
                                  ".meter", ".qrow", ".path", ".refusal", ".readerr", ".menu", ".tabs", ".zone",
-                                 ".count-you", ".tabcount", ".kbd", ".id", ".muted", ".faint", ".sr", ".chip-fit")},
+                                 ".count-you", ".count-neutral", ".tabcount", ".kbd", ".kbd-hint", ".id", ".muted", ".faint",
+                                 ".sr", ".chip-fit", ".ico", ".md-prose", ".skel", ".budget-due", ".input-wrap",
+                                 ".input-clear", ".ctrl-select", ".ctrl-input", ".filter-chip")},
     **{name: "base" for name in (".tree", ".tree-tools", ".tree-cols", ".more-row", ".empty-tree", ".mark",
                                  ".hint", ".panel-head", ".ctx")},
+    ".search-input-wrap": "search",
     ".toast": "shell",
-    **{name: "dialog" for name in ("#modal", ".dlg-frame", ".dlg-head", ".dlg-title", ".dlg-sub", ".dlg-body",
+    ".toast-close": "shell",
+    **{name: "dialog" for name in ("#modal", ".task-work", ".dlg-frame", ".dlg-head", ".dlg-title", ".dlg-sub", ".dlg-body",
                                    ".dlg-foot")},
 }
 ANCHOR = re.compile(r"[.#][\w-]+")
@@ -98,6 +102,7 @@ PARAMETERS = {
             "el": {"document"}},
 }
 CONTRAST_TEXT = 4.5
+CONTRAST_UI = 3.0
 SEPARATION = 1.2
 TOKEN = re.compile(r"--([\w-]+):light-dark\((#[0-9A-Fa-f]{6}),(#[0-9A-Fa-f]{6})\)")
 
@@ -321,7 +326,7 @@ def selector_key(selector):
 
 
 def css_rules(text):
-    """(context, selector, body) per style rule; context is "" or the normalised @media prelude."""
+    """(context, selector, body) per style rule; context is "" or the normalised @media/@container prelude."""
     rules = []
 
     def parse(block, context):
@@ -329,8 +334,8 @@ def css_rules(text):
         while (brace := block.find("{", position)) >= 0:
             end = balanced(block, brace, "{", "}")
             prelude, body = " ".join(block[position:brace].split()), block[brace + 1:end - 1]
-            if prelude.startswith("@media"):
-                assert not context, "nested @media " + prelude
+            if prelude.startswith(("@media", "@container")):
+                assert not context, "nested " + prelude
                 parse(body, media(prelude))
             elif not prelude.startswith("@keyframes"):
                 rules.extend((context, selector_key(selector), body) for selector in split_top(prelude))
@@ -467,6 +472,8 @@ PROBES = (
     ("colour", "base.css", "\n.probe{background: rebeccapurple}\n"),
     ("tree box", "tree.css", "\n.row.probe{margin-left:4px}\n"),
     ("tree box", "tree.css", "\n.rowmain.probe{margin-left:4px}\n"),
+    ("tree box", "tree.css", "\n@container tree (max-width: 680px){.row.probe{margin-left:4px}}\n"),
+    ("colour", "base.css", "\n@container tree (max-width: 680px){.probe{color:red}}\n"),
     ("home", "forms.css", "\n.find{display:none}\n", ("shell.css", r"^\.find\{[^}]*\}\n")),
     ("home", "forms.css", "\n@media (max-width:760px){.find{display:none}}\n"),
     ("home", "project.css", "\n.project-flows .probe,.needs-flows .probe{display:none}\n",
@@ -491,17 +498,28 @@ def contrast(a, b):
 
 
 def check_contrast():
-    """R-M2-1: --faint and --on-you reach 4.5:1 on their backgrounds; --muted stays 1.2 times --faint on --canvas."""
+    """Text reaches 4.5:1, non-text control/focus lines reach 3.0:1 on all surfaces, and --muted stays 1.2x --faint."""
     tokens = {name: (light, dark) for name, light, dark in TOKEN.findall((ADMIN / "tokens.css").read_text())}
-    backgrounds = ["surface", "canvas", "raised", *sorted(name for name in tokens if name.endswith("-soft"))]
+    backgrounds = ["surface", "canvas", "raised", "hover", *sorted(name for name in tokens if name.endswith("-soft"))]
+    assert len(backgrounds) == 11, backgrounds
     failures = []
     for scheme, index in (("light", 0), ("dark", 1)):
-        pairs = [("faint", background) for background in backgrounds] + [("on-you", "you")]
+        pairs = [("faint", background) for background in backgrounds] + [
+            ("on-you", "you"), ("toast-ink", "toast-bg"), ("toast-action", "toast-bg"),
+        ]
         for text, background in pairs:
             ratio = contrast(tokens[text][index], tokens[background][index])
             print(f"contrast {scheme} --{text} on --{background}: {ratio:.2f}")
             if ratio < CONTRAST_TEXT:
                 failures.append(f"{scheme} --{text} on --{background} {ratio:.2f}")
+        ui_pairs = [(token, background) for token in ("control-line", "focus") for background in backgrounds] + [
+            ("toast-focus", "toast-bg"),
+        ]
+        for ui_token, background in ui_pairs:
+            ratio = contrast(tokens[ui_token][index], tokens[background][index])
+            print(f"contrast ui {scheme} --{ui_token} on --{background}: {ratio:.2f}")
+            if ratio < CONTRAST_UI:
+                failures.append(f"{scheme} --{ui_token} on --{background} {ratio:.2f}")
         muted = contrast(tokens["muted"][index], tokens["canvas"][index])
         faint = contrast(tokens["faint"][index], tokens["canvas"][index])
         print(f"separation {scheme} --muted/--faint on --canvas: {muted:.2f}/{faint:.2f} = {muted / faint:.3f}")

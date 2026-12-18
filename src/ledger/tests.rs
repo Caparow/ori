@@ -525,15 +525,15 @@ fn task_detail_continuations_follow_mutations() -> Result<()> {
     Ok(())
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _tmp: tempfile::TempDir,
     cache: PathBuf,
-    project: String,
+    pub(super) project: String,
     base: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
         let cache = root.join("home");
@@ -547,10 +547,10 @@ impl Fixture {
             base,
         })
     }
-    fn start(&self) -> Result<Ledger> {
+    pub(super) fn start(&self) -> Result<Ledger> {
         Ledger::open(self.cache.clone())
     }
-    fn add(&self, store: &Ledger) -> Result<()> {
+    pub(super) fn add(&self, store: &Ledger) -> Result<()> {
         ensure!(
             store.register(&self.project)? == self.project,
             "unexpected canonical ID"

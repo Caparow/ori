@@ -1,9 +1,9 @@
 .crumbs{font-size:12.5px;color:var(--muted);margin-bottom:4px}
 .crumbs a{color:var(--muted)}
 .crumbs a:hover{color:var(--ink)}
-.project-tabs .tabs{gap:2px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--raised)}
-.project-tabs [role=tab]{padding:5px 12px;border-bottom:0;border-radius:6px;font-size:13px;align-items:center;white-space:nowrap}
-.project-tabs [role=tab][aria-selected=true]{background:var(--surface);box-shadow:0 1px 2px var(--shadow-soft)}
+.project-tabs .tabs{display:inline-flex;align-items:stretch;gap:2px;min-height:var(--ctrl-h);padding:2px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);max-width:100%}
+.project-tabs [role=tab]{min-height:var(--ctrl-h-sm);padding:0 11px;border-bottom:0;margin-bottom:0;border-radius:var(--r-sm);font-size:var(--text-sm);align-items:center;white-space:nowrap}
+.project-tabs [role=tab][aria-selected=true]{background:var(--surface);box-shadow:var(--shadow-sm)}
 .project-main{min-width:0}
 .project-path{white-space:normal;overflow-wrap:anywhere}
 .project-files{max-width:1000px;padding:4px 18px 16px}
@@ -18,7 +18,7 @@
 .project-waiting .qrow .ctx{grid-column:1}
 .project-waiting-more{margin-top:6px;display:inline-block}
 .waiting-none{font-size:13px}
-.project-flows button[data-preview]{grid-template-columns:minmax(0,1fr) auto;padding:8px 0;border:0;row-gap:3px}
+.project-flows button[data-preview]{grid-template-columns:minmax(0,1fr) auto;padding:8px 6px;margin-inline:-6px;width:calc(100% + 12px);border:0;border-radius:var(--r-md);row-gap:3px}
 .project-flows .id{overflow:hidden;text-overflow:ellipsis}
 .project-flows .side-meta{grid-row:1;grid-column:2}
 .project-flows .t{grid-row:2;grid-column:1/-1;font-size:13px;overflow-wrap:anywhere}

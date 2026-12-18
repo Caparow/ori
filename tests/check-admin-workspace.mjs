@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, clippedByAncestor, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-workspace-")));
@@ -79,12 +79,16 @@ async function loadMore() {
 async function taskGroups(base, fixture, status) {
   await navigate(address(base, "tasks"));
   await ready(GROUP);
-  const openTasks = status.counts.open_tasks;
-  assert((await text("#view [data-view=tasks] .page-head .sub")).startsWith(
-    openTasks + " open top-level " + (openTasks === 1 ? "task" : "tasks") + " · "));
+  const sub = await text("#view [data-view=tasks] .page-head .sub");
+  assert(sub.includes("Every project's tree, in the same order as on its project page"), sub);
+  assert.doesNotMatch(sub, /open top-level/i, "All tasks subtitle omits physical open top-level count");
   const { BCN, ATL, ATL2 } = fixture.projects;
   while (await exists(LOAD)) await loadMore();
   assert(await exists(taskRow(ATL, "ATL-T-1")) && await exists(taskRow(ATL2, "ATL-T-1")), "Both ATL-T-1 rows are loaded");
+  const decisionIds = [...fixture.ids.BCN.decisions, fixture.ids.BCN.many_options, fixture.ids.BCN.written_open,
+    fixture.ids.BCN.duplicate_labels, fixture.ids.BCN.answered, fixture.ids.BCN.written, ...fixture.ids.ATL.decisions];
+  const presentIds = new Set(await evaluate(`[...document.querySelectorAll(${js(GROUP + TREE_ROW)})].map(e=>e.dataset.taskId)`));
+  assert.deepEqual(decisionIds.filter((id) => presentIds.has(id)), [], "Zero decisions in All tasks");
   const groups = await evaluate(`[...document.querySelectorAll(${js(GROUP)})].map(e=>({
     project:e.dataset.project, shown:e.querySelector('.workspace-group-head .faint').innerText,
     matches:e.querySelectorAll('[role=treeitem]:not(.context)').length, open:e.querySelector('.workspace-open-project').innerText
@@ -133,6 +137,72 @@ async function taskGroups(base, fixture, status) {
   await wait(async () => await query("project") === ATL && await query("tab") === "tasks", "Open project opens the group's project");
 }
 
+async function filteredPaging(base, api) {
+  await navigate(address(base, "tasks", { wtype: "task" }));
+  await ready(LOAD);
+  const branch = await evaluate(`(()=>{
+    const candidates=document.querySelectorAll(${js(GROUP + TREE_ROW + '[aria-expanded=true] + [role=treeitem]:not(.context)')});
+    const child=[...candidates].find(e=>Number(e.getAttribute('aria-level'))>Number(e.previousElementSibling.getAttribute('aria-level')));
+    if(!child)return null;
+    return {project:child.closest('.workspace-task-group').dataset.project,
+      parent:child.previousElementSibling.dataset.taskId,task:child.dataset.taskId};
+  })()`);
+  assert(branch, "A matching child under an expanded parent on page one");
+  const match = taskRow(branch.project, branch.task);
+  const disc = taskRow(branch.project, branch.parent) + " button.disc";
+  const collapse = async () => {
+    assert(await exists(disc));
+    assert(await exists(match + ":not([hidden])"));
+    await click(disc);
+    await ready(match + "[hidden]");
+  };
+  await collapse();
+  await loadMore();
+  await collapse();
+  await api("task_note", { project: branch.project, task: branch.task, text: "Check progress", author: OWNER });
+  await ready(match + ":not([hidden])");
+}
+
+async function filteredReload(base, fixture) {
+  const project = fixture.projects.BCN;
+  const ids = fixture.ids.BCN;
+  const root = taskRow(project, ids.root);
+  const child = taskRow(project, ids.pass_child);
+  const disc = root + " button.disc";
+  const loadBranch = async () => {
+    while (!await exists(child) && await exists(LOAD)) await loadMore();
+    assert(await exists(child), "Workspace lens task loaded");
+    assert(await exists(disc), "Workspace root disclosure loaded");
+  };
+  await navigate(address(base, "tasks"));
+  await ready(GROUP + TREE_ROW);
+  await loadBranch();
+  assert(await exists(child + ":not([hidden])"));
+  await click(disc);
+  await ready(child + "[hidden]");
+  const snapshot = await evaluate("history.state.expanded");
+  assert(Array.isArray(snapshot));
+  await fill(SEARCH, "lens", "input");
+  await ready(child + ":not([hidden])");
+  assert.equal(await query("wq"), "lens");
+  await reload();
+  await ready(child + ":not([hidden])");
+  await ready(disc);
+  await click(disc);
+  await ready(child + "[hidden]");
+  assert.deepEqual(await evaluate("history.state.expanded"), snapshot, "Filtered toggle preserves workspace history");
+  await reload();
+  await ready(child + ":not([hidden])");
+  const filtered = await count();
+  await click(TASKS + " .tree-tools .input-clear");
+  await wait(async () => await query("wq") === null && await count() > filtered, "Unfiltered workspace rendered");
+  await loadBranch();
+  assert.equal(await attr(root, "aria-expanded"), "false");
+  assert(await exists(child + "[hidden]"), "Clearing restores the workspace collapse");
+  await click(disc);
+  await ready(child + ":not([hidden])");
+}
+
 async function filters(base, fixture) {
   const project = fixture.projects.BCN;
   const ids = fixture.ids.BCN;
@@ -171,10 +241,14 @@ async function filters(base, fixture) {
   const groupCount = await evaluate(`document.querySelectorAll(${js(group(project) + TREE_ROW + ":not(.context)")}).length`);
   assert.equal(await text(group(project) + " .workspace-group-head .faint"), groupCount + " shown");
 
-  await setFilter("wtype", "task", () => ready(taskRow(project, ids.root)), "type", "task",
+  await setFilter("wtype", "task", () => ready(context + ":not(.context)"), "type", "task",
     () => fill(focus("wtype"), "task", "change"));
-  const roots = await setFilter("wroot", "1", () => contains(taskRow(project, ids.root), "Verify the light sequence."),
+  const description = context + " .desc";
+  const roots = await setFilter("wroot", "1", () => ready(context + ":not([aria-expanded]) .desc"),
     "root", true, () => click(focus("wroot")));
+  assert.match(await prop(description, "textContent"), /^Verify the light sequence\./);
+  const wide = await prop(TASKS + " .workspace-tasks-panel", "clientWidth") > 680;
+  assert.equal(await prop(description, "checkVisibility()"), wide, "Descriptions appear only above 680px");
   assert.equal(roots.type, "task");
   assert.equal(Object.hasOwn(roots, "tree_context"), false);
   assert.equal(await evaluate(`[...document.querySelectorAll(${js(GROUP + TREE_ROW)})].every(e=>e.getAttribute('aria-level')==='1'&&!e.hasAttribute('aria-expanded'))`), true);
@@ -204,9 +278,16 @@ async function taskHistory(base, fixture) {
   await ready(GROUP);
   await click(focus("wfilter", "all"));
   await ready(LOAD);
-  await loadMore();
+  const pageRequests = await captureRequests(() => loadMore());
+  const listCalls = calls(pageRequests, "task_list");
+  assert(listCalls.every((body) => body.exclude_decisions === true), "All tasks requests exclude_decisions: true");
+  assert(listCalls.some((body) => typeof body.cursor === "string"), "Paging sends continuation cursor");
   const shown = await count();
   assert(shown > 50, "Workspace task paging fetched more than the first 50");
+  const loadedPairs = await evaluate(`[...document.querySelectorAll(${js(GROUP + TREE_ROW)})].map(e=>e.closest('[data-project]').dataset.project+'\\n'+e.dataset.taskId)`);
+  assert.equal(new Set(loadedPairs).size, loadedPairs.length, "Zero duplicate rows across pages");
+  const decisionSet = new Set([...fixture.ids.BCN.decisions, fixture.ids.BCN.answered, fixture.ids.BCN.written, ...fixture.ids.ATL.decisions]);
+  assert(loadedPairs.every((pair) => !decisionSet.has(pair.split("\n")[1])), "Zero decisions in All view");
   const scroll = 360;
   // The shell restores focus after scroll without preventScroll, so a focused control above the fold would undo the scroll.
   await evaluate("document.activeElement.blur(); scrollTo(0," + scroll + ")");
@@ -329,9 +410,10 @@ async function flowPages(base, flows, fixture) {
   await screen(fixture.known);
 }
 
-async function projectPages(base, fixture, status, flows, register, api) {
+async function projectPages(base, fixture, flows, register, api) {
   await navigate(address(base, "projects"));
   await ready(PROJECT_ROW);
+  const status = await api("project_status", { all: true, limit: 100 });
   const visible = () => evaluate(`[...document.querySelectorAll(${js(PROJECT_ROW)})].map(e=>e.dataset.project)`);
   assert.equal(await attr(focus("pfilter", "open"), "aria-pressed"), "true");
   const openRows = status.projects.filter((row) => row.open_tasks > 0);
@@ -458,23 +540,180 @@ async function liveRows(base, api, fixture, label) {
   await screen(fixture.known);
 }
 
+async function seedExtraTasks(api, fixture) {
+  const project = fixture.projects.BCN;
+  let last = "";
+  // Planned roots sort newest first. Siblings follow creation order under the existing defect.
+  for (let n = 1; n <= 80 && last.length < 9; n += 1) {
+    last = (await api("task_add", { project, type: "task", parent: fixture.ids.BCN.blocks_many,
+      title: "Harbour maintenance check " + n, author: OWNER })).id;
+  }
+  assert(last.length >= 9, "Seeded a 9+ char ID for page-2 widening: " + last);
+  return last;
+}
+
+async function workspaceTreeColumns(base, fixture, longId) {
+  const { BCN, ATL, ATL2 } = fixture.projects;
+  const near = (a, b, what, tol = 1) => assert(Math.abs(a - b) <= tol, what + ": " + a + " vs " + b);
+  const same = (values, what, tol = 1) => {
+    assert(values.length > 0, what + ": no values");
+    near(Math.min(...values), Math.max(...values), what, tol);
+  };
+  const checkToolbar = async (container) => {
+    assert(await exists(container), "Toolbar container exists: " + container);
+    const controls = await evaluate(`[...document.querySelectorAll(${js(container + " > *")})].flatMap((node)=>{
+      const target=node.tagName==='LABEL'?[node.querySelector('select,input,.input-wrap')]:[node];
+      return target.filter((e)=>e&&e.checkVisibility()).map((e)=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}));
+    })`);
+    assert(controls.length > 0, "Visible outer controls in " + container);
+    for (const c of controls) near(c.h, 32, container + " height " + c.tag + "." + c.cls, 1);
+  };
+  const measureRows = () => evaluate(`[...document.querySelectorAll(${js(GROUP + TREE_ROW)})].filter((e)=>!e.hidden).map((e)=>{
+    const box=(s)=>{const n=e.querySelector(s);if(!n||!n.checkVisibility())return null;const r=n.getBoundingClientRect();
+      return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+    const idEl=e.querySelector('.id'), chipEl=e.querySelector('.chip');
+    return {project:e.closest('[data-project]').dataset.project,id:e.dataset.taskId,level:Number(e.getAttribute('aria-level')),
+      idBox:box('.id'),titleBox:box('.title'),chip:box('.chip'),main:box('.rowmain'),
+      idClipped:(${clippedByAncestor})(idEl),
+      chipClipped:(${clippedByAncestor})(chipEl),
+      guides:[...e.querySelectorAll('.guide')].filter((g)=>g.checkVisibility()).map((g)=>g.getBoundingClientRect().right)};})`);
+
+  await navigate(address(base, "tasks"));
+  await ready(GROUP);
+  await checkToolbar(TASKS + " .tree-tools");
+  await checkToolbar(TASKS + " .workspace-task-filters");
+  const readIdCol = () => evaluate("document.querySelector('#view .workspace-tasks-panel')?.style.getPropertyValue('--id-col') ?? ''");
+  const noGroupOverride = () => evaluate(`[...document.querySelectorAll('#view .workspace-task-group, #view .tree-rows')].every((e)=>e.style.getPropertyValue('--id-col')==='')`);
+  assert.equal(await exists(taskRow(BCN, longId)), false, "The long ID has not loaded on page 1");
+  assert.equal(await readIdCol(), "8ch", "Page 1 sets --id-col to 8ch on common tree container");
+  assert.equal(await noGroupOverride(), true, "Individual groups do not override --id-col on page 1");
+  const beforeRows = await measureRows();
+  const rootBefore = beforeRows.find((r) => r.project === BCN && r.id === fixture.ids.BCN.root);
+  assert(rootBefore, "BCN root visible on page 1");
+
+  await ready(LOAD);
+  await loadMore();
+  await ready(taskRow(BCN, longId));
+  await ready(group(ATL));
+  await ready(group(ATL2));
+  assert.equal(await readIdCol(), longId.length + "ch", "Page 2 widens common --id-col to " + longId.length + "ch");
+  assert.equal(await noGroupOverride(), true, "Individual groups do not override --id-col after paging");
+
+  const panelWidth = await evaluate("document.querySelector('#view .workspace-tasks-panel')?.getBoundingClientRect().width ?? 0");
+  assert(panelWidth > 0, "Workspace tasks panel visible");
+  const rows = await measureRows();
+  const rootAfter = rows.find((r) => r.project === BCN && r.id === fixture.ids.BCN.root);
+  assert(rootAfter.titleBox.left > rootBefore.titleBox.left,
+    "Earlier BCN row widens when longer ID arrives on page 2: " + rootBefore.titleBox.left + " -> " + rootAfter.titleBox.left);
+  const bcnMax = Math.max(...rows.filter((r) => r.project === BCN).map((r) => r.id.length));
+  const atlMax = Math.max(...rows.filter((r) => r.project === ATL).map((r) => r.id.length));
+  assert(bcnMax > atlMax, "Two projects have different max ID lengths: " + bcnMax + " vs " + atlMax);
+
+  for (const r of rows) {
+    assert(r.titleBox && r.titleBox.width > 0, r.id + " positive title width");
+    assert.equal(r.idClipped, false, r.id + " ID unclipped");
+    assert.equal(r.chipClipped, false, r.id + " chip unclipped");
+    if (panelWidth <= 680) {
+      assert(r.chip.top >= r.main.bottom - 0.5, r.id + " chip below row 1 at <=680px");
+      near(r.chip.left, r.idBox.left, r.id + " narrow chip left === ID left", 1);
+      for (const gr of r.guides) assert(gr <= r.chip.left + 0.5, r.id + " guide strictly left of chip");
+    }
+  }
+  for (const level of new Set(rows.map((r) => r.level))) {
+    const atLevel = rows.filter((r) => r.level === level);
+    same(atLevel.map((r) => r.idBox.left), "Cross-group ID left at level " + level, 1);
+    same(atLevel.map((r) => r.titleBox.left), "Cross-group title left at level " + level, 1);
+    same(atLevel.map((r) => r.chip.left), "Cross-group chip left at level " + level, 1);
+  }
+  if (panelWidth > 680) {
+    same(rows.map((r) => r.chip.left), "Global chip left across all groups and depths", 1);
+    const cols = await evaluate(`(()=>{
+      const task=document.querySelector('#view .tree-cols .col-task');
+      const status=document.querySelector('#view .tree-cols .col-status');
+      if(!task||!status||!task.checkVisibility()||!status.checkVisibility())return null;
+      const tr=task.getBoundingClientRect(), sr=status.getBoundingClientRect();
+      return {taskLeft:tr.left+parseFloat(getComputedStyle(task).paddingLeft),statusLeft:sr.left};
+    })()`);
+    assert(cols, "Workspace tree column headers visible above 680px");
+    const l1 = rows.find((r) => r.level === 1);
+    near(cols.taskLeft, l1.idBox.left, "Workspace col-task left === level-1 ID left", 1);
+    near(cols.statusLeft, l1.chip.left, "Workspace col-status left === chip left", 1);
+  } else {
+    assert.equal(await evaluate("Boolean(document.querySelector('#view .tree-cols')?.checkVisibility())"), false,
+      "Workspace tree headers hidden at <= 680px");
+  }
+
+  // Amendment 6: workspace group header and footer count loaded matches excluding context rows, unchanged on collapse.
+  const bcnHeadBefore = await text(group(BCN) + " .workspace-group-head .faint");
+  const footBefore = await text(TASKS + " .more-row");
+  await click(taskRow(BCN, fixture.ids.BCN.root) + " button.disc");
+  await wait(async () => await attr(taskRow(BCN, fixture.ids.BCN.root), "aria-expanded") === "false", "BCN root collapsed");
+  assert.equal(await text(group(BCN) + " .workspace-group-head .faint"), bcnHeadBefore, "Group header count unchanged on collapse");
+  assert.equal(await text(TASKS + " .more-row"), footBefore, "Workspace footer count unchanged on collapse");
+  const child = taskRow(BCN, fixture.ids.BCN.milestone);
+  await evaluate(`history.replaceState({...history.state,selection:${js({ project: BCN, id: fixture.ids.BCN.milestone })}},'')`);
+  await reload();
+  await ready(taskRow(BCN, longId));
+  assert(await exists(child + '[hidden][aria-selected="true"][tabindex="-1"]'), "Restored selection hidden under collapsed root");
+  assert.equal(await evaluate(`document.querySelectorAll(${js(group(BCN) + " [role=treeitem][tabindex='0']:not([hidden])")}).length`), 1,
+    "Visible tabindex=0 row exists after collapse in All tasks");
+  await click(taskRow(BCN, fixture.ids.BCN.root) + " button.disc");
+  await wait(async () => await attr(taskRow(BCN, fixture.ids.BCN.root), "aria-expanded") === "true", "BCN root re-expanded");
+
+  // Restoration reproduces widened --id-col.
+  await reload();
+  await ready(taskRow(BCN, longId));
+  await ready(group(ATL2));
+  assert.equal(await readIdCol(), longId.length + "ch", "Reload reproduces widened --id-col in All tasks");
+  const restoredRoot = (await measureRows()).find((r) => r.project === BCN && r.id === fixture.ids.BCN.root);
+  near(restoredRoot.titleBox.left, rootAfter.titleBox.left, "Reload reproduces widened title left in All tasks", 1);
+
+  // .input-clear resets wq and cancels pending debounce.
+  const cancelled = await captureRequests(async () => {
+    assert(await evaluate(`(()=>{
+      const input=document.querySelector(${js(SEARCH)});
+      input.value='zzzz-cancel';
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      const clear=document.querySelector(${js(TASKS + " .tree-tools .input-clear:not([hidden])")});
+      if(clear)clear.click();
+      return Boolean(clear);
+    })()`), "Clear button visible on input");
+    await new Promise((done) => setTimeout(done, 260));
+  });
+  assert(!calls(cancelled, "task_list").some((body) => body.text === "zzzz-cancel"), "Clear cancels debounced fetch");
+  assert.equal(await query("wq"), null, "Clear removes wq from URL");
+  assert.equal(await prop(SEARCH, "value"), "", "Clear empties input");
+  await fill(SEARCH, "Ship the beacon firmware", "input");
+  await wait(async () => await exists(taskRow(BCN, fixture.ids.BCN.root)) && !await exists(taskRow(BCN, fixture.ids.BCN.blocks_many)),
+    "Debounced workspace text filter applied");
+  assert.equal(await readIdCol(), fixture.ids.BCN.root.length + "ch", "Filtering shrinks the common ID column");
+  await click(TASKS + " .tree-tools .input-clear");
+  await ready(taskRow(BCN, fixture.ids.BCN.blocks_many));
+  assert.equal(await query("wq"), null);
+}
+
 try {
   seeded = await startFixture(binary, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
   const { fixture } = seeded;
   const base = "http://127.0.0.1:" + fixture.port + "/";
   const api = adminApi(fixture.port);
+  const longId = await seedExtraTasks(api, fixture);
   await session.start();
   let layout = 0;
   await forEachLayout(async ({ width, scheme }) => {
     layout += 1;
     if (width === PHONE_WIDTH) {
       await phonePages(base, fixture);
+      await workspaceTreeColumns(base, fixture, longId);
       assert.deepEqual(session.errors, []);
       return;
     }
     const status = await api("project_status", { all: true, limit: 100 });
     const flows = (await api("flow_list", { all: true })).items;
     await taskGroups(base, fixture, status);
+    await workspaceTreeColumns(base, fixture, longId);
+    await filteredPaging(base, api);
+    await filteredReload(base, fixture);
     await filters(base, fixture);
     await taskHistory(base, fixture);
     await plainTaskHistory(base);
@@ -482,7 +721,7 @@ try {
     await flowPages(base, flows, fixture);
     await errorsAndRetry(base, fixture);
     // Submitting changes the fixture's registered count. Exercise the same form on every layout and submit on the last.
-    await projectPages(base, fixture, status, flows, layout === 4, api);
+    await projectPages(base, fixture, flows, layout === 4, api);
     await liveRows(base, api, fixture, "Workspace live task " + width + " " + scheme);
     assert.deepEqual(session.errors, []);
   }, { phone: true });

@@ -3,6 +3,41 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createApi, DAEMON_UNREACHABLE } from "../src/admin/api.js";
 
+import { parseMarkdown } from "../src/admin/dom.js";
+
+test("Markdown blocks, code shielding and inline formatting", () => {
+  const blocks = parseMarkdown("**bold** *italic*\n`**raw**`\n- one\n* two\n1. three\n```js\nx < y\n```\n```\nunfinished");
+  assert.deepEqual(blocks.map(b => b.tag), ["p", "ul", "ol", "pre", "pre"]);
+  assert.deepEqual(blocks[0].children, [
+    { tag: "strong", children: ["bold"] }, " ", { tag: "em", children: ["italic"] },
+    { tag: "br", children: [] }, { tag: "code", children: ["**raw**"] },
+  ]);
+  assert.deepEqual(blocks[1].children.map(item => item.children), [["one"], ["two"]]);
+  assert.deepEqual(blocks.slice(3).map(b => b.children[0].children), [["x < y"], ["unfinished"]]);
+});
+
+test("Markdown accepts only explicit web and mail links and leaves HTML literal", () => {
+  const allowed = ["http://example.test", "HTTPS://example.test", "mailto:a@example.test"];
+  for (const href of allowed) assert.deepEqual(parseMarkdown("[go](" + href + ")")[0].children,
+    [{ tag: "a", href, children: ["go"] }]);
+  for (const href of ["javascript:alert", "vbscript:alert", "java&#x73;cript:alert", "https&colon;//example.test",
+    "JaVa\tScRiPt:alert", "HtT\x01pS://example.test", "data:text/html,x", "//host", "https://bad\x01", "https://a b", "https://a'"]) {
+    const literal = "[go](" + href + ")";
+    assert.deepEqual(parseMarkdown(literal)[0].children, [literal]);
+  }
+  const html = "<script>alert(1)</script><img onerror=alert(1)>";
+  assert.deepEqual(parseMarkdown(html)[0].children, [html]);
+});
+
+test("Markdown handles large unmatched delimiter runs without repeated suffix scans", () => {
+  const count = 100000;
+  const start = performance.now();
+  const [block] = parseMarkdown("[".repeat(count) + "*".repeat(count) + "`".repeat(count + 1));
+  assert.equal(block.tag, "p");
+  assert.equal(block.children.at(-1), "`");
+  assert(performance.now() - start < 2000);
+});
+
 // Exercise the shell's private queue without starting the DOM or EventSource.
 const app = await readFile(new URL("../src/admin/app.js", import.meta.url), "utf8");
 const queue = app.slice(app.indexOf("  function enqueue("), app.indexOf("  function onSnapshot("));

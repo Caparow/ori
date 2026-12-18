@@ -52,7 +52,30 @@ def check(binary, root):
                 assert time.monotonic() < deadline, hits
                 time.sleep(.05)
 
+        def listing(*flags):
+            return json.loads(support["invoke"](cli, a, "task", "list", *flags, "--json"))
+
+        default = listing()
+        assert default == listing("--exclude-decisions", "false")
+        assert {r["title"] for r in default["items"] if r["type"] == "decision"} == {"Policy 0", "Policy 1"}
+        projected = mcp.call("task_list", a, exclude_decisions=True)
+        def parents(page):
+            return [(row["id"], row["parent"]) for row in page["items"]]
+        assert parents(listing("--exclude-decisions")) == parents(projected)
+        assert parents(projected) == [(r["id"], r["parent"]) for r in default["items"] if r["type"] != "decision"]
+        cursor = {}
+        while True:
+            page = mcp.call("task_list", a, limit=1, **cursor)
+            assert page == mcp.call("task_list", a, limit=1, exclude_decisions=False, **cursor)
+            if page["next_cursor"] is None:
+                break
+            cursor = {"cursor": page["next_cursor"]}
+
         cases = [
+            ("task_list", {}, {"exclude_decisions": True}),
+            ("task_list", {"exclude_decisions": True}, {}),
+            ("task_list", {"exclude_decisions": False}, {"exclude_decisions": True}),
+            ("task_list", {"exclude_decisions": True}, {"exclude_decisions": False}),
             ("task_list", {}, {"task": task}),
             ("flow_list", {}, {"state": "closed"}),
             ("artifact_list", {"task": task}, {"task": other}),

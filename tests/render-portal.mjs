@@ -2,11 +2,12 @@
 // Captures portal states beside the approved mock as NAME-WIDTH-SCHEME-{portal,mock}.png and asserts contrast,
 // focus visibility and the absence of horizontal overflow on the portal.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stopProcess } from "./support/browser.mjs";
 import { adminApi, portalSession, startFixture } from "./support/portal.mjs";
 
 const [, , binary, output] = process.argv;
@@ -15,9 +16,8 @@ const commonGit = execFileSync("git", ["rev-parse", "--path-format=absolute", "-
   cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8",
 }).trim();
 const drafts = join(dirname(commonGit), "docs", "drafts");
-const MOCK = join(drafts, "20261216-1750-ori-portal-mock.html");
-const MOCK_V2 = join(drafts, "20261216-1850-ori-portal-mock-v2.html");
-await Promise.all([access(MOCK), access(MOCK_V2)]);
+const MOCK = join(drafts, "20261218-ori-portal-mock-v3.html");
+await access(MOCK);
 const LAYOUTS = Object.freeze([[1440, 900], [820, 1180]]);
 const PHONE = Object.freeze([390, 844]);
 const SCHEMES = Object.freeze(["light", "dark"]);
@@ -60,7 +60,7 @@ const MEASURE = `(()=>{
 
 // The query input uses the outline on the whole search bar.
 const FOCUS = `(()=>{const active=document.activeElement;
-  const e=active.matches('.search-dialog .dlg-title input')?active.closest('.dlg-title'):active,s=getComputedStyle(e);
+  const e=active.matches('.search-dialog .dlg-title input')?active.closest('.search-input-wrap'):active,s=getComputedStyle(e);
   const rgba=(c)=>c.match(/[\\d.]+/g).map(Number);
   const lum=([r,g,b])=>[r,g,b].map((v)=>v/255).map((v)=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
     .reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
@@ -82,7 +82,7 @@ const form = (kind) => MODAL + " [data-form=" + kind + "]";
 const card = (id) => ".dcard[data-task-id=" + js(id) + "]";
 const file = (name) => "[data-file=" + js(name) + "]";
 const first = (code) => ({ path: MOCK, code });
-const second = (chip, code = "") => ({ path: MOCK_V2, code: "setState(" + js(chip) + ");" + code });
+const second = (chip, code = "") => ({ path: MOCK, code: "setState(" + js(chip) + ");" + code });
 
 async function click(selector) {
   await ready(selector);
@@ -208,12 +208,29 @@ async function leavePortal() {
   if (await visible(sheet)) await click(sheet + " .close-x");
 }
 
-async function pair(name, width, scheme, mock, { portalClip, mockClip } = {}) {
+async function resetPortalTheme() {
+  await evaluate(`(()=>{
+    delete document.documentElement.dataset.theme;
+    const raw=sessionStorage.getItem("ori.portal");
+    if(raw===null)return;
+    let data;
+    try{data=JSON.parse(raw);}catch{return;}
+    if(data&&typeof data==="object"&&!Array.isArray(data)&&Object.hasOwn(data,"theme")){
+      delete data.theme;
+      if(Object.keys(data).length)sessionStorage.setItem("ori.portal",JSON.stringify(data));
+      else sessionStorage.removeItem("ori.portal");
+    }
+  })()`);
+}
+
+async function pair(name, width, scheme, mock, { portalClip, mockClip, afterClose } = {}) {
   const stem = `${name}-${width}-${scheme}`;
+  await resetPortalTheme();
   await capture(stem + "-portal.png", portalClip);
   await measurePortal(name, width, scheme);
   await measureFocus(name, width, scheme);
   await leavePortal();
+  if (afterClose) await afterClose();
   await navigate(pathToFileURL(mock.path).href);
   await evaluate(mock.code + "render()");
   if (mock.after) await evaluate(mock.after);
@@ -314,6 +331,19 @@ async function desktop(fixture, width, scheme) {
       () => view("flows", "#view [data-list=items] .qrow", { fstate: segment }));
   }
 
+  let held = false;
+  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
+    if (JSON.parse(postData).task !== ids.root) return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    await show({ project, tproject: project, task: ids.root }, MODAL + " [data-dialog=loading] .close-x");
+    await wait(() => held, "Loading frame with task_show held");
+    await render("loading", second("loading"), { afterClose: hold.release });
+  } finally {
+    await hold.remove();
+  }
   await shot("task-work", first(mockTask("work")), () => task(ids.root));
   await shot("task-decisions", first(mockTask("decisions")), async () => {
     await task(ids.root, "decisions");
@@ -365,6 +395,11 @@ async function desktop(fixture, width, scheme) {
     await status("closed");
     await named(STATUS, "button", "Close task");
     await ready(STATUS + " .refusal");
+  });
+  await shot("decision-reopen", second("decision-reopen"), async () => {
+    await dialog(ids.answered);
+    await click(DECISION + " [aria-haspopup=menu]");
+    await ready(DECISION + " [role=menuitem][aria-disabled=true]");
   });
   await shot("decision-dialog", second("longq", mockAnswer), () => dialog(ids.decisions[0]));
   await shot("decision-confirm", second("longq", mockAnswer + 'S.pending["BCN-Q-9"]={i:1};'), async () => {
@@ -433,7 +468,7 @@ async function desktop(fixture, width, scheme) {
     () => taskForm("unlink", ids.defect, form("unlink") + " input[name=link]"));
   await shot("artifact", second("art"), () => show({
     project, tab: "files", tproject: project, artifact: artifacts.stored.name, atask: artifacts.stored.task,
-  }, MODAL + " [data-dialog=artifact]"));
+  }, MODAL + " [data-dialog=artifact] .file-preview-body"));
 
   const search = { project, mode: "regex", search: "Beacon report|Harbour plan", sfield: "file" };
   const fileHit = (name, within = SEARCH) => within + " a[data-artifact=" + js(name) + "]";
@@ -450,7 +485,7 @@ async function desktop(fixture, width, scheme) {
     await show(search, fileHit(artifacts.stored.name));
     await ready(fileHit(artifacts.project.name));
   });
-  await shot("search-partial", second("search-file"), async () => {
+  await shot("search-partial", second("search-partial"), async () => {
     const args = { all: true, mode: "exact", text: "Release the harbour beacon", active_only: true, verbose: true, limit: 20 };
     const page = await api("search_query", args);
     const coverage = page.coverage.map((row) => row.project === project
@@ -466,7 +501,7 @@ async function desktop(fixture, width, scheme) {
       await partial.remove();
     }
   });
-  await shot("search-similar-meaning-disabled", second("search"), async () => {
+  await shot("search-similar-meaning-disabled", second("search-semantic-disabled"), async () => {
     const info = SEARCH + ' [data-focus="search-semantic-info"]';
     await show({ search: "" }, info);
     await ready(SEARCH + ' [data-focus="search-semantic"][aria-disabled=true]');
@@ -615,13 +650,25 @@ try {
         if (width === LAYOUTS[0][0]) {
           const base = "http://127.0.0.1:" + started.fixture.port + "/";
           const phoneShot = async (name, selector) => {
+            await resetPortalTheme();
             await capture(name + "-" + PHONE[0] + "-" + scheme + "-portal.png", selector);
             await measurePortal(name, PHONE[0], scheme);
+            await measureFocus(name, PHONE[0], scheme);
           };
           await layout(...PHONE, scheme);
           await navigate(base);
           await ready(NEEDS + '[data-event-type="status"]');
           await phoneShot("needs", "#view [data-view=needs]");
+          await navigate(base + "?view=timeline");
+          await ready(TIMELINE);
+          await phoneShot("timeline");
+          await cdp("Browser.grantPermissions", { origin: new URL(base).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+          await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.HRB }));
+          await ready("#view .project-empty");
+          await clickByName("button", "Copy import command");
+          await contents(TOAST, "Copied: ori project import SNAPSHOT");
+          await session.checkToastPaint();
+          await phoneShot("toast-copy-import");
           await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.ATL2, tab: "tasks" }));
           await ready("#view aside.rail .timeline-mini[data-event-type=status]");
           await phoneShot("project-rail", "#view aside.rail");
@@ -633,6 +680,16 @@ try {
           await ready(SEARCH + " #search-semantic-fix");
           await phoneShot("search-similar-meaning-disabled", MODAL);
           await leavePortal();
+          await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.BCN, tab: "tasks" }));
+          await ready("#view [role=treeitem]");
+          await pair("project-tasks", PHONE[0], scheme, first("S.view='project';"));
+          const project = started.fixture.projects.BCN;
+          await navigate(base + "?" + new URLSearchParams({ project, tproject: project, task: started.fixture.ids.BCN.root }));
+          await ready(TASK + " .task-work");
+          await pair("task-work", PHONE[0], scheme, second("flow-root", 'S.dialog.tab="work";'));
+          await navigate(base + "?view=tasks");
+          await ready("#view [role=treeitem]");
+          await pair("workspace-tasks", PHONE[0], scheme, second("v:tasks"));
         }
         await layout(width, height, scheme);
         await desktop(started.fixture, width, scheme);
@@ -648,6 +705,40 @@ try {
         await started.stop();
       }
     }
+  }
+  const emptyHome = join(directory, "empty-home");
+  await mkdir(emptyHome);
+  const emptyDaemon = spawn(resolve(binary), ["--port", "0", "serve"], {
+    env: { ...process.env, ORI_HOME: emptyHome }, stdio: ["ignore", "ignore", "pipe"],
+  });
+  let emptyLog = "";
+  emptyDaemon.stderr.on("data", (chunk) => emptyLog += chunk);
+  try {
+    const emptyBase = await wait(() => {
+      assert.equal(emptyDaemon.exitCode, null, emptyLog);
+      return emptyLog.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
+    }, "Empty daemon listens");
+    for (const [width, height] of LAYOUTS) {
+      for (const scheme of SCHEMES) {
+        await layout(width, height, scheme);
+        await navigate(emptyBase);
+        await ready("#view .empty-workspace");
+        await pair("empty-workspace", width, scheme, second("empty-workspace"));
+      }
+    }
+    const calmProject = join(directory, "HRB-calm");
+    await mkdir(calmProject);
+    await adminApi(new URL(emptyBase).port)("project_add", { project: calmProject, key: "HRB" });
+    for (const [width, height] of LAYOUTS) {
+      for (const scheme of SCHEMES) {
+        await layout(width, height, scheme);
+        await navigate(emptyBase);
+        await ready("#view [data-calm]");
+        await pair("calm", width, scheme, second("calm"));
+      }
+    }
+  } finally {
+    await stopProcess(emptyDaemon, "SIGINT");
   }
   assert.deepEqual(session.errors, []);
   assert.deepEqual(problems, [], js(problems, null, 1));

@@ -43,6 +43,36 @@ const text = (selector) => node(selector, "innerText");
 const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
 const ready = (selector) => wait(() => exists(selector), selector);
 const LOAD_MORE = "[data-focus=decision-load-more]";
+async function checkDismissButton() {
+  assert.equal(await evaluate("document.querySelectorAll('#toasts button.toast-close').length"), 1);
+  assert(!await exists("#toasts button:not(.toast-close)"));
+  await ready('#toasts [aria-label="Dismiss notification"] svg');
+}
+
+async function toastTiming() {
+  const states = await evaluate(`(async()=>{
+    const {createToasts}=await import("/admin/dom.js");
+    let now=0;
+    const timers=new Map();
+    const view={performance:{now:()=>now},setTimeout(fn,delay){timers.set(fn,delay);return fn},clearTimeout(fn){timers.delete(fn)}};
+    const root=document.createElement("div");
+    const show=createToasts({ownerDocument:{defaultView:view},replaceChildren:node=>root.replaceChildren(node)});
+    show("first");
+    const toast=root.querySelector(".toast");
+    const fire=type=>{toast.dispatchEvent(new Event(type));return [...timers.values()]};
+    const states=[[...timers.values()]];
+    now=1250;
+    states.push(fire("mouseenter"),fire("focusin"),fire("mouseleave"));
+    now=8000;
+    states.push(fire("focusout"));
+    show("second");
+    states.push([...timers.values()]);
+    for(const expire of timers.keys())expire();
+    return [states,root.childElementCount];
+  })()`);
+  assert.deepEqual(states, [[[5000], [], [], [], [3750], [5000]], 0]);
+}
+
 async function reveal(selector) {
   while (!(await exists(selector))) {
     const count = (await shown()).length;
@@ -250,7 +280,7 @@ async function needs(base, api, fixture, width) {
     return {width,height,top,left,bottom};
   })`);
   assert.equal(top.height, 52);
-  if (width !== PHONE_WIDTH) assert.equal(sidebar.width, 232);
+  if (width !== PHONE_WIDTH) assert.equal(sidebar.width, 240);
   if (width > 1100) {
     assert.equal(rail.width, 320);
     assert.equal(main.top, rail.top);
@@ -424,7 +454,8 @@ async function deferredPage(base, api, fixture, round) {
     if (save) {
       await record(selector);
       await contains("#toasts", 'Recorded "Northlight" for ' + id + ".");
-      assert(!(await exists("#toasts button")));
+      await checkDismissButton();
+      await toastTiming();
       const result = await api("task_show", argumentsFor(project, id));
       assert.equal(result.reason, REASON);
       assert.equal(result.answerer.kind, "owner");
@@ -488,7 +519,9 @@ async function cardScopes(base, api, fixture, round) {
   await record(writtenCard);
   await wait(async () => (await node("#toasts", "textContent")).includes('Recorded "' + WRITTEN + '" for ' + written + "."),
     "Multiline answer toast");
-  assert(!(await exists("#toasts button")));
+  await checkDismissButton();
+  await click("#toasts .toast-close");
+  await gone("#toasts .toast");
   const result = await api("task_show", argumentsFor(project, written));
   assert.equal(result.answer, WRITTEN);
   assert.equal(result.chosen_option, null);
@@ -546,8 +579,9 @@ async function cardScopes(base, api, fixture, round) {
   const [answer] = items;
   assert.deepEqual(entries, [[answer.asker.agent, answer.created_at], ["You", answer.answered_at]]);
   assert.equal(await evaluate(`[...document.querySelectorAll("button,a")].filter(e=>
-    /reopen|ask a decision|edit question/i.test(e.innerText)).length`), 0);
-  assert.equal(await evaluate(`document.querySelector(${js(MODAL)}).getBoundingClientRect().width`), 720);
+    /ask a decision/i.test(e.innerText)).length`), 0);
+  assert.equal(await evaluate(`document.querySelector(${js(MODAL)}).getBoundingClientRect().width`), 740);
+  await decisionActions("answered");
   await checkScreen(fixture.known);
   await click(CLOSE);
   await gone(MODAL);
@@ -879,8 +913,15 @@ async function readFailsAfterAnswer(base, api, fixture) {
   await allScope(base, selector);
   await click(option(selector, 1));
   await ready(selector + " .confirm");
-  const failing = await interceptRequests("*/admin/api/call/task_show*", () => ({
-    fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } }));
+  let answered = false;
+  const failing = await interceptRequests("*/admin/api/call/task_*", ({ url, postData }) => {
+    if (JSON.parse(postData).task !== id) return "continue";
+    if (url.endsWith("/task_answer")) answered = true;
+    if (!answered || !url.endsWith("/task_show")) return "continue";
+    return {
+      fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" },
+    };
+  });
   try {
     await record(selector);
     await contains("#toasts", 'Recorded "Northlight" for ' + id + ".");
@@ -920,6 +961,18 @@ async function refreshDuringSubmit(base, api, fixture) {
     armed = false;
     await record(selector);
     await wait(async () => await attr(selector + " form", "aria-busy") === "true", "The submit is in flight");
+    // The answer replaces the form, so check cleanup on the original controls.
+    assert(await evaluate(`(()=>{
+      const form=document.querySelector(${js(selector + " form[aria-busy=true]")});
+      const submit=form.querySelector('button[type=submit]');
+      window.pendingDecision={form,submit};
+      const style=getComputedStyle(submit,'::before');
+      return submit.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+        style.content==='""' && style.display!=='none' && style.visibility==='visible' &&
+        Number(style.opacity)>0 && parseFloat(style.width)>0 && parseFloat(style.height)>0 &&
+        parseFloat(style.borderTopWidth)>0 && style.borderTopStyle==='solid';
+    })()`), "The pending indicator is visible on the submit button");
+    assert.equal(await attr(selector + " form button[type=submit]", "aria-disabled"), "true");
     await page.release();
     await contains(card(project, other) + " h3", title);
     assert(await exists(selector + " .confirm"), "The refresh leaves the card in flight alone");
@@ -929,6 +982,11 @@ async function refreshDuringSubmit(base, api, fixture) {
     await reply.remove();
   }
   await contains(selector + " .answer-line", "Harbourlamp");
+  assert.deepEqual(await evaluate(`(()=>{
+    const {form,submit}=window.pendingDecision;
+    delete window.pendingDecision;
+    return [form.getAttribute('aria-busy'),submit.getAttribute('aria-disabled')];
+  })()`), [null, null], "The completed submission clears both busy attributes");
   await answeredCard(api, project, picked, "option 2 of 2", null);
   assert(!(await exists(selector + " .confirm")));
   await api("task_reopen", { ...argumentsFor(project, picked), author: AGENT });
@@ -1102,6 +1160,355 @@ async function needsDecisionCap(base) {
   assert(await exists(NEEDS + " h1:focus"), "A refresh that empties the section focuses the page heading");
 }
 
+const BAR = MODAL + " .decision-bar";
+const MENU = BAR + " [aria-haspopup=menu]";
+const EDIT = MODAL + " [data-form=edit]";
+const MOVE = MODAL + " [data-form=move]";
+const OPTIONS = EDIT + " .option-row textarea";
+
+async function decisionActions(state) {
+  await ready(MENU);
+  assert.equal(await exists(BAR + " > button:not(.close-x)"), state === "answered");
+  await click(MENU);
+  const entries = await evaluate(`[...document.querySelectorAll(${js(BAR + " [role=menuitem]")})]
+    .map(e=>[e.firstChild.textContent,e.getAttribute("aria-disabled"),e.querySelector("small")?.textContent])`);
+  assert.deepEqual(entries, [
+    ["Edit question & options", state === "open" ? null : "true", state === "answered"
+      ? "Reopen the decision before editing" : state === "open" ? null : "Archived branch is read-only"],
+    ["Move to another parent or project", state === "historical" ? "true" : null,
+      state === "historical" ? "Archived branch is read-only" : null],
+  ]);
+  await click(MENU);
+}
+
+async function rejectChangedOptions(selector) {
+  const notice = selector + " [data-options-changed]";
+  const requests = await captureRequests(async () => {
+    await record(selector);
+    await contains(notice, REASON);
+  });
+  assert(!requests.some(request => request.url.endsWith("/task_answer")));
+  await focusIn(notice);
+  assert(!await exists(selector + " .confirm"));
+}
+
+async function editDuringAnswer(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  for (const replace of [true, false]) {
+    const { id } = await api("task_add", { project, type: "decision", title: "Choose a crossing",
+      options: ["Bridge", "Ferry"], author: AGENT });
+    const scope = argumentsFor(project, id);
+    const selector = card(project, id);
+    await navigate(address(base, { view: "decisions" }));
+    await reveal(selector);
+    await click(option(selector, 1));
+    await contains(selector + " .confirm b", "Bridge");
+    await type(reason(selector), REASON);
+    const before = await api("task_show", scope);
+    const revisions = [];
+    let held = false;
+    const hold = await interceptRequests("*/admin/api/call/task_*", ({ url, postData }) => {
+      const args = JSON.parse(postData);
+      if (args.task !== id) return "continue";
+      if (url.endsWith("/task_answer")) revisions.push(args.if_revision);
+      if (held || !url.endsWith("/task_show")) return "continue";
+      held = true;
+      return "hold";
+    });
+    try {
+      await record(selector);
+      await wait(() => held, "Verification read completed");
+      const patch = replace ? { options: ["Tunnel", "Ferry"] } : { title: "Choose a river crossing" };
+      await api("task_update", { ...scope, ...patch, author: AGENT });
+      const edited = await api("task_show", scope);
+      await hold.release();
+      if (replace) {
+        const notice = selector + " [data-options-changed]";
+        await contains(notice, REASON);
+        await focusIn(notice);
+        assert(!await exists(selector + " .confirm"));
+        await contains(option(selector, 1), "Tunnel");
+        assert.equal((await api("task_show", scope)).resolution, "open");
+        assert.deepEqual(revisions, [before.revision]);
+      } else {
+        await contains("#toasts", 'Recorded "Bridge" for ' + id + ".");
+        await gone(selector);
+        const recorded = await api("task_show", scope);
+        assert.equal(recorded.answer, "Bridge");
+        assert.equal(recorded.reason, REASON);
+        assert.deepEqual(revisions, [before.revision, edited.revision]);
+      }
+    } finally {
+      await hold.remove();
+    }
+    await navigate(base);
+  }
+}
+
+async function listOptions(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const previewLength = 512;
+  const prefix = "A".repeat(previewLength);
+  const long = prefix + "B";
+  const answerPreview = "A".repeat(120) + "…";
+  for (const [label, replacement, toastAnswer] of [
+    ["Alpha", "Delta", "Delta"],
+    [long, null, answerPreview],
+    [long, prefix + "C", answerPreview],
+  ]) {
+    const { id } = await api("task_add", { project, type: "decision", title: "Choose a route",
+      options: [label, "Bravo"], author: AGENT });
+    const ref = argumentsFor(project, id);
+    const selector = card(project, id);
+    await navigate(address(base, { view: "decisions" }));
+    await reveal(selector);
+    await click(option(selector, 1));
+    await contains(selector + " .confirm b", label);
+    await type(reason(selector), REASON);
+    if (replacement !== null) {
+      const clock = '#sidebar [data-project=' + js(project) + '] time';
+      await ready(clock);
+      const before = await attr(clock, "datetime");
+      await api("task_update", { ...ref, options: [replacement, "Bravo"], author: AGENT });
+      await wait(async () => await exists(clock) && await attr(clock, "datetime") !== before, "Overview receives option edit");
+      assert.equal(await node(reason(selector), "value"), REASON);
+      await rejectChangedOptions(selector);
+      assert.equal((await api("task_show", ref)).resolution, "open");
+      await contains(option(selector, 1), replacement.slice(0, previewLength));
+      await click(option(selector, 1));
+      await contains(selector + " .confirm b", replacement);
+    }
+    assert(!await exists(selector + " [data-options-changed]"));
+    await record(selector);
+    await contains("#toasts", 'Recorded "' + toastAnswer + '" for ' + id + ".");
+    await gone(selector);
+    const recorded = await api("task_show", ref);
+    assert.equal(recorded.resolution, "answered");
+    assert.equal(recorded.chosen_option, 1);
+    assert.equal(recorded.answer, replacement ?? label);
+  }
+  await navigate(base);
+}
+
+async function decisionLifecycle(base, api, fixture) {
+  const { BCN: project, ATL: destination } = fixture.projects;
+  const options = ["First\nline", "Repeat", "Repeat", "選択".repeat(1800)];
+  const add = async args => (await api("task_add", { project, title: "Choose a route", author: AGENT, ...args })).id;
+  const task = await add({ type: "decision", options, desc: "**Context** " + "word ".repeat(1000) + " *end*" });
+  const scope = { project, task };
+  const read = () => api("task_show", scope);
+  const show = id => navigate(address(base, { project, tproject: project, decision: id }));
+  const openForm = async kind => {
+    await click(MENU);
+    await click(BAR + " [role=menuitem]:" + (kind === "edit" ? "first" : "last") + "-child");
+    await ready(kind === "edit" ? EDIT : MOVE);
+  };
+  const values = () => evaluate(`[...document.querySelectorAll(${js(OPTIONS)})].map(e=>e.value)`);
+  const save = async (selector, settled) => {
+    const requests = await captureRequests(async () => {
+      await record(selector);
+      await settled();
+    });
+    return requests.filter(r => r.url.endsWith("/task_update")).map(r => JSON.parse(r.postData));
+  };
+  await api("task_answer", { ...scope, answer: 2, author: OWNER });
+  const initial = await read();
+  assert(initial.continuations.some(part => part.field === "/options"));
+  await show(task);
+  await ready(MODAL + " .answer-line");
+  await decisionActions("answered");
+  const crumb = MODAL + " .decision-breadcrumb";
+  await contains(crumb, "Project decisions");
+  assert.equal((await text(crumb)).replace(/\s+/g, " "), "BCN / Project decisions");
+  const card = MODAL + " .dcard";
+  await ready(card);
+  const [pathBox, cardBox] = await session.rects(crumb + ", " + card);
+  assert(Math.abs(pathBox.left - cardBox.left) <= 1);
+  await contains(card + " .dd strong", "Context");
+  await click(card + " .dd button");
+  await contains(card + " .dd em", "end");
+  const calls = await captureRequests(async () => {
+    await click(BAR + " > button:not(.close-x)");
+    await ready(option(card, 2));
+  });
+  const request = JSON.parse(calls.find(r => r.url.endsWith("/task_reopen")).postData);
+  assert.equal(request.if_revision, initial.revision);
+  assert.deepEqual(request.author, OWNER);
+  assert.match(request.request_key, /^[0-9a-f-]{36}$/);
+  await decisionActions("open");
+  for (const [edit, dirty] of [["replace", true], ["remove", true], ["remove", false], ["replace", false], ["title", false]]) {
+    const id = await add({ type: "decision", options: ["Alpha", "Bravo", "Charlie"] });
+    const ref = argumentsFor(project, id);
+    await show(id);
+    await ready(option(card, 1));
+    await click(option(card, 1));
+    await contains(card + " .confirm", "Alpha");
+    if (dirty) await type(reason(card), REASON);
+    await openForm("edit");
+    const question = "Route after " + edit;
+    const title = EDIT + " [name=title]";
+    await ready(title);
+    await evaluate(`document.querySelector(${js(title)}).select()`);
+    await type(title, question);
+    if (edit === "remove") await click(EDIT + " .option-row button");
+    else if (edit === "replace") {
+      await ready(OPTIONS);
+      await evaluate(`document.querySelector(${js(OPTIONS)}).select()`);
+      await type(OPTIONS, "Delta");
+    }
+    await save(EDIT, () => gone(EDIT));
+    if (dirty) {
+      await ready(MODAL + " [data-deferred]");
+      await rejectChangedOptions(card);
+    }
+    await contains(card + " h3", question);
+    const after = await api("task_show", ref);
+    assert.equal(after.resolution, "open");
+    const notice = card + " [data-options-changed]";
+    if (edit === "title") {
+      assert.deepEqual(after.options, ["Alpha", "Bravo", "Charlie"]);
+      assert(!await exists(notice));
+    } else {
+      assert.deepEqual(after.options, edit === "remove" ? ["Bravo", "Charlie"] : ["Delta", "Bravo", "Charlie"]);
+      await ready(notice);
+      await contains(notice, "The options changed. Choose an answer again.");
+      await focusIn(notice);
+      assert(!await exists(card + " .confirm"));
+      assert(!await exists(card + ` [aria-pressed="true"][data-option]`));
+      await contains(option(card, 1), after.options[0]);
+      await click(option(card, 1));
+      assert(!await exists(notice));
+    }
+    await contains(card + " .confirm b", after.options[0]);
+    await record(card);
+    await contains(card + " .answer-line .ans", after.options[0]);
+    const recorded = await api("task_show", ref);
+    assert.equal(recorded.chosen_option, 1);
+    assert.equal(recorded.answer, after.options[0]);
+  }
+  await show(task);
+  await ready(option(card, 1));
+  await openForm("edit");
+  assert.deepEqual(await values(), options);
+  assert(!await exists(EDIT + " [name=status]"));
+  const title = EDIT + " [name=title]";
+  await evaluate(`document.querySelector(${js(title)}).select()`);
+  await type(title, "Revised question");
+  const [patch] = await save(EDIT, () => gone(EDIT));
+  assert(!Object.hasOwn(patch, "options") && !Object.hasOwn(patch, "status"));
+  await contains(card + " h3", "Revised question");
+  await openForm("edit");
+  const conflict = EDIT + " .form-conflict";
+  for (const suffix of ["reload", "overwrite"]) {
+    await click(EDIT + " .option-row button");
+    const saved = [...options, suffix];
+    await api("task_update", { ...scope, options: saved, author: AGENT });
+    await save(EDIT, () => contains(conflict, suffix));
+    await contains(conflict, "Options");
+    if (suffix === "reload") {
+      await click(conflict + " .form-buttons button:last-child");
+      await gone(conflict);
+      assert.deepEqual(await values(), saved);
+    } else {
+      const calls = await captureRequests(async () => {
+        await click(conflict + " .primary");
+        await gone(EDIT);
+      });
+      const overwrite = JSON.parse(calls.find(r => r.url.endsWith("/task_update")).postData);
+      assert.deepEqual(overwrite.options, [...options.slice(1), "reload"]);
+      assert(!Object.hasOwn(overwrite, "status"));
+    }
+  }
+  await openForm("edit");
+  await click(EDIT + " .option-list + button");
+  await type(EDIT + " .option-row:last-child textarea", "Added");
+  const remaining = await values();
+  assert.equal(remaining.at(-1), "Added");
+  for (let i = 0; i < remaining.length; i += 1) await click(EDIT + " .option-row button");
+  const [cleared] = await save(EDIT, () => gone(EDIT));
+  assert.deepEqual(cleared.options, []);
+  const select = async (name, value) => {
+    const selector = MOVE + " [name=" + name + "]";
+    await ready(selector);
+    await evaluate(`(()=>{const e=document.querySelector(${js(selector)});e.value=${js(value)};
+      e.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+    assert.equal(await node(selector, "value"), value);
+  };
+  const parent = await add({ type: "task" });
+  await openForm("move");
+  await select("parent", parent);
+  await record(MOVE);
+  await gone(MOVE);
+  await ready(crumb + " nav button");
+  assert.equal((await read()).parent, parent);
+  await openForm("move");
+  await select("to_project", destination);
+  await ready(MOVE + " [name=parent]:enabled");
+  await record(MOVE);
+  const target = MOVE + " .form-mapping button";
+  await ready(target);
+  const moved = await text(target);
+  await click(target);
+  await ready(MODAL + " [data-dialog=decision][data-decision=" + js(moved) + "]");
+  assert.equal(await evaluate("new URL(location.href).searchParams.get('tproject')"), destination);
+  await click(CLOSE);
+  await gone(MODAL);
+  const historical = await add({ type: "decision", parent });
+  await api("task_answer", { project, task: historical, answer: "Accepted", author: OWNER });
+  await api("task_archive", { project, task: parent, author: OWNER, archive_disposition: "completed" });
+  await show(historical);
+  await contains(card + " .answer-line .ans", "Accepted");
+  await decisionActions("historical");
+  await click(CLOSE);
+  await gone(MODAL);
+}
+
+async function taskDecisionRedirect(base, fixture) {
+  const project = fixture.projects.BCN;
+  const id = fixture.ids.BCN.decisions[0];
+  await navigate(address(base, { view: "decisions", tproject: project, task: id }));
+  await ready(MODAL + " [data-dialog=decision][data-decision=" + js(id) + "]");
+  assert.equal(await evaluate("new URL(location.href).searchParams.get('decision')"), id);
+  assert.equal(await evaluate("new URL(location.href).searchParams.get('task')"), null);
+  await click(CLOSE);
+  await gone(MODAL);
+
+  let held = false;
+  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
+    if (JSON.parse(postData).task !== id) return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    await navigate(address(base, { view: "decisions", tproject: project, task: id }));
+    await wait(() => held, "Decision task_show held before close");
+    await ready(MODAL + " [data-dialog=loading]");
+    await click(CLOSE);
+    await gone(MODAL);
+    await click('#top .views a[href="/?view=timeline"]');
+    await ready("#view [data-view=timeline]");
+    await evaluate(`(()=>{
+      const json=Response.prototype.json;
+      Response.prototype.json=async function(){
+        const data=await json.call(this);
+        if(this.url.endsWith('/task_show') && data.id===${js(id)}){
+          Response.prototype.json=json;
+          // The next task runs after the API and dialog promise continuations.
+          setTimeout(()=>{window.taskShowConsumed=true;},0);
+        }
+        return data;
+      };
+    })()`);
+    await hold.release();
+    await wait(() => evaluate("window.taskShowConsumed === true"), "Held decision response consumed");
+  } finally {
+    await hold.remove();
+  }
+  assert.equal(await exists(MODAL), false, "Stale ?task=<decision> does not redirect after closing");
+  assert.equal(await evaluate("new URL(location.href).searchParams.get('view')"), "timeline");
+  assert.equal(await evaluate("new URL(location.href).searchParams.get('decision')"), null);
+}
+
 let failure;
 try {
   seeded = await startFixture(ori, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
@@ -1110,6 +1517,7 @@ try {
   const api = adminApi(fixture.port);
   const empty = await startEmpty();
   await session.start();
+  await taskDecisionRedirect(base, fixture);
   await progressPages(base, api, fixture);
   await draftHistory(base, fixture);
   await draftUnderDialogs(base, api, fixture);
@@ -1145,6 +1553,9 @@ try {
     }
     await calm(empty);
   }, { phone: true });
+  await decisionLifecycle(base, api, fixture);
+  await listOptions(base, api, fixture);
+  await editDuringAnswer(base, api, fixture);
   await needsDecisionCap(empty);
   assert.deepEqual(errors, []);
   console.log("Verified Needs you, Decisions, decision answers and history, paging, live drafts, and phone navigation.");

@@ -9,12 +9,14 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
+const MAX_CURSOR_BYTES: usize = 128 * 1024;
+
 pub(super) fn token(value: impl Serialize) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).expect("serialize ledger continuation"))
 }
 fn decode<T: DeserializeOwned>(s: &str) -> Result<T> {
     ensure!(
-        s.len() <= 128 * 1024,
+        s.len() <= MAX_CURSOR_BYTES,
         "cursor_invalid: continuation exceeds maximum length"
     );
     let bytes = URL_SAFE_NO_PAD
@@ -79,6 +81,8 @@ impl Ledger {
             );
             *c = value;
         }
+        let projected = op.handler == Handler::Tasks
+            && args.get("exclude_decisions") == Some(&Value::Bool(true));
         let mut result = match op.handler {
             Handler::Register | Handler::TaskRead => unreachable!(),
             Handler::Projects => json!({"projects":self.projects()?}),
@@ -124,6 +128,12 @@ impl Ledger {
         }
         continuations(&mut result);
         page_output(&mut result, op);
+        if projected && let Some(cursor) = result["next_cursor"].as_str() {
+            ensure!(
+                cursor.len() <= MAX_CURSOR_BYTES,
+                "cursor_invalid: generated continuation exceeded the length limit"
+            );
+        }
         if matches!(op.effect, Effect::Transfer | Effect::Mutation)
             && result.get("id").is_some_and(Value::is_string)
         {
@@ -194,6 +204,11 @@ impl Ledger {
         let cursor = args.remove("cursor");
         args.remove("all");
         let limit = args.remove("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+        if op.handler == Handler::Tasks
+            && args.get("exclude_decisions") == Some(&Value::Bool(false))
+        {
+            args.remove("exclude_decisions");
+        }
         let scope = digest(&json!([op.name, projects, args]).to_string());
         // Validated here so an invalid request fails instead of marking every project unavailable.
         if op.handler == Handler::Tasks {
@@ -204,7 +219,13 @@ impl Ledger {
             && args.keys().all(|k| {
                 matches!(
                     k.as_str(),
-                    "root" | "view" | "status" | "text" | "flow_state" | "type"
+                    "root"
+                        | "view"
+                        | "status"
+                        | "text"
+                        | "flow_state"
+                        | "type"
+                        | "exclude_decisions"
                 )
             })
         {

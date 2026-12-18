@@ -88,6 +88,10 @@ def schema(binary, tools):
     assert detail["ancestors"]["items"]["required"] == ["id","title"] and "null" in detail["created_at"]["type"]
     assert detail["ancestors_omitted"]["type"] == "integer"
     assert tools["timeline"]["inputSchema"]["properties"]["descendants"]["type"] == "boolean"
+    task_list = tools["task_list"]["inputSchema"]
+    assert task_list["properties"]["exclude_decisions"]["type"] == "boolean"
+    assert "exclude_decisions" not in task_list.get("required", [])
+    assert [name for name, tool in tools.items() if "exclude_decisions" in tool["inputSchema"]["properties"]] == ["task_list"]
     assert tools["task_list"]["inputSchema"]["properties"]["tree_context"]["type"] == "boolean"
     assert tools["artifact_show"]["inputSchema"]["properties"]["versions"]["type"] == "boolean"
     assert {"versions","more"} <= tools["artifact_show"]["outputSchema"]["properties"].keys()
@@ -256,6 +260,7 @@ def verify(binary,root):
             reply = invalid("task_list", "invalid_argument", all=True, **args)
             assert "unavailable" not in reply, reply
         invalid("task_list", "invalid_argument", project=p, blocking="yes")
+        invalid("task_list", "invalid_argument", project=p, exclude_decisions="true")
         invalid("task_archive", "invalid_argument", project=p, task=rid, author=owner, disposition="cancelled")
         for field in ("archived","history","blocking"):
             for value in ("yes","no"):

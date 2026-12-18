@@ -56,6 +56,7 @@ fields! {
     FLOW_STATE => ("flow_state", Enum(FLOW_STATES), "Flow state."),
     FLOW_FILTER => ("state", Enum(FLOW_STATES), "Flow state."),
     CHILDREN => ("children", Bool, "Include child items."),
+    EXCLUDE_DECISIONS => ("exclude_decisions", Bool, "Exclude decisions and promote their non-decision descendants."),
     TREE_CONTEXT => ("tree_context", Bool, "Include ancestors of rows matching type, status or flow_state, marked context."),
     ACTIVE => ("active", Bool, "Require active work."),
     ARCHIVED => ("archived", Bool, "Archived work."),

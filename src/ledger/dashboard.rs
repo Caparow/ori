@@ -295,6 +295,7 @@ struct WorkFilter<'a> {
     kind: &'a str,
     view: &'a str,
     roots: bool,
+    exclude_decisions: bool,
     status: &'a str,
     flow_state: &'a str,
 }
@@ -323,8 +324,16 @@ fn matches(
     let (cte, source, sort, condition, order, after): (_, _, _, _, _, &dyn rusqlite::ToSql) =
         if filter.roots {
             (
-                format!("{},", task_order::ROOTS),
-                "(SELECT n.*,o.sort_key FROM work_nodes n JOIN ordered_roots o ON o.id=n.id) AS work_nodes",
+                if filter.exclude_decisions {
+                    format!("{}{},", task_order::ROOTS, task_order::projection(false))
+                } else {
+                    format!("{},", task_order::ROOTS)
+                },
+                if filter.exclude_decisions {
+                    "(SELECT n.*,t.sort AS sort_key,t.has_children FROM projected t JOIN work_nodes n ON n.id=t.id WHERE t.first_level AND NOT t.boundary) AS work_nodes"
+                } else {
+                    "(SELECT n.*,o.sort_key FROM work_nodes n JOIN ordered_roots o ON o.id=n.id) AS work_nodes"
+                },
                 "sort_key",
                 if project > after_task.project.as_str() {
                     "sort_key>=?1"
@@ -344,7 +353,15 @@ fn matches(
                 &after_id,
             )
         };
-    let active = if filter.roots {
+    let (parent, children) = if filter.exclude_decisions {
+        ("NULL AS parent", "has_children")
+    } else {
+        (
+            "parent",
+            "EXISTS(SELECT 1 FROM work_nodes child WHERE child.parent=work_nodes.id)",
+        )
+    };
+    let active = if filter.roots && !filter.exclude_decisions {
         "archived=0 AND status<>'closed'"
     } else {
         "id IN (SELECT id FROM active_work_entries)"
@@ -353,11 +370,14 @@ fn matches(
         "AND ?3=''".into()
     } else {
         let active = matches!(filter.view, "current" | "findings").then_some("active_work_entries");
-        format!("AND id IN ({})", super::work::text_matches(active))
+        format!(
+            "AND id IN ({})",
+            super::work::text_matches(active, filter.exclude_decisions)
+        )
     };
     let mut stmt=db.prepare_cached(&format!("WITH RECURSIVE {cte} page AS MATERIALIZED (
-       SELECT id,kind,substr(json_extract(data,'$.title'),1,512) title,archived,revision,parent,label,
-       EXISTS(SELECT 1 FROM work_nodes child WHERE child.parent=work_nodes.id) has_children,substr(json_extract(data,'$.desc'),1,512) description,
+       SELECT id,kind,substr(json_extract(data,'$.title'),1,512) title,archived,revision,{parent},label,
+       {children} has_children,substr(json_extract(data,'$.desc'),1,512) description,
        (SELECT status FROM entry_status WHERE entry_id=work_nodes.id) status,(kind<>'decision' AND id IN (SELECT id FROM entries_needing_input)) needs_input,{sort},
        substr(json_extract(data,'$.next'),1,512) next
        FROM {source} WHERE {condition}
@@ -477,6 +497,7 @@ impl Ledger {
             kind: args.get("type").and_then(Value::as_str).unwrap_or(""),
             view: args.get("view").and_then(Value::as_str).unwrap_or("all"),
             roots: true,
+            exclude_decisions: args.get("exclude_decisions") == Some(&Value::Bool(true)),
             status: args.get("status").and_then(Value::as_str).unwrap_or(""),
             flow_state: args.get("flow_state").and_then(Value::as_str).unwrap_or(""),
         };
@@ -490,9 +511,10 @@ impl Ledger {
         scope: &str,
         token: Option<&str>,
     ) -> Result<Value> {
+        const MAX_CURSOR_BYTES: usize = 16_384;
         let cursor = if let Some(token) = token {
             ensure!(
-                token.len() <= 16384,
+                token.len() <= MAX_CURSOR_BYTES,
                 "cursor_invalid: invalid workspace cursor"
             );
             let bytes = URL_SAFE_NO_PAD
@@ -542,16 +564,32 @@ impl Ledger {
             cursor.is_none_or(|c| c.snapshot == snapshot),
             "cursor_stale: project changed"
         );
-        let next = if page.len() > count {
-            page.pop_last();
+        let mut keep = count;
+        if filter.exclude_decisions {
+            let mut bytes = 0;
+            for (index, item) in page.values().take(count).enumerate() {
+                bytes += serde_json::to_vec(item)?.len();
+                if index > 0 && bytes > super::native::PAGE_BYTES {
+                    keep = index;
+                    break;
+                }
+            }
+        }
+        let next = if page.len() > keep {
+            while page.len() > keep {
+                page.pop_last();
+            }
             let after = page.last_key_value().unwrap().0.clone();
-            Some(
-                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&WorkspaceTaskCursor {
-                    scope: scope.to_owned(),
-                    snapshot,
-                    after,
-                })?),
-            )
+            let token = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&WorkspaceTaskCursor {
+                scope: scope.to_owned(),
+                snapshot,
+                after,
+            })?);
+            ensure!(
+                !filter.exclude_decisions || token.len() <= MAX_CURSOR_BYTES,
+                "cursor_invalid: generated continuation exceeded the length limit"
+            );
+            Some(token)
         } else {
             None
         };

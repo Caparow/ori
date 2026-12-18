@@ -1,10 +1,13 @@
 // Read-only file lists and artifact details.
-import { actor, ancestorPath, dialogHead, disclosure, el, operationError, time, zoneLabel } from "/admin/dom.js";
+import { actor, ancestorPath, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, time, zoneLabel } from "/admin/dom.js";
 
 const LIST = "artifact_list";
 const SHOW = "artifact_show";
 const READ_ONLY = "Files are read-only here. Agents store and link files over MCP or the CLI.";
 const WEB_LINK = /^(https?|ftp|mailto):/i;
+const PREVIEW_BYTES = 65536;
+const MARKDOWN = /\.(md|markdown)$/i;
+const TEXT = /\.(txt|text|csv|tsv|log|jsonl?|toml|ya?ml|ini|xml|html?|css|m?js|jsx|tsx?|py|rs|go|java|c|h|cpp|sh|sql|diff|patch)$/i;
 const BYTES_PER_UNIT = 1000;
 const SIZE_UNITS = Object.freeze(["B", "KB", "MB", "GB", "TB", "PB", "EB"]);
 
@@ -42,12 +45,11 @@ function actions(ui, scope, file) {
     return download(ui, scope, file, "Download", "btn small");
   }
   if (file.url && WEB_LINK.test(file.url)) {
-    return el("a", { class: "btn small", href: file.url, target: "_blank", rel: "noopener" }, "Open link ↗");
+    return el("a", { class: "btn small", href: file.url, target: "_blank", rel: "noopener" }, ["Open link ", ico("external")]);
   }
   const value = file.url ?? file.location;
   return el("button", { class: "btn small", type: "button", onClick: async (event) => {
-    await event.currentTarget.ownerDocument.defaultView.navigator.clipboard.writeText(value);
-    ui.toast("Copied: " + value);
+    await copyText(event.currentTarget.ownerDocument.defaultView, value, ui.toast);
   } }, file.url ? "Copy link" : "Copy path");
 }
 
@@ -60,7 +62,7 @@ function versionRows(ui, scope, file, detailed) {
     const revision = "r" + version.revision;
     const recorded = stamp(ui, version.recorded_at);
     if (!detailed) return el("div", { class: "file-revision" },
-      el("span", {}, revision), recorded ?? "—", hash, link);
+      el("span", {}, revision), recorded ?? "—", el("span", {}, hash), link);
     return el("tr", {}, el("td", {}, revision), el("td", {}, recorded),
       el("td", {}, size(version.size, ui.clock.locale)), el("td", {}, actor(version.author)),
       el("td", {}, hash), el("td", {}, link));
@@ -168,9 +170,33 @@ export async function openArtifactDialog(ui, host, ref) {
   const controls = el("div", { class: "file-actions" });
   const body = el("div", { class: "dlg-body" });
   heading.prepend(path);
-  heading.append(controls);
+  heading.querySelector(".close-x").before(controls);
   popup.append(heading, body);
   let current = null;
+  let generation = 0;
+
+  async function preview(file, box, version) {
+    const win = box.ownerDocument.defaultView;
+    const truncated = file.size > PREVIEW_BYTES;
+    const markdown = MARKDOWN.test(file.name);
+    const url = ui.api.downloadUrl(ref, file.name, file.revision);
+    let text;
+    try {
+      const response = await win.fetch(url, truncated ? { headers: { Range: "bytes=0-" + (PREVIEW_BYTES - 1) } } : {});
+      if (response.status !== (truncated ? 206 : 200)) throw new Error("Preview unavailable");
+      const bytes = await response.arrayBuffer();
+      const decoder = new win.TextDecoder("utf-8", { fatal: true });
+      text = truncated ? decoder.decode(bytes, { stream: true }) : decoder.decode(bytes);
+      if (text.includes("\0")) throw new Error("Binary file");
+    } catch {
+      if (version === generation) box.replaceChildren(el("p", { class: "muted" }, "Preview unavailable. Download the file to read it."));
+      return;
+    }
+    if (version !== generation) return;
+    box.replaceChildren(el("div", { class: "file-preview-head" }, markdown ? "Preview (Markdown)" : "Preview (Plain text)",
+      truncated ? " · Truncated to the first 64 KiB" : null),
+    el("div", { class: "file-preview-body" }, markdown ? renderMarkdown(text) : el("pre", {}, text)));
+  }
 
   function paint(file, owner) {
     const open = (item) => ui.dialogs.openTask({ project: ref.project, id: item.id });
@@ -203,6 +229,12 @@ export async function openArtifactDialog(ui, host, ref) {
     revisions.open = body.querySelector("details")?.open === true;
     revisions.addEventListener("toggle", updateZone);
     body.replaceChildren(facts, revisions, el("p", { class: "file-read-only muted" }, READ_ONLY));
+    generation += 1;
+    if (file.source === "stored" && (TEXT.test(file.name) || MARKDOWN.test(file.name))) {
+      const box = el("div", { class: "file-preview" }, "Loading preview…");
+      revisions.before(box);
+      preview(file, box, generation);
+    }
     zone.hidden = latest.recorded_at === null && !(revisions.open && revisions.querySelector("time"));
     current = JSON.stringify([file, owner?.revision]);
   }
@@ -210,6 +242,7 @@ export async function openArtifactDialog(ui, host, ref) {
   paint(initial, initialOwner);
   host.show(popup, { size: "artifact" });
   return {
+    dispose() { generation += 1; },
     update() {
       return true;
     },

@@ -21,6 +21,7 @@ def verify(binary, directory):
         for name, args in [
             ("recap", {"task": rows["root"], "descendants": True, "limit": 2}),
             ("task_list", {"parent": rows["phase"]}),
+            ("task_list", {"parent": rows["phase"], "exclude_decisions": True}),
             ("task_decisions", {"task": rows["root"]}),
             ("task_history", {"task": rows["root"], "limit": 2}),
             ("artifact_list", {"task": rows["root"]}),

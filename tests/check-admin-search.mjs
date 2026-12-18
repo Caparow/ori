@@ -183,6 +183,75 @@ async function searchContextChange(fixture) {
   assert.deepEqual(expanded, ["true", "false"], "A retained Search layer resets help when the project changes");
 }
 
+async function searchGeometry(width) {
+  const options = SEARCH + " .search-options";
+  const wrap = SEARCH + " .search-input-wrap";
+  await ready(wrap);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(wrap)})).outlineWidth`), "2px");
+  await ready(control("scope-project"));
+  const [queryBox] = await session.rects(wrap);
+  const [scopeBox] = await session.rects(options + " > .seg");
+  assert(scopeBox && Math.abs(queryBox.left - scopeBox.left) <= 1);
+  for (const [selector, countExpected, height] of [[".seg", 2, 32], [".filter-chip", 4, 32],
+    [".search-semantic-info", 1, width <= 760 ? 40 : 32]]) {
+    const controls = options + " " + selector;
+    assert.equal(await count(controls), countExpected);
+    const boxes = await session.rects(controls);
+    for (const box of boxes) assert(Math.abs(box.height - height) <= 1, selector + " " + box.height);
+    if (width === 820 && selector === ".filter-chip") assert(boxes.every(box => Math.abs(box.top - boxes[0].top) <= 1));
+  }
+  if (width === 1440) {
+    const groups = options + " > :not(.search-settings)";
+    assert.equal(await count(groups), 3);
+    const boxes = await session.rects(groups);
+    assert(boxes.every(box => Math.abs(box.top - boxes[0].top) <= 1), JSON.stringify(boxes));
+  }
+}
+
+async function debounce(fixture) {
+  await navigate(url(fixture, { project: project(fixture), search: "" }));
+  await ready(control("semantic-info"));
+  const burst = () => evaluate(`(()=>{
+    const input=document.querySelector(${js(INPUT)});
+    for(const value of ["B","Be","Beacon"]){
+      input.value=value;
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    }
+    return document.querySelector(${js(RESULTS)}).getAttribute("aria-busy");
+  })()`);
+  await querySent(async () => assert.equal(await burst(), "true"), { text: "Beacon" });
+  await ready(RESULTS + " .search-new-tab svg");
+  const clear = SEARCH + " .input-clear";
+  await click(clear);
+  await idle();
+  assert(await focused(INPUT));
+  assert.equal(await count(RESULTS + " .search-hit"), 0);
+  let held = false;
+  let latest;
+  const hold = await session.interceptRequests("*" + QUERY_PATH, ({ postData }) => {
+    if (JSON.parse(postData).text !== "EarlierUnmatchedQuery") return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    await type("EarlierUnmatchedQuery");
+    await wait(() => held, "Earlier query held");
+    await type(PHRASE);
+    await idle();
+    await contains(RESULTS, PHRASE);
+    latest = await text(RESULTS);
+    await session.releaseResponse(hold, "json", QUERY_PATH);
+  } finally {
+    await hold.remove();
+  }
+  await idle();
+  assert.equal(await text(RESULTS), latest);
+  await click(clear);
+  await idle();
+  await key("Escape");
+  await gone(MODAL);
+}
+
 async function openingAndChips(fixture, task, width) {
   await navigate(url(fixture));
   await ready("#view [data-view=needs] h1");
@@ -207,7 +276,7 @@ async function openingAndChips(fixture, task, width) {
   assert.equal(await attr(control("semantic-info"), "aria-expanded"), "false");
   assert.equal(await attr(control("semantic-info"), "aria-controls"), "search-semantic-fix");
   assert.equal(await count(FIX), 1, "The collapsed disclosure controls an existing notice");
-  assert.equal(await text(control("semantic-info")), "?");
+  assert(await visible(control("semantic-info") + " svg"));
   const [modes] = await session.rects(SEARCH + " .search-modes");
   const [help] = await session.rects(control("semantic-info"));
   assert(help.left >= modes.right && help.top < modes.bottom && help.bottom > modes.top && help.right <= width,
@@ -257,6 +326,7 @@ async function openingAndChips(fixture, task, width) {
   assert.equal(await attr(control("semantic-info"), "aria-expanded"), "false");
   assert.equal(await visible(FIX), false, "Fix notice stays hidden on project Search open");
   assert(await focused(INPUT), "The trigger focuses the search input");
+  await searchGeometry(width);
   assert.equal(await text(control("scope-project")), "In BCN");
   assert.equal(await text(control("scope-all")), "All projects");
   assert.equal(await exists(SEARCH + " .search-scope-note"), false, "Project search shows the scope buttons instead of the workspace note");
@@ -580,6 +650,7 @@ try {
     await paging(fixture, api);
     await readError(fixture, api);
   }, { phone: true });
+  await debounce(fixture);
   await searchContextChange(fixture);
   await partialCoverage(fixture, api);
   vectors = await startFixture(ori, await mkdir(join(directory, "vectors"), { recursive: true }), ["--search-vectors", "usearch"]);

@@ -132,6 +132,111 @@ async function loadOlder() {
   await wait(async () => await count() > previous, "Load older appends events");
 }
 
+async function projectTabs(base, fixture) {
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.spec;
+  const filters = { tl_task: task, tl_project: project, types: "note", period: "custom",
+    since: "2098-01-01T00:00:00.000Z", until: "2099-01-01T00:00:00.000Z" };
+  await navigate(base + "?" + new URLSearchParams({ project, tab: "timeline", filter: "open", ...filters }));
+  const empty = "#project-panel .timeline-empty";
+  await contains(empty, "No events match");
+  for (const tab of ["tasks", "decisions", "files"]) {
+    const selector = "#project-tab-" + tab;
+    await ready(selector);
+    await click(selector);
+    await ready(selector + '[aria-selected="true"]');
+    for (const key of Object.keys(filters)) assert.equal(await query(key), null);
+    assert.equal(await query("filter"), "open");
+    await evaluate("history.back()");
+    await contains(empty, "No events match");
+    for (const [key, expected] of Object.entries(filters)) assert.equal(await query(key), expected);
+    assert.equal(await value("#project-panel [data-focus=timeline-task]", "value"), task);
+    assert.equal(await value("#project-panel [data-focus=timeline-period]", "value"), "custom");
+    assert.equal(await pressed("#project-panel " + chip("status")), "false");
+  }
+  await navigate(base);
+}
+
+async function projectHistory(base, fixture) {
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.spec;
+  const panel = "#project-panel .timeline-panel";
+  const input = panel + " [data-focus=timeline-task]";
+  const period = panel + " [data-focus=timeline-period]";
+  const note = panel + " .timeline-event[data-category=note][data-task-id=" + js(task) + "]";
+  const empty = panel + " .timeline-empty";
+  await navigate(base + "?" + new URLSearchParams({ project, tab: "timeline" }));
+  await ready(panel + " .timeline-event");
+  await evaluate("window.savedTimeline=document.querySelector('#project-panel');void 0");
+  await click(panel + " " + LOGS);
+  assert.equal(await query("types"), ALL_TYPES);
+  await click(panel + " " + LOGS);
+  assert.equal(await query("types"), null);
+  await fill(input, task, "input");
+  assert.equal(await query("tl_task"), task);
+  await ready(note);
+  await ready(panel + " .input-clear:not([hidden])");
+  const clear = await session.rects(panel + " .input-clear");
+  assert.equal(clear.length, 1);
+  assert(Math.abs(clear[0].height - 24) <= 1);
+  await fill(period, "custom", "change");
+  const since = "2098-01-01T12:00";
+  const until = "2099-01-01T12:00";
+  await fill(panel + " [data-focus=timeline-since]", since, "change");
+  await fill(panel + " [data-focus=timeline-until]", until, "change");
+  await contains(empty, "No events match");
+  const dates = await evaluate(`[${js(since)},${js(until)}].map(s=>new Date(s).toISOString())`);
+  assert.deepEqual([await query("since"), await query("until")], dates);
+  await fill(period, "any", "change");
+  await ready(note);
+  for (const key of ["period", "since", "until"]) assert.equal(await query(key), null);
+  await evaluate("history.back()");
+  await contains(empty, "No events match");
+  assert.equal(await value(period, "value"), "custom");
+  assert.equal(await value(panel + " [data-focus=timeline-since]", "value"), since);
+  await evaluate("history.forward()");
+  await ready(note);
+  assert.equal(await value(period, "value"), "any");
+  assert(await evaluate("window.savedTimeline===document.querySelector('#project-panel')"));
+  await evaluate("delete window.savedTimeline");
+  await click(panel + " " + chip("status"));
+  const types = await query("types");
+  assert.equal(types, "note,decision,artifact,flow,structure");
+  await session.reload();
+  await ready(note);
+  assert.equal(await value(input, "value"), task);
+  assert.equal(await pressed(panel + " " + chip("status")), "false");
+  const page = await evaluate("location.href");
+  await click(note + " .timeline-target");
+  const tab = "dialog[open] [role=tab][data-tab=timeline]";
+  await ready(tab);
+  await click(tab);
+  const dialog = "dialog[open] .timeline-panel";
+  await ready(dialog + " .timeline-event");
+  assert.equal(await pressed(dialog + " " + chip("status")), "true");
+  await click(dialog + " " + LOGS);
+  assert.equal(await pressed(dialog + " " + LOGS), "true");
+  assert.equal(await query("types"), types);
+  await click("dialog[open] .close-x");
+  await wait(async () => !await exists("dialog[open]") && await evaluate("location.href") === page, "Close restores page filters");
+  assert.equal(await pressed(panel + " " + LOGS), "false");
+  await ready(panel + " .input-clear:not([hidden])");
+  await click(panel + " .input-clear");
+  assert.equal(await query("tl_task"), null);
+  await ready(panel + " .timeline-event:not([data-task-id=" + js(task) + "])");
+}
+
+async function markdownRows() {
+  assert.deepEqual(await evaluate(`(async()=>{
+    const {eventRow}=await import("/admin/timeline.js");
+    const ui={projects:{name:()=>"Beacon"},router:{route:()=>({project:null}),href:()=>"/"}};
+    return ["note","log"].flatMap(type=>[true,false].map(mini=>{
+      const row=eventRow(ui,{type,task_id:"BCN-T-1",author:{kind:"owner"},text:"**Report** [source](https://example.org)"},{mini});
+      return [row.querySelector(".md-prose strong")?.textContent,row.querySelectorAll("a").length];
+    }));
+  })()`), [["Report", 0], ["Report", 1], ["Report", 0], ["Report", 1]]);
+}
+
 async function projectFilterOffline(base, fixture) {
   await navigate(base + "?" + new URLSearchParams({ project: fixture.projects.BCN, tab: "timeline" }));
   await ready("#project-panel .timeline-event");
@@ -174,11 +279,19 @@ async function defaultTimeline(base, fixture, expected) {
   assert.match(await text(row(status) + " blockquote, " + row(status) + " .timeline-quote"), /^Waiting for the replacement motor\.$/);
   const line = await evaluate(`(()=>{
     const e=document.querySelector(${js(row(status))}), l=e.querySelector('.timeline-line'), q=e.querySelector('.timeline-quote');
-    return {text:l.innerText.replace(/\\s+/g,' '), quote:l.contains(q), below:q.getBoundingClientRect().top>=l.getBoundingClientRect().bottom-1,
+    return {actor:l.querySelector(".actor").textContent, id:l.querySelector(".timeline-target .id").textContent,
+      arrow:l.querySelector(".timeline-transition .faint[aria-hidden=true]").textContent,
+      spoken:l.querySelector(".timeline-transition .sr").textContent, quote:l.contains(q), below:q.getBoundingClientRect().top>=l.getBoundingClientRect().bottom-1,
       chips:[...l.querySelectorAll('[data-status]')].length};
   })()`);
   assert.equal(line.chips, 2);
-  assert.match(line.text, new RegExp("^" + (status.author?.kind === "owner" ? "You" : status.author.agent) + " .+ to .+ " + status.task_id + " "));
+  assert.equal(line.actor, status.author.kind === "owner" ? "You" : status.author.agent);
+  assert.equal(line.id, status.task_id);
+  assert.deepEqual([line.arrow, line.spoken], ["→", " to "]);
+  await ready(row(status) + " summary svg");
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(row(status) + " details")})).opacity`), "1");
+  assert(await evaluate(`[...document.querySelectorAll(${js(ROWS)})].every(row=>
+    row.querySelector(".timeline-glyph svg") && !row.querySelector(".timeline-glyph").textContent.includes("●"))`));
   assert(!line.quote && line.below, "The quoted reason sits below the first line");
   await click(row(status) + " summary");
   const details = await text(row(status) + " details[open]");
@@ -252,7 +365,7 @@ async function allHistory(base, fixture, expected, dateOnly) {
   assert.equal(await evaluate(`document.querySelector(${js(row(dated))}).closest('.timeline-day').querySelector('h2 time').dateTime`), dateOnly);
   const undated = { event_id: fixture.ids.BCN.undated_log };
   assert.equal(await text(row(undated) + " .timeline-missing-time"), "—");
-  assert.equal(await evaluate(`document.querySelector(${js(row(undated))}).closest('.timeline-day').querySelector('h2').innerText`), "Undated");
+  assert.equal(await evaluate(`document.querySelector(${js(row(undated))}).closest('.timeline-day').querySelector('h2').textContent`), "Undated");
 
   const long = expected.find((event) => event.type === "note" && event.truncated && event.text.startsWith("Long survey note."));
   const quote = row(long) + " .timeline-quote";
@@ -341,6 +454,11 @@ async function periodAndTasks(base, fixture) {
     assert(!Object.hasOwn(args, "until"));
   }
   await fill(PERIOD, "custom", "change");
+  await ready(VIEW + " .timeline-range:not([hidden])");
+  const controls = await session.rects(".timeline-filters :is(.filter-chip,.input-wrap,select,.ctrl-input)");
+  assert.equal(controls.length, 11);
+  assert(controls.every(box => Math.abs(box.height - 32) <= 1), js(controls));
+  assert.equal(await evaluate("document.querySelectorAll('.timeline-filters .filter-chip svg').length"), 7);
   const from = await evaluate(`(()=>{
     const d=new Date(${js(fixture.dates.start)});
     return new Date(d.getTime()-d.getTimezoneOffset()*60000-86400000).toISOString().slice(0,16);
@@ -361,8 +479,20 @@ async function periodAndTasks(base, fixture) {
   const spec = fixture.ids.BCN.spec;
   await ready(ROWS + "[data-task-id=" + js(spec) + "]");
   assert.deepEqual(await evaluate(`[...new Set([...document.querySelectorAll(${js(ROWS)})].map(e=>e.dataset.taskId))]`), [spec]);
+  const ids = () => evaluate(`[...document.querySelectorAll(${js(ROWS)})].map(e=>e.dataset.eventId).sort()`);
+  const previous = await ids();
+  await fill(TASK, "BCN-T-", "input");
+  await contains(".timeline-project-choice", "Type a full task ID, like BCN-T-1.");
+  assert.deepEqual(await ids(), previous);
   const exact = await captureRequests(async () => {
-    await fill(TASK, fixture.ids.BCN.defect.toLowerCase(), "input");
+    await evaluate(`(()=>{
+      const input=document.querySelector(${js(TASK)});
+      for(const value of ${js([spec, fixture.ids.BCN.defect.toLowerCase()])}){
+        input.value=value;
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+        if(new URL(location.href).searchParams.get("tl_task")!==value)throw new Error("Task URL lags input");
+      }
+    })()`);
     await ready(ROWS + "[data-task-id=" + js(fixture.ids.BCN.defect) + "]");
   });
   assert.deepEqual(bodies(exact, "timeline").map(({ project, task }) => [project, task]), [[fixture.projects.BCN, fixture.ids.BCN.defect]]);
@@ -629,6 +759,9 @@ try {
   const expected = [...await events(api, {}), ...await events(api, { event: ["log"] })];
   const empty = await startEmpty();
   await session.start();
+  await projectHistory(base, fixture);
+  await projectTabs(base, fixture);
+  await markdownRows();
   await projectFilterOffline(base, fixture);
   await forEachLayout(async ({ width, scheme }) => {
     if (width === PHONE_WIDTH) {

@@ -9,6 +9,7 @@ import { fileList } from "/admin/files.js";
 const TAB_PREFIX = "project";
 const DECISIONS_TAB = "decisions";
 const TIMELINE_TAB = "timeline";
+const TIMELINE_FILTERS = Object.freeze(["types", "period", "since", "until", "tl_task", "tl_project"]);
 const FLOW_TAB = "flow";
 const PREVIEW_LIST = "preview";
 const WAITING_LIMIT = 5;
@@ -30,8 +31,8 @@ function projectsRoute() {
 function staticPart(holder, handle) {
   holder.replaceChildren(handle.el);
   return {
-    update() {
-      return true;
+    update(next) {
+      return handle.update ? handle.update(next) : true;
     },
     refresh: handle.refresh,
     dispose() {
@@ -57,8 +58,12 @@ export function mountProject(ui, root, route) {
 
   function chooseTab(key) {
     if (key === state.route.tab) return;
+    const filters = { ...state.route.filters };
+    if (state.route.tab === TIMELINE_TAB) {
+      for (const name of TIMELINE_FILTERS) delete filters[name];
+    }
     // The new page renders its tab bar at once; focus follows the chosen tab.
-    if (ui.router.go({ ...state.route, tab: key }, { replace: false })) {
+    if (ui.router.go({ ...state.route, tab: key, filters }, { replace: false })) {
       root.ownerDocument.getElementById(TAB_PREFIX + "-tab-" + key).focus();
     }
   }
@@ -107,7 +112,8 @@ export function mountProject(ui, root, route) {
         id: decision.id,
         title: decision.title,
         chip: null,
-        context: [decision.id + " for " + decision.parent_title + ", ",
+        context: [decision.parent_title ? decision.id + " for " + decision.parent_title + ", "
+          : decision.id + " · Project decision, ",
           time(decision.created_at, ui.clock, { format: "relative" })],
         reason: null,
         side: null,

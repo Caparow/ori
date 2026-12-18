@@ -1,4 +1,4 @@
-import { dialogHead, el, operationError, plural, statusChip } from "/admin/dom.js";
+import { dialogHead, el, ico, inputWithClear, operationError, plural, statusChip } from "/admin/dom.js";
 
 const MODES = Object.freeze({
   ranked: "Best match", exact: "Exact text", regex: "Pattern", semantic: "Similar meaning",
@@ -27,12 +27,16 @@ const NOT_FOUND = "not_found";
 const UNAVAILABLE = "unavailable";
 const CURSOR_STALE = "cursor_stale";
 const STALE_RESTARTS = 3;
+const INPUT_DELAY_MS = 150;
 const PAGE_SIZE = 20;
 const SNIPPET_LIMIT = 3;
 const RESULTS_ID = "search-results";
 const SEMANTIC_FIX_ID = "search-semantic-fix";
 const HIT = ".search-hit";
 const OPEN_NEW_TAB = "(opens in a new tab)";
+const PHONE_QUERY = "(max-width: 760px)";
+const PLACEHOLDER = "Search tasks, decisions, notes, logs and stored files";
+const PHONE_PLACEHOLDER = "Search tasks, notes, logs, files";
 const MANAGED_STORAGE_KEY = /^storage\/[0-9a-f]{64}\//;
 
 function searchState(route, facets) {
@@ -66,7 +70,7 @@ function resultHref(ui, tab, dialog) {
 }
 
 function newTabIcon() {
-  return el("span", { class: "search-new-tab", "aria-hidden": "true" }, "↗");
+  return el("span", { class: "search-new-tab", "aria-hidden": "true" }, ico("external"));
 }
 
 function linkEnd(chip) {
@@ -213,18 +217,27 @@ export function openSearch(ui, host, params) {
   let failure = null;
   let loading = false;
   let sequence = 0;
+  let timer = null;
 
   const close = () => ui.dialogs.close();
   const root = el("div", { class: "search-dialog dlg-frame", "data-dialog": SEARCH, onKeydown: moveFocus });
+  const win = root.ownerDocument.defaultView;
+  const phone = win.matchMedia(PHONE_QUERY);
   const input = el("input", {
     type: "text", "aria-label": "Search", "aria-controls": RESULTS_ID, "data-focus": "search-query",
-    placeholder: "Search tasks, decisions, notes, logs and stored files", autocomplete: "off",
+    placeholder: phone.matches ? PHONE_PLACEHOLDER : PLACEHOLDER, autocomplete: "off",
     value: state.query, autofocus: true,
     onInput: () => change({ search: input.value }, true),
   });
+  const syncPlaceholder = () => {
+    input.placeholder = phone.matches ? PHONE_PLACEHOLDER : PLACEHOLDER;
+  };
+  phone.addEventListener("change", syncPlaceholder);
   const bar = dialogHead("Search", null, close, { hideTitle: true });
   const title = bar.querySelector(".dlg-title");
-  title.prepend(el("span", { class: "faint", "aria-hidden": "true" }, "⌕"), input);
+  const query = inputWithClear(input, () => change({ search: "" }, true),
+    { searchIcon: true, extraClass: "search-input-wrap" });
+  title.prepend(query.wrap);
   const closeButton = title.querySelector(".close-x");
   closeButton.replaceChildren(el(KBD, { class: KBD }, "Esc"));
   const controls = el("div", { class: "search-options" });
@@ -305,13 +318,13 @@ export function openSearch(ui, host, params) {
         return action(chosen.length ? label + ": " + suffix : label, key, () => {
           facet = facet === key ? null : key;
           drawControls();
-        }, { class: "search-chip", "aria-pressed": String(chosen.length > 0),
+        }, { class: "filter-chip", "aria-pressed": String(chosen.length > 0),
           "aria-expanded": String(facet === key), "aria-controls": facetPanel.id });
       });
       chips.push(action("Hide closed", "active", () => change({ sactive: state.active ? "0" : "1" }, false),
-        { class: "search-chip", "aria-pressed": String(state.active) }));
+        { class: "filter-chip", "aria-pressed": String(state.active) }));
       const semanticInfo = semanticOff
-        ? action("?", "semantic-info", () => {
+        ? action(ico("help"), "semantic-info", () => {
           semanticHelp = !showFix;
           drawControls();
         }, {
@@ -329,7 +342,7 @@ export function openSearch(ui, host, params) {
         ? el("p", { class: "search-settings-fix", id: SEMANTIC_FIX_ID, role: "status" }, "Similar meaning is off. ",
           settings.semantic_fix.split("`").map((part, index) => index % 2 ? el("code", {}, part) : part))
         : null;
-      controls.replaceChildren(el("div", { class: "search-tools" }, scope, modeGroup), ...chips,
+      controls.replaceChildren(scope, modeGroup, el("div", { class: "search-filter-group" }, chips),
         el("div", { hidden: !showFix, class: "search-settings" }, fix));
       facetPanel.hidden = facet === null;
       if (facet === null) {
@@ -342,7 +355,7 @@ export function openSearch(ui, host, params) {
         return action(label, facet + "-" + key, () => {
           const values = pressed ? selected.filter((value) => value !== key) : [...selected, key];
           change({ [facet]: values.join(",") }, false);
-        }, { class: "search-chip", "aria-pressed": String(pressed) });
+        }, { class: "filter-chip", "aria-pressed": String(pressed) });
       });
       const label = el("span", { class: "search-facet-label" }, FACETS[facet]);
       if (selected.length) options.push(action("Clear", "facet-clear", () => change({ [facet]: "" }, false),
@@ -365,7 +378,7 @@ export function openSearch(ui, host, params) {
   function drawResults() {
     preserveFocus([results], () => {
       notices.replaceChildren(...coverageNotices(ui, coverage));
-      const pending = loading || (settings === null && Boolean(state.query.trim()));
+      const pending = timer !== null || loading || (settings === null && Boolean(state.query.trim()));
       results.setAttribute("aria-busy", String(pending));
       if (!state.query.trim()) {
         results.replaceChildren(el("p", { class: "search-message muted" },
@@ -379,7 +392,7 @@ export function openSearch(ui, host, params) {
       const paging = stale
         ? el("div", { class: "search-partial search-stale", role: "status" },
           el("span", {}, "The results changed while you were paging."),
-          action("Restart search", "restart", restart, { class: "btn small" }))
+          action("Restart search", "restart", () => restart(false), { class: "btn small" }))
         : cursor !== null ? el("div", { class: "search-paging" },
           action("Load more results", "more", () => load(cursor), {
             class: "btn small", "aria-disabled": String(loading),
@@ -438,8 +451,14 @@ export function openSearch(ui, host, params) {
     }
   }
 
-  function restart() {
+  function cancel() {
+    win.clearTimeout(timer);
+    timer = null;
     sequence += 1;
+  }
+
+  function restart(debounce) {
+    cancel();
     items = new Map();
     paths = new Map();
     coverage = [];
@@ -448,19 +467,31 @@ export function openSearch(ui, host, params) {
     failure = null;
     loading = false;
     results.scrollTop = 0;
-    if (settings === null || !state.query.trim() || (state.mode === SEMANTIC && !settings.semantic_search)) drawResults();
+    if (debounce && state.query.trim() && !(state.mode === SEMANTIC && settings?.semantic_search === false)) {
+      timer = win.setTimeout(() => {
+        timer = null;
+        load(null);
+      }, INPUT_DELAY_MS);
+    }
+    if (timer !== null || settings === null || !state.query.trim() || (state.mode === SEMANTIC && !settings.semantic_search)) drawResults();
     else load(null);
   }
 
   return {
+    dispose() {
+      cancel();
+      phone.removeEventListener("change", syncPlaceholder);
+    },
     update(route) {
       const next = searchState(route, facets);
       if (JSON.stringify(state) === JSON.stringify(next)) return true;
       if (next.project !== state.project || next.mode !== state.mode) semanticHelp = null;
+      const typed = input.value === next.query && next.query !== state.query;
       state = next;
       if (input.value !== state.query) input.value = state.query;
+      query.sync();
       drawControls();
-      restart();
+      restart(typed);
       return true;
     },
     async refresh(change) {
@@ -471,7 +502,7 @@ export function openSearch(ui, host, params) {
       settings = current;
       if (changed) {
         drawControls();
-        restart();
+        if (timer === null || (state.mode === SEMANTIC && !settings.semantic_search)) restart(false);
       }
     },
   };

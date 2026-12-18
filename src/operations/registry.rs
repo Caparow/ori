@@ -46,7 +46,7 @@ operations! {
         PROJECT.optional(), ALL.optional(), PARENT.optional(), ROOT.optional(), TASK.optional(),
         TYPE.optional(), STATUS.optional(), LIST_TEXT.optional(), LIST_TITLE.optional(), LIST_DESC.optional(),
         VIEW.optional(), ATTENTION.optional(), FLOW_STATE.optional(), CHILDREN.optional(),
-        ACTIVE.optional(), UNASSIGNED.optional(), BLOCKING.optional(), TREE_CONTEXT.optional(),
+        ACTIVE.optional(), UNASSIGNED.optional(), BLOCKING.optional(), TREE_CONTEXT.optional(), EXCLUDE_DECISIONS.optional(),
         TASK_LIMIT.optional(), CURSOR.optional()
     ]),
     (task decisions, Decisions, Read, Items, "List open or answered decision previews.", [

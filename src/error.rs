@@ -49,6 +49,9 @@ impl OriError {
             NotFound => "Check the identifier and project.",
             UnregisteredProject => "Register it with `ori project add PATH`.",
             ProjectUnavailable => "Check the project folder, restore access and refresh.",
+            CursorInvalid if message == "generated continuation exceeded the length limit" => {
+                "Narrow the query scope."
+            }
             CursorInvalid | CursorStale => {
                 "Start a fresh query and use the cursor returned by that query."
             }

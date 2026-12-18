@@ -203,12 +203,17 @@ fn generation(db: &Connection) -> Result<i64> {
         .optional()?
         .unwrap_or(0))
 }
-pub(in crate::ledger) fn text_matches(active: Option<&str>) -> String {
+pub(in crate::ledger) fn text_matches(active: Option<&str>, exclude_decisions: bool) -> String {
+    let kind = if exclude_decisions {
+        "kind<>'decision' AND "
+    } else {
+        ""
+    };
     let visibility = active
         .map(|table| format!("id IN (SELECT id FROM {table}) AND"))
         .unwrap_or_default();
     format!("WITH RECURSIVE ancestors(id) AS (
-        SELECT id FROM work_nodes WHERE {visibility} (
+        SELECT id FROM work_nodes WHERE {kind}{visibility} (
             instr(ori_fold((SELECT public_id FROM task_ids WHERE owner=work_nodes.id)),?3)>0
             OR instr(ori_fold(json_extract(data,'$.title')),?3)>0
             OR instr(ori_fold(coalesce(json_extract(data,'$.desc'),'')),?3)>0
@@ -247,6 +252,18 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     let direct = args["children"] == true || args["root"] == true || args.get("parent").is_some();
     let (limit, _) = page(args)?;
     let gen_id = generation(db)?;
+    let exclude_decisions = args["exclude_decisions"] == true;
+    let mut normalized;
+    let args = if args["exclude_decisions"] == false {
+        normalized = args.clone();
+        normalized
+            .as_object_mut()
+            .unwrap()
+            .remove("exclude_decisions");
+        &normalized
+    } else {
+        args
+    };
     let scope = super::super::native::page_scope(db, project, "task_list/task_order_v1", args)?;
     if !args["cursor"].is_null() {
         ensure!(
@@ -261,7 +278,22 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
         );
     }
     let after = args["cursor"]["sort"].as_str().unwrap_or("");
+    let projection;
     let (cte, sort_key, source, scope_filter, order) = match (direct, root) {
+        _ if exclude_decisions => {
+            projection = super::super::task_order::projection(root != 0);
+            (
+                projection.as_str(),
+                "t.sort",
+                "projected t JOIN work_nodes n ON n.id=t.id",
+                if direct {
+                    "t.first_level AND NOT t.boundary AND t.sort>?6"
+                } else {
+                    "t.sort>?6"
+                },
+                "t.sort",
+            )
+        }
         (true, 0) => (
             "",
             "r.sort_key",
@@ -328,7 +360,7 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
         let active_matches = args["active"] == true
             || args["attention"].is_string()
             || matches!(args["view"].as_str(), Some("current" | "findings"));
-        let matches = text_matches(active_matches.then_some(active_entries));
+        let matches = text_matches(active_matches.then_some(active_entries), exclude_decisions);
         format!("AND n.id IN ({matches})")
     } else {
         "AND ?3 IS NULL".into()
@@ -344,11 +376,25 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
              (?14='needs_input' AND n.id IN (SELECT id FROM {pending_entries})) OR (?14='blocked' AND s.status='blocked') OR (?14='in_progress' AND s.status='in-progress'))))
         {text_filter}");
     // With tree_context the rows are the matches plus their ancestors within the scope.
+    let (parent, children) = if exclude_decisions {
+        ("t.pp", "t.has_children")
+    } else {
+        (
+            "n.parent",
+            "EXISTS(SELECT 1 FROM work_nodes child WHERE child.parent=n.id)",
+        )
+    };
     let (context_ctes, selection, is_context) = if context {
+        let lineage = if exclude_decisions {
+            "SELECT r.pp FROM matched m JOIN retained r ON r.id=m.id WHERE r.pp IS NOT NULL
+                UNION SELECT r.pp FROM lineage l JOIN retained r ON r.id=l.id WHERE r.pp IS NOT NULL"
+        } else {
+            "SELECT n.parent FROM matched m JOIN work_nodes n ON n.id=m.id WHERE n.parent<>0
+                UNION SELECT n.parent FROM lineage l JOIN work_nodes n ON n.id=l.id WHERE n.parent<>0"
+        };
         (
             format!(", matched(id) AS MATERIALIZED (SELECT n.id FROM {source} JOIN entry_status s ON s.entry_id=n.id WHERE {conditions}),
-            lineage(id) AS (SELECT n.parent FROM matched m JOIN work_nodes n ON n.id=m.id WHERE n.parent<>0
-                UNION SELECT n.parent FROM lineage l JOIN work_nodes n ON n.id=l.id WHERE n.parent<>0)"),
+            lineage(id) AS ({lineage})"),
             "(n.id IN (SELECT id FROM matched) OR n.id IN (SELECT id FROM lineage))".to_owned(),
             "n.id NOT IN (SELECT id FROM matched)",
         )
@@ -357,14 +403,14 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     };
     let sql=format!("WITH RECURSIVE {roots}{cte}{scope_ctes}{context_ctes} SELECT {sort_key},i.public_id,n.archived,n.revision,json_extract(n.data,'$.title'),
         json_extract(n.data,'$.finding.kind'),json_extract(n.data,'$.finding.blocking'),json_quote(json_extract(n.data,'$.finding.affected')),n.id,
-        EXISTS(SELECT 1 FROM work_nodes child WHERE child.parent=n.id),s.status,substr(json_extract(n.data,'$.desc'),1,512),
+        {children},s.status,substr(json_extract(n.data,'$.desc'),1,512),
         CASE WHEN n.kind<>'decision' AND EXISTS(SELECT 1 FROM task_questions WHERE answer IS NULL)
              THEN n.id IN (SELECT id FROM {pending_entries}) ELSE 0 END,p.public_id,n.kind,
         json_extract(n.data,'$.finding.severity'),substr(json_extract(n.data,'$.assignee'),1,512),
         (SELECT json_group_array(public_id) FROM (SELECT t.public_id FROM task_links l JOIN task_ids t ON t.owner=l.target
             WHERE l.source=n.id AND l.relation='block' ORDER BY l.target LIMIT {LISTED_BLOCKS})),
         (SELECT count(*) FROM task_links WHERE source=n.id AND relation='block'),{is_context}
-        FROM {source} JOIN task_ids i ON i.owner=n.id LEFT JOIN task_ids p ON p.owner=n.parent
+        FROM {source} JOIN task_ids i ON i.owner=n.id LEFT JOIN task_ids p ON p.owner={parent}
         JOIN entry_status s ON s.entry_id=n.id WHERE {scope_filter} AND {selection}
         ORDER BY {order} LIMIT ?8");
     let mut q = db.prepare(&sql)?;

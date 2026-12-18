@@ -14,7 +14,7 @@
 .needs-flows .t{grid-row:2;grid-column:1/-1;font-size:13px;overflow-wrap:anywhere}
 .needs-flows .ctx{grid-row:3;grid-column:1/-1;white-space:normal;overflow:visible;overflow-wrap:anywhere}
 .queue .t,.queue .reason{overflow-wrap:anywhere}
-.queue [data-state=waiting]{max-width:20ch;white-space:normal;overflow-wrap:anywhere}
+.queue [data-state=waiting]{max-width:24ch;white-space:normal;text-align:left;overflow-wrap:break-word}
 @media (max-width:760px){
   .needs-more{min-height:40px}
   .needs-jump{min-height:40px;display:inline-flex;align-items:center}

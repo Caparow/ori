@@ -22,6 +22,8 @@ pub(crate) fn project_data(project: &Path) -> PathBuf {
     project.join(".ori")
 }
 #[cfg(test)]
+mod projection_tests;
+#[cfg(test)]
 mod tests;
 use anyhow::{Context, Result, ensure};
 use database::Role;

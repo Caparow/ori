@@ -647,3 +647,24 @@ fn live_branch_totals() -> Result<()> {
     assert_eq!(record["counts"]["artifacts"], 0);
     Ok(())
 }
+
+#[test]
+fn task_list_validates_context_before_excluding_decisions() -> Result<()> {
+    let mut db = fixture()?;
+    let root = add(&mut db, "decision", None, "Question")?;
+    for mut invalid in [
+        json!({"tree_context":true}),
+        json!({"tree_context":true,"text":"defect"}),
+        json!({"tree_context":true,"type":"defect","root":true}),
+        json!({"tree_context":true,"type":"defect","children":true,"task":root}),
+        json!({"tree_context":true,"type":"defect","parent":root}),
+    ] {
+        invalid["exclude_decisions"] = true.into();
+        let error = invoke(&mut db, "task_list", invalid).unwrap_err();
+        assert!(
+            error.to_string().starts_with("invalid_argument:"),
+            "{error}"
+        );
+    }
+    Ok(())
+}

@@ -1,6 +1,6 @@
 // Workspace views share the shell's project and flow overview.
-import { statusOptions, budgetSummary, el, flowBadge, needsInput, plural, projectReadErrors, queueRow, stateCounts, time, waitLabel, zoneLabel } from "/admin/dom.js";
-import { readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
+import { budgetSummary, el, flowBadge, ico, inputWithClear, needsInput, plural, projectReadErrors, queueRow, stateCounts, statusOptions, time, waitLabel, zoneLabel } from "/admin/dom.js";
+import { maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
 
 const TASKS = "tasks";
 const FLOWS = "flows";
@@ -13,6 +13,10 @@ const DECISION = "decision";
 const PAGE_LIMIT = 50;
 const STALE_RESTARTS = 3;
 const CURSOR_STALE = "cursor_stale";
+const DEBOUNCE_MS = 150;
+const PHONE_QUERY = "(max-width: 760px)";
+const FILTER_PLACEHOLDER = "Filter by ID, title, description, requirements or notes";
+const PHONE_PLACEHOLDER = "Filter by ID, title or notes";
 const TASK_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
 const TASK_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
 const FLOW_LABELS = Object.freeze({
@@ -71,7 +75,7 @@ function taskFilters(ui, route) {
   return {
     view: choice(f.wfilter, TASK_LABELS, OPEN),
     text: f.wq ?? "",
-    type: choice(f.wtype, ui.vocabulary.kinds, ""),
+    type: f.wtype === DECISION ? "" : choice(f.wtype, ui.vocabulary.kinds, ""),
     status: choice(f.wstatus, ui.vocabulary.status, ""),
     flow: choice(f.wflow, FLOW_ORDER, ""),
     roots: f.wroot === "1",
@@ -85,7 +89,7 @@ function treeContext(filters) {
 async function taskPages(ui, filters, count) {
   const text = filters.text.trim();
   const args = {
-    all: true, view: TASK_VIEWS[filters.view], limit: PAGE_LIMIT,
+    all: true, view: TASK_VIEWS[filters.view], exclude_decisions: true, limit: PAGE_LIMIT,
     ...text ? { text } : {},
     ...filters.type ? { type: filters.type } : {},
     ...filters.status ? { status: filters.status } : {},
@@ -115,6 +119,8 @@ async function taskPages(ui, filters, count) {
 }
 
 export function mountTasks(ui, root, route) {
+  const win = root.ownerDocument.defaultView;
+  const phone = win.matchMedia(PHONE_QUERY);
   let filters = taskFilters(ui, route);
   let pages = 1;
   let selection = null;
@@ -122,13 +128,31 @@ export function mountTasks(ui, root, route) {
   let first = true;
   let projects = [];
   let typing = false;
-  let rememberTypedExpansion = false;
+  let disposed = false;
+  let requestGen = 0;
+  let debounceTimer = 0;
   const expandedByProject = new Map();
   const overridesByProject = new Map();
 
-  const input = el("input", { type: "text", value: filters.text, autocomplete: "off",
-    placeholder: "Filter by ID, title, description, requirements or notes",
-    "aria-label": "Filter tasks in all projects", "data-focus": "workspace-task-text",
+  function cancelDebounce() {
+    if (debounceTimer) {
+      win.clearTimeout(debounceTimer);
+      debounceTimer = 0;
+    }
+  }
+
+  function invalidate() {
+    cancelDebounce();
+    requestGen += 1;
+  }
+
+  const input = el("input", {
+    type: "text",
+    value: filters.text,
+    autocomplete: "off",
+    placeholder: phone.matches ? PHONE_PLACEHOLDER : FILTER_PLACEHOLDER,
+    "aria-label": "Filter tasks in all projects",
+    "data-focus": "workspace-task-text",
     onInput: () => {
       const current = ui.router.route();
       const next = { ...current.filters };
@@ -142,7 +166,21 @@ export function mountTasks(ui, root, route) {
       }
     },
   });
+  const syncPlaceholder = () => {
+    input.placeholder = phone.matches ? PHONE_PLACEHOLDER : FILTER_PLACEHOLDER;
+  };
+  phone.addEventListener("change", syncPlaceholder);
+  const clearText = () => {
+    const current = ui.router.route();
+    const next = { ...current.filters };
+    delete next.wq;
+    invalidate();
+    ui.router.go({ ...current, filters: next }, { replace: true });
+  };
+  const inputWrap = inputWithClear(input, clearText, { searchIcon: true });
+
   const changeFilter = (key, value, initial) => {
+    invalidate();
     if (navigateFilter(ui, key, value, initial)) {
       focusControl(root, FOCUS_PREFIX + key + ":" + (key === "wfilter" ? value : ""));
     }
@@ -156,6 +194,7 @@ export function mountTasks(ui, root, route) {
     const next = { ...current.filters };
     for (const key of ["wq", "wtype", "wstatus", "wflow", "wroot"]) delete next[key];
     if (Object.keys(next).length === Object.keys(current.filters).length) return;
+    invalidate();
     if (ui.router.go({ ...current, filters: next }, { replace: false })) focusControl(root, "workspace-task-text");
   };
   const clearButton = () => el("button", { type: "button", class: "link-btn", onClick: clear }, CLEAR_FILTERS);
@@ -164,7 +203,7 @@ export function mountTasks(ui, root, route) {
     select("Type", "wtype", "Any type", type, filters.type),
     select("Status", "wstatus", "Any status", Object.fromEntries(statusOptions(ui.vocabulary)), filters.status),
     select("Flow", "wflow", "Any flow", flow, filters.flow),
-    el("button", { type: "button", class: "workspace-root-filter", "data-focus": FOCUS_PREFIX + "wroot:",
+    el("button", { type: "button", class: "filter-chip", "data-focus": FOCUS_PREFIX + "wroot:",
       "aria-pressed": String(filters.roots), onClick: () => changeFilter("wroot", filters.roots ? "" : "1", ""),
     }, "Top-level only"), clearControl);
   const groups = el("div", {});
@@ -179,20 +218,28 @@ export function mountTasks(ui, root, route) {
   }, LOAD_MORE);
   const note = el("span", {});
   const subtitle = el("span", {}, "Every project's tree, in the same order as on its project page");
-  workspacePage(ui, root, TASKS, "All tasks", subtitle,
-    null, el("div", { class: "panel" }, el("div", { class: "tree-tools" }, input, show), advanced,
-      el("div", { class: "tree-cols", "aria-hidden": "true" }, el("span", {}), el("span", {}, "Task"),
-        el("span", {}), el("span", {}, "Status")), groups, footer));
+  const panel = el("div", { class: "panel workspace-tasks-panel" },
+    el("div", { class: "tree-tools" }, inputWrap.wrap, show),
+    advanced,
+    el("div", { class: "tree-cols", "aria-hidden": "true" }, el("span", {}), el("span", { class: "col-task" }, "Task"),
+      el("span", {}), el("span", { class: "col-status" }, "Status")),
+    groups,
+    footer);
+  workspacePage(ui, root, TASKS, "All tasks", subtitle, null, panel);
   showClear();
 
   function select(label, key, any, labels, current) {
-    const control = el("select", { "data-focus": FOCUS_PREFIX + key + ":", onChange: () => changeFilter(key, control.value, "") },
+    const control = el("select", { class: "ctrl-select", "data-focus": FOCUS_PREFIX + key + ":", onChange: () => changeFilter(key, control.value, "") },
       Object.entries({ "": any, ...labels }).map(([value, text]) => el("option", { value, selected: value === current }, text)));
     return el("label", {}, label, control);
   }
 
   function showClear() {
     clearControl.hidden = !(filters.text || filters.type || filters.status || filters.flow || filters.roots);
+  }
+
+  function forcedOpen() {
+    return Boolean(filters.text.trim()) || treeContext(filters);
   }
 
   function rememberExpansion() {
@@ -209,22 +256,26 @@ export function mountTasks(ui, root, route) {
     } else {
       const overrides = overridesByProject.get(project);
       overrides.set(row.id, expanded.has(row.id));
-      if (!filters.text.trim() && !treeContext(filters)) {
+      if (!forcedOpen()) {
         const saved = readExpansion(ui.storage);
         writeExpansion(ui.storage, project, { ...saved[project], [row.id]: expanded.has(row.id) });
+        rememberExpansion();
       }
-      rememberExpansion();
     }
   }
 
   function render(loaded, flows) {
     const active = groups.contains(root.ownerDocument.activeElement) ? root.ownerDocument.activeElement.dataset.focus : null;
+    const idCol = maxIdWidth(loaded.rows);
+    if (idCol) panel.style.setProperty("--id-col", idCol);
+    else panel.style.removeProperty("--id-col");
     const byProject = new Map();
     for (const row of loaded.rows) {
       if (!byProject.has(row.project)) byProject.set(row.project, []);
       byProject.get(row.project).push(row);
     }
-    const saved = readExpansion(ui.storage);
+    const filtered = forcedOpen();
+    const saved = filtered ? {} : readExpansion(ui.storage);
     const flowByTask = new Map(flows.map((flow) => [flow.project + "\n" + flow.task_id, flow]));
     let matches = 0;
     expandedByProject.clear();
@@ -242,7 +293,6 @@ export function mountTasks(ui, root, route) {
         el("div", { class: "workspace-read-error" }, projectReadErrors(ui, [entry], () => projects)))];
 
       matches += count;
-      const forcedOpen = filters.text.trim() || treeContext(filters);
       const savedForProject = saved[project] ?? {};
       const overrides = overridesByProject.get(project) ?? new Map();
       if (remembered !== null) {
@@ -251,7 +301,7 @@ export function mountTasks(ui, root, route) {
       }
       overridesByProject.set(project, overrides);
       const expanded = new Set(rows.filter((row) => row.has_children && !filters.roots &&
-        (overrides.get(row.id) ?? (forcedOpen || (savedForProject[row.id] ?? row.status !== CLOSED)))).map((row) => row.id));
+        (overrides.get(row.id) ?? (filtered || (savedForProject[row.id] ?? row.status !== CLOSED)))).map((row) => row.id));
       expandedByProject.set(project, expanded);
       const tree = treeRows(ui, rows.map((row) => ({
         ...row, has_children: !filters.roots && row.has_children, parent: filters.roots ? null : row.parent,
@@ -268,10 +318,11 @@ export function mountTasks(ui, root, route) {
     if (!matches && !more) parts.push(el("div", { class: "empty-tree" }, NO_MATCHES, " ", clearButton()));
     groups.replaceChildren(...parts);
     footer.hidden = !more && !matches;
-    note.replaceChildren(matches + SHOWN + (more ? "." : ", all loaded."), " Use ",
-      el("span", { class: "kbd" }, "↑"), " ", el("span", { class: "kbd" }, "↓"), " to move, ",
-      el("span", { class: "kbd" }, "←"), " ", el("span", { class: "kbd" }, "→"), " to collapse or expand, ",
-      el("span", { class: "kbd" }, "Enter"), " to open.");
+    note.replaceChildren(matches + SHOWN + (more ? "." : ", all loaded."),
+      el("span", { class: "kbd-hint" }, " Use ",
+        el("span", { class: "kbd" }, "↑"), " ", el("span", { class: "kbd" }, "↓"), " to move, ",
+        el("span", { class: "kbd" }, "←"), " ", el("span", { class: "kbd" }, "→"), " to collapse or expand, ",
+        el("span", { class: "kbd" }, "Enter"), " to open."));
     footer.replaceChildren(...(more ? [load, note] : [note]));
     if (active) focusControl(root, active);
   }
@@ -279,19 +330,32 @@ export function mountTasks(ui, root, route) {
   return {
     update(next) {
       const incoming = taskFilters(ui, next);
-      if (Object.keys(incoming).some((key) => key !== "text" && incoming[key] !== filters[key])) return false;
+      if (Object.keys(incoming).some((key) => key !== "text" && incoming[key] !== filters[key])) {
+        invalidate();
+        return false;
+      }
       if (incoming.text === filters.text) return true;
       filters = incoming;
-      input.value = filters.text;
+      if (input.value !== filters.text) {
+        input.value = filters.text;
+        inputWrap.sync();
+      }
       const memory = ui.router.memory();
       pages = typing ? 1 : memory?.pages ?? 1;
-      remembered = typing ? null : memory?.expanded ?? null;
+      remembered = forcedOpen() ? null : memory?.expanded ?? null;
       if (!typing) selection = memory?.selection ?? null;
       overridesByProject.clear();
-      rememberTypedExpansion = typing && memory?.expanded != null;
       if (typing) ui.router.remember({ pages });
       showClear();
-      ui.live.reloadView();
+      invalidate();
+      if (typing) {
+        debounceTimer = win.setTimeout(() => {
+          debounceTimer = 0;
+          if (!disposed) ui.live.reloadView();
+        }, DEBOUNCE_MS);
+      } else {
+        ui.live.reloadView();
+      }
       return true;
     },
     async refresh(change) {
@@ -300,24 +364,23 @@ export function mountTasks(ui, root, route) {
         const memory = ui.router.memory();
         pages = memory?.pages ?? 1;
         selection = memory?.selection ?? null;
-        remembered = memory?.expanded ?? null;
+        remembered = forcedOpen() ? null : memory?.expanded ?? null;
       }
-      const request = filters;
+      cancelDebounce();
+      const gen = requestGen;
+      const request = { ...filters };
       const loaded = await taskPages(ui, request, pages);
-      if (!change.canApply() || request !== filters) return;
+      if (disposed || gen !== requestGen || !change.canApply()) return;
       pages = loaded.pages;
       projects = change.overview.status.projects;
-      const openTasks = change.overview.status.counts.open_tasks;
-      subtitle.textContent = openTasks + " open top-level " + plural(openTasks, "task", "tasks") +
-        " · Every project's tree, in the same order as on its project page";
+      if (forcedOpen()) overridesByProject.clear();
       render(loaded, change.overview.flows);
       remembered = null;
-      if (rememberTypedExpansion) {
-        rememberExpansion();
-        rememberTypedExpansion = false;
-      }
     },
     dispose() {
+      disposed = true;
+      invalidate();
+      phone.removeEventListener("change", syncPlaceholder);
       root.replaceChildren();
     },
   };
@@ -437,7 +500,7 @@ export function mountProjects(ui, root, route) {
       el("div", { class: "workspace-project-actions" },
         segments(PROJECT_LABELS, current, "Show", focus, choose, { open: openRows.length, all: projects.length }),
         el("button", { type: "button", class: "btn primary", "data-focus": "workspace-register",
-          onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, "Register a project")),
+          onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, ico("plus"), el("span", {}, "Register a project"))),
       el("div", { class: "panel", "data-list": "items" }, rows));
   });
 }

@@ -1,5 +1,5 @@
-import { actor, ancestorPath, arrangeChildren, dialogHead, disclosure, el, LAYER, operationError, projectReadErrors,
-  statusChip, submissionKey, time, zoneLabel } from "/admin/dom.js";
+import { actor, ancestorPath, arrangeChildren, dialogHead, disclosure, el, ico, menu, renderMarkdown, LAYER, operationError, projectReadErrors,
+  bindSubmitShortcut, statusChip, submissionKey, time, zoneLabel } from "/admin/dom.js";
 
 const OPEN = "open";
 const ANSWERED = "answered";
@@ -7,6 +7,7 @@ const ALL = "all";
 const SCOPES = Object.freeze({ open: "Open", answered: "Answered", all: "All" });
 const PAGE_SIZE = 12;
 const OPTION_LIMIT = 20;
+const OPTION_PREVIEW_CHARS = 512;
 const TEXT_LIMIT = 512;
 const WRITTEN = 0;
 const DESC_FIELD = "/desc";
@@ -14,6 +15,7 @@ const OPTIONS_FIELD = "/options";
 const SHOW_TASK = "task_show";
 const HISTORY = "task_history";
 const ANSWER = "task_answer";
+const ANSWER_ATTEMPTS = 3;
 const DECISION = "decision";
 const CONFLICT = "conflict";
 const LIST = "task_decisions";
@@ -168,13 +170,19 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
     const path = contextLine(ui, row, context);
     if (path !== null) head.append(path);
     if (desc.length || expandedDesc !== null) {
-      head.append(el("p", { class: "dd", tabindex: "-1" }, expandedDesc ?? desc.slice(0, TEXT_LIMIT).join(""),
-        cut ? ["… ", el("button", { type: "button", class: "link-btn", onClick: expandContext }, "Show the full context")] : null));
+      const prose = renderMarkdown(expandedDesc ?? desc.slice(0, TEXT_LIMIT).join(""));
+      if (cut) {
+        const tail = prose.lastElementChild;
+        (tail?.matches("p") ? tail : prose).append("… ",
+          el("button", { type: "button", class: "link-btn", onClick: expandContext }, "Show the full context"));
+      }
+      head.append(el("div", { class: "dd", tabindex: "-1" }, prose));
     }
   }
 
   function renderActions() {
     if (selected === null && row.resolution === ANSWERED) {
+      panel.querySelector("[data-options-changed]")?.remove();
       actions.replaceChildren(el("div", {}, answerLine(ui, row, lost)));
       return;
     }
@@ -183,7 +191,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
       return;
     }
     const available = expandedOptions ?? row.options.slice(0, OPTION_LIMIT);
-    const extra = row.options_total - available.length;
+    const extra = expandedOptions === null ? row.options_total - available.length : 0;
     const expandOptions = (event) => expand(event.currentTarget, OPTIONS_FIELD, (value) => {
       expandedOptions = value;
       renderActions();
@@ -220,21 +228,28 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
       const control = actions.querySelector('[data-option="' + index + '"]');
       if (control !== null) control.focus();
     } }, "Cancel");
+    const confirmation = el("b", {}, label);
     const form = el("form", { class: "confirm" },
-      written ? el("label", {}, "Your answer", answerBox) : el("div", {}, el("b", {}, label), " will be recorded as your answer."),
+      written ? el("label", {}, "Your answer", answerBox) : el("div", {}, confirmation, " will be recorded as your answer."),
       el("label", {}, "Reason (optional, shown to the agent)", reason), errors,
       el("div", { class: "row-btns" }, cancel, submit));
-    selected = { index, label, written, text: () => answerBox.value.trim(), why: () => reason.value.trim(), draft: ui.drafts.track(form) };
+    bindSubmitShortcut(form);
+    selected = { index, label, confirmation, written, submit, errors, text: () => answerBox.value.trim(),
+      why: () => reason.value.trim(), draft: ui.drafts.track(form) };
     panel.replaceChildren(form);
     for (const option of actions.querySelectorAll("[data-option]")) {
       option.setAttribute("aria-pressed", String(option === button));
     }
     (written ? answerBox : reason).focus();
+    if (!written) {
+      selected.options = expandedOptions ?? optionValues(row);
+      checkOptions(selected, row, selected.options);
+    }
     const key = submissionKey(form);
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (busy) return;
+      if (busy || submit.disabled || !panel.contains(form)) return;
       const answer = written ? answerBox.value.trim() : index;
       if (answer === "") {
         answerBox.focus();
@@ -252,7 +267,25 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
       try {
         let result;
         try {
-          result = await ui.api.call(ANSWER, args);
+          if (written) result = await ui.api.call(ANSWER, args);
+          else {
+            const original = await selected.options;
+            let conflict = null;
+            for (let attempt = 1; ; attempt += 1) {
+              const detail = await ui.api.call(SHOW_TASK, taskArgs(row));
+              if (conflict && (detail.resolution === ANSWERED || detail.archived || detail.ancestor_historical)) throw conflict;
+              const current = await fullField(ui, row, detail, OPTIONS_FIELD);
+              if (!card.isConnected || !validateOptions(selected, original, current)) return;
+              if (attempt > ANSWER_ATTEMPTS) throw conflict;
+              try {
+                result = await ui.api.call(ANSWER, { ...args, if_revision: detail.revision });
+                break;
+              } catch (error) {
+                if (!ui.api.isError(error, CONFLICT) || error.detail?.current_revision === undefined) throw error;
+                conflict = error;
+              }
+            }
+          }
         } catch (error) {
           if (!ui.api.isError(error, CONFLICT)) throw error;
           missed = null;
@@ -275,7 +308,9 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
         ui.toast('Recorded "' + result.answer + '" for ' + row.id + ".");
         if (inLayer) {
           try {
-            update((await readDecision(ui, row)).row);
+            const recorded = (await readDecision(ui, row)).row;
+            update(recorded);
+            if (onConflict !== null) onConflict(recorded);
           } catch (error) {
             if (!ui.api.isError(error, null)) throw error;
             actions.replaceChildren();
@@ -343,6 +378,52 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
     return null;
   }
 
+  function optionValues(source) {
+    if (source.options.length === source.options_total &&
+        source.options.every(label => Array.from(label).length < OPTION_PREVIEW_CHARS)) return source.options;
+    return fullOptions(source);
+  }
+
+  function fullOptions(source) {
+    return ui.api.call(SHOW_TASK, taskArgs(source)).then(detail => fullField(ui, source, detail, OPTIONS_FIELD));
+  }
+
+  async function checkOptions(choice, source, values) {
+    choice.submit.disabled = true;
+    let original, current;
+    try {
+      [original, current] = await Promise.all([choice.options, values]);
+    } catch (error) {
+      if (selected === choice && row === source) choice.errors.replaceChildren(report(error));
+      return;
+    }
+    if (selected !== choice || row !== source) return;
+    if (validateOptions(choice, original, current)) {
+      choice.label = original[choice.index - 1];
+      choice.confirmation.textContent = choice.label;
+      choice.submit.disabled = false;
+    }
+  }
+
+  function validateOptions(choice, original, current) {
+    const label = original[choice.index - 1];
+    const matches = label === choice.label || (Array.from(choice.label).length === OPTION_PREVIEW_CHARS &&
+      label !== undefined && label.startsWith(choice.label));
+    if (matches && original.length === current.length &&
+        original.every((value, index) => value === current[index])) return true;
+    const reason = choice.why();
+    choice.draft.discard();
+    removePanel();
+    expandedOptions = current;
+    renderActions();
+    const notice = el("div", { class: "refusal decision-conflict", role: "alert", tabindex: "-1",
+      "data-options-changed": true }, "The options changed. Choose an answer again.");
+    if (reason) notice.append(el("div", {}, reason));
+    panel.replaceChildren(notice);
+    notice.focus();
+    return false;
+  }
+
   function update(next) {
     // An answered row never shows beside a live confirm panel (2.1).
     if (next.resolution === ANSWERED && row.resolution !== ANSWERED && selected !== null) {
@@ -352,16 +433,21 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
       } else settleAnswered(next, null);
       return;
     }
+    if (busy && selected !== null) {
+      missed = next;
+      return;
+    }
     const control = card.contains(card.ownerDocument.activeElement) ? card.ownerDocument.activeElement : null;
     const focused = focusedControl(control);
     if (row.revision !== next.revision) {
       expandedDesc = null;
       expandedOptions = null;
     }
+    if (next.resolution !== ANSWERED) lost = null;
     row = next;
     renderHead();
-    // The confirm panel owns its inputs and selection, including when the dialog reloads.
-    if (selected === null) renderActions();
+    if (selected === null || selected.written) renderActions();
+    else checkOptions(selected, row, optionValues(row));
     if (control !== null && !control.isConnected) {
       const same = focused === null ? undefined
         : [...card.querySelectorAll("[" + focused.name + "]")].find((item) => item.getAttribute(focused.name) === focused.value);
@@ -575,20 +661,60 @@ export async function openDecisionDialog(ui, host, ref) {
   const entries = el("ul", { class: "decision-history" });
   let current = initial;
   let previewed = false;
-  const sub = () => [
-    el("div", { class: "decision-breadcrumb" }, ui.projects.name(ref.project),
-      current.ancestors.length ? el("span", { class: "faint" }, "/") : null,
-      ancestorPath(current.ancestors, current.omitted, (item) => ui.dialogs.openTask({ project: ref.project, id: item.id }))),
-    zoneLabel(ui.clock),
-  ];
-  const heading = dialogHead(initial.row.title, el("div", { class: "decision-path" }, sub()), () => ui.dialogs.close(),
+  const path = el("div", { class: "decision-breadcrumb" });
+  const heading = dialogHead(initial.row.title, zoneLabel(ui.clock), () => ui.dialogs.close(),
     { hideTitle: true, focusTitle: true });
+  const close = heading.querySelector(".close-x");
+  const bar = el("div", { class: "decision-bar" }, close);
+  heading.querySelector(".dlg-title").append(path, bar);
+  const key = submissionKey(popup);
+  const errors = el("div", { class: "decision-errors" });
+  heading.append(errors);
+  async function reopen(event) {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
+    errors.replaceChildren();
+    const request = { ...args, author: { kind: "owner" }, if_revision: current.row.revision };
+    try {
+      await ui.api.call("task_reopen", { ...request, request_key: key.forRequest("task_reopen", request) });
+      key.clear();
+      ui.toast("Reopened " + ref.id + ".");
+      await ui.live.refresh();
+    } catch (error) {
+      if (!ui.api.isError(error, null)) throw error;
+      errors.replaceChildren(operationError("Ori did not reopen " + ref.id + ".", error));
+    } finally {
+      button.disabled = false;
+    }
+  }
   const content = createDecisionCard(ui, initial.row, { context: false, open: false, onConflict: renderHistory });
-  const historyDetails = disclosure("History", entries);
+  const historyDetails = disclosure([ico("chevronRight"), "History"], entries);
   historyDetails.className = "decision-disclosure";
   popup.append(heading, el("div", { class: "dlg-body" }, deferred, content.el, historyDetails));
 
   function renderHistory(row) {
+    current.row = row;
+    const project = ui.projects.name(ref.project);
+    if (current.ancestors.length) {
+      path.replaceChildren(project, el("span", { class: "faint" }, "/"),
+        ancestorPath(current.ancestors, current.omitted, (item) => ui.dialogs.openTask({ project: ref.project, id: item.id })));
+    } else path.textContent = project + " / Project decisions";
+    const answered = row.resolution === ANSWERED;
+    const reason = row.archived || row.ancestor_historical ? "Archived branch is read-only" : null;
+    const trigger = el("button", { type: "button", class: "btn small" }, ico("more"), "Actions");
+    const action = (label, kind, disabled) => ({ label, disabled, onSelect() {
+      trigger.focus();
+      ui.dialogs.openForm(kind, { ...args, path: null });
+    } });
+    const focused = bar.contains(popup.ownerDocument.activeElement);
+    bar.replaceChildren(...answered && reason === null ? [
+      el("button", { type: "button", class: "btn small", onClick: reopen }, ico("reopen"), "Reopen"),
+    ] : [], menu(trigger, [
+      action("Edit question & options", "edit", reason ?? (answered ? "Reopen the decision before editing" : null)),
+      action("Move to another parent or project", "move", reason),
+    ]), close);
+    if (focused) trigger.focus();
     const entry = (by, at, text) => el("li", {}, actor(by), when(at, ui), el("span", { class: "what" }, text));
     entries.replaceChildren(entry(row.asker, row.created_at, "Asked with " + (row.options_total || "no") + " options"));
     if (row.resolution === ANSWERED) entries.append(entry(row.answerer, row.answered_at, "Answered " + row.answer));
@@ -603,12 +729,18 @@ export async function openDecisionDialog(ui, host, ref) {
     },
     async refresh(change) {
       if (change.initial) return;
-      const next = await readDecision(ui, ref);
+      let next;
+      try {
+        next = await readDecision(ui, ref);
+      } catch (error) {
+        if (!ui.api.isError(error, "not_found")) throw error;
+        if (change.canApply()) await ui.dialogs.missingTask(popup);
+        return;
+      }
       if (!change.canApply()) return;
       if (next.row.revision !== current.row.revision || change.reload) {
         current = next;
         heading.querySelector("h2").textContent = next.row.title;
-        heading.querySelector(".decision-path").replaceChildren(...sub());
         heading.querySelector("[data-zone]").hidden = next.row.created_at === null && next.row.answered_at === null;
         content.update(next.row);
         renderHistory(next.row);

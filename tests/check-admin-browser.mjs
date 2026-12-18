@@ -81,7 +81,7 @@ async function backdrop(where) {
   await mouse(point);
 }
 
-const modalClosed = () => wait(() => evaluate("!document.querySelector('dialog#modal').open"), "Modal closed");
+const modalClosed = () => wait(() => evaluate("!document.querySelector('dialog#modal[open], dialog#modal [data-layer]')"), "Modal closed");
 const visibleZones = () => evaluate("[...document.querySelectorAll('[data-zone]')].filter((e)=>!e.closest('dialog')&&e.checkVisibility({visibilityProperty:true})).length");
 const zonesAre = (count, description) => wait(async () => await visibleZones() === count, description);
 
@@ -248,6 +248,7 @@ async function expected(api) {
   } while (cursor);
   return {
     badge: status.counts.open_decisions + flows.filter((f) => f.state === "waiting").length,
+    open_decisions: status.counts.open_decisions,
     pages: { tasks: status.counts.open_tasks, flows: flows.filter((f) => f.state !== "closed").length, projects: status.counts.projects },
     projects: status.projects,
   };
@@ -256,6 +257,7 @@ async function expected(api) {
 async function sidebar(fixture, want) {
   const entries = await evaluate(`[...document.querySelectorAll('#sidebar .proj-entry')].map((e)=>({project:e.dataset.project,
     mark:e.querySelector('.mark').textContent,name:e.querySelector('b').textContent,line:e.querySelector('small').innerText,
+    timeText:e.querySelector('small time')?.innerText??null,timeTitle:e.querySelector('small time')?.title??null,
     count:e.querySelector('.count-you')?.textContent??null}))`);
   const names = Object.fromEntries(Object.entries(fixture.projects).map(([name, path]) => [path, name]));
   assert.deepEqual(entries.map((e) => e.project).sort(), want.projects.map((p) => p.project).sort());
@@ -264,7 +266,12 @@ async function sidebar(fixture, want) {
     assert.equal(entry.name, names[row.project]);
     assert.equal(entry.mark, row.key.slice(0, 2));
     assert.equal(entry.count, row.open_decisions ? String(row.open_decisions) : null);
-    assert(row.last_activity_at ? entry.line.startsWith("Last change") : entry.line === "No tasks yet", js(entry));
+    if (row.last_activity_at) {
+      assert(entry.timeText && !entry.line.startsWith("Last change"), "Concise relative sidebar subtitle: " + js(entry));
+      assert(entry.timeTitle?.startsWith("Last change "), "Sidebar time title starts with Last change: " + js(entry));
+    } else {
+      assert.equal(entry.line, "No tasks yet", js(entry));
+    }
   }
   assert.equal((entries.find((e) => e.name === "HRB")).line, "No tasks yet");
   const pages = await evaluate(`Object.fromEntries([...document.querySelectorAll('#sidebar .wsnav:not(.sheet-only) a')].map((a)=>
@@ -274,11 +281,37 @@ async function sidebar(fixture, want) {
 
 const badgeText = () => evaluate("document.querySelector('.views a[href=\"/\"] .count-you')?.textContent??null");
 
+async function shellAlignment() {
+  const boxes = await evaluate(`(()=>{
+    const req=(s)=>{const e=document.querySelector(s);if(!e||!e.checkVisibility())return null;const r=e.getBoundingClientRect();
+      return {left:r.left,right:r.right,width:r.width};};
+    const brand=document.querySelector('#top a.brand');
+    return {
+      brandHref:brand?.getAttribute('href')??null,brandLabel:brand?.getAttribute('aria-label')??null,
+      brand:req('#top a.brand'),sidebar:req('#sidebar'),views:req('#top .views'),
+      firstTab:req('#top .views a:first-child'),main:req('#main'),h1:req('#view h1'),
+    };})()`);
+  assert.equal(boxes.brandHref, "/", "Brand is a home link");
+  assert.equal(boxes.brandLabel, "Ori home", "Brand accessible label");
+  for (const key of ["brand", "sidebar", "views", "firstTab", "main", "h1"]) {
+    assert(boxes[key], "Missing visible shell element: " + key);
+  }
+  assert(Math.abs(boxes.brand.right - boxes.sidebar.right) <= 1, "R1 brand.right === sidebar.right: " + js(boxes));
+  assert(Math.abs(boxes.sidebar.right - 240) <= 1, "R1 sidebar width 240px: " + js(boxes.sidebar));
+  assert(Math.abs(boxes.views.left - boxes.main.left) <= 1, "R1 views.left === main.left: " + js(boxes));
+  assert(Math.abs(boxes.firstTab.left - boxes.h1.left) <= 1, "R2 first top tab left === h1 left: " + js(boxes));
+}
+
 async function views(base, want) {
   await navigate(base);
   await viewIs("needs");
-  const links = [["decisions", "Decisions"], ["timeline", "Timeline"], ["tasks", "All tasks " + want.pages.tasks],
-    ["flows", "All flows " + want.pages.flows], ["projects", "All projects " + want.pages.projects]];
+  await shellAlignment();
+  if (want.open_decisions > 0) {
+    assert.equal(await evaluate("document.querySelector('#top .views a[href=\"/?view=decisions\"] .count-neutral')?.textContent??null"),
+      String(want.open_decisions), "Decisions top-bar count-neutral badge");
+  }
+  const links = [["decisions", want.open_decisions ? "Decisions " + want.open_decisions : "Decisions"], ["timeline", "Timeline"],
+    ["tasks", "All tasks " + want.pages.tasks], ["flows", "All flows " + want.pages.flows], ["projects", "All projects " + want.pages.projects]];
   for (const [view, name] of links) {
     await clickByName("link", name);
     await viewIs(view);
@@ -294,11 +327,38 @@ async function views(base, want) {
     await evaluate("history.forward()");
     await viewIs(view);
   }
+  await press("#top a.brand");
+  await viewIs("needs");
+  assert.deepEqual(await query(), {}, "Brand link navigates home");
 }
 
 async function search(base) {
   await navigate(base + "?view=decisions");
   await viewIs("decisions");
+  assert(await evaluate(`(()=>{
+    const send=(target,key,mods)=>target.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...mods}));
+    for(const tag of ["input","textarea","select","div"]){
+      const field=document.createElement(tag);
+      if(tag==="div")field.contentEditable="plaintext-only";
+      document.body.append(field);
+      try{
+        field.focus();
+        if(document.activeElement!==field || !send(field,"/",{}) || !send(field,"k",{ctrlKey:true}))return false;
+      }finally{field.remove()}
+    }
+    return ["altKey","shiftKey","ctrlKey","metaKey"].every(mod=>send(document.body,"/",{[mod]:true})) &&
+      ["altKey","shiftKey","metaKey"].every(mod=>send(document.body,"k",{ctrlKey:true,[mod]:true}));
+  })()`), "Editing and extra modifiers suppress Search");
+  for (const modifier of ["ctrlKey", "metaKey"]) {
+    assert.equal(await evaluate(`document.body.dispatchEvent(new KeyboardEvent("keydown",
+      {key:"k",bubbles:true,cancelable:true,${modifier}:true}))`), false);
+    await wait(() => modalRoot("[data-dialog=search]"), "Search opens with " + modifier);
+    assert(await evaluate(`document.querySelector("dialog[open] .close-x").dispatchEvent(new KeyboardEvent("keydown",
+      {key:"k",ctrlKey:true,bubbles:true,cancelable:true}))`), "Modal owns the keyboard");
+    await escape();
+    await modalClosed();
+    assert.deepEqual(await query(), { view: "decisions" });
+  }
   await key("/", "Slash", 191);
   await wait(() => modalRoot("[data-dialog=search]"), "Search dialog");
   assert(await focused("dialog#modal [data-dialog=search] input"), "Search input focused");
@@ -317,7 +377,161 @@ async function filter() {
     assert.deepEqual(await shown(), expected);
   }
   assert(await evaluate("document.querySelector('#sidebar').innerText.includes('No project matches this filter.')"));
-  await evaluate("(()=>{const f=document.querySelector('#sidebar .find');f.value='';f.dispatchEvent(new Event('input'))})()");
+  assert(await evaluate("Boolean(document.querySelector('#sidebar .side-find .input-clear')?.checkVisibility())"),
+    "Sidebar find clear button visible");
+  await press("#sidebar .side-find .input-clear");
+  await wait(async () => (await shown()).length === 4, "Clearing sidebar find restores all projects");
+  assert.equal(await evaluate("document.querySelector('#sidebar .find').value"), "");
+  assert.equal(await evaluate("document.querySelector('#sidebar .side-find .input-clear').hidden"), true);
+}
+
+async function resetTheme() {
+  await evaluate(`(()=>{
+    delete document.documentElement.dataset.theme;
+    const raw=sessionStorage.getItem("ori.portal");
+    if(raw===null)return;
+    let data;
+    try{data=JSON.parse(raw);}catch{return;}
+    if(data&&typeof data==="object"&&!Array.isArray(data)&&Object.hasOwn(data,"theme")){
+      delete data.theme;
+      if(Object.keys(data).length)sessionStorage.setItem("ori.portal",JSON.stringify(data));
+      else sessionStorage.removeItem("ori.portal");
+    }
+  })()`);
+}
+
+async function themeAndBadge(base, fixture, want) {
+  const api = adminApi(fixture.port);
+  const setScheme = (scheme) => cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  const surface = () => evaluate(`({
+    theme:document.documentElement.dataset.theme??null,
+    scheme:getComputedStyle(document.documentElement).colorScheme,
+    bg:getComputedStyle(document.body).backgroundColor,
+    label:document.querySelector('#top .theme-btn .theme-label')?.textContent??null,
+    stored:sessionStorage.getItem("ori.portal"),
+  })`);
+  const LIGHT_BG = "rgb(244, 245, 247)";
+  const DARK_BG = "rgb(14, 18, 23)";
+
+  await setScheme("light");
+  await navigate(base);
+  await viewIs("needs");
+  await resetTheme();
+  await evaluate(`sessionStorage.setItem("ori.portal", JSON.stringify({keep:"yes"}))`);
+  await session.reload();
+  await viewIs("needs");
+  assert(await evaluate("Boolean(document.querySelector('#top .theme-btn'))"), "Theme toggle button exists");
+  let cur = await surface();
+  assert.equal(cur.theme, null);
+  assert.equal(cur.label, "System");
+  assert.equal(cur.bg, LIGHT_BG);
+
+  await press("#top .theme-btn");
+  await setScheme("dark");
+  cur = await surface();
+  assert.equal(cur.theme, "light");
+  assert.equal(cur.label, "Light");
+  assert.equal(cur.scheme, "light");
+  assert.equal(cur.bg, LIGHT_BG, "Light theme overrides dark prefers-color-scheme");
+  assert.deepEqual(JSON.parse(cur.stored), { keep: "yes", theme: "light" });
+  await session.reload();
+  await viewIs("needs");
+  cur = await surface();
+  assert.equal(cur.theme, "light");
+  assert.equal(cur.bg, LIGHT_BG, "Light theme survives reload");
+
+  await press("#top .theme-btn");
+  await setScheme("light");
+  cur = await surface();
+  assert.equal(cur.theme, "dark");
+  assert.equal(cur.label, "Dark");
+  assert.equal(cur.scheme, "dark");
+  assert.equal(cur.bg, DARK_BG, "Dark theme overrides light prefers-color-scheme");
+  assert.deepEqual(JSON.parse(cur.stored), { keep: "yes", theme: "dark" });
+  await session.reload();
+  await viewIs("needs");
+  cur = await surface();
+  assert.equal(cur.theme, "dark");
+  assert.equal(cur.bg, DARK_BG, "Dark theme survives reload");
+
+  await press("#top .theme-btn");
+  cur = await surface();
+  assert.equal(cur.theme, null);
+  assert.equal(cur.label, "System");
+  assert.equal(cur.bg, LIGHT_BG, "System follows emulated light");
+  assert.deepEqual(JSON.parse(cur.stored), { keep: "yes" }, "System removes only theme key and preserves other keys");
+  await setScheme("dark");
+  assert.equal((await surface()).bg, DARK_BG, "System follows emulated dark");
+  await setScheme("light");
+  await resetTheme();
+
+  // Separate sessionStorage getter failure test.
+  const getterBlock = await cdp("Page.addScriptToEvaluateOnNewDocument", {
+    source: "Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Blocked', 'SecurityError'); }, configurable: true });",
+  });
+  try {
+    await navigate(base);
+    await viewIs("needs");
+    assert(await evaluate("Boolean(document.querySelector('#top .theme-btn'))"), "Theme toggle renders when sessionStorage getter throws");
+    await press("#top .theme-btn");
+    assert.equal(await evaluate("document.documentElement.dataset.theme"), "light");
+    await press("#top .theme-btn");
+    assert.equal(await evaluate("document.documentElement.dataset.theme"), "dark");
+    await press("#top .theme-btn");
+    assert.equal(await evaluate("document.documentElement.dataset.theme ?? null"), null);
+  } finally {
+    await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: getterBlock.identifier });
+  }
+
+  await navigate(base);
+  await viewIs("needs");
+  assert.deepEqual(await evaluate(`(async()=>{
+    const {createStorage}=await import("/admin/dom.js");
+    const key="ori.portal", before=sessionStorage.getItem(key);
+    try {
+      sessionStorage.setItem(key,JSON.stringify({sentinel:true}));
+      const storage=createStorage({
+        getItem(){throw new DOMException("Denied","SecurityError");},
+        setItem:sessionStorage.setItem.bind(sessionStorage),
+      });
+      storage.write("theme","light");
+      return JSON.parse(sessionStorage.getItem(key));
+    } finally {
+      if(before===null)sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key,before);
+    }
+  })()`), { sentinel: true }, "A failed read prevents overwriting unrelated storage keys");
+
+  // Separate sessionStorage read/write/remove failure test.
+  const methodBlock = await cdp("Page.addScriptToEvaluateOnNewDocument", {
+    source: `for (const name of ['getItem', 'setItem', 'removeItem']) {
+      Storage.prototype[name] = function() { throw new DOMException('Denied', 'SecurityError'); };
+    }`,
+  });
+  try {
+    await navigate(base);
+    await viewIs("needs");
+    assert(await evaluate("Boolean(document.querySelector('#top .theme-btn'))"), "Theme toggle renders when storage methods throw");
+    await press("#top .theme-btn");
+    assert.equal(await evaluate("document.documentElement.dataset.theme"), "light");
+    await press("#top .theme-btn");
+    assert.equal(await evaluate("document.documentElement.dataset.theme"), "dark");
+    await press("#top .theme-btn");
+    assert.equal(await evaluate("document.documentElement.dataset.theme ?? null"), null);
+  } finally {
+    await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: methodBlock.identifier });
+  }
+
+  // Live Decisions top-bar count tracks answers and reopens.
+  await navigate(base);
+  await viewIs("needs");
+  const decBadge = () => evaluate("document.querySelector('#top .views a[href=\"/?view=decisions\"] .count-neutral')?.textContent??null");
+  assert.equal(await decBadge(), String(want.open_decisions));
+  const decisionId = fixture.ids.BCN.decisions[0];
+  await api("task_answer", { project: fixture.projects.BCN, task: decisionId, answer: 1, author: { kind: "owner" } });
+  await wait(async () => await decBadge() === String(want.open_decisions - 1), "Decisions badge decrements on answer");
+  await api("task_reopen", { project: fixture.projects.BCN, task: decisionId, author: { kind: "owner" } });
+  await wait(async () => await decBadge() === String(want.open_decisions), "Decisions badge increments on reopen");
 }
 
 /** Phone navigation sheet: no history entry, six views and register, Esc and backdrop close, entries navigate. */
@@ -339,6 +553,8 @@ async function sheet(base, fixture, want) {
       await wait(() => evaluate("document.querySelector('#sidebar[data-sheet]')?.checkVisibility()"), "Sheet open");
     };
     await open();
+    assert(await evaluate(`document.querySelector("#sidebar .sheet-head button").dispatchEvent(
+      new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true,cancelable:true}))`), "Sheet suppresses Search");
     assert.equal(await evaluate("history.state?.sheetMarker"), true, "Opening the sheet adds no history entry");
     assert.deepEqual(await query(), {});
     const links = await evaluate("[...document.querySelectorAll('#sidebar a')].filter((a)=>a.checkVisibility()&&!a.closest('.projects')).map((a)=>a.firstChild.textContent.trim()||a.innerText.split('\\n')[0])");
@@ -829,6 +1045,7 @@ try {
   await forEachLayout(async () => {
     await navigate(base);
     await viewIs("needs");
+    await resetTheme();
     await sidebar(fixture, want);
     assert.equal(await badgeText(), String(want.badge));
     await checkScreen(fixture.known);
@@ -839,6 +1056,7 @@ try {
   await navigate(base);
   await viewIs("needs");
   await filter();
+  await themeAndBadge(base, fixture, want);
   await sheet(base, fixture, want);
   await zoneLabels(base, fixture);
   await readError(base, fixture);

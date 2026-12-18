@@ -43,8 +43,20 @@ async function activate(selector, target, params, fixture) {
   await checkScreen(fixture.known);
 }
 
-async function budget(selector, expected) {
+async function requireElement(selector) {
+  assert(await evaluate("Boolean(" + query(selector) + ")"), "Missing element " + selector);
+}
+
+async function style(selector, property, pseudo = null) {
+  await requireElement(selector);
+  return evaluate("getComputedStyle(" + query(selector) + "," + js(pseudo) + ")." + property);
+}
+
+async function budget(selector, expected, scheme) {
   const meter = selector + ' .meter[data-size="mini"]';
+  const guide = scheme === "light" ? "rgb(200, 208, 218)" : "rgb(52, 65, 84)";
+  assert.equal(await style(meter, "borderTopColor"), guide, ".meter border uses --guide in " + scheme);
+  assert.equal(await style(selector + " .budget-due", "whiteSpace"), "nowrap", ".budget-due does not wrap");
   assert.equal(await text(selector + " .budget-text"), expected);
   const [{ width }] = await rects(meter);
   const [{ width: finished }] = await rects(meter + " .done");
@@ -55,12 +67,96 @@ async function budget(selector, expected) {
   assert.match(await evaluate("getComputedStyle(" + query(meter + " .open") + ").backgroundImage"), /repeating-linear-gradient/);
 }
 
+async function domHelpers() {
+  const result = await evaluate(`(async()=>{
+    const {ico,inputWithClear,copyText}=await import("/admin/dom.js");
+    const svg=ico("search","extra");
+    const dots=ico("more");
+    let bad=false;
+    try{ico("missing");}catch(e){bad=e instanceof RangeError;}
+    const input=document.createElement("input");
+    input.setAttribute("aria-label","Filter tasks");
+    input.value="alpha";
+    let cleared=0;
+    const {wrap,clear,sync}=inputWithClear(input,()=>cleared++,{searchIcon:true,extraClass:"demo"});
+    const beforeClear={hasValue:wrap.classList.contains("has-value"),hasIco:wrap.classList.contains("has-ico"),
+      clearHidden:clear.hidden,clearLabel:clear.getAttribute("aria-label")};
+    clear.click();
+    const afterClear={value:input.value,cleared,hasValue:wrap.classList.contains("has-value"),clearHidden:clear.hidden};
+    input.value="beta";
+    sync();
+    const afterSync={hasValue:wrap.classList.contains("has-value"),clearHidden:clear.hidden};
+    const toasts=[];
+    const ok=await copyText({navigator:{clipboard:{writeText:async()=>{}}}},"cmd",(m)=>toasts.push(m));
+    const fail=await copyText({navigator:{clipboard:{writeText:async()=>{throw new Error("denied");}}}},"cmd",(m)=>toasts.push(m));
+    return {
+      ns:svg.namespaceURI,cls:svg.getAttribute("class"),w:svg.getAttribute("width"),h:svg.getAttribute("height"),
+      sw:svg.getAttribute("stroke-width"),hidden:svg.getAttribute("aria-hidden"),shapes:svg.childNodes.length,
+      dotsFill:dots.firstChild.getAttribute("fill"),bad,beforeClear,afterClear,afterSync,
+      ok,fail,okToast:toasts[0],failCode:toasts[1].querySelector(".copy-by-hand")?.textContent,
+    };
+  })()`);
+  assert.deepEqual(result, {
+    ns: "http://www.w3.org/2000/svg", cls: "ico extra", w: "14", h: "14", sw: "1.5", hidden: "true", shapes: 2,
+    dotsFill: "currentColor", bad: true,
+    beforeClear: { hasValue: true, hasIco: true, clearHidden: false, clearLabel: "Clear Filter tasks" },
+    afterClear: { value: "", cleared: 1, hasValue: false, clearHidden: true },
+    afterSync: { hasValue: true, clearHidden: false },
+    ok: true, fail: false, okToast: "Copied: cmd", failCode: "cmd",
+  });
+}
+
+async function projectPrimitives(root, scheme) {
+  const tab = "#view .project-tabs [role=tab][aria-selected=true]";
+  assert.notEqual(await style(tab, "boxShadow"), "none", "Active project tab shadow resolves in " + scheme);
+  const task = row("#view [role=treeitem]", root);
+  await ready(task);
+  const accentSoft = scheme === "light" ? "rgb(230, 240, 248)" : "rgb(23, 43, 62)";
+  assert.equal(await style(task + " .who", "backgroundColor"), accentSoft, ".who uses --accent-soft in " + scheme);
+}
+
+async function agentMarker(cards) {
+  assert.equal(await style(cards + " .actor.agent", "borderRadius", "::before"),
+    "1.5px", "Agent actor marker uses --r-diamond");
+}
+
+async function designPrimitives(scheme) {
+  const ink = scheme === "light" ? "rgb(20, 27, 36)" : "rgb(233, 238, 244)";
+  assert.notEqual(await style("#view .panel", "boxShadow"), "none", "Panel shadow resolves in " + scheme);
+  await requireElement("#view");
+  const styles = await evaluate(`(()=>{
+    const btn=document.createElement('button');
+    btn.type='button';
+    btn.className='btn primary';
+    btn.setAttribute('aria-busy','true');
+    btn.setAttribute('aria-disabled','true');
+    btn.textContent='Saving';
+    document.querySelector('#view').append(btn);
+    try{
+      const b=getComputedStyle(btn), spin=getComputedStyle(btn,'::before');
+      return {
+        busyCursor:b.cursor,
+        busyBg:b.backgroundColor,
+        spinnerWidth:spin.width,
+        spinnerRadius:spin.borderRadius,
+      };
+    }finally{btn.remove();}
+  })()`);
+  assert.equal(styles.busyCursor, "progress", "Busy button uses progress cursor");
+  assert.equal(styles.busyBg, ink, "Busy primary button keeps --ink fill in " + scheme);
+  assert.equal(styles.spinnerWidth, "12px", "Busy button renders 12px spinner");
+  assert.equal(styles.spinnerRadius, "999px", "Busy button spinner is circular");
+}
+
 async function textOnlyBudgets(expected) {
   for (const [id, label] of expected) {
     const selector = row(FLOW_ROWS, id);
     assert.equal(await text(selector + " .ctx"), label);
     assert.equal(await evaluate("Boolean(" + query(selector + " .meter") + ")"), false, id);
   }
+  const [dated] = expected[1];
+  assert.equal(await style(row(FLOW_ROWS, dated) + " .budget-due", "whiteSpace"), "nowrap",
+    "Uncapped budget due date does not wrap");
   assert.doesNotMatch(await text(FLOWS), /null/);
   assert.equal(await evaluate("document.querySelectorAll(" + js(FLOWS + ' [style*="NaN"]') + ").length"), 0);
 }
@@ -75,7 +171,7 @@ async function projectFlowGeometry(budgetIds) {
   })`);
   for (const style of styles) {
     const wrap = budgetIds.includes(style.id);
-    assert.deepEqual(style, { id: style.id, padding: "8px 0px", borderTop: "0px", borderBottom: "0px",
+    assert.deepEqual(style, { id: style.id, padding: "8px 6px", borderTop: "0px", borderBottom: "0px",
       titleSize: "13px", contextWrap: wrap ? "normal" : "nowrap",
       contextOverflow: wrap ? "visible" : "hidden", contextEllipsis: "ellipsis" });
   }
@@ -109,6 +205,7 @@ async function recentStatusRow(base, fixture) {
       idText:id.textContent,
       chips:chips.map((c)=>c.dataset.status),
       arrow:arrow.innerText,
+      spoken:trans.querySelector(".sr").textContent,
       aligned:[before,arrow,after].every((e)=>Math.abs(e.getBoundingClientRect().top+
         e.getBoundingClientRect().height/2-before.getBoundingClientRect().top-before.getBoundingClientRect().height/2)<1),
       fits:box.scrollWidth<=box.clientWidth,
@@ -121,6 +218,7 @@ async function recentStatusRow(base, fixture) {
   assert.equal(info.idText, fixture.ids.ATL2.root);
   assert.deepEqual(info.chips, ["planned", "blocked"]);
   assert.equal(info.arrow, "→");
+  assert.equal(info.spoken, " to ");
   assert(info.fits && info.aligned, "Both chips and the arrow fit together on one line");
   const sentence = "You changed " + fixture.ids.ATL2.root + " from Planned to Blocked";
   await wait(async () => (await session.cdp("Accessibility.getFullAXTree")).nodes.some((n) =>
@@ -147,11 +245,11 @@ async function eventSentences() {
       return line.textContent.replace(/\\s+/g," ").trim();
     })];
   })()`);
-  assert.deepEqual(sentences, [["Planned", "to", "Blocked"], "You changed ATL-T-1 to Blocked",
+  assert.deepEqual(sentences, [["Planned", "→", " to ", "Blocked"], "You changed ATL-T-1 to Blocked",
     ...Object.values(verbs).map((verb) => "You " + verb + " ATL-T-1")]);
 }
 
-async function needsRails(base, api, fixture, expected, uncapped, width) {
+async function needsRails(base, api, fixture, expected, uncapped, width, scheme) {
   const { projects: { BCN: project }, ids: { BCN: ids } } = fixture;
   const { recent } = await api("project_status", { all: true, limit: 100 });
   const { items } = await api("flow_list", { all: true });
@@ -164,9 +262,11 @@ async function needsRails(base, api, fixture, expected, uncapped, width) {
   assert.deepEqual(events, recent.slice(0, 6).map(({ event_id }) => event_id));
   assert.deepEqual(await values(FLOW_ROWS, "taskId"), active.filter(({ budget }) => budget !== null).map(({ task_id }) => task_id));
   assert.equal(await text(FLOWS + " h3 small"), active.length + " active All flows");
-  await budget(selector, expected);
+  await budget(selector, expected, scheme);
+  await designPrimitives(scheme);
   await textOnlyBudgets(uncapped);
   await railLayout(width);
+  await agentMarker("#view [data-group=decisions] .dcard");
   await checkScreen(fixture.known);
   await previewsActivate();
   await ready(selector);
@@ -179,7 +279,7 @@ async function needsRails(base, api, fixture, expected, uncapped, width) {
   await activate(link, "#view [data-view=timeline] .timeline-event", { view: "timeline" }, fixture);
 }
 
-async function projectRails(base, api, fixture, expected, uncapped, width) {
+async function projectRails(base, api, fixture, expected, uncapped, width, scheme) {
   const { projects: { BCN: project }, ids: { BCN: ids } } = fixture;
   const address = url(base, { project });
   const { recent, decisions_open: decisions, counts } = await api("project_status", { project });
@@ -196,7 +296,9 @@ async function projectRails(base, api, fixture, expected, uncapped, width) {
   assert.deepEqual(await values(FLOW_ROWS + ":has(.meter)", "taskId"), [ids.root]);
   assert.equal(await text(row(FLOW_ROWS, ids.wait_child) + " .ctx"), "Waiting for " + ids.wait_key);
   assert.equal(await text(row(FLOW_ROWS, ids.paused) + " .ctx"), "Pier sections 1-4 surveyed.");
-  await budget(selector, expected);
+  await budget(selector, expected, scheme);
+  await designPrimitives(scheme);
+  await projectPrimitives(ids.root, scheme);
   await textOnlyBudgets(uncapped);
   await projectFlowGeometry([ids.root, ...uncapped.map(([id]) => id)]);
   assert.deepEqual(await values(WAITING + " .qrow", "taskId"), decisions.slice(0, 5).map(({ id }) => id));
@@ -236,6 +338,7 @@ async function projectRails(base, api, fixture, expected, uncapped, width) {
   await evaluate(query(more) + ".focus()");
   await activate(more, "#view [role=tabpanel][data-tab=decisions] .dcard", { project, tab: "decisions" }, fixture);
   await ready("#project-tab-decisions .tabcount");
+  await agentMarker("#view [role=tabpanel][data-tab=decisions] .dcard");
   await wait(() => evaluate('document.activeElement?.id === "project-tab-decisions"'),
     "Capped rail link focuses the Decisions tab");
 
@@ -291,17 +394,20 @@ try {
   await session.start();
   await forEachLayout(() => recentStatusRow(base, fixture), { phone: true });
   await eventSentences();
+  await domHelpers();
   const [uncapped, dated, zero] = await seedTextOnlyBudgets(api, project, fixture.dates.deadline);
   await forEachLayout(async ({ width, scheme }) => {
     const date = await evaluate("new Date(" + js(fixture.dates.deadline) +
       ").toLocaleDateString(undefined, { day: 'numeric', month: 'short' })");
     const expected = BUDGET.finished + " of " + BUDGET.cap + " rounds, " + BUDGET.open + " in progress, due " + date;
     const textOnly = [[uncapped, "0 rounds"], [dated, "0 rounds, due " + date], [zero, "0 of 0 rounds"]];
-    await needsRails(base, api, fixture, expected, textOnly, width);
-    await projectRails(base, api, fixture, expected, textOnly, width);
+    await needsRails(base, api, fixture, expected, textOnly, width, scheme);
+    await projectRails(base, api, fixture, expected, textOnly, width, scheme);
     const zeroFlow = TASK + '[data-tab=flow][data-task=' + js(zero) + '] .task-flow';
     await navigate(url(base, { project, tproject: project, task: zero, dtab: "flow" }));
     await ready(zeroFlow);
+    assert.notEqual(await style("dialog#modal[open]", "boxShadow"),
+      "none", "Modal shadow resolves in " + scheme);
     assert.match(await text(zeroFlow), /0 of 0 rounds used/);
     assert.doesNotMatch(await text(zeroFlow), /NaN|No round limit\./);
     assert.equal(await evaluate(query(zeroFlow + ' .meter, ' + zeroFlow + ' [style*="NaN"]') + " === null"), true);

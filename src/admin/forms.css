@@ -1,18 +1,23 @@
-.field{display:grid;gap:4px;font-size:12.5px;color:var(--muted)}
+.field{display:grid;min-width:0;gap:4px;font-size:12.5px;color:var(--muted)}
 .field span{font-weight:600;color:var(--ink);font-size:13px}
 .field small{color:var(--faint)}
-.field input,.field select,.field textarea{width:100%;border:1px solid var(--control-line);border-radius:7px;padding:7px 9px;background:var(--surface);resize:vertical}
+.field :is(input,select){height:var(--ctrl-h);width:100%;min-width:0}
+.field input,.field textarea{width:100%;border:1px solid var(--control-line);border-radius:var(--r-md);padding:7px 9px;background:var(--surface);resize:vertical}
+.option-list{display:grid;gap:6px;padding:0}
+.option-row{display:flex;align-items:center;gap:8px}
+.option-row textarea{min-width:0}
+.field>.btn{justify-self:start}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
 .form-grid .wide{grid-column:1/-1}
 .form-note{font-size:12.5px;color:var(--faint)}
 @media (max-width:760px){.form-grid{grid-template-columns:1fr}}
 .form-errors:not(:empty),.form-intro{margin-bottom:12px}
-.form-read-only{height:34px;display:flex;align-items:center;padding:0 9px;border:1px dashed var(--line);border-radius:7px;color:var(--ink);font-size:14px}
+.form-read-only{height:34px;display:flex;align-items:center;padding:0 9px;border:1px dashed var(--line);border-radius:var(--r-md);color:var(--ink);font-size:14px}
 .form-more{font-size:12.5px;color:var(--muted)}
 .form-more .form-grid{margin-top:8px}
-.form-conflict,.form-callout[data-cross=true]{display:grid;gap:8px;padding:12px;border-radius:8px;background:var(--paused-soft);font-size:13px;overflow-wrap:anywhere}
+.form-conflict,.form-callout[data-cross=true]{display:grid;gap:8px;padding:12px;border-radius:var(--r-md);background:var(--paused-soft);border:1px solid color-mix(in srgb,var(--paused) 25%,transparent);font-size:13px;overflow-wrap:anywhere}
 .form-parents-error:empty{display:none}
-.form-callout{padding:10px;border-radius:7px;background:var(--raised);font-size:13px;overflow-wrap:anywhere}
+.form-callout{padding:10px;border-radius:var(--r-md);background:var(--raised);font-size:13px;overflow-wrap:anywhere}
 .form-conflict[role=alert]{margin-bottom:12px}
 .form-conflict table,.form-mapping{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
 .form-conflict :is(th,td){padding:4px 10px 4px 0;text-align:left;vertical-align:top;overflow-wrap:anywhere}

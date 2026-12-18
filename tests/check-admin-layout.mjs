@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, clippedByAncestor, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const STEP = 16;
@@ -26,6 +26,7 @@ const KEYS = Object.freeze({
   ArrowUp: ["ArrowUp", 38],
   ArrowLeft: ["ArrowLeft", 37],
   ArrowRight: ["ArrowRight", 39],
+  " ": ["Space", 32],
   Enter: ["Enter", 13],
   Escape: ["Escape", 27],
 });
@@ -52,9 +53,17 @@ const toastShows = (text) => wait(() => evaluate(`document.querySelector('#toast
 
 async function key(name) {
   const [code, keyCode] = KEYS[name];
-  const text = name === "Enter" ? "\r" : undefined;
+  const text = name === "Enter" ? "\r" : name === " " ? " " : undefined;
   await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: keyCode, text });
   await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: keyCode });
+}
+
+async function selectRow(id) {
+  assert(await exists(row(id)), "Row exists to select: " + id);
+  await evaluate(`document.querySelector(${js(row(id))}).focus({preventScroll:true})`);
+  await key(" ");
+  await wait(async () => await evaluate(`document.querySelector(${js(row(id))})?.getAttribute('aria-selected')`) === "true",
+    id + " selected");
 }
 
 /** Press and release the mouse at the centre of the one visible element that matches selector. */
@@ -91,51 +100,142 @@ async function projectReady() {
 function measure() {
   return evaluate(`[...document.querySelectorAll('#view [role=treeitem]')].filter((e)=>!e.hidden).map((e)=>{
     const box=(s)=>{const n=e.querySelector(s);if(!n||!n.checkVisibility())return null;const r=n.getBoundingClientRect();
-      return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,centre:r.left+r.width/2};};
+      return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,centre:r.left+r.width/2};};
+    const idEl=e.querySelector('.id'), chipEl=e.querySelector('.chip'), rr=e.getBoundingClientRect();
     return {id:e.dataset.taskId,level:Number(e.getAttribute('aria-level')),expanded:e.getAttribute('aria-expanded'),
-      selected:e.getAttribute('aria-selected'),cell:box('.cell'),disc:box('.disc'),idBox:box('.id'),dot:box('.flowdot'),
-      chip:box('.chip'),need:box('.need'),main:box('.rowmain'),gut:box('.gut'),
-      guides:[...e.querySelectorAll('.guide')].map((g)=>{const r=g.getBoundingClientRect();
-        return {level:Number(g.dataset.level),centre:r.left+r.width/2,colour:getComputedStyle(g).backgroundColor};})};})`);
+      selected:e.getAttribute('aria-selected'),cell:box('.cell'),disc:box('.disc'),idBox:box('.id'),titleBox:box('.title'),
+      dot:box('.flowdot'),chip:box('.chip'),need:box('.need'),main:box('.rowmain'),gut:box('.gut'),
+      rowBox:{left:rr.left,right:rr.right},
+      idClipped:(${clippedByAncestor})(idEl),
+      chipClipped:(${clippedByAncestor})(chipEl),
+      guides:[...e.querySelectorAll('.guide')].filter((g)=>g.checkVisibility()).map((g)=>{const r=g.getBoundingClientRect();
+        return {level:Number(g.dataset.level),centre:r.left+r.width/2,right:r.right,colour:getComputedStyle(g).backgroundColor};})};})`);
 }
 
-function near(a, b, what) {
-  assert(Math.abs(a - b) <= TOLERANCE, what + ": " + a + " vs " + b);
+function near(a, b, what, tol = TOLERANCE) {
+  assert(Math.abs(a - b) <= tol, what + ": " + a + " vs " + b);
 }
 
-function same(values, what) {
+function same(values, what, tol = TOLERANCE) {
   assert(values.length > 0, what + ": no values");
-  near(Math.min(...values), Math.max(...values), what);
+  near(Math.min(...values), Math.max(...values), what, tol);
 }
 
-/** Guides drop from the ancestor disclosures; disclosure, ID, flow dot, chip and Needs input keep fixed columns. */
-async function geometry(width) {
+async function toolbarHeights(container) {
+  assert(await exists(container), "Toolbar container exists: " + container);
+  const controls = await evaluate(`[...document.querySelectorAll(${js(container + " > *")})].flatMap((node)=>{
+    const target=node.tagName==='LABEL'?[node.querySelector('select,input,.input-wrap')]:node.matches('.subfilters-end')?[...node.children]:[node];
+    return target.filter((e)=>e&&e.checkVisibility()).map((e)=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}));
+  })`);
+  assert(controls.length > 0, "Visible outer controls in " + container);
+  for (const c of controls) near(c.h, 32, container + " control height " + c.tag + "." + c.cls, 1);
+}
+
+/** Guides drop from the ancestor disclosures; ID, title and status chip align in columns across layouts. */
+async function geometry(width, fixture = null) {
+  const panelWidth = await evaluate("document.querySelector('#view .tree-panel')?.getBoundingClientRect().width ?? 0");
+  assert(panelWidth > 0, "Tree panel rendered");
+  await toolbarHeights("#view .tree-tools");
+  await toolbarHeights("#view .tree-subfilters");
   const rows = await measure();
   assert(rows.length > 0, "Rows shown");
+  const wide = panelWidth > 680;
+  const isPhone = width <= PHONE_WIDTH;
   const ancestors = [];
   for (const r of rows) {
     const depth = r.level - 1;
+    const pd = isPhone ? Math.min(depth, 6) : depth;
     ancestors.length = depth;
-    near(r.disc.centre, r.cell.left + depth * STEP + HALF_STEP, r.id + " disclosure centre");
-    assert.equal(r.guides.length, depth, r.id + " guides");
-    for (const guide of r.guides) near(guide.centre, ancestors[guide.level].disc.centre, r.id + " guide " + guide.level);
+    near(r.disc.centre, r.cell.left + pd * STEP + HALF_STEP, r.id + " disclosure centre");
+    assert.equal(r.guides.length, pd, r.id + " visible guides");
+    for (const guide of r.guides) {
+      near(guide.centre, ancestors[guide.level].disc.centre, r.id + " guide " + guide.level);
+      if (!wide) assert(guide.right <= r.chip.left + TOLERANCE, r.id + " guide " + guide.level + " strictly left of chip");
+    }
+    assert(r.titleBox && r.titleBox.width > 0, r.id + " positive visible title width");
+    assert.equal(r.idClipped, false, r.id + " ID unclipped");
+    assert.equal(r.chipClipped, false, r.id + " chip unclipped");
+    if (!wide) {
+      assert(r.chip.top >= r.main.bottom - TOLERANCE, r.id + " chip below row 1: " + js(r));
+      near(r.chip.left, r.idBox.left, r.id + " narrow chip aligned to ID left", 1);
+    }
+    if (isPhone) {
+      assert(r.disc.height >= 40 - TOLERANCE, r.id + " phone disc height >= 40: " + js(r.disc));
+      assert(r.chip.top >= r.disc.bottom - TOLERANCE, r.id + " phone chip below 40px disc");
+    }
     ancestors[depth] = r;
   }
+  const level1 = rows.filter((r) => r.level === 1);
+  if (fixture) {
+    assert(new Set(level1.map((r) => r.id.length)).size >= 2, "At least two ID lengths at level 1: " + js(level1.map((r) => r.id)));
+    assert(rows.some((r) => r.id === fixture.ids.BCN.blocks_many), "blocks_many row present");
+    assert(rows.some((r) => r.id === fixture.ids.BCN.chain[17]), "deep branch depth-17 row present");
+  }
   for (const level of new Set(rows.map((r) => r.level))) {
-    same(rows.filter((r) => r.level === level).map((r) => r.idBox.left), "ID left at level " + level);
+    const atLevel = rows.filter((r) => r.level === level);
+    same(atLevel.map((r) => r.idBox.left), "ID left at level " + level, 1);
+    same(atLevel.map((r) => r.titleBox.left), "Title left at level " + level, 1);
+    same(atLevel.map((r) => r.chip.left), "Chip left at level " + level, 1);
   }
   same(rows.filter((r) => r.dot).map((r) => r.dot.centre), "Flow dot centre");
-  same(rows.map((r) => r.chip.left), "Chip left");
-  const needs = rows.filter((r) => r.need);
-  if (width > PHONE_WIDTH) {
-    same(needs.map((r) => r.chip.left - r.need.right), "Needs input to chip distance");
-    return;
+  if (wide) {
+    same(rows.map((r) => r.chip.left), "Chip left", 1);
+    const needs = rows.filter((r) => r.need);
+    same(needs.map((r) => r.chip.left - r.need.right), "Needs input to chip distance", 1);
+    const cols = await evaluate(`(()=>{
+      const task=document.querySelector('#view .tree-cols .col-task');
+      const status=document.querySelector('#view .tree-cols .col-status');
+      if(!task||!status||!task.checkVisibility()||!status.checkVisibility())return null;
+      const tr=task.getBoundingClientRect(), sr=status.getBoundingClientRect();
+      return {taskLeft:tr.left+parseFloat(getComputedStyle(task).paddingLeft),statusLeft:sr.left};
+    })()`);
+    assert(cols, "Visible tree column headers above 680px");
+    near(cols.taskLeft, level1[0].idBox.left, "R5 col-task text left === level-1 ID left", 1);
+    near(cols.statusLeft, level1[0].chip.left, "R5 col-status left === chip left", 1);
+  } else {
+    assert.equal(await evaluate("Boolean(document.querySelector('#view .tree-cols')?.checkVisibility())"), false,
+      "Tree column headers hidden at <= 680px container");
   }
-  // Below 760 px the chip wraps onto its own line under the ID and title, starting at the gutter.
-  assert.equal(needs.length, 0, "Needs input is not shown below 760 px");
-  for (const r of rows) {
-    assert(r.chip.top >= r.main.bottom - TOLERANCE, r.id + " chip below the title line: " + js(r));
-    near(r.chip.left, r.gut.left, r.id + " chip starts at the gutter");
+  if (isPhone && fixture) {
+    const deep = rows.find((r) => r.id === fixture.ids.BCN.chain[17]);
+    assert.equal(deep.guides.length, 6, "Depth-17 phone row clamped to 6 visible guides");
+    assert(deep.rowBox.right <= width + TOLERANCE, "Depth-17 phone row has zero overflow");
+    const blocksTag = await evaluate(`(()=>{
+      const r=document.querySelector(${js(row(fixture.ids.BCN.blocks_many))});
+      const t=r?.querySelector('.tag[data-tag=blocks]');
+      if(!t||!t.checkVisibility())return null;
+      return {tagRight:t.getBoundingClientRect().right,rowRight:r.getBoundingClientRect().right};
+    })()`);
+    assert(blocksTag && blocksTag.tagRight <= blocksTag.rowRight + 1, "Long Blocks tag wraps inside phone row: " + js(blocksTag));
+    const rootId = fixture.ids.BCN.root;
+    const hit = await evaluate(`(()=>{
+      const btn=document.querySelector(${js(row(rootId) + " button.disc")});
+      if(!btn||!btn.checkVisibility())return null;
+      btn.scrollIntoView({block:'center',inline:'nearest'});
+      const r=btn.getBoundingClientRect();
+      const leftPt={x:r.left+r.width/2-19,y:r.top+r.height/2};
+      const rightPt={x:r.left+r.width/2+19,y:r.top+r.height/2};
+      const id=btn.closest('[role=treeitem]').querySelector('.id').getBoundingClientRect();
+      const idPt={x:id.left+2,y:id.top+id.height/2};
+      return {leftHit:btn.contains(document.elementFromPoint(leftPt.x,leftPt.y)),
+        rightHit:btn.contains(document.elementFromPoint(rightPt.x,rightPt.y)),leftPt,idPt};
+    })()`);
+    assert(hit && hit.leftHit && hit.rightHit, "Phone 40x40 button.disc hit target: " + js(hit));
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await cdp("Input.dispatchMouseEvent", { type, ...hit.leftPt, button: "left", clickCount: 1 });
+    }
+    await wait(async () => await evaluate(`document.querySelector(${js(row(rootId))})?.getAttribute('aria-expanded')`) === "false",
+      "Pointer click left of root chevron collapses root");
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await cdp("Input.dispatchMouseEvent", { type, ...hit.leftPt, button: "left", clickCount: 1 });
+    }
+    await wait(async () => await evaluate(`document.querySelector(${js(row(rootId))})?.getAttribute('aria-expanded')`) === "true",
+      "Pointer click left of root chevron re-expands root");
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await cdp("Input.dispatchMouseEvent", { type, ...hit.idPt, button: "left", clickCount: 1 });
+    }
+    await wait(() => modalRoot(`[data-dialog=task][data-task=${js(rootId)}]`), "First ID character opens the task");
+    await closeModal();
   }
 }
 
@@ -159,11 +259,9 @@ async function selectionGuides(fixture) {
     }
     return { colour: inside[0].colour, centres: inside.map((g) => g.centre), rows };
   };
-  await press(row(ids.milestone) + " .gut");
-  await wait(async () => await evaluate(`document.querySelector(${js(row(ids.milestone))}).getAttribute('aria-selected')`) === "true", "Milestone selected");
+  await selectRow(ids.milestone);
   const first = await marked();
-  await press(row(ids.spec) + " .gut");
-  await wait(async () => await evaluate(`document.querySelector(${js(row(ids.spec))}).getAttribute('aria-selected')`) === "true", "Spec selected");
+  await selectRow(ids.spec);
   const second = await marked();
   assert.notDeepEqual(second.centres, first.centres, "The darker guides follow the selection");
   const before = first.rows.find((r) => r.id === ids.pass_child).guides.find((g) => g.level === 1);
@@ -181,15 +279,17 @@ async function roles() {
       parents:items.filter((e)=>e.querySelector('button.disc')).every((e)=>['true','false'].includes(e.getAttribute('aria-expanded'))),
       leaves:items.filter((e)=>!e.querySelector('button.disc')).every((e)=>!e.hasAttribute('aria-expanded')),
       selected:items.every((e)=>['true','false'].includes(e.getAttribute('aria-selected'))),
-      stops:[...tree.querySelectorAll('*')].filter((e)=>e.tabIndex>=0).map((e)=>e.outerHTML.slice(0,60))};})()`);
+      stops:[...tree.querySelectorAll('*')].filter((e)=>e.tabIndex>=0).map((e)=>e.outerHTML.slice(0,60)),
+      visibleStops:[...tree.querySelectorAll('[role=treeitem][tabindex="0"]:not([hidden])')].length};})()`);
   assert(found.items > 0 && found.levels && found.parents && found.leaves && found.selected, js(found));
   assert.equal(found.stops.length, 1, "One tab stop in the tree: " + js(found.stops));
+  assert.equal(found.visibleStops, 1, "One visible tabindex=0 row in the tree");
 }
 
-/** ↑ ↓ ← → move and expand; Enter opens the task dialog. */
+/** ↑ ↓ ← → move and expand; Space selects; Enter and whole-row click open the task dialog. */
 async function keyboard(fixture) {
   const ids = fixture.ids.BCN;
-  await press(row(ids.root) + " .gut");
+  await selectRow(ids.root);
   await wait(async () => await focusedId() === ids.root, "Root focused");
   await key("ArrowDown");
   assert.equal(await focusedId(), ids.milestone);
@@ -202,6 +302,14 @@ async function keyboard(fixture) {
   assert.equal(await focusedId(), ids.milestone);
   await key("ArrowRight");
   assert.equal(await focusedId(), ids.pass_child, "Right on an expanded row moves to its first child");
+  // Collapsing an ancestor of the selected row keeps a visible tabindex=0 row.
+  await press(row(ids.milestone) + " button.disc");
+  await wait(async () => !(await shownIds()).includes(ids.pass_child), "Milestone collapsed while child selected");
+  assert.equal(await evaluate("document.querySelectorAll('#view [role=tree] [role=treeitem][tabindex=\"0\"]:not([hidden])').length"), 1,
+    "Visible tabindex=0 row exists after collapsing selected row's ancestor");
+  await press(row(ids.milestone) + " button.disc");
+  await wait(async () => (await shownIds()).includes(ids.pass_child), "Milestone re-expanded");
+  await selectRow(ids.pass_child);
   await key("ArrowLeft");
   assert.equal(await focusedId(), ids.milestone, "Left on a leaf moves to its parent");
   await key("ArrowUp");
@@ -209,6 +317,12 @@ async function keyboard(fixture) {
   await key("Enter");
   await wait(() => modalRoot(`[data-dialog=task][data-task=${js(ids.root)}]`), "Enter opens the task dialog");
   await closeModal();
+  // Whole-row click on .gut or .chip selects and opens the task dialog.
+  for (const part of [" .gut", " .chip"]) {
+    await press(row(ids.root) + part);
+    await wait(() => modalRoot(`[data-dialog=task][data-task=${js(ids.root)}]`), "Clicking" + part + " opens the task dialog");
+    await closeModal();
+  }
   // Alt, Meta and Ctrl with an arrow belong to the browser (Back is Alt+← and Cmd+←).
   for (const modifier of MODIFIERS) {
     const result = await evaluate(`(()=>{const e=document.querySelector(${js(row(ids.root))});e.focus();
@@ -251,23 +365,29 @@ async function textFilter(fixture) {
   assert.equal(await evaluate("document.querySelector('#view .tree-tools input').value"), "");
 }
 
-/** Open, All and Archived change the rows; Back and Forward restore them. */
+/** Open, All and Archived change the rows; decisions stay absent; Back and Forward restore them. */
 async function views(fixture) {
   const ids = fixture.ids.BCN;
+  const allDecisions = [...ids.decisions, ids.many_options, ids.written_open, ids.duplicate_labels, ids.answered, ids.written];
+  const allIds = () => evaluate("[...document.querySelectorAll('#view [role=treeitem]')].map((e)=>e.dataset.taskId)");
+  const noDecisions = async (label) => {
+    const present = new Set(await allIds());
+    assert.deepEqual(allDecisions.filter((id) => present.has(id)), [], "Zero decisions in tree (" + label + ")");
+  };
   const shown = async () => new Set(await shownIds());
   let rows = await shown();
   assert(!rows.has(ids.closed) && !rows.has(ids.answered) && !rows.has(ids.archived), "Open hides closed, answered and archived");
+  await noDecisions("open");
   await gesture("document.querySelector(\'[data-focus=\"tree-filter:all\"]\').click()");
   await wait(async () => (await shown()).has(ids.closed), "All shows the closed task");
   rows = await shown();
-  assert(rows.has(ids.answered), "All shows the answered decision");
+  await noDecisions("all");
   assert.equal((await query()).filter, "all");
-  assert.equal(await evaluate(`document.querySelector(${js(row(ids.answered) + " .chip")}).dataset.status`), "answered");
-  assert(!(await exists(row(ids.answered) + " .need")), "An answered decision does not need input");
   assert(await evaluate(`document.querySelector(${js(row(ids.closed))}).classList.contains('closed')`));
   assert.equal(await evaluate("document.activeElement.dataset.focus"), "tree-filter:all", "Focus follows the pressed filter");
   await gesture("document.querySelector(\'[data-focus=\"tree-filter:archived\"]\').click()");
   await wait(async () => js(await shownIds()) === js([ids.archived]), "Archived shows the archived task only");
+  await noDecisions("archived");
   await evaluate("history.back()");
   await wait(async () => (await shown()).has(ids.closed) && (await query()).filter === "all", "Back to All");
   await evaluate("history.back()");
@@ -276,8 +396,8 @@ async function views(fixture) {
   await wait(async () => (await shown()).has(ids.closed) && (await query()).filter === "all", "Forward to All");
 }
 
-/** Tags, Needs input and chips on tree rows (P38). */
-async function tags(fixture, width) {
+/** Tags, Needs input, leaf spacers and chips on tree rows (P38). */
+async function tags(fixture) {
   const ids = fixture.ids.BCN;
   const read = (id) => evaluate(`(()=>{const e=document.querySelector(${js(row(id))});
     const v=(s)=>[...e.querySelectorAll(s)].filter((n)=>n.checkVisibility()).map((n)=>({text:n.innerText,title:n.title}));
@@ -299,12 +419,15 @@ async function tags(fixture, width) {
   assert.deepEqual(root.who, [{ text: "H", title: "Assigned to Harbour engineer" }]);
   assert.deepEqual(many.who, [{ text: "E", title: "Assigned to Electrician" }]);
   const tagsShown = [defect, many, parent].every((r) => r.tag.every((t) => t.shown));
-  assert.equal(tagsShown, width > PHONE_WIDTH, "Blocks tags are shown above 760 px only");
+  assert.equal(tagsShown, true, "Blocks tags stay visible at every width including phone");
   for (const id of [...ids.decisions, ids.written_open, ids.many_options]) {
-    const decision = await read(id);
-    assert.equal(decision.need, 0, id + " omits redundant Needs input on open decision");
-    assert.equal(decision.chip, "open");
+    assert(!(await exists(row(id))), id + " decision is excluded from the task tree");
   }
+  const waitLeaf = await evaluate(`(()=>{const e=document.querySelector(${js(row(ids.wait_child))});
+    return {leaf:Boolean(e?.querySelector('span.disc.leaf')),btn:Boolean(e?.querySelector('button.disc')),
+      expanded:e?.hasAttribute('aria-expanded')??true};})()`);
+  assert.deepEqual(waitLeaf, { leaf: true, btn: false, expanded: false },
+    "wait_child keeps .disc.leaf spacer with no button.disc and no aria-expanded");
   assert.equal((await read(ids.closed_flow)).need, 0);
 }
 
@@ -365,7 +488,10 @@ async function waitingRail(fixture, status) {
     assert.equal(shown.list, "preview");
     assert.equal(shown.preview, "decision");
     assert.equal(shown.title, decision.title);
-    assert(shown.ctx.startsWith(decision.id + " for " + decision.parent_title + ", "), shown.ctx);
+    const expectedPrefix = decision.parent_title !== null
+      ? decision.id + " for " + decision.parent_title + ", "
+      : decision.id + " · Project decision, ";
+    assert(shown.ctx.startsWith(expectedPrefix), shown.ctx);
     assert.equal(Date.parse(shown.time), Date.parse(decision.created_at));
   }
   const first = status.decisions_open[0].id;
@@ -382,14 +508,13 @@ async function liveAnswer(fixture, api, index) {
     status: "in-progress", author: OWNER })).id;
   const decision = (await api("task_add", { project, type: "decision", title: "Which housing seal " + index + "?",
     parent: branch, options: ["Rubber", "Silicone"], author: OWNER })).id;
-  await wait(() => exists(row(decision) + ' .chip[data-status="open"]'), "The new open decision is shown");
-  assert(!(await exists(row(decision) + " .need")), "Decision rows use the Open status chip without a duplicate Needs input pill");
-  assert(await exists(row(branch) + " .need") || (await evaluate("innerWidth")) <= PHONE_WIDTH, "The branch needs input");
+  await wait(() => exists(row(branch) + " .need"), "The branch needs input");
+  assert(!(await exists(row(decision))), "The new open decision stays out of the task tree");
   const before = await measure();
   await api("task_answer", { project, task: decision, answer: 1, author: OWNER });
   const started = Date.now();
   for (;;) {
-    const gone = !(await exists(row(decision))) && !(await exists(row(branch) + " .need"));
+    const gone = !(await exists(row(branch) + " .need"));
     if (gone) break;
     assert(Date.now() - started <= LIVE_MS, "Markers removed within 2 s");
     await new Promise((done) => setTimeout(done, POLL_MS));
@@ -405,12 +530,14 @@ async function liveAnswer(fixture, api, index) {
 }
 
 /** Load more appends a page; the loaded pages survive a reload (history memory). */
-async function loadMore(base, load) {
+async function loadMore(base, load, width) {
   await openProject(base, load.path, {});
   const foot = () => evaluate("document.querySelector('#view .more-row').innerText");
   const first = (await shownIds()).length;
   assert(first > 0 && first < load.total, "First page " + first);
-  assert.match(await foot(), new RegExp("^Load more\\s+" + first + " shown\\. Use"));
+  assert.match(await foot(), width > PHONE_WIDTH
+    ? new RegExp("^Load more\\s+" + first + " shown\\. Use")
+    : new RegExp("^Load more\\s+" + first + " shown\\.$"));
   await press("#view .more-row button");
   await wait(async () => (await shownIds()).length > first, "Load more appends rows");
   await wait(async () => /shown, all loaded\./.test(await foot()) || (await shownIds()).length > first, "Footer");
@@ -427,7 +554,7 @@ async function loadMore(base, load) {
   await press(row(load.parent) + " .disc");
   await wait(async () => !(await shownIds()).includes(load.child), "Parent collapsed");
   const target = (await shownIds()).at(-1);
-  await press(row(target) + " .gut");
+  await selectRow(target);
   await wait(async () => await focusedId() === target, "Second-page row selected");
   const rows = (await shownIds()).length;
   await gesture("document.querySelector('[data-focus=\"tree-filter:all\"]').click()");
@@ -453,7 +580,7 @@ async function storedState(base, fixture) {
   await openProject(base, fixture.projects.BCN, {});
   await press(row(chain) + " .disc");
   await wait(async () => !(await shownIds()).includes(ids.chain[1]), "Chain collapsed");
-  await press(row(ids.blocks_many) + " .gut");
+  await selectRow(ids.blocks_many);
   await sidebarProject(fixture.projects.ATL);
   await projectReady();
   const atl = fixture.ids.ATL.root;
@@ -478,7 +605,7 @@ async function history(base, fixture) {
   await openProject(base, project, {});
   await evaluate(`window.scrollTo(0, ${SCROLL_Y})`);
   const target = ids.paused;
-  await gesture(`document.querySelector(${js(row(target) + " .gut")}).click()`);
+  await selectRow(target);
   await wait(async () => await focusedId() === target, "Row focused");
   const scroll = await evaluate("scrollY");
   assert(scroll > 0, "The page scrolled");
@@ -594,17 +721,311 @@ async function replaceDuringRestore(base, fixture) {
     "The replaced entry cannot restore focus to the row");
 }
 
+async function projectSubfilters(base, fixture) {
+  const ids = fixture.ids.BCN;
+  await openProject(base, fixture.projects.BCN, {});
+  const selectVal = async (focusKey, value) => {
+    const sel = `[data-focus=${js("tree-subfilter:" + focusKey)}]`;
+    assert(await exists(sel), "Subfilter exists: " + sel);
+    await evaluate(`(()=>{const e=document.querySelector(${js(sel)});e.value=${js(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  };
+  await selectVal("ptype", "sub_task");
+  await wait(async () => (await query()).ptype === "sub_task" && await exists(row(ids.root) + ".context"),
+    "Type subfilter shows context ancestors");
+  assert(await exists(row(ids.pass_child)), "Matching sub_task visible");
+  const visibleWithContext = (await shownIds()).length;
+  const footText = () => evaluate("document.querySelector('#view .more-row')?.innerText ?? ''");
+  assert(await footText().then((t) => t.startsWith(visibleWithContext + " shown")),
+    "Project tree footer counts visible rows including context rows: " + await footText());
+  await press(row(ids.root) + " button.disc");
+  await wait(async () => (await shownIds()).length < visibleWithContext, "Collapsing context root hides descendants");
+  const collapsedCount = (await shownIds()).length;
+  assert(await footText().then((t) => t.startsWith(collapsedCount + " shown")),
+    "Footer count updates on collapse");
+  const expandAll = '[data-focus="tree-subfilter:expand-all"]';
+  assert.equal(await evaluate(`document.querySelector(${js(expandAll)})?.textContent`), "Expand all");
+  await press(expandAll);
+  await wait(async () => (await shownIds()).length === visibleWithContext, "Expand all restores visible rows");
+  assert.equal(await evaluate(`document.querySelector(${js(expandAll)})?.textContent`), "Collapse all");
+  await selectRow(ids.pass_child);
+  await press(expandAll);
+  await wait(async () => !(await shownIds()).includes(ids.pass_child), "Collapse all hides descendants");
+  assert.equal(await evaluate("document.querySelectorAll('#view [role=tree] [role=treeitem][tabindex=\"0\"]:not([hidden])').length"), 1,
+    "Visible tabindex=0 row exists after Collapse all");
+  await press(expandAll);
+  await wait(async () => (await shownIds()).includes(ids.pass_child), "Expand all re-expands");
+  await press('[data-focus="tree-subfilter:clear"]');
+  await wait(async () => (await query()).ptype === undefined && !(await exists(row(ids.root) + ".context")),
+    "Clear resets project subfilters");
+  await evaluate("history.back()");
+  await wait(async () => (await query()).ptype === "sub_task" && await exists(row(ids.root) + ".context"),
+    "Back restores project subfilter");
+}
+
+async function filteredReload(base, fixture, load, api) {
+  const ids = fixture.ids.BCN;
+  const disc = row(ids.root) + " button.disc";
+  const child = row(ids.pass_child);
+  const more = "#view .more-row button";
+  const count = () => evaluate("document.querySelectorAll('#view [role=treeitem]').length");
+  const loadBranch = async () => {
+    while (!await exists(child) && await exists(more)) {
+      const before = await count();
+      await press(more);
+      await wait(async () => await count() > before, "Another project page rendered");
+    }
+    assert(await exists(child), "Lens task loaded");
+    assert(await exists(disc), "Root disclosure loaded");
+  };
+  const search = async (text) => {
+    await evaluate("document.querySelector('#view .tree-tools input').select()");
+    await cdp("Input.insertText", { text });
+  };
+  const visible = () => wait(async () => (await query()).q === "lens" &&
+    await exists(child + ":not([hidden])"), "Lens match visible");
+  const clear = async (button) => {
+    const filtered = await count();
+    await press(button);
+    await wait(async () => (await query()).q === undefined && await count() > filtered, "Unfiltered project rendered");
+    await loadBranch();
+    assert(await exists(child + "[hidden]"), "Clearing restores the pre-search collapse");
+    assert(await exists(row(ids.root) + '[aria-expanded="false"]'));
+  };
+
+  await openProject(base, fixture.projects.BCN, {});
+  await loadBranch();
+  assert(await exists(child + ":not([hidden])"));
+  await press(disc);
+  await wait(() => exists(child + "[hidden]"), "Root collapsed before search");
+  const snapshot = (await stateOf()).expanded;
+  assert(Array.isArray(snapshot));
+  await search("lens");
+  await visible();
+  await session.reload();
+  await projectReady();
+  await visible();
+  await press(row(ids.milestone) + " button.disc");
+  await wait(() => exists(child + "[hidden]"), "Filtered collapse hides the match");
+  assert.deepEqual((await stateOf()).expanded, snapshot, "Filtered toggle preserves unfiltered history");
+  await session.reload();
+  await projectReady();
+  await visible();
+  await press(disc);
+  await wait(() => exists(child + "[hidden]"), "Filtered root collapsed before Clear");
+  await clear('[data-focus="tree-subfilter:clear"]');
+  await evaluate("history.back()");
+  await visible();
+  assert.deepEqual((await stateOf()).expanded, snapshot, "Back preserves unfiltered history");
+  await clear("#view .tree-tools .input-clear");
+  await press(disc);
+  await wait(() => exists(child + ":not([hidden])"), "Root reopened");
+
+  await openProject(base, load.path, { q: "mooring ring 12" });
+  assert(!await exists(more));
+  await search("mooring");
+  await wait(() => exists(more), "Filtered first page ready");
+  const first = new Set(await shownIds());
+  const pair = load.pairs.find(({ parent, child }) => first.has(parent) && first.has(child));
+  assert(pair, "A complete matching branch on page one");
+  const match = row(pair.child);
+  const collapse = async () => {
+    const toggle = row(pair.parent) + " button.disc";
+    assert(await exists(toggle));
+    assert(await exists(match + ":not([hidden])"));
+    await press(toggle);
+    await wait(() => exists(match + "[hidden]"), "Filtered mooring branch collapsed");
+  };
+  await collapse();
+  await press(more);
+  await wait(async () => await count() === load.total, "Second filtered page loaded");
+  await collapse();
+  await api("task_note", { project: load.path, task: pair.child, text: "Check mooring", author: OWNER });
+  await wait(() => exists(match + ":not([hidden])"), "Live refresh reveals the mooring match");
+  const added = load.pairs.filter(({ parent }) => !first.has(parent));
+  assert(added.length, "Page two adds parents");
+  for (const { parent, child } of added) {
+    assert(await exists(row(parent)));
+    assert(await exists(row(child) + ":not([hidden])"));
+  }
+  await session.reload();
+  await projectReady();
+  await wait(async () => await count() === load.total, "Both filtered pages restored");
+  const shown = new Set(await shownIds());
+  for (const { parent, child } of added) {
+    assert(shown.has(parent) && shown.has(child), "Restored match under " + parent);
+  }
+  await press('[data-focus="tree-subfilter:clear"]');
+  await wait(async () => (await query()).q === undefined && await exists(more) && await count() === first.size,
+    "Unfiltered first page restored");
+}
+
+async function debounceRace(base, fixture) {
+  const ids = fixture.ids.BCN;
+  await openProject(base, fixture.projects.BCN, {});
+  const seen = [];
+  const state = { holdFirst: true };
+  const lists = await session.interceptRequests("*/admin/api/call/task_list*", ({ postData }) => {
+    const text = JSON.parse(postData).text ?? null;
+    seen.push(text);
+    if (state.holdFirst && text === "beacon") return "hold";
+    return "continue";
+  });
+  try {
+    await evaluate("document.querySelector('#view .tree-tools input').focus()");
+    await cdp("Input.insertText", { text: "beacon" });
+    await wait(() => seen.includes("beacon"), "Held beacon fetch started");
+    await evaluate("document.querySelector('#view .tree-tools input').select()");
+    await cdp("Input.insertText", { text: "lens" });
+    state.holdFirst = false;
+    await lists.release();
+    await wait(async () => js(await shownIds()) === js([ids.root, ids.milestone, ids.pass_child]),
+      "Final lens query paints over held earlier fetch");
+    await press("#view .tree-tools .input-clear");
+    await wait(async () => (await query()).q === undefined && (await shownIds()).includes(ids.closed_flow),
+      "Clear button resets q and restores tree");
+    const countBefore = seen.length;
+    assert(await evaluate(`(()=>{
+      const input=document.querySelector('#view .tree-tools input');
+      input.value='zzzz';
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      const clear=document.querySelector('#view .tree-tools .input-clear:not([hidden])');
+      if(clear)clear.click();
+      return Boolean(clear);
+    })()`), "Clear button shown immediately on input");
+    await new Promise((done) => setTimeout(done, 260));
+    assert(!seen.slice(countBefore).includes("zzzz"), "Clearing before debounce cancels pending zzzz fetch: " + js(seen.slice(countBefore)));
+  } finally {
+    await lists.remove();
+  }
+}
+
+async function pageTwoIdWidth(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const full = await api("task_list", { project, view: "current", exclude_decisions: true, limit: 256 });
+  const shortRows = full.items.filter((item) => item.id.length <= 7);
+  const longRows = full.items.filter((item) => item.id.length > 7);
+  assert(shortRows.length > 0 && longRows.length > 0, "BCN has both <=7 and >7 char IDs");
+  const maxLong = Math.max(...full.items.map((item) => item.id.length));
+  const paged = await session.interceptRequests("*/admin/api/call/task_list*", ({ postData }) => {
+    const body = JSON.parse(postData);
+    if (body.project !== project) return "continue";
+    const items = body.cursor === "p2-long" ? longRows : shortRows;
+    const next_cursor = body.cursor === "p2-long" ? null : "p2-long";
+    return { fulfill: { status: 200, headers: { "content-type": "application/json" }, body: js({ items, next_cursor }) } };
+  });
+  try {
+    await openProject(base, project, {});
+    const readIdCol = () => evaluate("document.querySelector('#view .tree')?.style.getPropertyValue('--id-col') ?? ''");
+    assert.equal(await readIdCol(), "7ch", "Page 1 sets --id-col to 7ch");
+    const beforeTitle = (await measure()).find((r) => r.id === fixture.ids.BCN.root).titleBox.left;
+    await press("#view .more-row button");
+    await wait(async () => await readIdCol() === maxLong + "ch", "Page 2 widens --id-col to " + maxLong + "ch");
+    const afterRows = await measure();
+    const afterTitle = afterRows.find((r) => r.id === fixture.ids.BCN.root).titleBox.left;
+    assert(afterTitle > beforeTitle, "Earlier row title shifts right when longer ID arrives on page 2: " + beforeTitle + " -> " + afterTitle);
+    const l1 = afterRows.filter((r) => r.level === 1);
+    same(l1.map((r) => r.idBox.left), "Page 1+2 ID left aligned", 1);
+    same(l1.map((r) => r.titleBox.left), "Page 1+2 title left aligned", 1);
+    same(l1.map((r) => r.chip.left), "Page 1+2 chip left aligned", 1);
+    await session.reload();
+    await projectReady();
+    await wait(async () => await readIdCol() === maxLong + "ch", "Reload reproduces widened --id-col");
+    const restoredTitle = (await measure()).find((r) => r.id === fixture.ids.BCN.root).titleBox.left;
+    near(restoredTitle, afterTitle, "Reload reproduces earlier row title left", 1);
+  } finally {
+    await paged.remove();
+  }
+}
+
+async function decisionProjectionAndTopLevel(base, api) {
+  const proj = join(directory, "PROJ");
+  await mkdir(proj);
+  await api("project_add", { project: proj, key: "PRJ" });
+  const root = (await api("task_add", { project: proj, type: "task", title: "Projected root task", author: OWNER })).id;
+  const dec = (await api("task_add", { project: proj, type: "decision", title: "Intermediate decision?", parent: root,
+    options: ["Alpha", "Beta"], author: OWNER })).id;
+  const child = (await api("task_add", { project: proj, type: "sub_task", title: "Promoted child under decision", parent: dec,
+    author: OWNER })).id;
+
+  await openProject(base, proj, {});
+  assert(!(await exists(row(dec))), "Decision absent from projected project tree");
+  assert(await exists(row(child)), "Task under decision shown under retained ancestor");
+  assert.equal(await evaluate(`document.querySelector(${js(row(child))})?.getAttribute('aria-level')`), "2",
+    "Promoted child sits directly under retained root");
+  assert.equal(await evaluate(`Boolean(document.querySelector(${js(row(root) + " button.disc")}))`), true,
+    "Projected root has disclosure button");
+  await press(row(root) + " button.disc");
+  await wait(async () => !(await shownIds()).includes(child), "Collapsing projected root hides promoted child");
+  await press(row(root) + " button.disc");
+  await wait(async () => (await shownIds()).includes(child), "Re-expanding projected root shows promoted child");
+
+  // Amendment 7: Top-level only suppresses disclosure buttons and aria-expanded on projected root.
+  await press('[data-focus="tree-subfilter:proot"]');
+  await wait(async () => (await query()).proot === "1" && await exists(row(root)) && !(await exists(row(child))),
+    "Top-level only shows the projected root without its child");
+  const rootState = await evaluate(`(()=>{const e=document.querySelector(${js(row(root))});
+    return {btn:Boolean(e?.querySelector('button.disc')),leaf:Boolean(e?.querySelector('span.disc.leaf')),
+      expanded:e?.hasAttribute('aria-expanded')??true,level:e?.getAttribute('aria-level')};})()`);
+  assert.deepEqual(rootState, { btn: false, leaf: true, expanded: false, level: "1" },
+    "Top-level only suppresses disclosure button and aria-expanded");
+  await press('[data-focus="tree-subfilter:clear"]');
+  await wait(async () => (await query()).proot === undefined && await exists(row(child)),
+    "Clearing Top-level only restores expansion and promoted child");
+  assert.equal(await evaluate(`document.querySelector(${js(row(root))})?.getAttribute('aria-expanded')`), "true");
+
+  // Match all three fixture IDs regardless of other projects' page counts.
+  await navigate(base + "?view=tasks&wq=PRJ-");
+  const group = `.workspace-task-group[data-project=${js(proj)}]`;
+  await wait(() => exists(`${group} [role=treeitem][data-task-id=${js(child)}]:not([hidden])`),
+    "Promoted child shown in All tasks");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(group + " [role=treeitem]")})]
+    .map(e=>[e.dataset.taskId,e.getAttribute('aria-level')])`), [[root, "1"], [child, "2"]],
+  "All tasks promotes the child under the retained root and omits the decision");
+}
+
+async function standaloneDecisionProject(base, api, fixture) {
+  const solo = join(directory, "SOLO");
+  await mkdir(solo);
+  await api("project_add", { project: solo, key: "SOL" });
+  const dec = (await api("task_add", { project: solo, type: "decision", title: "Should SOLO enable nightly checks?",
+    options: ["Yes", "No"], author: OWNER })).id;
+  await openProject(base, solo, {});
+  assert.equal(await evaluate("document.querySelectorAll('#view [role=tab]').length"), 4, "Tabs retained on decision-only project");
+  assert.equal(await evaluate("document.querySelector('#project-tab-decisions .tabcount')?.textContent"), "1");
+  assert(await exists("#view .empty-tree"), "Task tree is empty");
+  assert.equal(await evaluate("document.querySelectorAll('#view [role=treeitem]').length"), 0);
+  const railCtx = await evaluate("document.querySelector('#view .project-waiting .qrow .ctx')?.innerText ?? ''");
+  assert(railCtx.startsWith(dec + " · Project decision, "), "Rail shows Project decision without null: " + railCtx);
+  await checkScreen(fixture.known);
+  await press("#view .project-waiting .qrow");
+  await wait(() => modalRoot(`[data-dialog=decision][data-decision=${js(dec)}]`), "Rail opens standalone decision dialog");
+  const crumb = await evaluate("document.querySelector('dialog#modal .decision-breadcrumb')?.innerText.trim() ?? ''");
+  assert.equal(crumb.replace(/\s+/g, " "), "SOLO / Project decisions", "Standalone decision breadcrumb");
+  await closeModal();
+  await press("#project-tab-timeline");
+  await wait(() => exists("#project-panel .timeline-event"), "Standalone decision appears in Timeline");
+  await navigate(base + "?" + new URLSearchParams({ project: solo, search: "nightly" }));
+  await wait(() => modalRoot(`[data-dialog=search] [data-task-id=${js(dec)}]`), "Standalone decision appears in Search");
+  await closeModal();
+  await navigate(base + "?" + new URLSearchParams({ project: solo, tab: "decisions" }));
+  await wait(() => exists(`#view .dcard[data-task-id=${js(dec)}]`), "Standalone decision appears in Decisions tab");
+  await press(`#view .dcard[data-task-id=${js(dec)}] [data-option="1"]`);
+  await press(`#view .dcard[data-task-id=${js(dec)}] button[type=submit]`);
+  await toastShows('Recorded "Yes" for ' + dec + ".");
+}
+
 async function seedLoad(api) {
   const load = join(directory, "LOAD");
   await mkdir(load);
   await api("project_add", { project: load, key: "LOD" });
-  const ids = [];
-  for (let n = 1; n <= LOAD_TASKS; n += 1) {
-    ids.push((await api("task_add", { project: load, type: "task", title: "Inspect mooring ring " + n, author: OWNER })).id);
+  const pairs = [];
+  for (let n = 1; n <= LOAD_TASKS / 2; n += 1) {
+    const parent = (await api("task_add", { project: load, type: "task", title: "Inspect mooring ring " + n, author: OWNER })).id;
+    const child = (await api("task_add", { project: load, type: "sub_task", title: "Grease mooring ring " + n,
+      parent, author: OWNER })).id;
+    pairs.push({ parent, child });
   }
-  const child = (await api("task_add", { project: load, type: "sub_task", title: "Grease mooring ring 1", parent: ids[0],
-    author: OWNER })).id;
-  return { path: load, parent: ids[0], child, total: LOAD_TASKS + 1 };
+  return { path: load, pairs, total: LOAD_TASKS, ...pairs[0] };
 }
 
 try {
@@ -620,17 +1041,23 @@ try {
   await forEachLayout(async ({ width }) => {
     round += 1;
     await openProject(base, fixture.projects.BCN, {});
-    await geometry(width);
+    await geometry(width, fixture);
     await roles();
     await noOverflow();
     await checkScreen(fixture.known);
     const status = await header(fixture, api);
-    await tags(fixture, width);
+    await tags(fixture);
     await selectionGuides(fixture);
     await keyboard(fixture);
+    await projectSubfilters(base, fixture);
+    await pageTwoIdWidth(base, api, fixture);
+    await openProject(base, fixture.projects.BCN, {});
     await liveAnswer(fixture, api, round);
-    await geometry(width);
+    await geometry(width, fixture);
     await textFilter(fixture);
+    await filteredReload(base, fixture, load, api);
+    await debounceRace(base, fixture);
+    await openProject(base, fixture.projects.BCN, {});
     await views(fixture);
     await checkScreen(fixture.known);
     await openProject(base, fixture.projects.BCN, {});
@@ -638,11 +1065,13 @@ try {
     await session.previewsActivate();
     await history(base, fixture);
     await storedState(base, fixture);
-    await loadMore(base, load);
+    await loadMore(base, load, width);
     await noOverflow();
     await empty(base, fixture);
     await noOverflow();
   }, { phone: true });
+  await decisionProjectionAndTopLevel(base, api);
+  await standaloneDecisionProject(base, api, fixture);
   assert.deepEqual(errors, []);
   console.log("Verified the project page and task tree: geometry, selection guides, live markers, roles, keyboard, filter, Open/All/Archived, Load more, stored and remembered state, Back/Forward, header, tab counts, rail, tags, Files tab and the empty project.");
 } finally {

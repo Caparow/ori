@@ -1,5 +1,5 @@
 // Forms opened in the modal host.
-import { ACTIVE_STATES, actor, plural, dialogHead, disclosure, el, operationError, statusChip, submissionKey } from "/admin/dom.js";
+import { ACTIVE_STATES, actor, bindSubmitShortcut, copyText, plural, dialogHead, disclosure, el, operationError, statusChip, submissionKey } from "/admin/dom.js";
 
 /** Every form kind of plan 2.1 "Dialogs and flows"; the router accepts form= only from this list. */
 export const FORM_KINDS = Object.freeze(["register", "new-task", "subtask", "edit", "move", "archive", "link",
@@ -9,12 +9,14 @@ const PROJECT_TAB = "tasks";
 
 function frame(ui, kind, title, body, submit) {
   const close = () => ui.dialogs.close();
-  return el("form", { "data-form": kind, class: "dlg-frame", novalidate: true },
+  const form = el("form", { "data-form": kind, class: "dlg-frame", novalidate: true },
     dialogHead(title, null, close),
     el("div", { class: "dlg-body" }, body),
     el("div", { class: "dlg-foot" },
       el("button", { type: "button", class: "btn", onClick: close }, "Cancel"),
       submit));
+  bindSubmitShortcut(form);
+  return form;
 }
 
 /**
@@ -90,7 +92,7 @@ function field(label, input, wide) {
 }
 
 function select(name, options) {
-  return el("select", { name }, options.map(([value, label]) => el("option", { value }, label)));
+  return el("select", { name, class: "ctrl-select" }, options.map(([value, label]) => el("option", { value }, label)));
 }
 
 function button(label, onClick, className) {
@@ -128,7 +130,7 @@ async function readEditable(ui, scope) {
   const task = await ui.api.call(TASK_SHOW, scope);
   for (const part of task.continuations) {
     const name = part.field.slice(1);
-    if (!["title", "desc", "next", "assignee", "acceptance", "evidence", "position", "working_revision", "pr_url"].includes(name)
+    if (!["title", "desc", "options", "next", "assignee", "acceptance", "evidence", "position", "working_revision", "pr_url"].includes(name)
         && part.field !== "/finding/evidence") continue;
     let cursor = part.cursor;
     let extra = "";
@@ -165,6 +167,36 @@ function createTask(ui, scope, task) {
   };
 }
 
+function optionEditor() {
+  const list = el("ol", { class: "option-list" });
+  const changed = () => list.dispatchEvent(new list.ownerDocument.defaultView.Event("input", { bubbles: true }));
+  function append(value) {
+    const input = el("textarea", { rows: 1, "aria-label": "Option", required: true }, value);
+    const row = el("li", { class: "option-row" }, input, button("Remove", () => {
+      row.remove();
+      changed();
+      add.focus();
+    }, "btn small"));
+    list.append(row);
+    return input;
+  }
+  const add = button("Add option", () => {
+    append("").focus();
+    changed();
+  }, "btn small");
+  return {
+    el: el("div", { class: "field wide" }, el("span", {}, "Options"), list, add),
+    populate(options) {
+      list.replaceChildren();
+      options.forEach(append);
+    },
+    values() {
+      return [...list.querySelectorAll("textarea")].map((input) =>
+        input.value === input.defaultValue.replace(/\r\n?/g, "\n") ? input.defaultValue : input.value);
+    },
+  };
+}
+
 function edit(ui, scope, task) {
   const conflict = el("div", {});
   const input = (name, placeholder) => el("input", { name, placeholder });
@@ -174,19 +206,22 @@ function edit(ui, scope, task) {
   const type = el("div", { class: "field" }, el("span", {}, "Type"), el("output", { class: "form-read-only" },
     ui.vocabulary.kinds[task.type]), el("small", {}, "Set when the task was created"));
   const finding = FINDING_TYPES.includes(task.type);
+  const options = task.type === "decision" ? optionEditor() : null;
   const body = el("div", { class: "form-grid" },
-    field("Title", title, true), field("Description", el("textarea", { name: "desc", rows: 4 }), true),
-    field("Next step", input("next", "What should happen next"), true), field("Assignee", input("assignee", null), false), type,
-    field("Acceptance", input("acceptance", "How we know it is done"), true),
-    finding ? [
-      field("Severity", select("severity", [["", "Unspecified"], ...["low", "medium", "high", "critical"].map((key) => [key, key[0].toUpperCase() + key.slice(1)])]), false),
-      field("Blocks its parent", select("blocking", [["true", "Yes"], ["false", "No"]]), false),
-      field("Evidence", input("evidence", null), true),
-    ] : null,
-    el("details", { class: "wide form-more" }, el("summary", {}, "More fields"),
-      el("div", { class: "form-grid" }, field("Position in plan", input("position", null), false),
-        field("Working revision", input("working_revision", "git commit"), false),
-        field("Pull request URL", input("pr_url", null), true))));
+    field(options ? "Question" : "Title", title, true),
+    field(options ? "Context" : "Description", el("textarea", { name: "desc", rows: 4 }), true),
+    options ? options.el : [
+      field("Next step", input("next", "What should happen next"), true), field("Assignee", input("assignee", null), false), type,
+      field("Acceptance", input("acceptance", "How we know it is done"), true),
+      finding ? [
+        field("Severity", select("severity", [["", "Unspecified"], ...["low", "medium", "high", "critical"].map((key) => [key, key[0].toUpperCase() + key.slice(1)])]), false),
+        field("Blocks its parent", select("blocking", [["true", "Yes"], ["false", "No"]]), false),
+        field("Evidence", input("evidence", null), true),
+      ] : null,
+      el("details", { class: "wide form-more" }, el("summary", {}, "More fields"),
+        el("div", { class: "form-grid" }, field("Position in plan", input("position", null), false),
+          field("Working revision", input("working_revision", "git commit"), false),
+          field("Pull request URL", input("pr_url", null), true)))]);
   let baseline = task;
   let pending = null;
   let useMine = false;
@@ -194,6 +229,7 @@ function edit(ui, scope, task) {
   let loaded = new Map();
   function populate(source) {
     baseline = source;
+    if (options) options.populate(source.options);
     retry = null;
     loaded = new Map();
     for (const control of body.querySelectorAll("[name]")) {
@@ -211,6 +247,10 @@ function edit(ui, scope, task) {
         if (value === loaded.get(key) || (key === "severity" && value === "")) continue;
         if (key === "evidence" && !value.trim()) continue;
         patch[key] = key === "blocking" ? value === "true" : NULLABLE_FIELDS.includes(key) ? value || null : value;
+      }
+      if (options) {
+        const values = options.values();
+        if (JSON.stringify(values) !== JSON.stringify(baseline.options)) patch.options = values;
       }
       if (!Object.keys(patch).length) {
         if (useMine) conflict.replaceChildren();
@@ -230,9 +270,12 @@ function edit(ui, scope, task) {
         } catch (error) {
           if (!ui.api.isError(error, CONFLICT) || !Number.isInteger(error.detail?.current_revision)) throw error;
           const latest = await readEditable(ui, scope);
-          const overlaps = Object.keys(patch).filter((key) => (latest[key] ?? "") !== (baseline[key] ?? "") &&
-            (latest[key] ?? "") !== (patch[key] ?? "") &&
-            (!overwrite || (latest[key] ?? "") !== (pending[key] ?? "")));
+          const display = (value) => Array.isArray(value) ? JSON.stringify(value) : value;
+          const overlaps = Object.keys(patch).filter((key) => {
+            const saved = display(latest[key] ?? "");
+            return saved !== display(baseline[key] ?? "") && saved !== display(patch[key] ?? "") &&
+              (!overwrite || saved !== display(pending[key] ?? ""));
+          });
           if (!overlaps.length) {
             revision = latest.revision;
             continue;
@@ -243,8 +286,8 @@ function edit(ui, scope, task) {
             el("b", {}, actor(events[0]?.author), " changed this task while you were editing."),
             el("table", {}, el("thead", {}, el("tr", {}, ["Field", "Yours", "Now saved"].map((name) => el("th", { scope: "col" }, name)))),
               el("tbody", {}, overlaps.map((key) => el("tr", {},
-                el("td", {}, body.querySelector('[name="' + key + '"]').labels[0].firstElementChild.textContent),
-                el("td", {}, String(patch[key] ?? "—")), el("td", {}, String(latest[key] ?? "—")))))),
+                el("td", {}, key === "options" ? "Options" : body.querySelector('[name="' + key + '"]').labels[0].firstElementChild.textContent),
+                el("td", {}, String(display(patch[key]) ?? "—")), el("td", {}, String(display(latest[key]) ?? "—")))))),
             el("div", { class: "form-buttons" },
               button("Save mine over it", () => { useMine = true; form.requestSubmit(); }, "btn small primary"),
               button("Use the saved version", () => {
@@ -428,20 +471,27 @@ async function unlink(ui, scope, task) {
 function moveResult(ui, form, result, { to, members }) {
   const name = ui.projects.name(to);
   const rows = result.mapping;
-  const titles = new Map(members.map((row) => [row.id, row.title]));
+  const sources = new Map(members.map((row) => [row.id, row]));
   const done = async () => {
     const moved = ui.router.route().dialog;
     if (!await ui.dialogs.close()) return;
     const current = ui.router.route().dialog;
-    if (moved?.kind === "task" && current?.kind === "task" && current.project === moved.project && current.id === moved.id) {
-      await ui.dialogs.close();
+    if (["task", "decision"].includes(moved?.kind) && current?.kind === moved.kind && current.project === moved.project && current.id === moved.id) {
+      return ui.dialogs.close();
     }
+    return true;
   };
   const heading = dialogHead("Moved " + rows.length + plural(rows.length, " task", " tasks") + " to " + name, null, done);
   const copy = async () => {
-    await form.ownerDocument.defaultView.navigator.clipboard.writeText(
-      rows.map((row) => row.source_id + ", " + row.destination_id).join("\n"));
-    ui.toast("Copied " + rows.length + " " + plural(rows.length, "line", "lines") + ": old ID, new ID.");
+    await copyText(form.ownerDocument.defaultView,
+      rows.map((row) => row.source_id + ", " + row.destination_id).join("\n"), ui.toast,
+      "Copied " + rows.length + " " + plural(rows.length, "line", "lines") + ": old ID, new ID.");
+  };
+  const open = async (row) => {
+    if (!await done()) return;
+    const ref = { project: to, id: row.destination_id };
+    if (sources.get(row.source_id).type === "decision") ui.dialogs.openDecision(ref);
+    else ui.dialogs.openTask(ref);
   };
   form.replaceChildren(heading, el("div", { class: "dlg-body" },
     el("p", { class: "form-intro muted" }, "Every moved task has a new ID in " + name +
@@ -451,8 +501,8 @@ function moveResult(ui, form, result, { to, members }) {
         el("th", {}, "New ID"), el("th", {}, "Title"))),
       el("tbody", {}, rows.map((row) => el("tr", {}, el("td", { class: "id" }, row.source_id),
         el("td", { class: "faint", "aria-hidden": "true" }, "→"),
-        el("td", {}, button(row.destination_id, () => ui.dialogs.openTask({ project: to, id: row.destination_id }), "id link-btn")),
-        el("td", {}, titles.get(row.source_id))))))),
+        el("td", {}, button(row.destination_id, () => open(row), "id link-btn")),
+        el("td", {}, sources.get(row.source_id).title)))))),
   el("div", { class: "dlg-foot form-mapping-foot" }, button("Copy the list", copy, "btn"), button("Done", done, "btn primary")));
   form.querySelector(".form-mapping-foot .primary").focus();
 }
@@ -463,6 +513,9 @@ async function taskForm(ui, host, kind, context) {
   try {
     if (context.task === null && kind !== "new-task") throw ui.api.notFound("Open a task to use this form.");
     const task = context.task === null ? null : kind === "edit" ? await readEditable(ui, scope) : await ui.api.call(TASK_SHOW, scope);
+    if (task?.type === "decision" && kind !== "edit" && kind !== "move") {
+      throw ui.api.notFound("This form is not available for decisions.");
+    }
     switch (kind) {
       case "new-task":
       case "subtask": spec = createTask(ui, scope, task); break;
