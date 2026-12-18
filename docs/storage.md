@@ -21,7 +21,7 @@ Project creation installs `project_events` for project artifact changes and `pro
 Ori recognizes version 1 with the project application ID `0x4F525031` or the registry application ID `0x4F524831`. The file's role determines the expected pair. Registration reports the path and header values when a file needs separate manual conversion. The project sidecar `.ori/ledger.meta` derives from the committed database. For key `ORI` its fields look like this.
 
 ```json
-{"meta_version":1,"ori_version":"0.1.1","application_id":1330794545,"database_format":1,"project_key":"ORI"}
+{"meta_version":1,"ori_version":"0.1.2","application_id":1330794545,"database_format":1,"project_key":"ORI"}
 ```
 
 Registration checks the committed header, including changes in an active WAL. It leaves unsupported database files and their sidecars intact. A WAL containing only its header has no committed pages. If SQLite needs to recover a rollback journal or rebuild missing shared memory for a WAL containing frames, Ori checks a private copy. A concurrent change to those files interrupts that check. Retry registration after the writer finishes.
@@ -149,11 +149,11 @@ Ori rebuilds `$ORI_HOME/search/` from registered projects. The contentless word 
 
 ### Restart and recovery
 
-While holding `daemon.lock`, Ori compares `$ORI_HOME/search.meta` with `cache_identity` in `search/corpus.db`. The marker records metadata version 1, the Ori package version, engine, vector setting, cache format (currently 2) and a random generation. The registry and project databases both use format 1. The project `ledger.meta` stays with its ledger.
+While holding `daemon.lock`, Ori compares `$ORI_HOME/search.meta` with `cache_identity` in `search/corpus.db`. The marker records metadata version 1, the Ori package version, engine, vector setting, cache format (currently 2) and a random generation. The package version is recorded for diagnosis only. An index written by another package version with the same cache format is reused. The registry and project databases both use format 1. The project `ledger.meta` stays with its ledger.
 
 - Matching settings and identities resume checkpoints. Cursors and hits remain usable while their query and source revisions remain valid.
 - First use, a missing marker or database, changed search settings or a generation mismatch starts a fresh index. Ori syncs the new database and atomically publishes the marker before starting workers. Restart normally after an interruption. Ori rechecks both identities. Expect `partial` during indexing and repeat old queries after `cursor_stale` or `cursor_invalid`.
-- Ori rejects unsupported metadata, package or format versions, database roles, schema definitions and unsafe cache paths before opening an active index for writes. Preserve the files and check the reported path, role and version before retrying with a compatible binary. An unavailable registered project can appear separately in query coverage.
+- Ori rejects unsupported metadata or format versions, database roles, schema definitions and unsafe cache paths before opening an active index for writes. Preserve the files and check the reported path, role and version before retrying with a compatible binary. An unavailable registered project can appear separately in query coverage.
 
 Ori removes verified inactive generations under `.ori-search-<generation>`. It retains incomplete stages and directories whose generation it cannot verify. These directories can retain indexed text, extracted files, embeddings and graphs even with vectors off. Treat them as private project data and budget space for both retained files and the new index.
 

@@ -22,6 +22,30 @@ fn interrupted_initialization_does_not_block_reuse_or_delete_unknown_files() -> 
 }
 
 #[test]
+fn index_written_by_another_package_version_is_reused() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().canonicalize()?;
+    let dir = home.join("search");
+    let options = SearchOptions::default();
+    let written = Metadata {
+        ori_version: "0.0.9".into(),
+        ..Metadata::current(options, "b".repeat(32))
+    };
+    initialize(&dir, &written)?;
+    written.publish(&home, &None)?;
+    Connection::open(dir.join(DATABASE))?
+        .execute("INSERT INTO projects(project,seq) VALUES('resume',42)", [])?;
+    let (db, generation) = prepare(&dir, options)?;
+    assert_eq!(generation, written.generation);
+    assert!(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE seq=42)",
+        [],
+        |row| row.get::<_, bool>(0)
+    )?);
+    Ok(())
+}
+
+#[test]
 fn interrupted_publication_restarts_only_from_matching_identities() -> Result<()> {
     for stage in 0..=3 {
         let root = tempfile::tempdir()?;

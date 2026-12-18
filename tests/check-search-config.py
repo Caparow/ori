@@ -127,7 +127,7 @@ def check(binary, root):
             assert metadata()["generation"] != old["generation"]
     current = metadata()
     for data in ("{", "{}", *(json.dumps({**current, field:value}) for field,value in
-                               (("format", 0), ("format", 999), ("ori_version", "0.0.1"), ("ori_version", "999.0.0"), ("engine", "unknown")))):
+                               (("format", 0), ("format", 999), ("engine", "unknown")))):
         marker.write_text(data)
         reject()
         assert marker.read_text() == data

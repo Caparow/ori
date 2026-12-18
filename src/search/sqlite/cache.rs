@@ -71,10 +71,7 @@ impl Metadata {
 
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.meta_version == 1
-                && self.format == FORMAT
-                && token(&self.generation)
-                && self.ori_version == VERSION,
+            self.meta_version == 1 && self.format == FORMAT && token(&self.generation),
             "unsupported search metadata"
         );
         Ok(())
@@ -285,7 +282,8 @@ pub(super) fn prepare(dir: &Path, options: SearchOptions) -> Result<(Connection,
     };
     let reuse = existing.as_ref().filter(|meta| {
         previous.as_ref() == Some(*meta)
-            && **meta == Metadata::current(options, meta.generation.clone())
+            && meta.engine == options.engine
+            && meta.vectors == options.vectors
     });
     let generation = if let Some(meta) = reuse {
         crate::directory(&dir.join("text"), false)?;
