@@ -1,0 +1,51 @@
+.search-dialog .dlg-head{padding:0;border-bottom:1px solid var(--line)}
+.search-dialog .dlg-title{align-items:center;gap:10px;padding:14px 16px}
+.search-dialog .dlg-title input{flex:1;min-width:0;height:36px;border:0;background:none;font-size:17px;outline:none}
+.search-dialog .dlg-title:focus-within{outline:2px solid var(--accent);outline-offset:-2px;border-radius:11px 11px 0 0}
+.search-dialog .close-x{width:auto;height:auto}
+.search-options{display:flex;flex:none;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line)}
+.search-tools{display:contents}
+.search-mode-group{display:inline-flex;align-items:center;gap:6px;max-width:100%}
+.search-modes button[aria-disabled=true]{color:var(--faint);cursor:help}
+.search-semantic-info{width:28px;height:28px;border-radius:50%;border:1px solid var(--control-line);background:var(--surface);color:var(--muted);font-size:12.5px;font-weight:650;display:inline-grid;place-content:center;flex:none}
+.search-semantic-info:hover{border-color:var(--guide-strong);color:var(--ink)}
+.search-semantic-info[aria-expanded=true]{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.search-settings{width:100%}
+.search-settings-fix{font-size:12px;color:var(--muted)}
+.search-scope-note{padding:0 4px}
+.search-chip{height:30px;padding:0 10px;border-radius:15px;border:1px solid var(--control-line);font-size:12.5px;color:var(--muted);display:inline-flex;align-items:center;gap:6px}
+.search-chip:hover{border-color:var(--guide-strong);color:var(--ink)}
+.search-chip[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.search-facet{display:flex;flex:none;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--raised)}
+.search-facet[hidden]{display:none}
+.search-facet-label{font-size:12px;color:var(--muted);margin-right:4px}
+.search-notices{flex:none;max-height:20vh;overflow:auto}
+.search-results{flex:1 1 auto;min-height:0;overflow:auto;padding:6px 0}
+.search-hit{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 16px;text-align:left;color:inherit;text-decoration:none}
+.search-hit:hover,.search-hit:focus-visible{background:var(--raised);text-decoration:none;outline-offset:-2px}
+.search-hit-title{display:flex;align-items:baseline;min-width:0;gap:0 8px;font-weight:600;overflow-wrap:anywhere}
+.search-hit-end{display:flex;align-items:center;gap:10px}
+.search-new-tab{display:inline-grid;place-items:center;width:14px;height:14px;flex:none;color:var(--faint);font-size:16px;line-height:1}
+.search-hit:hover .search-new-tab,.search-hit:focus-visible .search-new-tab{color:var(--accent)}
+.search-where{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.search-task-group .search-file-hit{padding-left:34px}
+.search-file-kind{font:10px var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:3px;padding:0 3px}
+.search-file-hit .id{color:var(--ink);white-space:normal;overflow-wrap:anywhere}
+.search-snippet{grid-column:1/-1;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.search-more-matches{grid-column:1/-1;font-size:13px;color:var(--faint)}
+.search-snippet mark{background:var(--you-soft);color:var(--you);border-radius:2px;padding:0 1px}
+.search-project-files h3{padding:14px 16px 4px;font-size:12.5px;font-weight:650;color:var(--muted)}
+.search-message{padding:20px 16px;overflow-wrap:anywhere}
+.search-read-error,.search-dialog .refusal{margin:6px 16px;overflow-wrap:anywhere}
+.search-partial{margin:6px 16px;overflow-wrap:anywhere;padding:8px 10px;border-radius:7px;background:var(--paused-soft);color:var(--paused);font-size:12.5px}
+.search-stale{display:flex;gap:10px;align-items:center}
+.search-stale span{flex:1}
+.search-paging{padding:8px 16px 4px}
+.search-end{padding:10px 16px 6px;color:var(--faint);font-size:12.5px}
+.search-footer{display:flex;flex:none;gap:14px;align-items:center;flex-wrap:wrap;padding:9px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+@media (max-width:760px){
+  .search-dialog .dlg-title{flex-wrap:nowrap}
+  .search-dialog .dlg-title:focus-within{border-radius:0}
+  .search-modes{min-width:0;flex-wrap:wrap;max-width:100%}
+  .search-semantic-info{width:40px;height:40px}
+}

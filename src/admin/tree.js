@@ -1,0 +1,474 @@
+// Project task tree: rows with fixed marker columns, expansion, selection, keyboard, filter and paging.
+import { el, needsInput, statusChip, taskTags, waitLabel } from "/admin/dom.js";
+
+const PAGE_LIMIT = 256;
+const CURSOR_STALE = "cursor_stale";
+const STALE_RESTARTS = 3;
+const FILTER_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
+const FILTER_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
+const DEFAULT_FILTER = "open";
+const EXPANDED_KEY = "tree.expanded";
+const SELECTION_KEY = "tree.selection";
+const ROW_FOCUS = "tree:";
+const FILTER_FOCUS = "tree-filter:";
+const FILTER_PLACEHOLDER = "Filter by ID, title, description, requirements or notes";
+const FLOW_TITLES = Object.freeze({ running: "Flow running", paused: "Flow paused", closed: "Flow closed" });
+const CLOSED = "closed";
+const DECISION = "decision";
+const ACTIONS = Object.freeze({ select: "select", toggle: "toggle", open: "open" });
+
+/** The filter of a route: open, all or archived. */
+function filterOf(route) {
+  const value = route.filters.filter;
+  return Object.hasOwn(FILTER_VIEWS, value) ? value : DEFAULT_FILTER;
+}
+
+function textOf(route) {
+  return route.filters.q ?? "";
+}
+
+function needs(row) {
+  return row.type !== DECISION && row.needs_input === true;
+}
+
+function flowDot(flow) {
+  if (flow === null) return null;
+  const title = flow.state === "waiting" ? waitLabel(flow.wait, false) : FLOW_TITLES[flow.state];
+  return el("span", { class: "flowdot", "data-state": flow.state, role: "img", title, "aria-label": title });
+}
+
+/**
+ * Rows of one project's tree in task_list order (a parent before its children); each row carries `flow`
+ * ({state, wait} or null). `expanded` is a Set of IDs that this function changes in place when a branch is toggled;
+ * `selection` is the selected ID or null. onActivate(row, action) reports "select", "toggle" and "open".
+ * Returns the `role=group` element holding the rows; collapsed branches stay in it, hidden.
+ */
+export function treeRows(ui, rows, { project, expanded, selection, onActivate }) {
+  const depths = new Map();
+  const items = new Map();
+  const parents = new Map();
+  for (const row of rows) {
+    const above = depths.get(row.parent);
+    const depth = above === undefined ? 0 : above + 1;
+    depths.set(row.id, depth);
+    if (above !== undefined) parents.set(row.id, row.parent);
+    items.set(row.id, rowItem(ui, row, depth, project, expanded, onActivate));
+  }
+  const group = el("div", { class: "tree-rows", role: "group", "data-component": "tree-rows", "data-project": project,
+    "data-list": "items" }, [...items.values()]);
+  const state = { selection: items.has(selection) ? selection : null };
+  const byItem = new Map(rows.map((row) => [items.get(row.id), row]));
+  const shown = () => [...items.values()].filter((item) => !item.hidden);
+
+  function layout() {
+    for (const row of rows) {
+      const owner = parents.get(row.id);
+      const item = items.get(row.id);
+      item.hidden = owner !== undefined && (items.get(owner).hidden || !expanded.has(owner));
+      if (row.has_children) {
+        const open = String(expanded.has(row.id));
+        item.setAttribute("aria-expanded", open);
+        const disc = item.querySelector(".disc");
+        disc.setAttribute("aria-expanded", open);
+        disc.setAttribute("aria-label", (expanded.has(row.id) ? "Collapse " : "Expand ") + row.id);
+      }
+    }
+  }
+
+  /** Selected row: aria-selected, the one tabindex=0 and the darker guide of its subtree. */
+  function mark() {
+    for (const guide of group.querySelectorAll(".guide.sel")) guide.classList.remove("sel");
+    const visible = shown();
+    const selected = state.selection === null ? null : items.get(state.selection);
+    const focusable = selected !== null && !selected.hidden ? selected : visible[0] ?? null;
+    for (const item of items.values()) {
+      item.setAttribute("aria-selected", String(item === selected));
+      item.setAttribute("tabindex", item === focusable ? "0" : "-1");
+    }
+    if (selected === null) return;
+    const depth = depths.get(state.selection);
+    const order = [...items.keys()];
+    for (const id of order.slice(order.indexOf(state.selection) + 1)) {
+      if (depths.get(id) <= depth) break;
+      items.get(id).querySelector(`.guide[data-level="${depth}"]`).classList.add("sel");
+    }
+  }
+
+  function select(item, focus) {
+    const row = byItem.get(item);
+    if (state.selection !== row.id) {
+      state.selection = row.id;
+      mark();
+      onActivate(row, ACTIONS.select);
+    }
+    if (focus) item.focus();
+  }
+
+  function toggle(row) {
+    if (expanded.has(row.id)) expanded.delete(row.id);
+    else expanded.add(row.id);
+    layout();
+    // A selection inside the collapsed branch moves to the branch's row.
+    const selected = state.selection === null ? null : items.get(state.selection);
+    if (selected !== null && selected.hidden) select(items.get(row.id), selected === group.ownerDocument.activeElement);
+    mark();
+    onActivate(row, ACTIONS.toggle);
+  }
+
+  group.addEventListener("click", (event) => {
+    const item = event.target.closest("[role=treeitem]");
+    if (item === null || !items.has(item.dataset.taskId)) return;
+    const row = byItem.get(item);
+    const disc = event.target.closest(".disc") !== null;
+    if (disc && row.has_children) toggle(row);
+    select(item, true);
+    if (disc) return;
+    if (event.target.closest(".rowmain")) onActivate(row, ACTIONS.open);
+  });
+  group.addEventListener("keydown", (event) => {
+    // Modified keys belong to the browser, for example Alt+← and Cmd+← for Back.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const item = event.target.closest("[role=treeitem]");
+    if (item === null || !items.has(item.dataset.taskId)) return;
+    const row = byItem.get(item);
+    const visible = shown();
+    const index = visible.indexOf(item);
+    const owner = parents.get(row.id);
+    let target = null;
+    switch (event.key) {
+      case "ArrowDown":
+        target = visible[index + 1] ?? null;
+        break;
+      case "ArrowUp":
+        target = visible[index - 1] ?? null;
+        break;
+      case "Home":
+        target = visible[0];
+        break;
+      case "End":
+        target = visible.at(-1);
+        break;
+      case "ArrowRight":
+        if (row.has_children && !expanded.has(row.id)) toggle(row);
+        else if (row.has_children) target = visible[index + 1] ?? null;
+        break;
+      case "ArrowLeft":
+        if (row.has_children && expanded.has(row.id)) toggle(row);
+        else if (owner !== undefined) target = items.get(owner);
+        break;
+      case "Enter":
+        onActivate(row, ACTIONS.open);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    if (target !== null) select(target, true);
+  });
+  layout();
+  mark();
+  return group;
+}
+
+function rowItem(ui, row, depth, project, expanded, onActivate) {
+  const guides = Array.from({ length: depth }, (_, level) => el("span", {
+    class: "guide",
+    "aria-hidden": "true",
+    "data-level": String(level),
+    style: { "--k": String(level) },
+  }));
+  const disc = row.has_children
+    ? el("button", { type: "button", class: "disc", tabindex: "-1" })
+    : el("span", { class: "disc leaf", "aria-hidden": "true" });
+  const line = row.desc ? row.desc.split("\n")[0] : "";
+  return el("div", {
+    class: "row" + (row.status === CLOSED ? " closed" : "") + (row.context ? " context" : ""),
+    role: "treeitem",
+    "aria-level": String(depth + 1),
+    "data-task-id": row.id,
+    "data-focus": ROW_FOCUS + project + "#" + row.id,
+    style: { "--d": String(depth) },
+  },
+  el("span", { class: "gut" }, flowDot(row.flow)),
+  el("span", { class: "cell" }, guides, el("span", { class: "indent" }), disc,
+    el("span", { class: "rowmain" },
+      el("span", { class: "id" }, row.id),
+      el("span", { class: "title" }, row.title),
+      line ? el("span", { class: "desc" }, line) : null)),
+  el("span", { class: "meta" }, taskTags(ui.vocabulary, row), needs(row) ? needsInput() : null),
+  statusChip(ui.vocabulary, { status: row.status, type: row.type, resolution: null }));
+}
+
+function validMap(value, check) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(check);
+}
+
+export function readExpansion(storage) {
+  const expanded = storage.read(EXPANDED_KEY);
+  return validMap(expanded, (overrides) => validMap(overrides, (open) => typeof open === "boolean"))
+    ? expanded : {};
+}
+
+export function writeExpansion(storage, project, overrides) {
+  storage.write(EXPANDED_KEY, { ...readExpansion(storage), [project]: overrides });
+}
+
+function storedState(storage, project) {
+  const projects = readExpansion(storage);
+  const selections = storage.read(SELECTION_KEY);
+  const selected = validMap(selections, (id) => typeof id === "string") ? selections : {};
+  return {
+    overrides: new Map(Object.entries(projects[project] ?? {})),
+    selection: selected[project] ?? null,
+    selections: selected,
+  };
+}
+
+/**
+ * The project's Tasks tab: filter, Open/All/Archived, the tree and its paging footer. Requests per refresh: one
+ * task_list per loaded page. Flow markers come from the overview.
+ */
+export function mountTree(ui, root, route) {
+  const project = route.project;
+  const doc = root.ownerDocument;
+  const state = {
+    route,
+    filter: filterOf(route),
+    text: textOf(route),
+    rows: [],
+    cursor: null,
+    pages: 1,
+    flows: new Map(),
+    overrides: new Map(),
+    expanded: new Set(),
+    selection: null,
+    memoryExpanded: null,
+    first: true,
+    disposed: false,
+  };
+  const input = el("input", {
+    type: "text",
+    value: state.text,
+    placeholder: FILTER_PLACEHOLDER,
+    "aria-label": "Filter tasks",
+    autocomplete: "off",
+    onInput: () => {
+      const filters = { ...state.route.filters, q: input.value };
+      if (!input.value) delete filters.q;
+      ui.router.go({ ...state.route, filters }, { replace: true });
+    },
+  });
+  const show = el("div", { class: "seg", role: "group", "aria-label": "Show" }, Object.keys(FILTER_VIEWS).map((key) =>
+    el("button", {
+      type: "button",
+      "aria-pressed": String(key === state.filter),
+      "data-focus": FILTER_FOCUS + key,
+      onClick: () => chooseFilter(key),
+    }, FILTER_LABELS[key])));
+  const tree = el("div", { class: "tree", role: "tree", "aria-label": ui.projects.name(project) + " tasks" });
+  const foot = el("div", { class: "more-row" });
+  root.replaceChildren(el("div", { class: "panel tree-panel", "data-component": "tree", "data-project": project },
+    el("div", { class: "tree-tools" }, input, show,
+      el("button", {
+        type: "button",
+        class: "btn primary",
+        onClick: () => ui.dialogs.openForm("new-task", Object.freeze({ project, task: null, path: null })),
+      }, "New task")),
+    el("div", { class: "tree-cols", "aria-hidden": "true" }, el("span", {}), el("span", {}, "Task"), el("span", {}),
+      el("span", {}, "Status")),
+    tree,
+    foot));
+
+  function chooseFilter(key) {
+    if (key === state.filter) return;
+    const filters = { ...state.route.filters, filter: key };
+    if (key === DEFAULT_FILTER) delete filters.filter;
+    // The pushed entry remounts the tree, which renders its tools at once; focus follows the pressed button.
+    if (ui.router.go({ ...state.route, filters }, { replace: false })) {
+      doc.querySelector(`[data-focus="${FILTER_FOCUS + key}"]`).focus();
+    }
+  }
+
+  function clearText() {
+    const filters = { ...state.route.filters };
+    delete filters.q;
+    ui.router.go({ ...state.route, filters }, { replace: true });
+  }
+
+  function request(cursor) {
+    const text = state.text.trim();
+    return ui.api.call("task_list", {
+      project,
+      view: FILTER_VIEWS[state.filter],
+      limit: PAGE_LIMIT,
+      ...text ? { text } : {},
+      ...cursor === null ? {} : { cursor },
+    });
+  }
+
+  /** Load count pages from the start; a cursor made stale by a change between pages restarts the load. */
+  async function load(count) {
+    for (let restart = 0; ; restart += 1) {
+      try {
+        const rows = [];
+        let cursor = null;
+        let pages = 0;
+        do {
+          const page = await request(cursor);
+          rows.push(...page.items);
+          cursor = page.next_cursor;
+          pages += 1;
+        } while (cursor !== null && pages < count);
+        return { rows, cursor, pages };
+      } catch (error) {
+        if (!ui.api.isError(error, CURSOR_STALE) || restart === STALE_RESTARTS) throw error;
+      }
+    }
+  }
+
+  /** Expansion of the loaded rows: every branch while a text filter is set, else the override or open-by-default. */
+  function expansion() {
+    const parents = state.rows.filter((row) => row.has_children);
+    if (state.text.trim()) return new Set(parents.map((row) => row.id));
+    return new Set(parents.filter((row) => state.overrides.has(row.id)
+      ? state.overrides.get(row.id) : row.status !== CLOSED).map((row) => row.id));
+  }
+
+  /** Once after the mount, field by field: the entry's memory (Back/Forward, reload), else the project's stored state. */
+  function restore() {
+    const stored = storedState(ui.storage, project);
+    const memory = ui.router.memory();
+    const selection = memory === null ? null : memory.selection;
+    const expanded = memory === null ? null : memory.expanded;
+    state.selection = selection !== null && selection.project === project ? selection.id : stored.selection;
+    if (expanded === null) state.overrides = stored.overrides;
+    else state.memoryExpanded = new Set(expanded.filter((ref) => ref.project === project).map((ref) => ref.id));
+    return memory === null || memory.pages === null ? 1 : memory.pages;
+  }
+
+  function remember(fields) {
+    ui.router.remember(fields);
+  }
+
+  function persistExpansion() {
+    writeExpansion(ui.storage, project, Object.fromEntries(state.overrides));
+    remember({ expanded: [...state.expanded].map((id) => ({ project, id })) });
+  }
+
+  function onActivate(row, action) {
+    if (action === ACTIONS.select) {
+      state.selection = row.id;
+      const stored = storedState(ui.storage, project);
+      ui.storage.write(SELECTION_KEY, { ...stored.selections, [project]: row.id });
+      remember({ selection: { project, id: row.id } });
+    } else if (action === ACTIONS.toggle) {
+      if (!state.text.trim()) state.overrides.set(row.id, state.expanded.has(row.id));
+      persistExpansion();
+      renderFoot();
+    } else {
+      ui.dialogs.openTask({ project, id: row.id });
+    }
+  }
+
+  function renderFoot() {
+    const group = tree.querySelector(".tree-rows");
+    if (group === null) {
+      foot.replaceChildren();
+      foot.hidden = true;
+      return;
+    }
+    const count = group.querySelectorAll("[role=treeitem]:not([hidden])").length;
+    const more = state.cursor !== null;
+    foot.hidden = false;
+    const parts = more ? [el("button", { type: "button", class: "btn small", onClick: () => loadMore() }, "Load more")] : [];
+    foot.replaceChildren(...parts,
+      el("span", {}, count + " shown" + (more ? "" : ", all loaded") + ". Use ",
+        el("span", { class: "kbd" }, "↑"), " ", el("span", { class: "kbd" }, "↓"), " to move, ",
+        el("span", { class: "kbd" }, "←"), " ", el("span", { class: "kbd" }, "→"), " to collapse or expand, ",
+        el("span", { class: "kbd" }, "Enter"), " to open."));
+  }
+
+  function emptyText() {
+    const name = ui.projects.name(project);
+    if (state.text.trim()) {
+      return ["Nothing in " + name + " matches “" + state.text.trim() + "”. ",
+        el("button", { type: "button", class: "link-btn", onClick: clearText }, "Clear the filter")];
+    }
+    if (state.filter === "archived") return ["No archived tasks in " + name + "."];
+    if (state.filter === DEFAULT_FILTER) {
+      return ["No open tasks. ", el("button", { type: "button", class: "link-btn", onClick: () => chooseFilter("all") },
+        "Show all tasks")];
+    }
+    return ["No tasks in " + name + "."];
+  }
+
+  function render() {
+    const focused = tree.contains(doc.activeElement) ? doc.activeElement.closest("[role=treeitem]") : null;
+    state.expanded = expansion();
+    if (state.memoryExpanded !== null) {
+      for (const row of state.rows.filter((r) => r.has_children)) {
+        state.overrides.set(row.id, state.memoryExpanded.has(row.id));
+      }
+      state.memoryExpanded = null;
+      state.expanded = expansion();
+    }
+    if (!state.rows.some((row) => row.id === state.selection)) state.selection = null;
+    const rows = state.rows.map((row) => ({ ...row, flow: state.flows.get(row.id) ?? null }));
+    if (rows.length) {
+      tree.replaceChildren(treeRows(ui, rows, { project, expanded: state.expanded, selection: state.selection,
+        onActivate }));
+    } else {
+      tree.replaceChildren(el("div", { class: "empty-tree" }, emptyText()));
+    }
+    renderFoot();
+    if (focused === null) return;
+    const again = [...tree.querySelectorAll("[role=treeitem]")].find((item) => item.dataset.taskId === focused.dataset.taskId);
+    if (again !== undefined) again.focus();
+  }
+
+  async function reload(flows) {
+    const loaded = await load(state.pages);
+    if (state.disposed) return;
+    state.rows = loaded.rows;
+    state.cursor = loaded.cursor;
+    state.pages = loaded.pages;
+    state.flows = new Map(flows.filter((flow) => flow.project === project).map((flow) => [flow.task_id, flow]));
+    render();
+  }
+
+  /** One more page: the shell's queue runs refresh, which loads every page from the start. */
+  function loadMore() {
+    state.pages += 1;
+    remember({ pages: state.pages });
+    ui.live.reloadView();
+  }
+
+  return {
+    update(next) {
+      // A segment change pushes an entry: the remount applies that entry's memory (restore).
+      if (filterOf(next) !== state.filter) return false;
+      state.route = next;
+      const text = textOf(next);
+      if (text === state.text) return true;
+      state.text = text;
+      if (input.value !== text) input.value = text;
+      if (state.pages !== 1) {
+        state.pages = 1;
+        remember({ pages: 1 });
+      }
+      ui.live.reloadView();
+      return true;
+    },
+    async refresh(change) {
+      if (state.first) {
+        state.first = false;
+        state.pages = restore();
+      }
+      await reload(change.overview.flows);
+    },
+    dispose() {
+      state.disposed = true;
+      root.replaceChildren();
+    },
+  };
+}

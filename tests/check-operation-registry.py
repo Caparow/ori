@@ -1,0 +1,417 @@
+"""Check the CLI, MCP and browser registry against live operations."""
+from contextlib import ExitStack, closing
+from hashlib import sha256
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from urllib.request import Request, urlopen
+
+HERE = Path(__file__).resolve().parent
+support = runpy.run_path(str(HERE / "check-decisions.py"))
+assert_conforms = runpy.run_path(str(HERE / "support/schema.py"))["assert_conforms"]
+
+
+def check_source_contract():
+    source = HERE.parent / "src"
+    retired = re.compile(r"\b(legacy_file|list_records|read_record|update_records)\b")
+    link_creation = re.compile(r"\b(symlink|symlinkat|symlink_file|symlink_dir)\s*\(")
+    for path in sorted(source.rglob("*")):
+        if path.suffix not in {".rs", ".sql", ".js", ".html"} or path.stem.endswith("tests"):
+            continue
+        production = re.split(r"#\[cfg\(test\)\]\s*mod tests\s*\{", path.read_text(), maxsplit=1)[0]
+        for pattern in (retired, link_creation):
+            match = pattern.search(production)
+            assert match is None, (path, match.group())
+        if "admin" in path.parts or "tui" in path.parts:
+            for previous in ("Find entries", "Manage entry", "Local terminal user", "Local portal user"):
+                assert previous not in production, (path, previous)
+
+
+def schema(binary, tools):
+    assert "task_reconcile" not in tools
+    assert len(tools) == 44
+    for name in ("task_list", "search_query"):
+        assert "conflicted" not in tools[name]["inputSchema"]["properties"]
+    assert subprocess.run([binary, "task", "reconcile", "--help"], capture_output=True).returncode
+    encoded = json.dumps(list(tools.values()),separators=(",",":"),ensure_ascii=False).encode()
+    author_schemas = 15 * 300  # Strict owner or agent/session on each additional writer.
+    timeline_filters_and_detail = 750  # Action enum, scope and project artifact detail.
+    flow_outputs = 5_500  # State, status, accounting and idle results on ten tools.
+    artifact_outputs = 1_650  # Metadata and byte ranges on six tools.
+    navigation_and_detail = 250
+    # Arguments descendants, tree_context and versions; task_show ancestors, ancestors_omitted and
+    # created_at; flow_status since and budget.open; project_status key; artifact_show versions and more.
+    portal_read_fields = 800
+    recap_tool = 1_800  # Recap (1,759 bytes), separator and timeline description (+31).
+    branch_counts = 300  # task_show totals for all decisions, open decisions and current files.
+    assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
+                            + flow_outputs + artifact_outputs + navigation_and_detail
+                            + portal_read_fields + recap_tool + branch_counts), len(encoded)
+    for name in ("task_add","task_update"):
+        assert "free_response" not in tools[name]["inputSchema"]["properties"]
+    assert "archived" not in tools["task_list"]["inputSchema"]["properties"]
+    for field in ("archived", "blocking", "history"):
+        assert tools["search_query"]["inputSchema"]["properties"][field]["type"] == "boolean"
+    archive = tools["task_archive"]["inputSchema"]["properties"]
+    assert "disposition" not in archive and "cancelled" in archive["archive_disposition"]["enum"]
+    for name, fields, excluded in (
+        ("task_read", ["text","eof","next_cursor"], "next_offset"),
+        ("search_read", ["text","total_bytes","next_offset"], "next_cursor"),
+        ("flow_status", ["state","budget_revision","budget","open_passes","wait","next"], "idle"),
+        ("flow_pass_assert_idle", ["idle","task_id"], "revision"),
+        ("flow_pass_reserve", ["used","adopted","cap","deadline","key","receipt","revision"], "state"),
+        ("flow_pause", ["state","previous_state","checkpoint","next","wait","outcome"], "budget"),
+    ):
+        output = tools[name]["outputSchema"]
+        assert set(fields) <= set(output["required"]) <= output["properties"].keys()
+        assert excluded not in output["properties"]
+    for name in ("artifact_link","artifact_show","artifact_add","artifact_upload_finish","artifact_remove"):
+        output=tools[name]["outputSchema"]
+        assert {"source","location","revision","size","sha256"} <= set(output["required"])
+        for field in ("size","sha256"):
+            assert "null" in output["properties"][field]["type"]
+    detail=tools["task_show"]["outputSchema"]["properties"]
+    assert "branch_counts" in tools["task_show"]["outputSchema"]["required"]
+    branch = detail["branch_counts"]
+    assert set(branch["required"]) == {"decisions", "open_decisions", "artifacts"}
+    for field in branch["required"]:
+        assert branch["properties"][field] == {"type": "integer", "minimum": 0}
+    assert detail["requirements"] == {"type":"array","items":{"type":"string"}}
+    assert set(("status","next","needs_input","continuations","acceptance","position","working_revision")) <= detail.keys()
+    assert detail["ancestors"]["items"]["required"] == ["id","title"] and "null" in detail["created_at"]["type"]
+    assert detail["ancestors_omitted"]["type"] == "integer"
+    assert tools["timeline"]["inputSchema"]["properties"]["descendants"]["type"] == "boolean"
+    assert tools["task_list"]["inputSchema"]["properties"]["tree_context"]["type"] == "boolean"
+    assert tools["artifact_show"]["inputSchema"]["properties"]["versions"]["type"] == "boolean"
+    assert {"versions","more"} <= tools["artifact_show"]["outputSchema"]["properties"].keys()
+    status_budget = tools["flow_status"]["outputSchema"]["properties"]["budget"]
+    assert "open" in status_budget["required"] and "since" in tools["flow_status"]["outputSchema"]["properties"]
+    assert "open" not in tools["flow_pass_reserve"]["outputSchema"]["properties"]
+    for name in ("task_add", "task_update"):
+        assert tools[name]["inputSchema"]["properties"]["disposition"]["enum"] == ["completed", "rejected"]
+    assert "project_activity" not in tools
+    for key in ("inputSchema", "outputSchema", "annotations"):
+        assert tools["recap"][key] == tools["timeline"][key]
+    output = tools["timeline"]["outputSchema"]
+    assert set(output["properties"]) == set(output["required"]) == {"items", "unavailable", "next_cursor"}, output
+    filters = tools["timeline"]["inputSchema"]["properties"]
+    assert "kind" not in filters and filters["event"]["minItems"] == 1
+    kinds = filters["event"]["items"]["enum"]
+    assert "status" in kinds and "paused" not in kinds and "log" in kinds
+    assert "reconcile" not in kinds
+    dashboard = tools["project_status"]["outputSchema"]
+    assert {"priority_items","last_activity_at","items","projects","next_cursor"} <= set(dashboard["required"])
+    assert {"project","key","generation","flow_states"} <= dashboard["properties"].keys() - set(dashboard["required"])
+    assert "null" in dashboard["properties"]["last_activity_at"]["type"]
+    assert set(tools["flow_status"]["inputSchema"]["properties"]) == {"project", "task"}
+    adoption = tools["flow_budget_adopt"]
+    assert "root" in adoption["description"] and "once" in adoption["description"]
+    assert "YYYY-MM-DDTHH:MM:SSZ" in adoption["inputSchema"]["properties"]["deadline"]["description"]
+    paths = set()
+    for name,t in tools.items():
+        path=t["title"]
+        assert path.replace(" ","_").replace("-","_") == name, (name,path)
+        assert path not in paths; paths.add(path)
+        assert t["annotations"]["readOnlyHint"] == (name in {
+            "project_list","project_status","timeline","recap","task_show","task_list","task_decisions",
+            "task_history","task_links","task_read","search_query","search_read","flow_list","flow_status",
+            "flow_pass_assert_idle","artifact_upload_status","artifact_list","artifact_show","artifact_read",
+        }), name
+        assert t["annotations"]["destructiveHint"] == (name in {
+            "task_update", "task_answer", "task_move", "task_archive", "task_reopen",
+            "task_unlink", "artifact_add", "artifact_upload_finish",
+            "artifact_link", "artifact_remove", "flow_start", "flow_pause", "flow_await",
+            "flow_resume", "flow_close", "flow_budget_adopt", "flow_pass_finish",
+        }), (name, t["annotations"])
+        assert t["outputSchema"]["type"]=="object" and t["outputSchema"]["properties"], name
+        p=t["inputSchema"]["properties"]
+        help_text=subprocess.check_output([binary,*path.split(),"--help"],text=True)
+        for k,v in p.items():
+            assert v.get("description"), (name,k)
+            flag="--"+k.replace("_","-")
+            if k=="author": expected=["--author","--session"]
+            elif k=="relation": expected=["--blocks","--duplicates","--relates"]
+            elif k=="state" and name=="task_decisions": expected=["--open","--answered","--any"]
+            elif k in ("options","targets"): expected=[flag[:-1]]
+            else: expected=[flag]
+            assert all(f in help_text for f in expected),(name,k,expected,help_text)
+            if k=="cursor":assert v.get("type")=="string",(name,k,v)
+            if name == "search_query" and k in ("severity", "finding_status", "type", "status", "flow_state",
+                                                 "source_kind", "storage", "decision_state", "field"):
+                assert v["type"] == "array" and v["minItems"] == 1 and v["items"]["enum"], k
+            elif k in ("severity","finding_status","disposition","type","state","flow_state","mode","relation"):
+                assert "enum" in v,(name,k)
+            if k in ("limit","length"):assert "maximum" in v,(name,k)
+    assert set(n.split()[0] for n in paths)=={"project","task","artifact","flow","search","timeline","recap"}
+    print(f"{len(tools)} tools, {len(encoded)} bytes", flush=True)
+
+
+def compact_mutations(mcp, project, destination):
+    def op(name, **args):
+        return mcp.call(name, project, **args)
+    def saved(key):
+        filename = project / ".ori/ledger.db"
+        with closing(sqlite3.connect(filename.as_uri() + "?mode=ro", uri=True)) as db:
+            return json.loads(db.execute("SELECT result FROM native_receipts WHERE key=?", (key,)).fetchone()[0])
+
+    owner = {"kind":"owner"}
+    title = "水🚀" * 3500
+    task = op("task_add", type="task", title=title, desc="Inspection " * 340,
+              author=owner, request_key="long-title")
+    assert task == saved("long-title") and len(task["title"]) <= 121 and task["title"].endswith("…")
+    detail = op("task_show", task=task["id"])
+    part = next(c for c in detail["continuations"] if c["field"] == "/title")
+    actual = detail["title"]
+    cursor = part["cursor"]
+    while cursor:
+        chunk = op("task_read", task=task["id"], cursor=cursor)
+        actual += chunk["text"]
+        cursor = chunk["next_cursor"]
+    assert actual == title
+    edit = dict(task=task["id"], status="paused", reason="Inspect", request_key="compact-edit")
+    receipt = op("task_update", author={"kind":"owner"}, **edit)
+    op("task_update", author={"kind":"owner"}, task=task["id"], title="Renamed after edit")
+    assert op("task_update", author={"kind":"owner"}, **edit) == saved("compact-edit") == receipt
+    assert len(json.dumps(receipt, ensure_ascii=False).encode()) < 1536
+
+    question = op("task_add", type="decision", title="Where?", author=owner)
+    args = dict(task=question["id"], answer=title, author={"kind":"agent","agent":title,"session":title},
+                request_key="compact-answer")
+    answer = op("task_answer", **args)
+    assert answer == saved("compact-answer") and answer["answer"] == receipt["title"]
+    assert answer["answerer"] == dict(kind="agent", agent=answer["answer"], session=answer["answer"])
+    op("task_reopen", author={"kind":"owner"}, task=question["id"], reason="Replay check")
+    assert op("task_answer", **args) == answer
+    assert op("task_show", task=question["id"])["resolution"] == "open"
+
+    log = op("task_log", task=task["id"], text=title, author=owner, request_key="compact-log")
+    assert log["event_id"] == saved("compact-log")["event_id"] and "event" not in saved("compact-log")
+    op("task_add", parent=task["id"], type="sub_task", title="Child", author=owner)
+    move = dict(task=task["id"], to_project=str(destination), root=True, request_key="compact-move")
+    result = op("task_move", author={"kind":"owner"}, **move)
+    assert len(result["mapping"]) == 2 and "desc" not in result
+    mcp.call("task_update", destination, author={"kind":"owner"}, task=result["id"], title="Destination changed")
+    assert op("task_move", author={"kind":"owner"}, **move) == result
+    with closing(sqlite3.connect((destination / ".ori/ledger.db").as_uri()+"?mode=ro",uri=True)) as db:
+        assert result in [json.loads(r[0]) for r in db.execute("SELECT result FROM subtree_move_receipts")]
+    for i in range(10):
+        op("task_note",task=question["id"],text=f"Checked note {i}",author=owner)
+    reply = mcp.send("tools/call", {"name":"timeline","arguments":{"project":str(project),"task":question["id"],"limit":10}})
+    assert len(reply["structuredContent"]["items"]) == 10 and reply["structuredContent"]["next_cursor"]
+    assert "Checked note 9" in reply["content"][0]["text"]
+    assert {item["task_title"] for item in reply["structuredContent"]["items"]} == {question["title"]}
+    size = len(json.dumps(reply, ensure_ascii=False, separators=(",",":")).encode())
+    task_title_term = 10 * len(',"task_title":'.encode() + json.dumps(question["title"]).encode())
+    assert size < 4050 + task_title_term, size
+
+
+def verify(binary,root):
+    check_source_contract()
+    with ExitStack() as stack:
+        cli=support["start"](stack,str(binary),root/"registry",os.environ)
+        m=support["Mcp"](cli)
+        tools={v["name"]:v for v in m.send("tools/list",{})["tools"]}
+        schema(binary,tools)
+        authored = set()
+        def call(tool,**args):
+            response=m.send("tools/call",{"name":tool,"arguments":args})
+            val=response["structuredContent"]
+            assert not response.get("isError"),(tool,args,val)
+            assert_conforms(tools[tool], response)
+            if "author" in args:
+                authored.add(tool)
+            return val
+        def invalid(tool,code,**args):
+            out=m.send("tools/call",{"name":tool,"arguments":args})
+            assert out["isError"] and out["structuredContent"]["code"]==code,(tool,out)
+            assert out["structuredContent"]["fix"]
+            return out["structuredContent"]
+        a,b=(root/s for s in ("alpha","beta"))
+        for p in (a,b):
+            p.mkdir(); call("project_add",project=str(p),key="TST")
+        assert set(call("project_list")["projects"])=={str(a),str(b)}
+        p=str(a); owner={"kind":"owner"}
+        empty_status = call("project_status", project=p)
+        assert empty_status["last_activity_at"] is None and empty_status["priority_items"] == []
+        assert empty_status["project"] == p and empty_status["flow_states"] == {}
+        assert not {"project","generation","flow_states"}.intersection(call("project_status", all=True))
+        note=lambda tool,**args: call(tool,project=p,**args)
+        def user(*args):return json.loads(support["invoke"](cli,a,*args,"--json"))
+        one=user("task","add","--type","task","--title","Scope")
+        rid=one["id"]
+        assert "notes" not in one and note("task_show",task=rid)["author"]==owner
+        assert "session" in invalid("task_add","invalid_argument",project=p,title="New",type="task")["message"]
+        invalid("task_update","invalid_argument",author={"kind":"owner"}, project=p,task=rid,severity="catastrophic")
+        invalid("task_reconcile", "not_found", project=p, task=rid)
+        invalid("task_list", "invalid_argument", project=p, conflicted=True)
+        invalid("task_list", "invalid_argument", project=p, archived=False)
+        for args in (dict(tree_context=True), dict(tree_context=True, type="task", root=True)):
+            reply = invalid("task_list", "invalid_argument", all=True, **args)
+            assert "unavailable" not in reply, reply
+        invalid("task_list", "invalid_argument", project=p, blocking="yes")
+        invalid("task_archive", "invalid_argument", project=p, task=rid, author=owner, disposition="cancelled")
+        for field in ("archived","history","blocking"):
+            for value in ("yes","no"):
+                invalid("search_query", "invalid_argument", project=p, text="x", **{field:value})
+        invalid("search_query", "invalid_argument", project=p, text="test", conflicted="yes")
+        invalid("timeline", "invalid_argument", project=p, event=["reconcile"])
+        invalid("task_decisions", "invalid_argument", project=p, direct=True)
+        user("task","note",rid,"Design accepted")
+        assert note("task_show",task=rid)["notes"][-1]=={"text":"Design accepted","author":owner}
+        failure=subprocess.run([*cli,"task","note",rid,"x","--author","A"],cwd=a,capture_output=True)
+        assert failure.returncode!=0 and b"--session" in failure.stderr
+        q=user("task","add","--type","decision","--title","Pick","--parent",rid,"--option","same","--option","same")["id"]
+        assert user("task","answer",q,"2")["chosen_option"]==2
+        user("task","reopen",q,"--reason","Check wording")
+        literal=user("task","answer",q,"--answer","2")
+        assert literal["answer"]=="2" and literal["chosen_option"] is None
+        note("task_update",task=rid,status="in-progress",desc="Coverage details",reason="Start review",author=owner)
+        assert note("task_show",task=rid)["desc"]=="Coverage details"
+        history=note("task_history",task=rid,status=["in-progress"])
+        assert [e["new_status"] for e in history["events"]]==["in-progress"],history
+        assert history["events"][0]["description"]=="Start review",history
+        body="a界bc"+"字"*4200
+        user("task","log",rid,body)
+        row=note("timeline",event=["log"],task=rid)["items"][0]
+        cursor=row["cursor"]
+        current=note("task_read",task=rid,cursor=cursor,limit=256)
+        text=current["text"]
+        while current["next_cursor"]:
+            current=note("task_read",task=rid,cursor=current["next_cursor"],limit=5000)
+            text+=current["text"]
+        assert json.loads(text)["text"] == body
+        at=text.encode().index("界".encode())
+        part=note("task_read",task=rid,cursor=cursor,offset=at,limit=3)
+        assert part["text"]=="界" and part["offset"]==at, part
+        invalid("task_read","invalid_argument",project=p,task=rid,cursor=cursor,offset=at+1,limit=3)
+        invalid("task_read","invalid_argument",project=p,task=rid,cursor=cursor,offset=at,limit=2)
+        data=[b"first revision\n",b"second revision\x00\xff\n"]; rev=None
+        for num,blob in enumerate(data):
+            file=a/f"input-{num}";file.write_bytes(blob)
+            args=["artifact","add",str(file),"--name","example.bin"]
+            if rev is not None:args+=["--if-revision",str(rev)]
+            rev=user(*args)["revision"]
+            shown = note("artifact_show",name="example.bin",revision=rev)
+            assert shown["source"] == "stored" and shown["size"] == len(blob)
+            assert shown["sha256"] == sha256(blob).hexdigest() and "items" not in shown
+            part=note("artifact_read",name="example.bin",revision=rev)
+            assert base64.b64decode(part["bytes_base64"])==blob
+            dest=a/f"saved-{num}"
+            user("artifact","save","example.bin","--revision",str(rev),"-o",str(dest))
+            assert dest.read_bytes()==blob
+            if num==0:first_rev=rev
+        first_copy=a/"historical";user("artifact","save","example.bin","--revision",str(first_rev),"-o",str(first_copy))
+        assert first_copy.read_bytes()==data[0]
+        link = note("artifact_link",author=owner, location="https://example.org/evidence/base.txt")
+        assert link["name"] == "base.txt" and link["source"] == "linked"
+        assert link["sha256"] is None and link["size"] is None and "items" not in link
+        begin=note("artifact_upload_begin",name="part.dat")
+        blob=b"part";digest=sha256(blob).hexdigest()
+        note("artifact_upload_chunk",upload=begin["upload"],offset=0,bytes_base64=base64.b64encode(blob).decode(),sha256=digest)
+        assert note("artifact_upload_status",upload=begin["upload"])["next_offset"]==len(blob)
+        fin=note("artifact_upload_finish",author={"kind":"owner"}, upload=begin["upload"],size=len(blob),sha256=digest)
+        assert "address" not in fin and "task_id" not in fin and fin == note("artifact_show", name="part.dat")
+        assert fin == note("artifact_upload_finish", author=owner, upload=begin["upload"], size=len(blob),sha256=digest)
+        add = dict(name="project.dat", bytes_base64=base64.b64encode(blob).decode(), author=owner, request_key="project-add")
+        direct = note("artifact_add", **add)
+        assert direct == note("artifact_add", **add) == note("artifact_show", name=add["name"])
+        assert "address" not in direct and "task_id" not in direct
+        removed = note("artifact_remove",author=owner, name="part.dat",if_revision=fin["revision"])
+        assert removed["revision"] == fin["revision"] < removed["retired_revision"]
+        moved=note("task_move",author={"kind":"owner"}, task=q,to_project=str(b),root=True)
+        assert moved["mapping"] and any(entry["destination_project"]==str(b) for entry in moved["mapping"]),moved
+        other=call("task_add",project=str(b),type="defect",title="Held finding",severity="high",author=owner)
+        assert note("flow_status", task=rid)["budget"] is None
+        for args in (dict(limit=1), dict(cursor="opaque")):
+            invalid("flow_status","invalid_argument", project=p, task=rid, **args)
+        adoption = note("flow_budget_adopt",author={"kind":"owner"}, task=rid,used=0,cap=2)
+        status = note("flow_status", task=rid)
+        assert status["budget"] == {"used":0, "adopted":0, "cap":2, "deadline":None, "open":0}
+        assert status["budget_revision"] == adoption["revision"] and "items" not in status
+        invalid("flow_pass_reserve", "invalid_transition", author={"kind":"owner"}, project=p, task=rid, key="review", assignment="Read evidence")
+        note("flow_start",author={"kind":"owner"}, task=rid)
+        assert [r["id"] for r in call("task_list",all=True,flow_state="running")["items"]]==[rid]
+        assert [r["id"] for r in call("task_list",all=True,view="findings")["items"]]==[other["id"]]
+        finding=call("task_show",project=str(b),task=other["id"])
+        assert finding["severity"]=="high" and finding["finding_kind"]=="defect" and "finding" not in finding and "state" not in finding
+        revision=note("task_show",task=rid)["revision"]
+        note("task_update",author={"kind":"owner"}, task=rid,title="Next work",if_revision=revision)
+        err=invalid("task_update","conflict",author={"kind":"owner"}, project=p,task=rid,title="Stale edit",if_revision=revision)
+        assert err["detail"]["current_revision"]>revision and "title" in err["detail"]["changed_fields"]
+        empty=note("task_add",type="task",title="No description",desc="",author=owner)["id"]
+        archived=note("task_archive",author={"kind":"owner"}, task=empty,archive_disposition="cancelled")
+        assert archived["title"] == "No description"
+        assert archived["archived"] and not note("task_reopen",author={"kind":"owner"}, task=empty,reason="Current")["archived"]
+        review=note("task_add",type="decision",parent=empty,title="Ready?",author=owner)
+        decision_rows = call("task_decisions", all=True, text="Ready?", state="open")["items"]
+        assert [row["id"] for row in decision_rows] == [review["id"]]
+        work_rows = call("task_list", all=True, text="No description", type="task")["items"]
+        assert [row["id"] for row in work_rows] == [empty]
+        note("task_answer",task=review["id"],answer="Yes",author=owner)
+        note("task_reopen",author={"kind":"owner"}, task=review["id"],reason="Changed")
+        assert note("task_history",task=review["id"])["events"][0]["author"] == owner
+        def current(task):
+            return note("task_show", task=task)["revision"]
+        source_revision, target_revision = current(rid), current(empty)
+        edge = dict(task=rid, relation="relate", targets=[empty])
+        receipt = note("task_link", author={"kind":"owner"}, **edge, if_revision=source_revision, request_key="guarded-link")
+        assert receipt["items"] and note("task_link", author={"kind":"owner"}, **edge, if_revision=source_revision, request_key="guarded-link") == receipt
+        linked = current(rid)
+        assert linked > source_revision and current(empty) > target_revision
+        note("task_link", author={"kind":"owner"}, **edge, if_revision=linked)
+        assert current(rid) == linked
+        stale = invalid("task_unlink", "conflict", author={"kind":"owner"}, project=p, **edge, if_revision=source_revision)
+        assert stale["detail"] == {"current_revision":linked,"changed_fields":["links"]}
+        assert note("task_links",task=rid)["items"] == receipt["items"]
+        assert note("task_unlink", author={"kind":"owner"}, **edge, if_revision=linked)["items"] == receipt["items"]
+        assert current(rid) > linked and not note("task_links",task=empty)["items"]
+        note("flow_pass_reserve",author={"kind":"owner"}, task=rid,key="review",assignment="Read evidence")
+        invalid("flow_pass_assert_idle","open_passes",project=p,task=rid)
+        note("flow_pass_finish",author={"kind":"owner"}, task=rid,key="review",outcome="Checked")
+        assert note("flow_pass_assert_idle",task=rid)["idle"]
+        assert note("flow_pause",author={"kind":"owner"}, task=rid,checkpoint="weighed",next="review")["state"]=="paused"
+        note("flow_resume",author={"kind":"owner"}, task=rid)
+        wait=note("flow_await",author={"kind":"owner"}, task=rid,reason="Choose",wait_key="choice")
+        assert wait["wait"]["reason"]=="Choose"
+        note("flow_resume",author={"kind":"owner"}, task=rid,answer="Go",wait_key="choice")
+        assert note("flow_close",author={"kind":"owner"}, task=rid,outcome="Done")["state"]=="closed"
+        branch=note("task_add",type="task",title="Release",author=owner)["id"]
+        child=note("task_add",type="sub_task",parent=branch,title="Review trace",author=owner)["id"]
+        def matching(**filters):
+            return [r["id"] for r in note("task_list",text="Review trace",**filters)["items"]]
+        assert matching(view="current")==[branch,child]
+        note("task_update",author={"kind":"owner"}, task=child,status="closed",disposition="rejected",reason="Hold")
+        assert not matching(view="current") and not matching(active=True)
+        assert matching(view="all")==[branch,child]
+        note("task_update",author={"kind":"owner"}, task=child,status="paused",reason="Reopened")
+        assert matching(view="current")==[branch,child] and matching(active=True)==[branch,child]
+        unregistered=root/"unregistered"
+        unregistered.mkdir()
+        for tool in ("project_status","task_list","task_show","artifact_list","artifact_show"):
+            selectors={"task":rid} if tool=="task_show" else {"name":"unknown"} if tool=="artifact_show" else {}
+            reply=invalid(tool,"unregistered_project",project=str(unregistered),**selectors)
+            assert "project add" in reply["fix"]
+        base=m.url[:-4]
+        args={"project":p,"task":rid}
+        req=Request(base+"/admin/api/call/task_show",data=json.dumps(args).encode(),headers={"Origin":base,"Content-Type":"application/json"})
+        with urlopen(req) as response: assert json.load(response)==call("task_show",**args)
+        assert call("project_status",all=True,priorities=True)["priority_items"]
+        scoped = note("project_status", priorities=True)
+        assert scoped["last_activity_at"] and scoped["flow_states"]["closed"]
+        compact_mutations(m, a, b)
+        verify_operations = runpy.run_path(str(HERE / "support/operations.py"))["verify"]
+        verify_operations(call, invalid, cli, root)
+        writes = {n for n, t in tools.items() if "author" in t["inputSchema"]["properties"]}
+        assert authored == writes, sorted(writes - authored)
+        print("canonical CLI/MCP/HTTP calls, scope, attribution, byte ranges, revisions, transfer and staging verified",flush=True)
+
+if __name__=="__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        verify(Path(sys.argv[1]).resolve(strict=True),Path(tmp).resolve())

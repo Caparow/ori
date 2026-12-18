@@ -1,0 +1,691 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { stopProcess } from "./support/browser.mjs";
+import { adminApi, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+
+const binary = resolve(process.argv[2] || "./result/bin/ori");
+const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-timeline-")));
+const session = portalSession(directory);
+const { evaluate, wait, navigate, forEachLayout, captureRequests, interceptRequests, checkScreen, previewsActivate } = session;
+const OWNER = Object.freeze({ kind: "owner" });
+const PHONE_WIDTH = 390;
+const EMPTY_KNOWN = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
+const VIEW = "#view [data-view=timeline]";
+const ROWS = VIEW + " .timeline-event";
+const LOAD = VIEW + ' [data-focus="timeline-load-older"]';
+const TASK = VIEW + ' input[aria-label="Task ID"]';
+const PERIOD = VIEW + ' [data-focus="timeline-period"]';
+const LOGS = chip("log");
+const ALL_TYPES = "status,note,log,decision,artifact,flow,structure";
+const EMPTY = "No events yet. Changes appear here as you and your agents work.";
+const DATE_ONLY_LOG = "Imported with a date and no time of day.";
+const STALE = "The history changed while you were loading older events, so the next page cannot follow on.";
+const PAGE_LIMIT = 100;
+const DAY_MS = 86400000;
+const js = JSON.stringify;
+let seeded;
+let emptyDaemon;
+
+function address(base, filters = {}) {
+  return base + "?" + new URLSearchParams({ view: "timeline", ...filters });
+}
+
+function chip(key) {
+  return '[data-focus="timeline-type:' + key + '"]';
+}
+
+function row(event) {
+  return ROWS + "[data-event-id=" + js(event.event_id) + "]";
+}
+
+const value = (selector, property) => evaluate("document.querySelector(" + js(selector) + ")?." + property + " ?? null");
+const text = (selector) => value(selector, "innerText");
+const exists = (selector) => evaluate("Boolean(document.querySelector(" + js(selector) + "))");
+const ready = (selector) => wait(() => exists(selector), selector);
+const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
+const click = (selector) => evaluate("document.querySelector(" + js(selector) + ").click()");
+const count = () => evaluate("document.querySelectorAll(" + js(ROWS) + ").length");
+const pressed = (selector) => value(selector, "getAttribute('aria-pressed')");
+const query = (key) => evaluate("new URL(location.href).searchParams.get(" + js(key) + ")");
+
+async function fill(selector, value, type) {
+  await ready(selector);
+  await evaluate(`(()=>{
+    const input=document.querySelector(${js(selector)});
+    input.focus({preventScroll:true});
+    input.value=${js(value)};
+    input.dispatchEvent(new Event(${js(type)}, {bubbles:true}));
+  })()`);
+}
+
+function bodies(requests, operation) {
+  return requests.filter(({ url }) => new URL(url).pathname === "/admin/api/call/" + operation)
+    .map(({ postData }) => JSON.parse(postData));
+}
+
+function reply(status, body) {
+  return { fulfill: { status, headers: { "Content-Type": "application/json" }, body: js(body) } };
+}
+
+async function events(api, selection) {
+  let cursor = null;
+  const result = [];
+  do {
+    const args = { all: true, limit: PAGE_LIMIT, ...selection };
+    const page = await api("timeline", cursor === null ? args : { ...args, cursor });
+    result.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor !== null);
+  return result;
+}
+
+// The shared fixture includes an import with neither date nor time. Add a date-only log through the real importer.
+async function importDateOnly(api, fixture) {
+  const project = join(directory, "Date-only");
+  const snapshot = join(directory, "date-only-snapshot");
+  const date = new Date(Date.parse(fixture.dates.start) - 10 * DAY_MS).toISOString().slice(0, 10);
+  const entry = "date-only-owner";
+  await mkdir(project);
+  await mkdir(snapshot);
+  await api("project_add", { project, key: "DAY" });
+  await writeFile(join(snapshot, "snapshot.jsonl"), [
+    { version: 1 },
+    { record: "entry", author: OWNER, id: entry, title: "Import a date-only log", type: "task", status: "planned" },
+    { record: "log", owner: entry, text: DATE_ONLY_LOG, recorded_at: date, author: OWNER },
+  ].map((line) => js(line) + "\n").join(""));
+  await promisify(execFile)(binary, ["--port", String(fixture.port), "project", "import", snapshot, "--json"],
+    { cwd: project, env: { ...process.env, ORI_HOME: join(fixture.projects.BCN, "..", "home") }, timeout: 15000 });
+  return date;
+}
+
+function expectedVerb(event) {
+  const fixed = {
+    note: "added a note to", log: "logged progress on", task_answer: "answered", task_reopen: "reopened the decision",
+    archive: "archived", branch_archive: "archived", reopen: "restored", branch_reopen: "restored", move: "moved",
+    updated: "edited", task_link: "linked", task_unlink: "unlinked",
+    flow_start: "started a flow on", flow_pause: "paused the flow on", flow_await: "is waiting for a reply on",
+    flow_resume: "resumed the flow on", flow_close: "closed the flow on", flow_retired: "retired the flow on",
+    flow_budget_adopt: "set a budget on", import: "imported",
+  };
+  switch (event.type) {
+    case "status": return [event.previous_status, event.new_status].filter(Boolean).join(" to ");
+    case "created": return event.task_type === "decision" ? "asked" : "created";
+    case "artifact_add":
+    case "artifact_replace": return "stored a new revision of " + event.artifact_change.name + " on";
+    case "artifact_link": return "linked " + event.artifact_change.name + " on";
+    case "artifact_remove": return "removed " + event.artifact_change.name + " from";
+    case "flow_pass_reserve": return "started pass " + event.key + " on";
+    case "flow_pass_finish": return "finished pass " + event.key + " on";
+    default:
+      assert(Object.hasOwn(fixed, event.type), event.type);
+      return fixed[event.type];
+  }
+}
+
+async function loadOlder() {
+  const previous = await count();
+  await click(LOAD);
+  await wait(async () => await count() > previous, "Load older appends events");
+}
+
+async function projectFilterOffline(base, fixture) {
+  await navigate(base + "?" + new URLSearchParams({ project: fixture.projects.BCN, tab: "timeline" }));
+  await ready("#project-panel .timeline-event");
+  assert.equal(await value("#banner", "hidden"), true);
+  await evaluate(`window.bannerShown=false;new MutationObserver(()=>{
+    if(!document.querySelector('#banner').hidden)window.bannerShown=true;
+  }).observe(document.querySelector('#banner'),{attributes:true,attributeFilter:['hidden']})`);
+  const offline = await interceptRequests("*/admin/api/call/timeline", () => ({
+    fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" },
+  }));
+  try {
+    await click("#project-panel " + chip("status"));
+    await wait(async () => await evaluate("window.bannerShown") || await exists("#project-panel .refusal"),
+      "Timeline filter failure rendered");
+    assert(await evaluate("window.bannerShown"));
+    assert(!await exists("#project-panel .refusal"));
+  } finally {
+    await offline.remove();
+  }
+}
+
+async function defaultTimeline(base, fixture, expected) {
+  const request = await captureRequests(async () => {
+    await navigate(address(base));
+    await ready(ROWS);
+  });
+  const timeline = bodies(request, "timeline");
+  assert(timeline.length > 0 && timeline.every((body) => body.all &&
+    ["event", "since", "until"].every((key) => !Object.hasOwn(body, key))), js(timeline));
+  assert.equal(await pressed(LOGS), "false");
+  assert.equal(await exists(ROWS + '[data-event-type="log"]'), false);
+
+  const status = expected.find((event) => event.type === "status" && event.task_id === fixture.ids.BCN.defect);
+  while (!await exists(row(status))) {
+    await ready(LOAD);
+    await loadOlder();
+  }
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(row(status) + " [data-status]")})].map(e=>e.dataset.status)`),
+    [status.previous_status, status.new_status], "Both status chips");
+  assert.match(await text(row(status) + " blockquote, " + row(status) + " .timeline-quote"), /^Waiting for the replacement motor\.$/);
+  const line = await evaluate(`(()=>{
+    const e=document.querySelector(${js(row(status))}), l=e.querySelector('.timeline-line'), q=e.querySelector('.timeline-quote');
+    return {text:l.innerText.replace(/\\s+/g,' '), quote:l.contains(q), below:q.getBoundingClientRect().top>=l.getBoundingClientRect().bottom-1,
+      chips:[...l.querySelectorAll('[data-status]')].length};
+  })()`);
+  assert.equal(line.chips, 2);
+  assert.match(line.text, new RegExp("^" + (status.author?.kind === "owner" ? "You" : status.author.agent) + " .+ to .+ " + status.task_id + " "));
+  assert(!line.quote && line.below, "The quoted reason sits below the first line");
+  await click(row(status) + " summary");
+  const details = await text(row(status) + " details[open]");
+  assert(details, "Details opens");
+  for (const field of [status.event_id, status.revision, status.recorded_at, status.author.session]) {
+    assert(field, "The fixture supplies each Details field");
+    assert(details.includes(String(field)), "Details holds " + field);
+  }
+  assert.equal(await value(row(status) + " .actor", "title"), "Session " + status.author.session);
+  await checkScreen(fixture.known);
+  assert.equal(await evaluate("document.querySelectorAll('#view [data-zone]:not([hidden])').length"), 1);
+  await previewsActivate();
+  const panel = await evaluate("Math.round(document.querySelector('#view .panel').getBoundingClientRect().width)");
+  assert.equal(panel, await evaluate("innerWidth") >= 1440 ? 1036 : panel, "The panel is 1036 px wide at 1440, as in the mock");
+  assert(panel <= 1036);
+
+  await click(LOGS);
+  await wait(async () => {
+    if (await exists(ROWS + '[data-event-type="log"]')) return true;
+    if (await evaluate("document.querySelector(" + js(LOAD) + ")?.disabled === false")) await click(LOAD);
+    return false;
+  }, "Logs appear after loading older pages");
+  assert.equal(await pressed(LOGS), "true");
+  assert.equal(await query("types"), ALL_TYPES);
+}
+
+async function allHistory(base, fixture, expected, dateOnly) {
+  await navigate(address(base, { types: ALL_TYPES }));
+  await ready(LOAD);
+  while (await exists(LOAD)) await loadOlder();
+  await contains(VIEW, "Start of the history.");
+  const seen = await evaluate(`Object.fromEntries([...document.querySelectorAll(${js(ROWS)})].map(e=>[e.dataset.eventId,
+    [...e.querySelectorAll('.timeline-line .actor,.timeline-verb,.timeline-target')].map(n=>n.querySelector('[data-status]')
+      ?[...n.querySelectorAll('[data-status]')].map(c=>c.dataset.status).join(' to '):n.innerText.replace(/\\s+/g,' '))]))`);
+  for (const event of expected) {
+    const author = event.author?.kind === "owner" ? "You" : event.author?.agent ?? "Unknown";
+    const target = event.task_id ? [event.task_id, event.task_title].filter(Boolean).join(" ") : "Project files";
+    assert.deepEqual(seen[event.event_id], [author, expectedVerb(event), target], event.type + " " + event.event_id);
+  }
+
+  const headings = await evaluate(`[...document.querySelectorAll('.timeline-day-heading time')].map(t=>[t.dateTime,t.textContent])`);
+  const expectedDays = await evaluate(`(()=>{
+    const day=d=>d.toLocaleDateString('en-GB');
+    const now=new Date(), yesterday=new Date(now);
+    yesterday.setDate(now.getDate()-1);
+    return [${js(fixture.dates.start)}, ...new Set(Object.values(${js(fixture.dates.events)}))].map(value=>{
+      const date=new Date(value);
+      const label=day(date)===day(now)?'Today':day(date)===day(yesterday)?'Yesterday':
+        date.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'});
+      return [day(date),label];
+    });
+  })()`);
+  const actualDays = await evaluate(`${js(headings)}.filter(([at])=>at.includes('T')).map(([at,label])=>[new Date(at).toLocaleDateString('en-GB'),label])`);
+  for (const day of expectedDays) assert(actualDays.some((actual) => js(actual) === js(day)), "Day header " + js(day));
+  assert(expectedDays.some(([, label]) => label === "Today"));
+  assert(expectedDays.some(([, label]) => label === "Yesterday"));
+  assert(expectedDays.some(([, label]) => !["Today", "Yesterday"].includes(label)));
+  const sticky = await evaluate(`(()=>{
+    const day=[...document.querySelectorAll('.timeline-day')].find(e=>e.offsetHeight>innerHeight);
+    const heading=day.querySelector('h2');
+    scrollTo(0,day.getBoundingClientRect().top+scrollY+160);
+    return [getComputedStyle(heading).position,Math.round(heading.getBoundingClientRect().top),
+      Math.round(document.querySelector('#top').getBoundingClientRect().bottom)];
+  })()`);
+  assert.equal(sticky[0], "sticky");
+  assert.equal(sticky[1], sticky[2], "The day header stays below the top bar as the page scrolls");
+
+  const dated = expected.find((event) => event.text === DATE_ONLY_LOG);
+  assert.equal(dated.recorded_date, dateOnly);
+  assert.equal(await text(row(dated) + " .timeline-missing-time"), "—");
+  assert.equal(await evaluate(`document.querySelector(${js(row(dated))}).closest('.timeline-day').querySelector('h2 time').dateTime`), dateOnly);
+  const undated = { event_id: fixture.ids.BCN.undated_log };
+  assert.equal(await text(row(undated) + " .timeline-missing-time"), "—");
+  assert.equal(await evaluate(`document.querySelector(${js(row(undated))}).closest('.timeline-day').querySelector('h2').innerText`), "Undated");
+
+  const long = expected.find((event) => event.type === "note" && event.truncated && event.text.startsWith("Long survey note."));
+  const quote = row(long) + " .timeline-quote";
+  assert.equal((await text(quote)).trimEnd(), long.text.trimEnd());
+  const reads = await captureRequests(async () => {
+    await click(row(long) + ' [data-focus^="timeline-expand:"]');
+    await wait(async () => (await text(quote))?.length > long.text.length, "The note expands past the preview bound");
+  });
+  assert.deepEqual(bodies(reads, "task_read")[0], { project: long.project, task: long.task_id, cursor: long.cursor });
+  const full = await adminApi(fixture.port)("task_read", { project: long.project, task: long.task_id, cursor: long.cursor });
+  assert.equal((await text(quote)).trimEnd(), JSON.parse(full.text).text.trimEnd());
+  await checkScreen(fixture.known);
+  await previewsActivate();
+}
+
+async function decisionsAndStale(base, api) {
+  const firstPage = await api("timeline", { all: true, event: ["created", "task_answer", "task_reopen"], limit: 1 });
+  assert(firstPage.next_cursor !== null);
+  let short = true;
+  const paging = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
+    const args = JSON.parse(postData);
+    if (short && args.event?.includes("task_answer") && !args.cursor) return reply(200, firstPage);
+  });
+  try {
+    await navigate(address(base, { types: "decision" }));
+    await ready(LOAD);
+    assert.equal(await pressed(chip("decision")), "true");
+    assert.equal(await count(), 0, "Load older is available when the client filter removes the whole page");
+    assert.equal(await exists(ROWS + '[data-category="structure"]'), false);
+    short = false;
+    const requests = await captureRequests(async () => {
+      await click(LOAD);
+      await ready(ROWS + '[data-event-type="task_answer"]');
+      await contains(ROWS + '[data-event-type="created"] .timeline-verb', "asked");
+    });
+    assert.deepEqual(bodies(requests, "timeline")[0].cursor, firstPage.next_cursor);
+    assert.match(await text(ROWS + '[data-event-type="task_answer"] .timeline-verb'), /^answered$/);
+  } finally {
+    await paging.remove();
+  }
+
+  await navigate(address(base));
+  await ready(LOAD);
+  const stale = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
+    if (JSON.parse(postData).cursor) return reply(409, { code: "cursor_stale", message: "timeline changed" });
+  });
+  try {
+    const previous = await count();
+    await click(LOAD);
+    await contains(".timeline-stale", STALE);
+    assert.equal(await count(), previous, "A stale cursor retains the loaded rows");
+    const request = await captureRequests(async () => {
+      await session.clickByName("button", "Restart from newest");
+      await ready(LOAD);
+    });
+    assert(!Object.hasOwn(bodies(request, "timeline")[0], "cursor"), "Restart requests the first page");
+  } finally {
+    await stale.remove();
+  }
+}
+
+async function timelineRequest(action, matches) {
+  let received = null;
+  const probe = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
+    const args = JSON.parse(postData);
+    if (matches(args)) received = args;
+  });
+  try {
+    await action();
+    return await wait(() => received, "Timeline request with the selected filters");
+  } finally {
+    await probe.remove();
+  }
+}
+
+async function periodAndTasks(base, fixture) {
+  await navigate(address(base));
+  await ready(ROWS);
+  for (const [preset, hours] of [["24h", 24], ["7d", 168]]) {
+    const before = Date.now();
+    const args = await timelineRequest(() => fill(PERIOD, preset, "change"), ({ since }) =>
+      Boolean(since) && Math.abs(Date.parse(since) + hours * 3600000 - before) < 15000);
+    assert.equal(await query("period"), preset);
+    const anchored = Date.parse(args.since) + hours * 3600000;
+    assert(anchored >= before - 1000 && anchored <= Date.now(), js(args));
+    assert(!Object.hasOwn(args, "until"));
+  }
+  await fill(PERIOD, "custom", "change");
+  const from = await evaluate(`(()=>{
+    const d=new Date(${js(fixture.dates.start)});
+    return new Date(d.getTime()-d.getTimezoneOffset()*60000-86400000).toISOString().slice(0,16);
+  })()`);
+  const until = await evaluate(`(()=>{
+    const d=new Date(${js(fixture.dates.start)});
+    return new Date(d.getTime()-d.getTimezoneOffset()*60000+86400000).toISOString().slice(0,16);
+  })()`);
+  const custom = await timelineRequest(async () => {
+    await fill('[data-focus="timeline-since"]', from, "change");
+    await fill('[data-focus="timeline-until"]', until, "change");
+  }, (args) => Boolean(args.since && args.until));
+  assert.deepEqual([custom.since, custom.until],
+    await evaluate(`[${js(from)},${js(until)}].map(value=>new Date(value).toISOString())`));
+  assert.deepEqual([await query("since"), await query("until")], [custom.since, custom.until]);
+
+  await navigate(address(base, { tl_task: fixture.ids.BCN.spec }));
+  const spec = fixture.ids.BCN.spec;
+  await ready(ROWS + "[data-task-id=" + js(spec) + "]");
+  assert.deepEqual(await evaluate(`[...new Set([...document.querySelectorAll(${js(ROWS)})].map(e=>e.dataset.taskId))]`), [spec]);
+  const exact = await captureRequests(async () => {
+    await fill(TASK, fixture.ids.BCN.defect.toLowerCase(), "input");
+    await ready(ROWS + "[data-task-id=" + js(fixture.ids.BCN.defect) + "]");
+  });
+  assert.deepEqual(bodies(exact, "timeline").map(({ project, task }) => [project, task]), [[fixture.projects.BCN, fixture.ids.BCN.defect]]);
+
+  await fill(TASK, "ATL-T-1", "input");
+  await contains(".timeline-project-choice", "ATL-T-1 exists in 2 projects with the key ATL.");
+  assert.equal(await count(), 0, "Choosing a project is required for duplicate IDs");
+  const choices = await evaluate(`[...document.querySelectorAll('.timeline-project-choice button')].map(e=>e.innerText)`);
+  assert(choices.some((label) => label.includes(fixture.projects.ATL)) &&
+    choices.some((label) => label.includes(fixture.projects.ATL2)));
+  await click('[data-focus=' + js("timeline-project:" + fixture.projects.ATL2) + "]");
+  await ready(ROWS + "[data-project=" + js(fixture.projects.ATL2) + "]");
+  assert.equal(await query("tl_project"), fixture.projects.ATL2);
+  assert.equal(await exists(ROWS + "[data-project=" + js(fixture.projects.ATL) + "]"), false);
+  await fill(TASK, "ATL-T-99999", "input");
+  await contains(".timeline-project-choice", "No task ATL-T-99999 in any project.");
+  assert.equal(await count(), 0);
+  await navigate(address(base, { types: "log", tl_task: fixture.ids.BCN.wait_child }));
+  await contains(VIEW, "No events match these filters.");
+}
+
+async function history(base, fixture) {
+  const task = fixture.ids.BCN.spec;
+  await navigate(address(base, { types: "note", period: "7d", tl_task: task }));
+  await ready(LOAD);
+  await loadOlder();
+  const oldCount = await count();
+  const snapshot = () => evaluate(`({
+    count:document.querySelectorAll(${js(ROWS)}).length, scroll:scrollY,
+    task:document.querySelector(${js(TASK)}).value, period:document.querySelector(${js(PERIOD)}).value,
+    status:document.querySelector(${js(chip("status"))}).getAttribute('aria-pressed')
+  })`);
+  // The shell restores focus after scroll without preventScroll and saves scroll only when a push leaves an entry,
+  // so the controls are changed without focus and every scrolled entry is left through a push.
+  const scrolled = (top) => evaluate("document.activeElement.blur(); scrollTo(0, " + top + ")");
+  const change = (selector, next) => evaluate(`(()=>{
+    const input=document.querySelector(${js(selector)});
+    input.value=${js(next)};
+    input.dispatchEvent(new Event("change", {bubbles:true}));
+  })()`);
+  await scrolled(400);
+  await change(PERIOD, "24h");
+  await fill(TASK, "", "input");
+  await click(chip("status"));
+  await wait(async () => await query("types") === "status,note" && await count() < oldCount, "A new filter starts at page one");
+  await scrolled(700);
+  await click(chip("flow"));
+  await wait(async () => await query("types") === "status,note,flow", "The next entry is pushed");
+  await evaluate("history.go(-3)");
+  await wait(async () => {
+    const state = await snapshot();
+    return state.count === oldCount && state.scroll === 400;
+  }, "Back restores loaded timeline pages and scroll");
+  assert.deepEqual(await snapshot(), { count: oldCount, scroll: 400, task, period: "7d", status: "false" });
+  await evaluate("history.go(2)");
+  await wait(async () => {
+    const state = await snapshot();
+    return state.status === "true" && state.count < oldCount && state.scroll === 700;
+  }, "Forward restores timeline chips, the period, the task and scroll");
+  const next = await snapshot();
+  assert.deepEqual([next.task, next.period, next.status, next.scroll], ["", "24h", "true", 700]);
+}
+
+async function plainHistory(base) {
+  await navigate(address(base, { types: "note" }));
+  await ready(ROWS);
+  await evaluate(`document.querySelector(${js(chip("status"))}).focus({preventScroll:true})`);
+  await click(chip("status"));
+  await wait(async () => await query("types") === "status,note" && await pressed(chip("status")) === "true", "The chip is applied");
+  await ready(ROWS);
+  await evaluate("scrollTo(0, 400)");
+  assert.equal(await evaluate("scrollY"), 400, "The page is tall enough to scroll");
+  assert.equal(await evaluate("document.activeElement.dataset.focus"), "timeline-type:status");
+  await evaluate("history.back()");
+  await wait(async () => await pressed(chip("status")) === "false", "Back clears the chip");
+  await evaluate("history.forward()");
+  await wait(async () => await pressed(chip("status")) === "true" && await evaluate("scrollY") === 400,
+    "Forward restores the scroll with the focus above the fold");
+}
+
+async function plainBack(base, fixture) {
+  await navigate(address(base, { types: "note", period: "7d", tl_task: fixture.ids.BCN.spec }));
+  await ready(LOAD);
+  await loadOlder();
+  const loaded = await count();
+  await evaluate("scrollTo(0, 400)");
+  assert.equal(await evaluate("scrollY"), 400, "The page is tall enough to scroll");
+  await fill(PERIOD, "24h", "change");
+  await fill(TASK, "", "input");
+  await click(chip("status"));
+  await wait(async () => await query("types") === "status,note" && await count() < loaded, "A new filter starts at page one");
+  await evaluate("history.go(-2)");
+  await wait(async () => await query("period") === "7d" && await count() === loaded && await evaluate("scrollY") === 400,
+    "Back restores the loaded pages and the scroll while the saved focus is above the fold");
+}
+
+async function reloadScroll(base) {
+  await navigate(address(base, { types: "note" }));
+  await ready(ROWS);
+  await click(chip("status"));
+  await wait(async () => await query("types") === "status,note", "The chip is applied");
+  await ready(ROWS + "[data-category=status]");
+  await evaluate("history.back()");
+  await wait(async () => await query("types") === "note", "Back lands on the first entry");
+  await wait(async () => !await exists(ROWS + "[data-category=status]"), "Back has reloaded the notes and restored the first entry");
+  await evaluate("scrollTo(0, 300)");
+  assert.equal(await evaluate("scrollY"), 300, "The page is tall enough to scroll");
+  await session.reload();
+  await wait(async () => await evaluate("scrollY") === 300, "Reload restores the scroll of an entry left only by reload");
+}
+
+async function projectPills() {
+  const rows = await evaluate(`[...document.querySelectorAll('.timeline-event .timeline-project')].map(pill=>{
+    const row=pill.closest('.timeline-event');
+    const target=row.querySelector('.timeline-target');
+    const first=(target.querySelector('.id') ?? target).getBoundingClientRect();
+    const box=pill.getBoundingClientRect();
+    return { id: row.dataset.eventId, together: box.top < first.bottom && first.top < box.bottom,
+      fits: row.scrollWidth <= row.clientWidth && box.right <= innerWidth };
+  })`);
+  assert(rows.length > 0);
+  for (const row of rows) assert(row.together && row.fits, "Project beside the ID without overflow " + js(row));
+}
+
+async function phoneTimeline(base, fixture) {
+  await navigate(base);
+  await ready("#top .browse");
+  await click("#top .browse");
+  await ready('#sidebar[data-sheet="open"]');
+  await ready('#sidebar .wsnav.sheet-only a[href="/?view=timeline"]');
+  await click('#sidebar .wsnav.sheet-only a[href="/?view=timeline"]');
+  await ready(ROWS);
+  assert.equal(await query("view"), "timeline");
+  await projectPills();
+  assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "No horizontal overflow");
+  await checkScreen(fixture.known);
+  await previewsActivate();
+}
+
+async function startEmpty() {
+  const project = join(directory, "Empty");
+  await mkdir(project);
+  emptyDaemon = spawn(binary, ["--port", "0", "serve"], {
+    env: { ...process.env, ORI_HOME: join(directory, "empty-home") }, stdio: ["ignore", "ignore", "pipe"],
+  });
+  let log = "";
+  emptyDaemon.stderr.on("data", (chunk) => { log += chunk; });
+  const base = await wait(() => {
+    assert.equal(emptyDaemon.exitCode, null, log);
+    return log.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
+  }, "The isolated empty daemon listens");
+  const { port } = new URL(base);
+  assert(!["7319", "7411", "7420"].includes(port));
+  await adminApi(port)("project_add", { project, key: "EMP" });
+  return { base, project };
+}
+
+async function emptyStates(empty) {
+  await navigate(address(empty.base));
+  await contains(VIEW + " [data-component=timeline-panel]", EMPTY);
+  assert.equal(await exists(ROWS + ", " + LOAD), false);
+  await checkScreen(EMPTY_KNOWN);
+  await previewsActivate();
+
+  // Hold the host's scoped status reply so the first render through staticPart can be observed.
+  const held = await interceptRequests("*/admin/api/call/project_status", ({ postData }) =>
+    JSON.parse(postData).project === empty.project ? "hold" : "continue");
+  const panel = "#view [role=tabpanel][data-tab=timeline] [data-component=timeline-panel]";
+  try {
+    await navigate(empty.base + "?" + new URLSearchParams({ project: empty.project, tab: "timeline" }));
+    await contains(panel, "Nothing has happened in this project yet.");
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(panel)})).maxWidth`), "1000px");
+    assert.equal(await exists(panel + " .timeline-event"), false);
+    await checkScreen(EMPTY_KNOWN);
+    await previewsActivate();
+  } finally {
+    await held.remove();
+  }
+}
+
+async function workspaceFailure(base) {
+  const failure = await interceptRequests("*/admin/api/call/timeline", () =>
+    reply(500, { code: "internal", message: "Workspace read failed" }));
+  try {
+    await navigate(address(base));
+    await contains(VIEW + " .refusal", "Workspace read failed");
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await failure.remove();
+  }
+  await click(VIEW + " .refusal + button");
+  await ready(ROWS);
+  assert.equal(await exists(VIEW + " .refusal"), false);
+  assert.deepEqual(session.errors, []);
+}
+
+async function livePanel(base, api, fixture, dialog) {
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.root;
+  const panel = (dialog ? "dialog[open]" : "#view") + " [data-component=timeline-panel]";
+  const route = dialog ? { project, tproject: project, task, dtab: "timeline" } : { project, tab: "timeline" };
+  const { identifier } = await session.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+    window.panelChanges = 0;
+    window.EventSource = class extends EventSource {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("change", () => { window.panelChanges++; });
+      }
+    };` });
+  try {
+    await navigate(base + "?" + new URLSearchParams(route));
+    await ready(panel + " [data-event-id]");
+  } finally {
+    await session.cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+  const calls = [];
+  const capture = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
+    const args = JSON.parse(postData);
+    if (args.project !== project || Boolean(args.descendants) !== dialog) return "continue";
+    calls.push(args.event);
+    return calls.length === 1 ? "hold" : "continue";
+  });
+  try {
+    const note = (text) => api("task_note", { project, task, text, author: OWNER });
+    await note("Start live refresh");
+    await wait(() => calls.length === 1, "First live timeline read held");
+    await click(panel + " " + chip("status"));
+    assert.equal(await pressed(panel + " " + chip("status")), "false");
+    const changes = await evaluate("window.panelChanges");
+    const second = dialog ? "Second dialog change" : "Second project change";
+    await note(second);
+    await wait(async () => await evaluate("window.panelChanges") > changes, "Second live change delivered");
+    await capture.release();
+    await contains(panel, second);
+    // A different filter in the next part bounds the completed part's request count.
+    await click(panel + " " + LOGS);
+    await wait(() => calls.some(types => types?.includes("log")), "Next part includes logs");
+    assert.equal(calls.findIndex(types => types?.includes("log")), 2);
+    assert(calls[1].includes("note") && !calls[1].includes("status"));
+  } finally {
+    await capture.remove();
+  }
+}
+
+async function live(base, api, fixture, text) {
+  await navigate(address(base));
+  await ready(ROWS);
+  assert(!(await value(VIEW, "innerText")).includes(text));
+  const since = new Date().toISOString();
+  const scope = { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+  await api("task_note", { ...scope, text, author: OWNER });
+  await contains(ROWS + '[data-event-type="note"] .timeline-quote', text);
+  await ownerWrites(api, scope.project, since);
+  await checkScreen(fixture.known);
+  await previewsActivate();
+}
+
+try {
+  seeded = await startFixture(binary, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
+  const { fixture } = seeded;
+  const base = "http://127.0.0.1:" + fixture.port + "/";
+  const api = adminApi(fixture.port);
+  const dateOnly = await importDateOnly(api, fixture);
+  const expected = [...await events(api, {}), ...await events(api, { event: ["log"] })];
+  const empty = await startEmpty();
+  await session.start();
+  await projectFilterOffline(base, fixture);
+  await forEachLayout(async ({ width, scheme }) => {
+    if (width === PHONE_WIDTH) {
+      await phoneTimeline(base, fixture);
+      assert.deepEqual(session.errors, []);
+      return;
+    }
+    await defaultTimeline(base, fixture, expected);
+    if (width === 820) {
+      await projectPills();
+      const boxes = await session.rects(".timeline-filters > button, .timeline-filters > label");
+      assert.equal(boxes.length, 9);
+      assert.equal(new Set(boxes.map(box => Math.round((box.top + box.bottom) / 2))).size, 2);
+      const shortRow = ROWS + "[data-task-id=" + js(fixture.ids.BCN.chain[0]) + "]";
+      await ready(shortRow);
+      const closed = await evaluate(`(()=>{
+        const row=document.querySelector(${js(shortRow)});
+        const line=row.querySelector('.timeline-line');
+        const actor=line.querySelector('.actor').getBoundingClientRect();
+        const project=line.querySelector('.timeline-project').getBoundingClientRect();
+        const summary=row.querySelector('details summary').getBoundingClientRect();
+        return { pad: parseFloat(getComputedStyle(line).paddingInlineEnd), summary: summary.width,
+          sameLine: Math.abs(actor.top - project.top) < 6, clears: project.right <= summary.left };
+      })()`);
+      assert(closed.pad < 76 && closed.pad > closed.summary,
+        "Timeline line reserves only the Details toggle plus a gap: " + js(closed));
+      assert(closed.sameLine && closed.clears,
+        "Short Timeline row at 820 stays on one line and clears Details: " + js(closed));
+      await click(shortRow + " summary");
+      await ready(shortRow + " details[open]");
+      assert.equal(await evaluate(`parseFloat(getComputedStyle(document.querySelector(${js(shortRow + " .timeline-line")})).paddingInlineEnd)`),
+        0, "Row without a closed Details toggle reserves no end padding");
+      await click(shortRow + " summary");
+      await wait(() => evaluate(`!document.querySelector(${js(shortRow + " details")}).open`), "Details closed");
+    }
+    await allHistory(base, fixture, expected, dateOnly);
+    await decisionsAndStale(base, api);
+    await periodAndTasks(base, fixture);
+    await history(base, fixture);
+    await plainHistory(base);
+    await plainBack(base, fixture);
+    await reloadScroll(base);
+    await emptyStates(empty);
+    await live(base, api, fixture, "Live timeline note at " + width + " width in " + scheme + " mode.");
+    assert.deepEqual(session.errors, []);
+  }, { phone: true });
+  await workspaceFailure(base);
+  await livePanel(base, api, fixture, false);
+  await livePanel(base, api, fixture, true);
+  assert.deepEqual(session.errors, []);
+  console.log("Timeline event verbs, dates, filters, paging, details, empty states and live refresh verified.");
+} finally {
+  try {
+    await session.close();
+  } finally {
+    await stopProcess(emptyDaemon, "SIGINT");
+    if (seeded) await seeded.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+}

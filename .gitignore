@@ -1,0 +1,5 @@
+/target/
+/.direnv/
+/result
+/agents/
+__pycache__/

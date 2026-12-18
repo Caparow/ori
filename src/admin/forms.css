@@ -1,0 +1,27 @@
+.field{display:grid;gap:4px;font-size:12.5px;color:var(--muted)}
+.field span{font-weight:600;color:var(--ink);font-size:13px}
+.field small{color:var(--faint)}
+.field input,.field select,.field textarea{width:100%;border:1px solid var(--control-line);border-radius:7px;padding:7px 9px;background:var(--surface);resize:vertical}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+.form-grid .wide{grid-column:1/-1}
+.form-note{font-size:12.5px;color:var(--faint)}
+@media (max-width:760px){.form-grid{grid-template-columns:1fr}}
+.form-errors:not(:empty),.form-intro{margin-bottom:12px}
+.form-read-only{height:34px;display:flex;align-items:center;padding:0 9px;border:1px dashed var(--line);border-radius:7px;color:var(--ink);font-size:14px}
+.form-more{font-size:12.5px;color:var(--muted)}
+.form-more .form-grid{margin-top:8px}
+.form-conflict,.form-callout[data-cross=true]{display:grid;gap:8px;padding:12px;border-radius:8px;background:var(--paused-soft);font-size:13px;overflow-wrap:anywhere}
+.form-parents-error:empty{display:none}
+.form-callout{padding:10px;border-radius:7px;background:var(--raised);font-size:13px;overflow-wrap:anywhere}
+.form-conflict[role=alert]{margin-bottom:12px}
+.form-conflict table,.form-mapping{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.form-conflict :is(th,td){padding:4px 10px 4px 0;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.form-conflict th{font-weight:600;color:var(--muted)}
+.form-mapping :is(th,td){padding:6px 10px 6px 0;border-top:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
+.form-mapping th{color:var(--faint);font-weight:500;border-top:0}
+.form-buttons{margin-top:8px;display:flex;gap:8px;flex-wrap:wrap}
+.form-choices{padding:0;margin:0 0 12px;border:0;font-size:13px}
+.form-choices legend{font-weight:600;margin-bottom:4px}
+.form-choices label{display:flex;gap:8px;align-items:center;padding:3px 0;min-height:32px}
+.form-archive-blockers{margin-top:12px}
+.form-mapping-foot{justify-content:space-between}

@@ -1,0 +1,132 @@
+use super::*;
+use std::os::unix::fs::symlink;
+
+#[test]
+fn interrupted_initialization_does_not_block_reuse_or_delete_unknown_files() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().canonicalize()?;
+    let dir = home.join("search");
+    let options = SearchOptions::default();
+    let (db, generation) = prepare(&dir, options)?;
+    drop(db);
+    let pending = home.join(format!("{INACTIVE}{}", "c".repeat(32)));
+    fs::create_dir(&pending)?;
+    let path = pending.join(DATABASE);
+    Connection::open(&path)?.execute_batch("CREATE TABLE projects(project TEXT)")?;
+    let original = fs::read(&path)?;
+    for _ in 0..2 {
+        assert_eq!(prepare(&dir, options)?.1, generation);
+        assert_eq!(fs::read(&path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_publication_restarts_only_from_matching_identities() -> Result<()> {
+    for stage in 0..=3 {
+        let root = tempfile::tempdir()?;
+        let home = root.path().canonicalize()?;
+        let dir = home.join("search");
+        let options = SearchOptions::default();
+        let (db, original) = prepare(&dir, options)?;
+        db.execute("INSERT INTO projects(project,seq) VALUES('resume',42)", [])?;
+        drop(db);
+        let marker = Metadata::read(&home.join(MARKER))?;
+        let next = Metadata::current(options, "a".repeat(32));
+        let staged = home.join(format!("{INACTIVE}{}", next.generation));
+        initialize(&staged, &next)?;
+        if stage >= 1 {
+            move_directory(&dir, &home.join(format!("{INACTIVE}{original}")))?;
+        }
+        if stage >= 2 {
+            move_directory(&staged, &dir)?;
+        }
+        if stage >= 3 {
+            next.publish(&home, &marker)?;
+        }
+        let (db, generation) = prepare(&dir, options)?;
+        assert_eq!(generation == original, stage == 0);
+        assert_eq!(generation == next.generation, stage == 3);
+        assert_eq!(
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE seq=42)",
+                [],
+                |row| row.get::<_, bool>(0)
+            )?,
+            stage == 0
+        );
+        assert_eq!(Metadata::read(&home.join(MARKER))?, inspect(&dir, true)?);
+        assert!(!staged.exists());
+        assert!(!home.join(format!("{INACTIVE}{original}")).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn foreign_databases_and_unsafe_paths_are_preserved() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let dir = home.join("search");
+    let options = SearchOptions::default();
+    fs::create_dir(&dir)?;
+    let db = dir.join(DATABASE);
+    Connection::open(&db)?
+        .execute_batch("PRAGMA application_id=100; CREATE TABLE important(data);")?;
+    let original = fs::read(&db)?;
+    assert!(prepare(&dir, options).is_err());
+    assert_eq!(fs::read(&db)?, original);
+    let protected = home.join("ledger.db");
+    fs::rename(&db, &protected)?;
+    for path in [
+        db,
+        dir.join("text"),
+        dir.join("corpus.db-wal"),
+        home.join(MARKER),
+    ] {
+        symlink(&protected, &path)?;
+        assert!(prepare(&dir, options).is_err());
+        assert!(path.is_symlink());
+        fs::remove_file(&path)?;
+        fs::hard_link(&protected, &path)?;
+        assert!(prepare(&dir, options).is_err());
+        fs::remove_file(path)?;
+        assert_eq!(fs::read(&protected)?, original);
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_active_schemas_are_preserved() -> Result<()> {
+    for (vectors, change) in [
+        (
+            Vectors::Off,
+            "ALTER TABLE search_owners ADD COLUMN unexpected TEXT",
+        ),
+        (Vectors::Off, "DROP INDEX files_pending"),
+        (
+            Vectors::Off,
+            "PRAGMA application_id=0; PRAGMA user_version=0",
+        ),
+        (Vectors::Usearch, "DROP TABLE semantic_jobs"),
+        (Vectors::Usearch, "DROP TRIGGER embedding_removed"),
+        (Vectors::Usearch, "DROP TABLE graph_checkpoint"),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().canonicalize()?;
+        let dir = home.join("search");
+        let options = SearchOptions {
+            vectors,
+            ..SearchOptions::default()
+        };
+        let (db, _) = prepare(&dir, options)?;
+        db.execute_batch(change)?;
+        drop(db);
+        let path = dir.join(DATABASE);
+        let before = fs::read(&path)?;
+        let marker = fs::read(home.join(MARKER))?;
+        assert!(prepare(&dir, options).is_err(), "{change}");
+        assert_eq!(fs::read(path)?, before);
+        assert_eq!(fs::read(home.join(MARKER))?, marker);
+    }
+    Ok(())
+}

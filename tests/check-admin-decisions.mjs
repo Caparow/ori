@@ -1,0 +1,1162 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { stopProcess } from "./support/browser.mjs";
+import { adminApi, portalSession, startFixture } from "./support/portal.mjs";
+
+const ori = resolve(process.argv[2] || "./result/bin/ori");
+const PAGE_SIZE = 12;
+const NEEDS_DECISION_LIMIT = 6;
+const OPTION_LIMIT = 20;
+const PHONE_WIDTH = 390;
+const OWNER = Object.freeze({ kind: "owner" });
+const AGENT = Object.freeze({ kind: "agent", agent: "Portal reviewer", session: "decisions-suite" });
+const EMPTY_KNOWN = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
+const REASON = "The alternative misses the delivery date.";
+const WRITTEN = "Notify the harbour master.\nConfirm the reply with the deputy.";
+const MODAL = "dialog#modal[open]";
+const NEEDS = "#view [data-view=needs]";
+const CARDS = "#view .dcard";
+const PATH = MODAL + ' input[name="project"]';
+const CLOSE = MODAL + ' button[aria-label="Close"]';
+const REGISTER = '#sidebar button[aria-label="Register a project from the sidebar"]';
+const js = JSON.stringify;
+
+const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-decisions-")));
+const session = portalSession(directory);
+const { navigate, evaluate, wait, cdp, forEachLayout, checkScreen, previewsActivate, captureRequests, interceptRequests,
+  errors } = session;
+let seeded;
+let emptyDaemon;
+
+function address(base, params) {
+  const url = new URL(base);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return url.href;
+}
+
+const node = (selector, value) => evaluate("document.querySelector(" + js(selector) + ")?." + value + " ?? null");
+const exists = (selector) => evaluate("Boolean(document.querySelector(" + js(selector) + "))");
+const text = (selector) => node(selector, "innerText");
+const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
+const ready = (selector) => wait(() => exists(selector), selector);
+const LOAD_MORE = "[data-focus=decision-load-more]";
+async function reveal(selector) {
+  while (!(await exists(selector))) {
+    const count = (await shown()).length;
+    await wait(async () => (await exists(selector)) || evaluate(`Boolean(document.querySelector(${js(LOAD_MORE)})?.checkVisibility())`),
+      "The card or a further page of decisions");
+    if (await exists(selector)) return;
+    await click(LOAD_MORE);
+    await wait(async () => (await exists(selector)) || (await shown()).length > count, "A further page of decisions");
+  }
+}
+const gone = (selector) => wait(async () => !await exists(selector), selector + " disappears");
+const card = (project, id, within = "#view") => within + " .dcard[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
+const row = (project, id, within = NEEDS) => within + " .qrow[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
+const option = (selector, i) => selector + " [data-option=" + js(String(i)) + "]";
+const reason = (selector) => selector + ' textarea[name="reason"]';
+const record = (selector) => click(selector + ' button[type="submit"]');
+const cancel = (selector) => click(selector + ' .row-btns button[type="button"]');
+const segment = (scope) => click('[data-scope=' + scope + ']');
+const shown = () => evaluate("[...document.querySelectorAll('#view .dcard')].map(e=>[e.dataset.project,e.dataset.taskId])");
+const attr = (selector, name) => node(selector, "getAttribute(" + js(name) + ")");
+const argumentsFor = (project, task) => ({ project, task });
+
+async function enter() {
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+}
+
+async function click(selector) {
+  const point = await wait(() => evaluate(`(()=>{
+    const e=document.querySelector(${js(selector)});
+    if(!e||!e.checkVisibility())return null;
+    e.scrollIntoView({block:"center",inline:"nearest"});
+    const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
+  })()`), "Clickable " + selector);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+  }
+}
+
+async function type(selector, value) {
+  await ready(selector);
+  await evaluate(`document.querySelector(${js(selector)}).focus()`);
+  await cdp("Input.insertText", { text: value });
+  assert.equal(await node(selector, "value"), value);
+}
+
+async function screen(known) {
+  await checkScreen(known);
+  assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "No horizontal overflow");
+  await previewsActivate();
+}
+
+async function progressPages(base, api, fixture) {
+  const args = { all: true, root: true, status: "in-progress" };
+  const page = await api("task_list", args);
+  const root = page.items.find((item) => item.project === fixture.projects.BCN && item.id === fixture.ids.BCN.root);
+  assert(root);
+  const cursor = "next-progress-page";
+  const pages = await interceptRequests("*/admin/api/call/task_list*", ({ postData }) => {
+    const request = JSON.parse(postData);
+    if (!request.all || !request.root || request.status !== args.status) return;
+    const next = request.cursor === cursor;
+    const items = next ? [root] : page.items.filter((item) => item !== root);
+    return { fulfill: { status: 200, headers: { "content-type": "application/json" },
+      body: js({ ...page, items, next_cursor: next ? null : cursor }) } };
+  });
+  try {
+    await navigate(base);
+    await ready(CARDS);
+    assert(await exists(row(root.project, root.id, NEEDS + " [data-group=in-progress]")), "In progress includes the second page");
+  } finally {
+    await pages.remove();
+  }
+}
+
+async function draftHistory(base, fixture) {
+  const project = fixture.projects.BCN;
+  const selector = card(project, fixture.ids.BCN.decisions[0]);
+  const task = row(project, fixture.ids.BCN.defect);
+  const work = MODAL + " [data-dialog=task][data-tab=work]";
+  await navigate(base);
+  await click(option(selector, 1));
+  await type(reason(selector), REASON);
+  const prompts = session.prompts();
+  await evaluate(`window.needsPage=document.querySelector(${js(NEEDS)})`);
+  await click(task);
+  await ready(work);
+  await click("#task-tab-files");
+  const files = MODAL + " [data-dialog=task][data-tab=files]";
+  await ready(files);
+  async function traverse(direction, rendered) {
+    await evaluate("history." + direction + "()");
+    await rendered();
+    assert.equal(session.prompts(), prompts);
+    assert(await evaluate(`window.needsPage===document.querySelector(${js(NEEDS)})`));
+    assert.equal(await node(reason(selector), "value"), REASON);
+  }
+  await traverse("back", () => ready(work));
+  await traverse("forward", () => ready(files));
+  await traverse("back", () => ready(work));
+  await traverse("back", () => gone(MODAL));
+  await cancel(selector);
+
+  await click(task);
+  const note = work + " textarea[name=text]";
+  await type(note, WRITTEN);
+  await session.declineTraversal(-1);
+  assert.equal(session.prompts(), prompts + 1);
+  assert.equal(await node(note, "value"), WRITTEN);
+  const close = session.expectDialog({ accept: true });
+  await evaluate("history.back()");
+  await close.answered();
+  await gone(MODAL);
+  assert.equal(session.prompts(), prompts + 2);
+
+  await click(NEEDS + " [data-more]");
+  const decision = card(project, fixture.ids.BCN.decisions[0], "#view [data-view=decisions]");
+  await reveal(decision);
+  await click(option(decision, 1));
+  await type(reason(decision), REASON);
+  const leave = session.expectDialog({ accept: true });
+  await evaluate("history.back()");
+  await leave.answered();
+  await ready(NEEDS + " .dcard");
+  assert.equal(session.prompts(), prompts + 3);
+}
+
+async function draftUnderDialogs(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const { id } = await api("task_add", { project, title: "Move during a draft", type: "task", author: AGENT });
+  await api("task_update", { project, task: id, status: "blocked", reason: "Waiting", author: AGENT });
+  await navigate(base);
+  const selector = card(project, fixture.ids.BCN.decisions[0]);
+  await click(option(selector, 1));
+  await type(reason(selector), REASON);
+  const prompts = session.prompts();
+  await click("#top .search-trigger");
+  await type(MODAL + ' input[aria-label="Search"]', "l");
+  await click(CLOSE);
+  await gone(MODAL);
+  await click(row(project, fixture.ids.BCN.defect));
+  await click("#task-tab-files");
+  await ready(MODAL + " [data-tab=files][data-dialog=task]");
+  await click(CLOSE);
+  await gone(MODAL);
+  const entry = await evaluate("history.state.id");
+  await click(row(project, id));
+  await ready(MODAL + " [data-dialog=task]");
+  const task = await api("task_show", { project, task: id });
+  await api("task_move", { project, task: id, to_project: fixture.projects.ATL, root: true,
+    if_revision: task.revision, author: AGENT });
+  await gone(MODAL);
+  await contains("#notice", id);
+  assert.equal(await evaluate("history.state.id"), entry);
+  assert.equal(session.prompts(), prompts);
+  assert.equal(await node(reason(selector), "value"), REASON);
+  await cancel(selector);
+}
+
+async function needs(base, api, fixture, width) {
+  await navigate(base);
+  const overview = await api("project_status", { all: true, limit: 100 });
+  await ready(CARDS);
+  assert.deepEqual(await shown(), overview.decisions_open.slice(0, NEEDS_DECISION_LIMIT).map((q) => [q.project, q.id]),
+    "Oldest 6, across projects");
+  const total = overview.counts.open_decisions;
+  const waits = (await api("flow_list", { all: true })).items.filter((flow) => flow.state === "waiting").length;
+  const badge = width === PHONE_WIDTH ? "#top .browse .count-you" : "#top .views a[href='/'] .count-you";
+  assert.equal(await text(badge), String(total + waits));
+  await contains(NEEDS + ' [data-count=decisions]', total + " decisions");
+  assert.deepEqual(await evaluate(`['decisions','blocked','waiting'].map(k=>{
+    const e=document.querySelector(${js(NEEDS)}+' [data-count='+k+']');
+    return [e.tagName,e.className];
+  })`), [["BUTTON", "needs-jump"], ["BUTTON", "needs-jump"], ["BUTTON", "needs-jump"]]);
+  await click(NEEDS + " [data-count=blocked]");
+  assert(await evaluate("document.activeElement===document.querySelector('[data-group=blocked] h2')"),
+    "Needs you count jump focuses the section heading");
+  await contains(NEEDS + ' [data-group=decisions] h2', total + " open, oldest first");
+  assert.equal(await attr(NEEDS + " [data-more]", "data-more"), String(total - NEEDS_DECISION_LIMIT));
+  assert.equal(await text(NEEDS + " [data-more]"), "Show " + (total - NEEDS_DECISION_LIMIT) + " more in Decisions");
+  const moreParams = new URL(await attr(NEEDS + " [data-more]", "href"), base).searchParams;
+  assert.equal(moreParams.get("view"), "decisions");
+  assert.equal(moreParams.get("scope"), null);
+
+  const project = fixture.projects.BCN;
+  const ids = fixture.ids.BCN;
+  const blocked = overview.blocked.find((item) => item.id === ids.defect && item.project === project);
+  await contains(row(project, ids.defect), "“" + blocked.reason + "”");
+  assert.equal(await attr(row(project, ids.defect) + " time", "datetime"), blocked.recorded_at);
+  const flow = row(project, ids.wait_child);
+  await contains(flow, "Waiting for " + ids.wait_key);
+  await contains(flow, "Harbour master confirms the characteristic.");
+  await contains(flow + " .ctx", "BCN / Release the harbour beacon / Commission the lantern");
+  const roots = evaluate("[...document.querySelectorAll('[data-group=in-progress] [data-task-id]')].map(e=>[e.dataset.project,e.dataset.taskId])");
+  for (const [path, id] of await roots) assert.equal((await api("task_show", argumentsFor(path, id))).parent, null);
+  await contains(row(project, ids.root), "Next: Verify the light sequence.");
+  assert(!(await exists('[data-group=in-progress] [data-task-id=' + js(ids.milestone) + ']')));
+  assert.equal(fixture.ids.ATL.root, fixture.ids.ATL2.root);
+  assert(await exists(row(fixture.projects.ATL, fixture.ids.ATL.root)));
+  assert(await exists(row(fixture.projects.ATL2, fixture.ids.ATL2.root)));
+
+  const [top, sidebar, main, rail] = await evaluate(`['#top','#sidebar','.cols>.queue','.cols>aside'].map(s=>{
+    const {width,height,top,left,bottom}=document.querySelector(s).getBoundingClientRect();
+    return {width,height,top,left,bottom};
+  })`);
+  assert.equal(top.height, 52);
+  if (width !== PHONE_WIDTH) assert.equal(sidebar.width, 232);
+  if (width > 1100) {
+    assert.equal(rail.width, 320);
+    assert.equal(main.top, rail.top);
+    assert(rail.left > main.left);
+  } else {
+    assert.equal(rail.left, main.left);
+    assert(rail.top > main.bottom);
+  }
+  await screen(fixture.known);
+}
+
+async function decisionsPaging(base, api, fixture) {
+  await ready(NEEDS + " [data-more]");
+  await evaluate(`document.querySelector(${js(NEEDS + " [data-more]")}).focus()`);
+  await enter();
+  await ready("#view [data-view=decisions] h1");
+  const project = fixture.projects.BCN;
+  const query = (k) => evaluate("new URL(location.href).searchParams.get(" + js(k) + ")");
+  const load = '[data-focus=decision-load-more]';
+  await ready(CARDS);
+  assert.equal(await query("view"), "decisions");
+  assert.equal(await query("scope"), null);
+  assert.equal(await attr('[data-scope=open]', "aria-pressed"), "true");
+  assert(await evaluate('document.activeElement === document.querySelector("#view [data-view=decisions] h1")'),
+    "Show N more link moves keyboard focus to Decisions");
+  async function page(state, cursor) {
+    return api("task_decisions", { all: true, state, limit: PAGE_SIZE, ...(cursor === null ? {} : { cursor }) });
+  }
+  const first = await page("open", null);
+  const second = await page("open", first.next_cursor);
+  const status = await api("project_status", { all: true });
+  assert.equal(await text('[data-scope=open] .tabcount'), String(status.counts.open_decisions));
+  assert(!(await exists('[data-scope=answered] .tabcount, [data-scope=all] .tabcount')));
+  const groupCounts = () => evaluate(`[...document.querySelectorAll('.decision-group')].map(s=>[
+    s.dataset.project, s.querySelector('h2 small')?.textContent ?? null
+  ])`);
+  const order = (items) => status.projects.flatMap(({ project: p }) => items
+    .filter((item) => item.project === p).map((item) => [item.project, item.id]));
+  const sorted = (items) => [...items].sort((a, b) => (a.created_at ?? "\uffff").localeCompare(b.created_at ?? "\uffff"));
+  assert.deepEqual(await shown(), order(sorted(first.items)));
+  await click(load);
+  const paged = order([...sorted(first.items), ...sorted(second.items)]);
+  await wait(async () => js(await shown()) === js(paged), "Second Open page");
+  assert.equal(await evaluate("history.state.pages"), 2);
+  assert.deepEqual(await groupCounts(),
+    status.projects.filter((entry) => entry.open_decisions > 0).map((entry) => [entry.project, String(entry.open_decisions)]));
+
+  const answered = card(project, fixture.ids.BCN.answered);
+  await segment("answered");
+  await ready(answered + " .answer-line");
+  assert.equal(await query("scope"), "answered");
+  assert.equal(await attr('[data-scope=answered]', "aria-pressed"), "true");
+  assert.equal(await text('[data-scope=open] .tabcount'), String(status.counts.open_decisions));
+  assert(!(await exists('.decision-group h2 small')), "Answered scope omits open counts on project headings");
+  await answeredCard(api, project, fixture.ids.BCN.answered, "option 1 of 2", "Steel survives the salt spray.");
+  await answeredCard(api, project, fixture.ids.BCN.written, "written answer", null);
+  await screen(fixture.known);
+
+  await segment("all");
+  await ready(CARDS);
+  assert.equal(await query("scope"), "all");
+  assert.equal(await attr('[data-scope=all]', "aria-pressed"), "true");
+  assert.equal(await text('[data-scope=open] .tabcount'), String(status.counts.open_decisions));
+  assert(!(await exists('.decision-group h2 small')), "All scope omits open counts on project headings");
+  const allFirst = await page("any", null);
+  assert.deepEqual(await shown(), order([...allFirst.items.filter((q) => q.resolution === "open").sort(
+    (a, b) => a.created_at.localeCompare(b.created_at)), ...sorted(allFirst.items.filter((q) => q.resolution === "answered"))]));
+  await screen(fixture.known);
+  await evaluate("history.back()");
+  await ready(answered + " .answer-line");
+  assert.equal(await query("scope"), "answered");
+  await evaluate("history.back()");
+  await wait(async () => js(await shown()) === js(paged), "Back restores two Open pages");
+  assert.equal(await query("scope"), null);
+  await evaluate("history.forward()");
+  await ready(answered + " .answer-line");
+  assert.equal(await query("scope"), "answered");
+  await evaluate("history.forward()");
+  await ready(CARDS);
+  assert.equal(await query("scope"), "all");
+}
+
+async function answeredCard(api, project, id, kind, why) {
+  const selector = card(project, id);
+  const answer = await api("task_show", argumentsFor(project, id));
+  await contains(selector + " .answer-line", kind);
+  await contains(selector + " .answer-line", answer.answer);
+  await contains(selector + " .answer-line", "You");
+  assert.equal(answer.answerer.kind, "owner");
+  if (why !== null) await contains(selector + " .why", why);
+  const events = (await api("task_history", argumentsFor(project, id))).events;
+  assert.equal(await attr(selector + " .answer-line time", "datetime"),
+    events.find((event) => event.type === "task_answer").recorded_at);
+  assert(!(await exists(selector + " .opts")));
+}
+
+async function liveCounts(api, fixture, width) {
+  const status = await api("project_status", { all: true });
+  const waits = (await api("flow_list", { all: true })).items.filter((flow) => flow.state === "waiting").length;
+  const badge = width === PHONE_WIDTH ? "#top .browse .count-you" : "#top .views a[href='/'] .count-you";
+  const total = status.counts.open_decisions;
+  await wait(async () => await text(badge) === String(total + waits), "Live Needs you badge");
+  for (const entry of status.projects.filter((row) => row.open_decisions)) {
+    const count = '#sidebar [data-project=' + js(entry.project) + '] .count-you';
+    assert.equal(await node(count, "textContent"), String(entry.open_decisions));
+  }
+  await contains(NEEDS + " [data-count=decisions]", total + " decisions");
+}
+
+async function layerDrafts(base, api, fixture, round, width) {
+  await navigate(base);
+  const project = fixture.projects.BCN;
+  const { decisions, defect } = fixture.ids.BCN;
+  const selector = card(project, decisions[0]);
+  await click(option(selector, 1));
+  await type(reason(selector), REASON);
+  const prompts = session.prompts();
+  await click(row(project, defect));
+  await ready(MODAL + " [data-dialog=task]");
+  assert.equal(session.prompts(), prompts, "No prompt for a task opening over a dirty page");
+  assert.equal(await node(reason(selector), "value"), REASON);
+  const title = "Lantern rotation needs adjustment " + round;
+  await api("task_update", { ...argumentsFor(project, defect), title, author: AGENT });
+  await contains(MODAL + " h2", title);
+  assert.equal(await node(reason(selector), "value"), REASON);
+  assert(!(await exists("[data-deferred]")));
+  await checkScreen(fixture.known);
+  await click(CLOSE);
+  await gone(MODAL);
+  assert.equal(session.prompts(), prompts, "Closing a clean dialog keeps the page draft");
+  await cancel(selector);
+
+  await click(REGISTER);
+  await type(PATH, "/draft-harbour-" + round);
+  const previous = await text(NEEDS + " [data-count=decisions]");
+  const extra = await api("task_add", { project, parent: fixture.ids.BCN.root, type: "decision",
+    title: "Confirm tide-table delivery " + round, options: ["Confirm"], author: AGENT });
+  await wait(async () => await text(NEEDS + " [data-count=decisions]") !== previous, "Needs you refreshes under dirty register");
+  await liveCounts(api, fixture, width);
+  assert.equal(await node(PATH, "value"), "/draft-harbour-" + round);
+  await checkScreen(fixture.known);
+  const expected = session.expectDialog({ accept: true });
+  await click(CLOSE);
+  await expected.answered();
+  await gone(MODAL);
+  assert.equal(session.prompts(), prompts + 1, "The register draft asks once on close");
+  await api("task_answer", { ...argumentsFor(project, extra.id), answer: 1, author: AGENT });
+  await liveCounts(api, fixture, width);
+}
+
+async function deferredPage(base, api, fixture, round) {
+  const project = fixture.projects.BCN;
+  const [submit, discard] = fixture.ids.BCN.decisions;
+  await navigate(base);
+  for (const [id, save] of [[submit, true], [discard, false]]) {
+    const selector = card(project, id);
+    await click(option(selector, 1));
+    await type(reason(selector), REASON);
+    const before = await text(selector + " h3");
+    const title = "Confirm the supplier " + round + (save ? " before ordering" : " before testing");
+    // The sidebar shows this API write via the overview before either card may repaint.
+    const statusTime = '#sidebar [data-project=' + js(project) + '] time';
+    const priorTime = await attr(statusTime, "datetime");
+    await api("task_update", { ...argumentsFor(project, id), title, author: AGENT });
+    await wait(async () => await attr(statusTime, "datetime") !== priorTime, "Overview receives the concurrent title");
+    assert.equal(await text(selector + " h3"), before);
+    assert.equal(await node(reason(selector), "value"), REASON);
+    assert(!(await exists(NEEDS + " [data-deferred]")));
+    assert.equal((await api("task_show", argumentsFor(project, id))).resolution, "open");
+    await checkScreen(fixture.known);
+    if (save) {
+      await record(selector);
+      await contains("#toasts", 'Recorded "Northlight" for ' + id + ".");
+      assert(!(await exists("#toasts button")));
+      const result = await api("task_show", argumentsFor(project, id));
+      assert.equal(result.reason, REASON);
+      assert.equal(result.answerer.kind, "owner");
+      await gone(selector);
+      assert(await evaluate("document.activeElement.matches('.dcard button, #view h1')"));
+      await navigate(address(base, { view: "decisions", scope: "answered" }));
+      await contains(selector + " h3", title);
+      await answeredCard(api, project, id, "option 1 of 2", REASON);
+      await screen(fixture.known);
+      await navigate(base);
+    } else {
+      await cancel(selector);
+      await contains(selector + " h3", title);
+      assert(!(await exists(reason(selector))));
+      assert.equal((await api("task_show", argumentsFor(project, id))).resolution, "open");
+    }
+  }
+}
+
+async function cardScopes(base, api, fixture, round) {
+  const project = fixture.projects.BCN;
+  const { duplicate_labels: duplicate, written_open: written, many_options: many } = fixture.ids.BCN;
+  const context = "Keep the harbour entrance visible in fog. ".repeat(120) + "Review the lantern report.";
+  await api("task_update", { ...argumentsFor(project, many), desc: context, author: AGENT });
+  const selector = card(project, duplicate);
+  const structure = () => evaluate(`[...document.querySelector(${js(selector)}).querySelectorAll("*")]
+    .map(e=>[e.tagName,e.className])`);
+  await navigate(address(base, { view: "decisions" }));
+  await reveal(selector);
+  const workspace = await structure();
+  await navigate(address(base, { project, tab: "decisions" }));
+  await reveal(selector);
+  const initialOpenCount = (await api("project_status", { project })).counts.open_decisions;
+  assert.equal(await text('[data-scope=open] .tabcount'), String(initialOpenCount));
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.project-decisions .decisions-view')).maxWidth"), "980px");
+  assert.deepEqual(await structure(), workspace);
+  await screen(fixture.known);
+  assert.equal(await text(option(selector, 2)), await text(option(selector, 3)));
+  await click(option(selector, 3));
+  await type(reason(selector), REASON);
+  await api("task_answer", { ...argumentsFor(project, duplicate), answer: 2, author: OWNER });
+  await record(selector);
+  await contains(selector + " [data-answer-conflict]", "You chose option 3 “Revised report”.");
+  await api("task_reopen", { ...argumentsFor(project, duplicate), author: AGENT });
+  await navigate(address(base, { project, tab: "decisions" }));
+  await reveal(selector);
+  await click(option(selector, 3));
+  assert.equal(await attr(option(selector, 3), "aria-pressed"), "true");
+  assert.equal((await api("task_show", argumentsFor(project, duplicate))).resolution, "open");
+  await type(reason(selector), REASON);
+  await evaluate(`document.querySelector(${js(selector + ' button[type="submit"]')}).focus()`);
+  await enter();
+  await contains("#toasts", 'Recorded "Revised report" for ' + duplicate + ".");
+  assert.equal((await api("task_show", argumentsFor(project, duplicate))).chosen_option, 3);
+  await gone(selector);
+  assert(await evaluate("document.activeElement.matches('.dcard button, #view h1, #view h2')"));
+
+  const writtenCard = card(project, written);
+  await click(option(writtenCard, 0));
+  await type(writtenCard + ' textarea[name="answer"]', WRITTEN);
+  await record(writtenCard);
+  await wait(async () => (await node("#toasts", "textContent")).includes('Recorded "' + WRITTEN + '" for ' + written + "."),
+    "Multiline answer toast");
+  assert(!(await exists("#toasts button")));
+  const result = await api("task_show", argumentsFor(project, written));
+  assert.equal(result.answer, WRITTEN);
+  assert.equal(result.chosen_option, null);
+  assert.equal(result.answerer.kind, "owner");
+  await gone(writtenCard);
+  await wait(async () => await text('[data-scope=open] .tabcount') === String(initialOpenCount - 2),
+    "Open segment count updates after answering two decisions");
+
+  const manyCard = card(project, many);
+  await click(manyCard + " .decision-open");
+  const dialog = card(project, many, MODAL);
+  await ready(dialog);
+  const detail = await api("task_show", argumentsFor(project, many));
+  assert(detail.continuations.some(({ field }) => field === "/desc"));
+  const initialText = Array.from(context).slice(0, 512).join("");
+  assert.equal(await text(dialog + " .dd"), initialText + "… Show the full context");
+  const requests = await captureRequests(async () => {
+    await click(dialog + " .dd button");
+    await wait(async () => await text(dialog + " .dd") === context, "Full decision context");
+    assert.equal(await evaluate(`document.querySelectorAll(${js(dialog + " [data-option]:not([data-option='0'])")}).length`), OPTION_LIMIT);
+    await click(dialog + " .opts button:not([data-option])");
+    await ready(option(dialog, 25));
+    assert.equal(await evaluate(`document.querySelectorAll(${js(dialog + " [data-option]:not([data-option='0'])")}).length`), 25);
+  });
+  assert.equal(requests.filter(({ url }) => url.endsWith("/task_show")).length, 2);
+  assert.equal(requests.filter(({ url }) => url.endsWith("/task_read")).length, 1);
+  await click(option(dialog, 1));
+  await type(reason(dialog), REASON);
+  const before = await text(dialog + " h3");
+  const next = "Select the first berth " + round;
+  await api("task_update", { ...argumentsFor(project, many), title: next, author: AGENT });
+  await contains(MODAL + " [data-deferred]", "Portal reviewer changed this task while you were typing. Your draft is kept.");
+  assert.equal(await text(dialog + " h3"), before);
+  assert.equal(await node(reason(dialog), "value"), REASON);
+  await checkScreen(fixture.known);
+  await click(MODAL + " [data-deferred] button");
+  await contains(dialog + " h3", next);
+  await contains("#toasts", "Reloaded " + many + ". Your draft was kept.");
+  assert.equal(await node(reason(dialog), "value"), REASON);
+  await gone(MODAL + " [data-deferred]");
+  await cancel(dialog);
+  await click(CLOSE);
+  await gone(MODAL);
+
+  await segment("answered");
+  await answeredCard(api, project, duplicate, "option 3 of 3", REASON);
+  await answeredCard(api, project, written, "written answer", null);
+  await click(writtenCard + " .decision-open");
+  await click(MODAL + " summary");
+  await contains(MODAL + " details", "Asked with no options");
+  await contains(MODAL + " details", "Answered " + WRITTEN);
+  const entries = await evaluate(`[...document.querySelectorAll(${js(MODAL + " details li")})].map(e=>
+    [e.querySelector(".actor").textContent,e.querySelector("time")?.dateTime])`);
+  const { items } = await api("task_decisions", { ...argumentsFor(project, written), direct: true, state: "answered" });
+  const [answer] = items;
+  assert.deepEqual(entries, [[answer.asker.agent, answer.created_at], ["You", answer.answered_at]]);
+  assert.equal(await evaluate(`[...document.querySelectorAll("button,a")].filter(e=>
+    /reopen|ask a decision|edit question/i.test(e.innerText)).length`), 0);
+  assert.equal(await evaluate(`document.querySelector(${js(MODAL)}).getBoundingClientRect().width`), 720);
+  await checkScreen(fixture.known);
+  await click(CLOSE);
+  await gone(MODAL);
+}
+
+/** The owner's own earlier submit decides: the same choice is a recorded answer, another one a conflict (2.1). */
+async function ownerConflict(base, api, project, id) {
+  const selector = card(project, id);
+  for (const [chosen, committed] of [[2, true], [1, false]]) {
+    await navigate(base);
+    await click(option(selector, 2));
+    await type(reason(selector), REASON);
+    await api("task_answer", { ...argumentsFor(project, id), answer: chosen, author: OWNER });
+    await record(selector);
+    if (committed) {
+      await contains("#toasts", 'Recorded "Harbourlamp" for ' + id + ".");
+      await gone(selector);
+      assert(await evaluate("document.activeElement.matches('.dcard button, #view h1')"));
+      assert(!(await exists("[data-answer-conflict]")), "An answer of the owner's own is not a conflict");
+    } else {
+      await contains(selector + " [data-answer-conflict]", "Your answer was not recorded.");
+      await contains(selector + " [data-answer-conflict]", "You answered this decision");
+      await contains(selector + " [data-answer-conflict]", "You chose option 2 “Harbourlamp”.");
+      await contains(selector + " [data-answer-conflict] [data-unsent]", REASON);
+    }
+    await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
+  }
+}
+
+async function conflictAndMissing(base, api, fixture, width) {
+  await navigate(base);
+  const project = fixture.projects.BCN;
+  const { decisions, root } = fixture.ids.BCN;
+  const id = decisions[2];
+  const selector = card(project, id);
+  await click(option(selector, 2));
+  await type(reason(selector), REASON);
+  await api("task_answer", { ...argumentsFor(project, id), answer: 1, reason: "Use the confirmed supplier.", author: AGENT });
+  await record(selector);
+  const alert = selector + " [data-answer-conflict]";
+  await contains(alert, "Your answer was not recorded.");
+  await contains(alert, "Portal reviewer answered this decision");
+  await contains(alert, "You chose option 2 “Harbourlamp”.");
+  await contains(selector + " .answer-line", "Northlight");
+  const result = await api("task_show", argumentsFor(project, id));
+  assert.deepEqual(result.answerer, AGENT);
+  assert.equal(result.reason, "Use the confirmed supplier.");
+  const { items } = await api("task_decisions", { ...argumentsFor(project, id), direct: true, state: "answered" });
+  assert.equal(await attr(alert + " time", "datetime"), items[0].answered_at);
+  await liveCounts(api, fixture, width);
+  await checkScreen(fixture.known);
+
+  await ownerConflict(base, api, project, decisions[1]);
+
+  await navigate(address(base, { view: "decisions", tproject: project, decision: root }));
+  await contains("#notice", root + " is not in BCN");
+  await ready(CARDS);
+  assert(!(await exists(MODAL)));
+  assert.equal(await evaluate("new URL(location.href).search"), "?view=decisions");
+  await screen(fixture.known);
+}
+
+const active = () => evaluate("document.activeElement?.outerHTML.slice(0, 120) ?? null");
+const focusIn = async (selector) => assert(await evaluate(`document.querySelector(${js(selector)})?.contains(document.activeElement) ?? false`),
+  "Focus stays in " + selector + "; it is on " + await active());
+
+/** A live refresh keeps focus in a clean confirm panel and updates the kept card. */
+async function focusInPanel(base, api, fixture, round) {
+  await navigate(base);
+  const project = fixture.projects.BCN;
+  const kept = fixture.ids.BCN.decisions[1];
+  const confirm = card(project, kept);
+  await click(option(confirm, 1));
+  await ready(confirm + " .confirm");
+  await focusIn(reason(confirm));
+  const title = "Confirm the harbour supplier " + round;
+  await api("task_update", { ...argumentsFor(project, kept), title, author: AGENT });
+  await contains(confirm + " h3", title);
+  assert(await exists(confirm + " .confirm"), "The clean confirm panel stays");
+  await focusIn(reason(confirm));
+  await cancel(confirm);
+  await gone(confirm + " .confirm");
+}
+
+/** A live refresh keeps focus on a focused option of a clean card. */
+async function focusOnOption(base, api, fixture, round) {
+  await navigate(base);
+  const project = fixture.projects.BCN;
+  const target = fixture.ids.BCN.decisions[2];
+  const other = card(project, target);
+  await ready(other);
+  await evaluate(`document.querySelector(${js(option(other, 2))}).focus()`);
+  const renamed = "Pick the supplier for the reserve berth " + round;
+  await api("task_update", { ...argumentsFor(project, target), title: renamed, author: AGENT });
+  await contains(other + " h3", renamed);
+  assert.equal(await evaluate(`document.activeElement === document.querySelector(${js(option(other, 2))})`), true,
+    "Focus stays on the option; it is on " + await active());
+  assert.equal(await evaluate(`document.querySelector(${js(other)}).getAttribute("aria-labelledby")
+    === document.querySelector(${js(other + " h3")}).id`), true);
+  await evaluate(`document.querySelector(${js(other + " .decision-open")}).focus()`);
+  await api("task_update", { ...argumentsFor(project, target), title: renamed + " again", author: AGENT });
+  await contains(other + " h3", renamed + " again");
+  assert.equal(await evaluate(`document.activeElement === document.querySelector(${js(other + " .decision-open")})`), true,
+    "Focus stays on the ID button; it is on " + await active());
+  await evaluate(`document.querySelector(${js(option(other, 1))}).focus()`);
+  const successor = await evaluate(`document.querySelector(${js(other)}).nextElementSibling.dataset.taskId`);
+  await api("task_answer", { ...argumentsFor(project, target), answer: 1, author: AGENT });
+  await gone(other);
+  assert.equal(await evaluate("document.activeElement.closest('.dcard')?.dataset.taskId ?? null"), successor,
+    "Focus moves to the next card when its card leaves; it is on " + await active());
+  await api("task_reopen", { ...argumentsFor(project, target), author: AGENT });
+  await ready(other);
+}
+
+/** Load more with a dirty draft appends the next page and keeps the dirty card and its draft. */
+async function loadMoreDirty(base, api, fixture, round) {
+  await navigate(address(base, { view: "decisions" }));
+  await ready(CARDS);
+  const project = fixture.projects.BCN;
+  const [first] = fixture.ids.BCN.decisions;
+  const selector = card(project, first);
+  await reveal(selector);
+  const before = (await shown()).length;
+  await click(option(selector, 1));
+  await type(reason(selector), REASON);
+  const title = "Hold the first lantern order " + round;
+  await api("task_update", { ...argumentsFor(project, first), title, author: AGENT });
+  await wait(async () => await exists(LOAD_MORE), "Load more offered");
+  await click(LOAD_MORE);
+  await wait(async () => (await shown()).length > before, "Load more appends the next page over a dirty draft");
+  assert.equal(await node(reason(selector), "value"), REASON);
+  assert.notEqual(await text(selector + " h3"), title, "The dirty card keeps its title until it settles");
+  await cancel(selector);
+  await contains(selector + " h3", title);
+  await gone(selector + " .confirm");
+}
+
+/** A long first option wraps its label and keeps "Recommended" whole (F2). */
+async function longOption(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const label = "Commission the harbour entrance lantern with the red sector filter before the winter storms arrive";
+  const added = await api("task_add", { project, parent: fixture.ids.BCN.root, type: "decision",
+    title: "Which sector filter goes first?", options: [label, "Defer"], author: AGENT });
+  await navigate(address(base, { view: "decisions" }));
+  const selector = card(project, added.id);
+  await reveal(selector);
+  const rec = selector + " [data-option='1'] .rec";
+  const metrics = await evaluate(`(()=>{const r=document.querySelector(${js(rec)}),b=r.parentElement;
+    const box=r.getBoundingClientRect(),line=parseFloat(getComputedStyle(r).lineHeight)||box.height;
+    return {lines:Math.round(box.height/line),fits:b.scrollWidth<=b.clientWidth,page:document.documentElement.scrollWidth<=innerWidth}})()`);
+  assert.deepEqual(metrics, { lines: 1, fits: true, page: true });
+  await api("task_answer", { project, task: added.id, answer: 2, author: AGENT });
+}
+
+const MODAL_TITLE = MODAL + " #modal-title";
+const SECONDARY = MODAL + " [data-dialog=decision]";
+
+/** Retry on the read-error block of Needs you recovers an unreadable project and toasts (P24). */
+async function retryRead(base, fixture) {
+  const path = fixture.projects.HRB;
+  await rename(path, path + "-moved");
+  try {
+    await navigate(base);
+    await contains(NEEDS + " .needs-read-errors .readerr", "HRB could not be read.");
+  } finally {
+    await rename(path + "-moved", path);
+  }
+  await click(NEEDS + ' .needs-read-errors .readerr button');
+  await contains("#toasts", "HRB is readable again.");
+  await gone(NEEDS + " .needs-read-errors .readerr");
+}
+
+async function openTaskDecision() {
+  const layer = MODAL + " [data-dialog=task]";
+  if (await exists(layer + '[data-tab="work"]')) await click(layer + " [data-preview=decision]");
+  await click(layer + " .dcard .decision-open");
+}
+
+/**
+ * Layers: a decision dialog over the task dialog. A change made while it is on top leaves the task dialog stale until
+ * the decision dialog closes (discardTop); cancelling a draft in a layer runs its deferred refresh (settleDraft); and
+ * replacing layers that hold drafts asks once per navigation, declined or accepted.
+ */
+async function layerStack(base, api, fixture, round) {
+  await navigate(base);
+  const project = fixture.projects.BCN;
+  const { root } = fixture.ids.BCN;
+  await click(row(project, root));
+  await ready(MODAL + " [data-dialog=task]");
+  await openTaskDecision();
+  await ready(SECONDARY);
+  const original = (await api("task_show", argumentsFor(project, root))).title;
+  const task = original + ", round " + round;
+  await api("task_update", { ...argumentsFor(project, root), title: task, author: AGENT });
+  const decision = SECONDARY + " .dcard";
+  const [shown] = await evaluate(`[...document.querySelectorAll(${js(decision)})].map(e=>e.dataset.taskId)`);
+  const title = "Order the lantern by berth " + round;
+  await click(option(decision, 1));
+  await type(reason(decision), REASON);
+  await api("task_update", { ...argumentsFor(project, shown), title, author: AGENT });
+  await contains(MODAL + " [data-deferred]", "Your draft is kept.");
+  await cancel(decision);
+  await gone(MODAL + " [data-deferred]");
+  await contains(decision + " h3", title);
+
+  await click(CLOSE);
+  await gone(SECONDARY);
+  await contains(MODAL_TITLE, task);
+  await openTaskDecision();
+  await ready(SECONDARY);
+  await click(option(decision, 1));
+  await type(reason(decision), REASON);
+  const declined = session.expectDialog({ accept: false });
+  await click(decision + " .ctx button");
+  await declined.answered();
+  assert(await exists(SECONDARY), "A declined discard keeps the decision dialog");
+  assert.equal(await node(reason(decision), "value"), REASON);
+  const accepted = session.expectDialog({ accept: true });
+  await click(decision + " .ctx button");
+  await accepted.answered();
+  await ready(MODAL + " [data-dialog=task]");
+  await gone(SECONDARY);
+  const layerRoot = () => evaluate(`document.querySelector("dialog#modal[open] [data-dialog], dialog#modal[open] [data-form]")
+    ?.outerHTML.slice(0, 200) ?? null`);
+  for (let before = await layerRoot(); before !== null; before = await layerRoot()) {
+    await click(CLOSE);
+    await wait(async () => await layerRoot() !== before, "The closed layer is replaced or gone");
+  }
+  await api("task_update", { ...argumentsFor(project, root), title: original, author: AGENT });
+}
+
+/**
+ * A layer that loses the top while its refresh fetch is held applies nothing and stays stale: the task dialog's
+ * title changes only after the decision dialog opened over it closes (discardTop).
+ */
+async function layerLosesTop(base, api, fixture, round) {
+  await navigate(base);
+  const project = fixture.projects.BCN;
+  const { root } = fixture.ids.BCN;
+  await click(row(project, root));
+  await ready(MODAL + " [data-dialog=task]");
+  const original = await text(MODAL_TITLE);
+  let armed = false;
+  let held = 0;
+  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
+    if (!armed || JSON.parse(postData).task !== root) return "continue";
+    held += 1;
+    return "hold";
+  });
+  try {
+    armed = true;
+    const title = original + ", held " + round;
+    await api("task_update", { ...argumentsFor(project, root), title, author: AGENT });
+    await wait(() => held > 0, "The task dialog's refresh fetch is held");
+    await openTaskDecision();
+    await ready(SECONDARY);
+    const before = await text(SECONDARY + " .dcard h3");
+    armed = false;
+    await hold.release();
+    // The queue runs one part at a time: a change of another project shows in the sidebar only after the held part ended.
+    const other = fixture.projects.ATL;
+    const stamp = '#sidebar [data-project=' + js(other) + '] time';
+    const prior = await attr(stamp, "datetime");
+    await api("task_update", { ...argumentsFor(other, fixture.ids.ATL.root), desc: "Barrier, round " + round,
+      author: AGENT });
+    await wait(async () => await attr(stamp, "datetime") !== prior, "The held refresh part ended");
+    assert.equal(await text(SECONDARY + " .dcard h3"), before, "The decision dialog is unchanged");
+    const requests = await captureRequests(() => click(CLOSE));
+    await gone(SECONDARY);
+    assert(requests.some(({ url, postData }) => url.endsWith("/task_show") && JSON.parse(postData).task === root),
+      "Closing the decision dialog refreshes the task dialog below it (discardTop)");
+    await contains(MODAL_TITLE, title);
+    await click(CLOSE);
+    await gone(MODAL);
+    await api("task_update", { ...argumentsFor(project, root), title: original, author: AGENT });
+  } finally {
+    await hold.remove();
+  }
+}
+
+/** In the All scope a lost reply followed by the daemon's commit shows the answered card, never a live panel (2.1). */
+async function allScope(base, selector) {
+  await navigate(address(base, { view: "decisions", scope: "all" }));
+  await reveal(selector);
+  // Answered decisions sort after the open ones, so the second page keeps the card on screen once it is answered.
+  if (await evaluate(`Boolean(document.querySelector(${js(LOAD_MORE)})?.checkVisibility())`)) {
+    const before = (await shown()).length;
+    await click(LOAD_MORE);
+    await wait(async () => (await shown()).length > before, "The second page of All");
+  }
+}
+
+async function lostReply(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const id = fixture.ids.BCN.decisions[1];
+  const selector = card(project, id);
+  await allScope(base, selector);
+  await click(option(selector, 2));
+  await ready(selector + " .confirm");
+  const lost = await interceptRequests("*/admin/api/call/task_answer*", () => ({
+    fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } }));
+  try {
+    await record(selector);
+    await contains(selector + " .answer-line", "Harbourlamp");
+  } finally {
+    await lost.remove();
+  }
+  assert(!(await exists(selector + " .confirm")), "No live confirm panel beside the answered state");
+  assert(!(await exists(selector + " [data-answer-conflict]")), "The owner's own answer is not a conflict");
+  await answeredCard(api, project, id, "option 2 of 2", null);
+  await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
+
+  await allScope(base, selector);
+  await click(option(selector, 1));
+  await type(reason(selector), REASON);
+  await record(selector);
+  await contains("#toasts", 'Recorded "Northlight" for ' + id + ".");
+  await focusIn(selector + " .decision-open");
+  await answeredCard(api, project, id, "option 1 of 2", REASON);
+  assert(!(await exists(selector + " .confirm")));
+  await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
+}
+
+/** A re-read that fails after a recorded answer reports a read error, never a refusal (2.1). */
+async function readFailsAfterAnswer(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const id = fixture.ids.BCN.decisions[1];
+  const selector = card(project, id);
+  await allScope(base, selector);
+  await click(option(selector, 1));
+  await ready(selector + " .confirm");
+  const failing = await interceptRequests("*/admin/api/call/task_show*", () => ({
+    fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } }));
+  try {
+    await record(selector);
+    await contains("#toasts", 'Recorded "Northlight" for ' + id + ".");
+    await contains(selector + " .refusal", "Ori did not read " + id + ".");
+  } finally {
+    await failing.remove();
+  }
+  assert(!(await text(selector)).includes("did not record"), "A recorded answer is never shown as refused");
+  assert.equal((await api("task_show", argumentsFor(project, id))).resolution, "answered");
+  await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
+}
+
+/**
+ * A refresh that reaches the card while its submit is in flight does not disturb it: the first page of a two-page
+ * refresh is held, Record is pressed with its reply held too, and the second page then carries the answered row.
+ */
+async function refreshDuringSubmit(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const [, picked, other] = fixture.ids.BCN.decisions;
+  const selector = card(project, picked);
+  await allScope(base, selector);
+  await click(option(selector, 2));
+  await ready(selector + " .confirm");
+  let armed = false;
+  let heldPage = 0;
+  const page = await interceptRequests("*/admin/api/call/task_decisions*", ({ postData }) => {
+    if (!armed || "cursor" in JSON.parse(postData)) return "continue";
+    heldPage += 1;
+    return "hold";
+  });
+  const reply = await interceptRequests("*/admin/api/call/task_answer*", () => "hold");
+  try {
+    armed = true;
+    const title = "Choose the reserve supplier";
+    await api("task_update", { ...argumentsFor(project, other), title, author: AGENT });
+    await wait(() => heldPage > 0, "The first page of the refresh is held");
+    armed = false;
+    await record(selector);
+    await wait(async () => await attr(selector + " form", "aria-busy") === "true", "The submit is in flight");
+    await page.release();
+    await contains(card(project, other) + " h3", title);
+    assert(await exists(selector + " .confirm"), "The refresh leaves the card in flight alone");
+    await reply.release();
+  } finally {
+    await page.remove();
+    await reply.remove();
+  }
+  await contains(selector + " .answer-line", "Harbourlamp");
+  await answeredCard(api, project, picked, "option 2 of 2", null);
+  assert(!(await exists(selector + " .confirm")));
+  await api("task_reopen", { ...argumentsFor(project, picked), author: AGENT });
+}
+
+/** Someone else answers a decision whose card only holds a selection: the plain answered card, no conflict line. */
+async function answeredElsewhere(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const id = fixture.ids.BCN.decisions[1];
+  const selector = card(project, id);
+  await allScope(base, selector);
+  await click(option(selector, 1));
+  await ready(selector + " .confirm");
+  await api("task_answer", { ...argumentsFor(project, id), answer: 2, author: AGENT });
+  await contains(selector + " .answer-line", "Harbourlamp");
+  assert(!(await exists(selector + " .confirm")), "No live panel beside the answered state");
+  assert(!(await exists(selector + " [data-answer-conflict]")), "The conflict line needs a pressed Record answer");
+  await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
+}
+
+/** Another author answers while the dialog holds a typed draft: Reload shows the answered card with the lost draft. */
+async function answeredWhileTyping(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const id = fixture.ids.BCN.decisions[1];
+  const dialog = card(project, id, MODAL);
+  const alert = dialog + " [data-answer-conflict]";
+  const open = async () => {
+    await navigate(address(base, { view: "decisions", tproject: project, decision: id }));
+    await ready(dialog + " .opts");
+  };
+  const reload = async () => {
+    await ready(MODAL + " [data-deferred]");
+    await click(MODAL + " [data-deferred] button");
+    await contains("#toasts", "Reloaded " + id + ".");
+    assert(!(await text("#toasts")).includes("draft was kept"), "The draft was released, not kept");
+    assert(!(await exists(dialog + " .confirm")), "No live panel beside the answered state");
+  };
+  const reopen = async () => {
+    await click(CLOSE);
+    await gone(MODAL);
+    await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
+  };
+
+  await open();
+  await click(option(dialog, 1));
+  await type(reason(dialog), REASON);
+  await api("task_answer", { ...argumentsFor(project, id), answer: 2, author: AGENT });
+  await reload();
+  await contains(dialog + " .answer-line", "Harbourlamp");
+  await contains(alert, "while you were typing. Your answer was not recorded.");
+  await contains(alert, AGENT.agent);
+  await contains(alert + " [data-unsent]", "option 1 “Northlight”");
+  await contains(alert + " [data-unsent]", REASON);
+  const stamp = await attr(alert + " time", "datetime");
+  assert.equal(stamp, await attr(dialog + " .answer-line time", "datetime"), "The line carries the answer time");
+  await reopen();
+
+  await open();
+  await click(option(dialog, 0));
+  await type(reason(dialog), REASON);
+  await api("task_answer", { ...argumentsFor(project, id), answer: 2, author: AGENT });
+  await reload();
+  await contains(alert + " [data-unsent]", REASON);
+  assert.equal(await evaluate("document.querySelectorAll(" + js(alert + " [data-unsent] p") + ").length"), 1,
+    "Only the reason when no answer text was typed");
+  await reopen();
+
+  await open();
+  await click(option(dialog, 1));
+  await type(reason(dialog), REASON);
+  await api("task_answer", { ...argumentsFor(project, id), answer: 1, author: OWNER });
+  await reload();
+  await contains(dialog + " .answer-line", "Northlight");
+  assert(!(await exists(alert)), "The owner's own answer from another session is not lost");
+  await reopen();
+}
+
+async function phoneMenu(base, fixture) {
+  await navigate(base);
+  await ready(CARDS);
+  await click("#top .browse");
+  await ready('#sidebar[data-sheet="open"]');
+  const menu = "#sidebar .wsnav.sheet-only";
+  await contains(menu, "Needs you");
+  await contains(menu, "Decisions");
+  await contains(menu, "Timeline");
+  await checkScreen(fixture.known);
+  await click(menu + ' a[href="/?view=decisions"]');
+  await gone('#sidebar[data-sheet="open"]');
+  await ready("#view [data-view=decisions] .dcard");
+  await screen(fixture.known);
+}
+
+async function startEmpty() {
+  const project = join(directory, "HRB");
+  await mkdir(project);
+  emptyDaemon = spawn(ori, ["--port", "0", "serve"], {
+    env: { ...process.env, ORI_HOME: join(directory, "empty-home") }, stdio: ["ignore", "ignore", "pipe"],
+  });
+  let log = "";
+  emptyDaemon.stderr.on("data", (chunk) => log += chunk);
+  const base = await wait(() => {
+    assert.equal(emptyDaemon.exitCode, null, log);
+    return log.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
+  }, "The isolated HRB daemon listens");
+  const { port } = new URL(base);
+  assert(!["7319", "7411", "7420"].includes(port));
+  await adminApi(port)("project_add", { project, key: "HRB" });
+  return base;
+}
+
+async function calm(base) {
+  await navigate(base);
+  await contains(NEEDS + " [data-calm] h3", "Nothing needs you right now");
+  await contains(NEEDS + " [data-calm] p",
+    "No open decisions, no blocked tasks and no flows waiting on a reply. New ones appear here as agents work.");
+  assert(!(await exists(NEEDS + " [data-group]")), "Groups without rows stay out of the page");
+  assert.deepEqual(await evaluate(`['decisions','blocked','waiting'].map(k=>
+    document.querySelector(${js(NEEDS)}+' [data-count='+k+']').tagName)`), ["SPAN", "SPAN", "SPAN"]);
+  await screen(EMPTY_KNOWN);
+}
+
+async function needsDecisionCap(base) {
+  const project = join(directory, "HRB");
+  const api = adminApi(new URL(base).port);
+  const add = (n) => api("task_add", {
+    project, type: "decision", title: "Decision " + n, options: ["Yes", "No"], author: AGENT,
+  });
+  const more = NEEDS + " [data-more]";
+  const badge = "#top .views a[href='/'] .count-you";
+  async function check(total) {
+    const extra = total - NEEDS_DECISION_LIMIT;
+    const header = total + (total === 1 ? " decision" : " decisions");
+    await wait(async () => await text(NEEDS + " [data-count=decisions]") === header, header);
+    assert.equal(await text(badge), String(total));
+    assert.equal(await attr('#sidebar [data-project=' + js(project) + '] .count-you', "title"),
+      total + (total === 1 ? " open decision" : " open decisions"));
+    const status = await api("project_status", { all: true });
+    assert.deepEqual(await shown(), status.decisions_open.slice(0, NEEDS_DECISION_LIMIT).map((q) => [q.project, q.id]));
+    assert.equal(await evaluate(`document.querySelectorAll(${js(more)}).length`), Number(extra > 0));
+    if (extra > 0) {
+      assert.equal(await attr(more, "data-more"), String(extra));
+      assert.equal(await text(more + ":last-child"), "Show " + extra + " more in Decisions");
+    }
+  }
+  await add(1);
+  await navigate(base);
+  await check(1);
+  for (let n = 2; n <= NEEDS_DECISION_LIMIT; n += 1) await add(n);
+  await check(6);
+  await add(7);
+  await check(7);
+  await evaluate(`document.querySelector(${js(more)}).focus()`);
+  await add(8);
+  await check(8);
+  assert(await exists(more + ":focus"));
+  for (const total of [7, 6]) {
+    const [[, task]] = await shown();
+    await api("task_answer", { project, task, answer: 1, author: OWNER });
+    await check(total);
+    assert(await exists(total === 7 ? more + ":focus" : NEEDS + " [data-group=decisions] h2:focus"));
+  }
+  await add(9);
+  await check(7);
+  await evaluate(`(async()=>{
+    const {updateMoreDecisions}=await import("/admin/decision.js");
+    const link=document.querySelector(${js(more)});
+    link.focus();
+    updateMoreDecisions(link.parentNode,link,0,0);
+  })()`);
+  assert(await exists(NEEDS + " h1:focus"), "A refresh that empties the section focuses the page heading");
+}
+
+let failure;
+try {
+  seeded = await startFixture(ori, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
+  const { fixture } = seeded;
+  const base = "http://127.0.0.1:" + fixture.port + "/";
+  const api = adminApi(fixture.port);
+  const empty = await startEmpty();
+  await session.start();
+  await progressPages(base, api, fixture);
+  await draftHistory(base, fixture);
+  await draftUnderDialogs(base, api, fixture);
+  let round = 0;
+  await forEachLayout(async ({ width }) => {
+    await needs(base, api, fixture, width);
+    if (width === PHONE_WIDTH) {
+      await phoneMenu(base, fixture);
+      await longOption(base, api, fixture);
+    } else {
+      round += 1;
+      await decisionsPaging(base, api, fixture);
+      await layerDrafts(base, api, fixture, round, width);
+      await focusInPanel(base, api, fixture, round);
+      await focusOnOption(base, api, fixture, round);
+      await loadMoreDirty(base, api, fixture, round);
+      await deferredPage(base, api, fixture, round);
+      await layerStack(base, api, fixture, round);
+      await retryRead(base, fixture);
+      await layerLosesTop(base, api, fixture, round);
+      await lostReply(base, api, fixture);
+      await readFailsAfterAnswer(base, api, fixture);
+      await refreshDuringSubmit(base, api, fixture);
+      await answeredElsewhere(base, api, fixture);
+      await answeredWhileTyping(base, api, fixture);
+      await cardScopes(base, api, fixture, round);
+      await conflictAndMissing(base, api, fixture, width);
+      const project = fixture.projects.BCN;
+      const ids = fixture.ids.BCN;
+      for (const task of [ids.decisions[0], ids.decisions[2], ids.duplicate_labels, ids.written_open]) {
+        await api("task_reopen", { project, task, author: AGENT });
+      }
+    }
+    await calm(empty);
+  }, { phone: true });
+  await needsDecisionCap(empty);
+  assert.deepEqual(errors, []);
+  console.log("Verified Needs you, Decisions, decision answers and history, paging, live drafts, and phone navigation.");
+} catch (error) {
+  failure = error;
+  throw error;
+} finally {
+  try {
+    await session.close(failure);
+  } finally {
+    await stopProcess(emptyDaemon, "SIGINT");
+    await seeded?.stop();
+    await rm(directory, { recursive: true, force: true, maxRetries: 4 });
+  }
+}

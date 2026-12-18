@@ -1,0 +1,562 @@
+pub(super) mod artifacts;
+mod connections;
+mod corpus;
+use crate::directory;
+pub(crate) mod dashboard;
+mod database;
+mod import;
+mod metadata;
+mod moves;
+pub(super) mod native;
+mod operation;
+pub(crate) use artifacts::files::{physical_directory, physical_file};
+mod parallel;
+mod search;
+mod task_order;
+mod timeline;
+pub(super) mod work;
+pub(crate) const ARTIFACT_CHUNK: usize = artifacts::files::CHUNK;
+/// Fix for a registration path that is not an existing directory.
+const REGISTRATION_FIX: &str = "Give the absolute path of an existing directory.";
+pub(crate) fn project_data(project: &Path) -> PathBuf {
+    project.join(".ori")
+}
+#[cfg(test)]
+mod tests;
+use anyhow::{Context, Result, ensure};
+use database::Role;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+#[cfg(test)]
+use serde_json::json;
+use std::{
+    env,
+    fs::{self, File},
+    io::ErrorKind,
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct Change {
+    pub project: String,
+    pub generation: i64,
+}
+
+pub struct Ledger {
+    changes: tokio::sync::broadcast::Sender<Change>,
+    search_listener: std::sync::Mutex<Option<std::sync::Weak<dyn crate::search::ChangeListener>>>,
+    overview_reads: dashboard::OverviewReads,
+    pub(crate) cache: PathBuf,
+    _daemon: File,
+    verified: std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>>,
+
+    writers: connections::Writers,
+    pub(crate) workers: parallel::BulkWorkers,
+}
+
+pub fn state_dir() -> Result<PathBuf> {
+    if let Some(value) = env::var_os("ORI_HOME") {
+        let path = PathBuf::from(value);
+        ensure!(path.is_absolute(), "ORI_HOME must be absolute");
+        return Ok(path);
+    }
+    let root = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    Ok(match root {
+        Some(p) => p,
+        None => {
+            let home = PathBuf::from(env::var_os("HOME").context("HOME is unset")?);
+            ensure!(home.is_absolute(), "HOME must be absolute");
+            home.join(".local/state")
+        }
+    }
+    .join("ori"))
+}
+
+fn init_project(tx: &Connection, id: &str, key: Option<&str>) -> Result<()> {
+    tx.execute(
+        "INSERT INTO project_state VALUES(?,1,lower(hex(randomblob(16))))",
+        [id],
+    )?;
+    tx.execute_batch(&database::project_events())?;
+    tx.execute_batch(database::PROJECT_IMPORT)?;
+    artifacts::init(tx)?;
+    native::init(tx)?;
+    work::init(tx)?;
+    work::tasks::init(tx, id, key)?;
+    work::transfer::pass_schema(tx)?;
+    moves::schema(tx)?;
+    search::install_commits(tx)?;
+    corpus::collect::install(tx)?;
+    tx.execute_batch(include_str!("ledger/timeline/schema.sql"))?;
+    Ok(())
+}
+
+impl Ledger {
+    pub fn open(cache: PathBuf) -> Result<Self> {
+        directory(&cache, true)?;
+        fs::create_dir_all(&cache)?;
+        let cache = cache.canonicalize()?;
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(cache.join("daemon.lock"))?;
+        let stat = lock.metadata()?;
+        ensure!(stat.is_file() && stat.nlink() == 1, "unsafe daemon.lock");
+        lock.try_lock()
+            .context("another Ori daemon uses this home")?;
+        let home = database::open(&cache, Role::Home, true, true)?;
+        drop(home);
+        let ledger = Self {
+            cache,
+            _daemon: lock,
+            changes: tokio::sync::broadcast::channel(256).0,
+            search_listener: Default::default(),
+            overview_reads: Default::default(),
+            verified: Default::default(),
+
+            writers: Default::default(),
+            workers: parallel::BulkWorkers::from_env()?,
+        };
+        ledger.recover_moves()?;
+        Ok(ledger)
+    }
+    fn home(&self, write: bool) -> Result<Connection> {
+        database::open(&self.cache, Role::Home, write, false)
+    }
+    fn read_registry<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        database::check_paths(&self.cache)?;
+        let reader = self.writers.reader(&self.cache, Role::Home)?;
+        let mut db = reader
+            .lock()
+            .map_err(|_| anyhow::anyhow!("registry connection poisoned"))?;
+        let snapshot = db.transaction()?;
+        database::validate(&snapshot, Role::Home)?;
+        database::require_wal(&snapshot, false)?;
+        let result = read(&snapshot)?;
+        snapshot.commit()?;
+        Ok(result)
+    }
+    pub(crate) fn registration_details(&self, project: &str) -> Result<serde_json::Value> {
+        self.read_project(project, false, |db| {
+            let key: String =
+                db.query_row("SELECT key FROM task_project WHERE slot=1", [], |r| {
+                    r.get(0)
+                })?;
+            Ok(serde_json::json!({"project": project, "key": key}))
+        })
+    }
+    pub fn projects(&self) -> Result<Vec<String>> {
+        self.read_registry(|db| database::projects(db, false))
+    }
+    pub(crate) fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Change> {
+        self.changes.subscribe()
+    }
+
+    fn notify(&self, project: &str, generation: i64) {
+        let listener = self
+            .search_listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        if let Some(listener) = listener {
+            listener.changed(project);
+        }
+        if self.changes.receiver_count() != 0 {
+            let _ = self.changes.send(Change {
+                project: project.to_owned(),
+                generation,
+            });
+        }
+    }
+
+    pub(crate) fn canonical_project(project: &str) -> Result<String> {
+        let path = Path::new(project);
+        ensure!(
+            path.is_absolute(),
+            "invalid_argument: project must be an absolute directory"
+        );
+        let path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!("unregistered_project: {project}");
+            }
+            Err(error) => return Err(error.into()),
+        };
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("invalid_argument: non-UTF-8 project path"))
+    }
+
+    pub(crate) fn generation_snapshot(&self, filter: Option<&str>) -> Result<serde_json::Value> {
+        let mut projects = Vec::new();
+        for project in filter.map_or_else(|| self.projects(), |path| Ok(vec![path.to_owned()]))? {
+            let generation = self.read_native(&project, database::project_generation);
+            match generation {
+                Ok(generation) => projects.push(serde_json::json!(Change {project,generation})),
+                Err(error) if filter.is_none() => projects.push(serde_json::json!({"project":project,"error":crate::error::OriError::project_read(error)})),
+                Err(error) => return Err(error),
+            }
+        }
+        let mut snapshot = serde_json::json!({"projects":[]});
+        snapshot["projects"] = serde_json::Value::Array(projects);
+        Ok(snapshot)
+    }
+
+    fn known(&self, id: &str) -> Result<i64> {
+        let conn = self.writers.reader(&self.cache, Role::Home)?;
+        let db = conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("registry connection poisoned"))?;
+        database::home_generation(&db, id)?
+            .filter(|n| *n > 0)
+            .with_context(|| format!("unregistered project: {id}"))
+    }
+    fn base(&self, id: &str) -> Result<PathBuf> {
+        self.checked_base(id).map(|(path, _)| path)
+    }
+    fn checked_base(&self, id: &str) -> Result<(PathBuf, Option<connections::Reader>)> {
+        let path = Path::new(id);
+        ensure!(
+            path.is_absolute() && path.canonicalize()? == path,
+            "registered project path has been redirected"
+        );
+        let data = self.project_directory(path)?;
+        directory(&data, false)?;
+        let metadata = fs::symlink_metadata(data.join(database::NAME))?;
+        let identity = (metadata.dev(), metadata.ino());
+        let mut reader = None;
+        if self
+            .verified
+            .lock()
+            .expect("registration cache poisoned")
+            .get(&data)
+            != Some(&identity)
+        {
+            if let Some(db) = self.current_registration(id, &data, None)? {
+                reader = Some(connections::Reader::new(&data, identity, db));
+            } else {
+                self.known(id)?;
+                self.register_project(id, None)?;
+            }
+            self.verified
+                .lock()
+                .expect("registration cache poisoned")
+                .insert(data.clone(), identity);
+        }
+        Ok((data, reader))
+    }
+    fn registration_path(&self, root: &str) -> Result<(String, PathBuf)> {
+        ensure!(
+            Path::new(root).is_absolute(),
+            "project must be an absolute directory"
+        );
+        let not_directory = || {
+            crate::error::OriError::invalid_input(
+                format!("{root} is not an existing directory."),
+                REGISTRATION_FIX,
+            )
+        };
+        let path = match Path::new(root).canonicalize() {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Err(not_directory().into());
+            }
+            path => path?,
+        };
+        if !std::fs::symlink_metadata(&path)?.is_dir() {
+            return Err(not_directory().into());
+        }
+        let id = path.to_str().context("non-UTF-8 project")?;
+        ensure!(!id.chars().any(char::is_control), "invalid project path");
+        Ok((id.to_owned(), self.project_directory(&path)?))
+    }
+    fn project_directory(&self, project: &Path) -> Result<PathBuf> {
+        let data = project_data(project);
+        ensure!(
+            self.cache != project && !self.cache.starts_with(&data),
+            "invalid_argument: ORI_HOME overlaps the project ledger"
+        );
+        directory(&data, true).map_err(|error| {
+            crate::error::OriError::invalid_input(
+                error,
+                "Ensure .ori is a physical directory in the project.",
+            )
+        })?;
+        Ok(data)
+    }
+    fn registration_identity(base: &Path) -> Result<String> {
+        let directory = fs::symlink_metadata(base)?;
+        let database = fs::symlink_metadata(base.join(database::NAME))?;
+        Ok(format!(
+            "{}:{}:{}:{}",
+            directory.dev(),
+            directory.ino(),
+            database.dev(),
+            database.ino()
+        ))
+    }
+    fn current_registration(
+        &self,
+        id: &str,
+        base: &Path,
+        key: Option<&str>,
+    ) -> Result<Option<Connection>> {
+        if let Some(db) = self.registered_db(id, base, key)?
+            && metadata::Preflight::inspect(base)?.current(&db)?
+            && metadata::ignore_present(base)?
+        {
+            return Ok(Some(db));
+        }
+        Ok(None)
+    }
+    fn registered_db(
+        &self,
+        id: &str,
+        base: &Path,
+        key: Option<&str>,
+    ) -> Result<Option<Connection>> {
+        let registration = self.read_registry(|db| {
+            Ok(db.query_row(
+                "SELECT p.generation,f.identity FROM projects p LEFT JOIN project_files f ON f.project=p.project
+                 WHERE p.project=?1 AND p.generation>0",
+                [id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+            ).optional()?)
+        })?;
+        if let Some((generation, identity)) = registration {
+            if !base.join(database::NAME).try_exists()? {
+                return Err(crate::error::OriError {
+                    fix: "Restore the database and managed files from a consistent backup to .ori/ and retry project add.".into(),
+                    ..crate::error::OriError::new(
+                        crate::error::ErrorCode::ProjectUnavailable,
+                        format!("Registered database is missing at {}", base.join(database::NAME).display()),
+                    )
+                }.into());
+            }
+            directory(base, false)?;
+            database::validate_path(&base.join(database::NAME), Role::Project)?;
+            let db = database::open(base, Role::Project, false, false)?;
+            let state = database::state(&db, id)?
+                .context("registered project database unexpectedly empty")?;
+            ensure!(
+                state >= generation,
+                "registered project database is older than its registration"
+            );
+            if identity.as_deref() == Some(&Self::registration_identity(base)?) {
+                work::tasks::check_key(&db, key)?;
+                return Ok(Some(db));
+            }
+        }
+        Ok(None)
+    }
+    #[cfg(test)]
+    pub fn register(&self, root: &str) -> Result<String> {
+        self.register_project(root, None)
+    }
+    pub(crate) fn register_project(&self, root: &str, key: Option<&str>) -> Result<String> {
+        let (id, base) = self.registration_path(root)?;
+        if self.current_registration(&id, &base, key)?.is_some() {
+            return Ok(id);
+        }
+        let guard = physical_directory(Path::new(&id))?;
+        guard.lock()?;
+        let locked = guard.metadata()?;
+        let check_root = || -> Result<()> {
+            let root = Path::new(&id);
+            let changed =
+                || format!("conflict: project directory changed during registration: {id}");
+            let current = physical_directory(root)
+                .and_then(|dir| Ok(dir.metadata()?))
+                .with_context(changed)?;
+            ensure!(
+                root.canonicalize().with_context(changed)? == root
+                    && (current.dev(), current.ino()) == (locked.dev(), locked.ino()),
+                changed()
+            );
+            Ok(())
+        };
+        check_root()?;
+        directory(&base, true)?;
+        database::check_paths(&base)?;
+        let existing = base.join(database::NAME).try_exists()?;
+        if existing {
+            database::validate_path(&base.join(database::NAME), Role::Project)?;
+        }
+        let meta = metadata::Preflight::inspect(&base)?;
+        if let Some(db) = self.registered_db(&id, &base, key)? {
+            check_root()?;
+            metadata::install_ignore(&base)?;
+            meta.publish(&db)?;
+            return Ok(id);
+        }
+        let minimum = database::home_generation(&self.home(false)?, &id)?.unwrap_or(0);
+        ensure!(
+            existing || minimum == 0,
+            "registered project database is missing"
+        );
+        if !existing {
+            let storage = base.join("storage");
+            match fs::symlink_metadata(&storage) {
+                Ok(_) => return Err(crate::error::OriError::invalid_input(
+                    format!("pre-existing reserved project storage: {}",storage.display()),
+                    "Move the existing storage entry to a separate location before retrying project add."
+                ).into()),
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+            let mut template = database::Template::new(Role::Project)?;
+            database::project_functions(&template.db)?;
+            let tx = template.db.transaction()?;
+            init_project(&tx, &id, key)?;
+            tx.commit()?;
+            check_root()?;
+            if !base.try_exists()? {
+                fs::create_dir(&base)?;
+                guard.sync_all()?;
+            }
+            directory(&base, false)?;
+            metadata::install_ignore(&base)?;
+            check_root()?;
+            template.publish(&base)?;
+        } else {
+            check_root()?;
+            metadata::install_ignore(&base)?;
+        }
+        let mut db = database::open(&base, Role::Project, true, false)?;
+        let (owner, generation): (String, i64) = db
+            .query_row("SELECT project,generation FROM project_state", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .context("registered project database unexpectedly empty")?;
+        ensure!(
+            generation >= minimum,
+            "registered project database is older than its registration"
+        );
+        work::tasks::check_key(&db, key)?;
+        if owner != id {
+            ensure!(minimum == 0, "cannot rebind a registered project");
+            artifacts::verify_objects(&db, &base)?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            artifacts::uploads::invalidate_relocated(&tx)?;
+            work::evidence::relocate(&tx, &id)?;
+            tx.execute("UPDATE project_state SET project=?", [&id])?;
+            search::advance_generation(&tx)?;
+            tx.commit()?;
+        }
+        artifacts::uploads::reconcile(&mut db, &base)?;
+        artifacts::uploads::sweep_completed(&db, &base)?;
+        check_root()?;
+        meta.publish(&db)?;
+        let generation = database::state(&db, &id)?.context("missing project identity")?;
+        let mut home = self.home(true)?;
+        let tx = home.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_root()?;
+        tx.execute(
+            "INSERT INTO projects(project,generation) VALUES(?1,?2)
+                ON CONFLICT(project) DO UPDATE SET generation=excluded.generation",
+            params![id, generation],
+        )?;
+        tx.execute(
+            "INSERT INTO project_files VALUES(?1,?2)
+                ON CONFLICT(project) DO UPDATE SET identity=excluded.identity",
+            params![id, Self::registration_identity(&base)?],
+        )?;
+        tx.commit()?;
+        if minimum != generation {
+            self.notify(&id, generation);
+        }
+        Ok(id)
+    }
+    pub(super) fn read_native<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        self.read_project(id, false, f)
+    }
+    fn read_project<T>(
+        &self,
+        id: &str,
+        paged: bool,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        self.project_reader(id, paged, |db, _| f(db))
+    }
+    fn project_reader<T>(
+        &self,
+        id: &str,
+        _paged: bool,
+        f: impl FnOnce(&Connection, &mut dashboard::Observation) -> Result<T>,
+    ) -> Result<T> {
+        let minimum = self.known(id)?;
+        self.with_move_recovery(f, |f| {
+            let (base, opened) = self.checked_base(id)?;
+            self.writers.read(&base, opened, |db, dashboard| {
+                let tx = db.transaction()?;
+                database::registered_generation(&tx, id, minimum)?;
+                let out = f.take().unwrap()(&tx, dashboard)?;
+                tx.commit()?;
+                Ok(out)
+            })
+        })
+    }
+    pub(super) fn stage_native<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        let minimum = self.known(id)?;
+        let base = self.base(id)?;
+        self.with_move_recovery(f, |f| {
+            let writer = self.writers.get(&base, Role::Project)?;
+            let mut db = writer
+                .lock()
+                .map_err(|_| anyhow::anyhow!("project connection poisoned"))?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let before = database::registered_generation(&tx, id, minimum)?;
+            let out = f.take().unwrap()(&tx)?;
+            let after = database::project_generation(&tx)?;
+            tx.commit()?;
+            if after != before {
+                self.notify(id, after);
+            }
+            Ok(out)
+        })
+    }
+    pub(super) fn write_native<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        let minimum = self.known(id)?;
+        let base = self.base(id)?;
+        self.with_move_recovery(f, |f| {
+            let writer = self.writers.get(&base, Role::Project)?;
+            let mut db = writer
+                .lock()
+                .map_err(|_| anyhow::anyhow!("project connection poisoned"))?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            database::registered_generation(&tx, id, minimum)?;
+            let before = tx.total_changes();
+            let out = f.take().unwrap()(&tx)?;
+            if tx.total_changes() == before {
+                tx.commit()?;
+                return Ok(out);
+            }
+            search::advance_generation(&tx)?;
+            let generation = database::state(&tx, id)?.context("missing project generation")?;
+            tx.commit()?;
+            self.notify(id, generation);
+            Ok(out)
+        })
+    }
+}

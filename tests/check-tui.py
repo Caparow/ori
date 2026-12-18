@@ -1,0 +1,1450 @@
+#!/usr/bin/env python3
+"""Exercise Ori through a real private tmux PTY, including actual mouse bytes and terminal cleanup."""
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from queue import SimpleQueue
+from threading import Thread
+import json
+import re
+import os
+from pathlib import Path
+import runpy
+import signal
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import urlopen
+
+SUPPORT = Path(__file__).parent / "support"
+portal = runpy.run_path(str(SUPPORT / "portal_fixture.py"))
+start_daemon = portal["start_daemon"]
+OWNER = {"kind": "owner"}
+SIZES = ((80, 24), (120, 40), (160, 40))
+THEMES = ("terminal", "light", "dark")
+
+TOAST_SECONDS = 5
+MAX_HISTORY_PAGES = 30
+IMPORTED_HISTORY = "Imported from the previous tracker"
+TIMELINE_FILTER = "Showing status, notes, decisions, files, flows, structure  logs off"
+TIMELINE_FILTER_HINT = "ctrl-s apply"
+TIMELINE_FOOTER = "enter open task · i details · f filter · ↑↓ move · ? keys"
+LOAD_OLDER = "↓ more events · ] load older"
+RESERVED_PORTS = portal["RESERVED_PORTS"]
+
+
+REMOVED_IDENTIFIERS = (
+    "Mode::Palette", "pub fn palette(&mut self)", "const COMMANDS:", "Query::Commands",
+    "Query::Tool", "Query::OpenReference", "Query::Inspector", "InspectorTab", "fn add_option",
+    "Hit::Option", "pub is_decision: bool", "select_record_type", "Hit::RecordType", "Form::build",
+    '"reopen-question"', '"Browse the operation registry"',
+)
+REMOVED_WRITE_COMMANDS = (
+    ("task", "add"), ("task", "update"), ("task", "reopen"),
+    ("flow", "start"), ("flow", "pause"), ("flow", "await"), ("flow", "resume"), ("flow", "close"),
+    ("artifact", "add"), ("artifact", "link"), ("artifact", "remove"),
+)
+
+
+def check_removals_and_docs(binary):
+    root = Path(__file__).resolve().parent.parent
+    matches = []
+    for path in sorted((root / "src").rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            matches.extend((identifier, path.relative_to(root)) for identifier in REMOVED_IDENTIFIERS
+                           if identifier.encode() in data)
+    assert not matches, "\n".join(f"{identifier} in {path}" for identifier, path in matches)
+    check_tui_docs(root, binary)
+
+
+def check_tui_docs(root, binary):
+    readme = (root / "README.md").read_text()
+    tui = next((paragraph for paragraph in readme.split("\n\n")
+                if paragraph.startswith("The TUI opens on ")), "")
+    required = (
+        "`v` and `V`", "Tab and Shift-Tab", "Ctrl-S to record a written answer", "└",
+        "ori task add --type decision", "`--if-revision`",
+        "ori artifact remove report.txt --task BCN-T-3 --if-revision 2",
+        "Terminals configured to treat East Asian ambiguous-width characters as wide are unsupported.",
+        *"○◐●◆▌█▾▸·…←→↑↓─│‖▒▏•■—“”�░‹›↵✓",
+    )
+    for text in required:
+        assert text in tui, f"Missing from the README TUI paragraph: {text!r}"
+    development = (root / "docs/development.md").read_text()
+    for suite in ("check-tui.py", "check-tui-workflows.py", "check-tui-colors.py", "check-flow-history.py"):
+        assert f"[{suite}]" in development, f"Missing from docs/development.md: {suite}"
+    for group, subcommand in REMOVED_WRITE_COMMANDS:
+        command = f"ori {group} {subcommand}"
+        assert command in tui, f"Missing from the README TUI paragraph: {command}"
+        subprocess.run([binary, group, subcommand, "--help"], check=True, capture_output=True, timeout=10)
+
+
+def ready_search(admin, fixture):
+    project = fixture["projects"]["BCN"]
+    name = fixture["artifacts"]["project"]["name"]
+
+    def indexed():
+        args = dict(project=project, text="lantern", mode="ranked", verbose=True, active_only=True)
+        hits = admin.call("search_query", **args)["items"]
+        keys = {hit.get("task_id") for hit in hits}
+        ids = fixture["ids"]["BCN"]
+        return ({ids["milestone"], ids["many_options"]} <= keys
+                and any(hit.get("artifact") == name and hit.get("task_id") is None for hit in hits))
+
+    poll(indexed, lambda: f"Search index missing a BCN lantern result or {name}")
+
+
+def open_lantern_search(terminal, fixture):
+    terminal.keys("/")
+    terminal.wait_row("Best match", "closed hidden")
+    terminal.type("lantern")
+    terminal.wait("/ lantern▏")
+    terminal.wait_row(fixture["ids"]["BCN"]["milestone"], "Commission the lantern")
+    terminal.wait(fixture["artifacts"]["project"]["name"])
+    terminal.wait("Project files")
+
+
+def seed(binary, directory, stack):
+    cli = start_daemon(stack, binary, directory / "registry", os.environ, "--search-vectors", "usearch")
+    port = int(cli[2])
+    assert port not in RESERVED_PORTS, port
+    admin = portal["Admin"](port)
+    rows = portal["seed"](admin, cli, directory, datetime.now(timezone.utc))
+    return cli, admin, rows
+
+
+def restart_same_port(binary, port, home, stack, *, vectors=True):
+    assert int(port) not in RESERVED_PORTS and int(port) > 0, port
+    options = ["--search-vectors", "usearch"] if vectors else []
+    daemon = subprocess.Popen(
+        [binary, "--port", str(port), "serve", *options],
+        env=dict(os.environ, ORI_HOME=str(home)),
+        stderr=subprocess.PIPE, text=True,
+    )
+
+    def stop():
+        if daemon.poll() is None:
+            daemon.send_signal(signal.SIGINT)
+            daemon.wait(timeout=10)
+        daemon.stderr.close()
+
+    stack.callback(stop)
+    line = daemon.stderr.readline()
+    assert f"127.0.0.1:{port}/" in line, line
+
+
+
+def poll(check, failure):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+
+    raise AssertionError(failure())
+
+
+class Terminal:
+    def __init__(self, stack, directory, binary, port):
+        self.directory,self.binary,self.port=directory,str(binary),str(port)
+        program=os.environ.get("TUI_TMUX") or shutil.which("tui-tmux") or shutil.which("tmux")
+        assert program,"Install tmux or set TUI_TMUX."
+        self.control=[program,"-S",str(directory/"control.sock"),"-f",os.devnull]
+        self.tm("new-session","-d","-s","ori","-c",str(directory),"-x","120","-y","40","sh","-c","read finished")
+        stack.callback(subprocess.run,[*self.control,"kill-server"],capture_output=True)
+        self.size = 120, 40
+        self.launched = False
+        self.home = directory / "terminal-home"
+        self.home.mkdir(exist_ok=True)
+        self.tm("set-option", "-s", "terminal-features", "*:RGB")
+        stack.push(self.finish_on_exit)
+        for option,value in [("status","off"),("remain-on-exit","on"),("default-terminal","tmux-256color"),("extended-keys","on"),("extended-keys-format","csi-u")]:
+            self.tm("set-option","-g",option,value)
+    def tm(self,*args):
+        return subprocess.check_output([*self.control,*args],text=True,timeout=8)
+    def resize(self,w,h):
+        self.tm("resize-window","-x",str(w),"-y",str(h))
+        self.size = w, h
+    def finish(self):
+        if not self.launched:
+            return
+        def restored():
+            return any(line.strip() == "Terminal restored" for line in self.raw_screen().splitlines())
+        if not restored():
+            self.keys("C-c")
+            poll(restored, lambda: "Terminal did not restore after Ctrl-C\n" + self.raw_screen())
+        self.launched = False
+    def finish_on_exit(self, exc_type, exc, traceback):
+        try:
+            self.finish()
+        except Exception as cleanup_error:
+            if exc is None:
+                raise
+            exc.add_note(f"Terminal cleanup failed: {cleanup_error}")
+    def launch(self,project=None,theme="terminal",port=None,cwd=None):
+        self.finish()
+        target = int(port or self.port)
+        assert target not in RESERVED_PORTS and target > 0, target
+        args=[self.binary,"--port",str(target)]
+        if project is not None:args+=["--project",str(project)]
+        args+=["tui","--theme",theme]
+        env = ["HOME=" + str(self.home), "ORI_HOME=" + str(self.home / "ori"),
+               "PATH=" + os.environ["PATH"], "TERM=tmux-256color", "TZ=Europe/Kyiv",
+               "LANG=en_US.UTF-8"]
+        if theme != "terminal":
+            env.append("COLORTERM=truecolor")
+        if profile:=os.environ.get("LLVM_PROFILE_FILE"):env.append("LLVM_PROFILE_FILE="+profile)
+        shell='old=$(stty -g); "$@"; result=$?; test "$old" = "$(stty -g)" && echo "Terminal restored"; read finished; exit "$result"'
+        self.tm("respawn-pane","-k","-c",str(cwd or self.directory),"env","-i",*env,"sh","-c",shell,"ori-tui",*args)
+        self.launched = True
+    def raw_screen(self):
+        return self.tm("capture-pane", "-p", "-N")
+
+    def frame(self, matches, failure, *, plain=True):
+        previous = None
+
+        def capture():
+            nonlocal previous
+            ansi = self.tm("capture-pane", "-p", "-e", "-N")
+            stable = ansi == previous
+            previous = ansi
+            if stable:
+                screen = plain_capture(ansi)
+                lines = screen.splitlines()
+                width, height = self.size
+                if len(lines) != height or len(lines[0].rstrip()) != width - 1 or not lines[-1].strip():
+                    return None
+                if any(label in screen for label in ("Loading…", "Loading task…", "Loading tasks…")):
+                    return None
+                # A previous footer can survive while the new rail is only partly painted.
+                if "│ Recent changes" in screen and any(row.count("│") < 2 for row in lines[1:-1]):
+                    return None
+                if matches(screen):
+                    return screen if plain else ansi
+
+        return poll(capture, lambda: failure + "\n" + plain_capture(previous))
+
+    def screen(self):
+        return self.frame(lambda s: True, "Incomplete frame")
+
+    def wait(self, text):
+        return self.frame(lambda s: text in s, f"Missing {text!r}")
+
+    def gone(self, text):
+        return self.frame(lambda s: text not in s, f"Still showing {text!r}")
+
+    def keys(self,*args):self.tm("send-keys",*args)
+    def type(self,text):self.tm("send-keys","-l","--",text)
+    def click(self, text, *, task_row=False):
+        target = re.compile(f"({re.escape(text)})")
+        if task_row:
+            target = re.compile(rf"(?:^|│) *▌? *({re.escape(text)}) {{2,}}\S")
+
+        def position():
+            for y, line in enumerate(self.screen().splitlines()):
+                if match := target.search(line):
+                    return y, match.start(1)
+            return None
+
+        y, x = poll(position, self.screen)
+        for suffix in ["M","m"]:
+            packet=f"\x1b[<0;{x+1};{y+1}{suffix}".encode()
+            self.tm("send-keys","-H",*[f"{b:02x}" for b in packet])
+    def wheel(self, text, *, down):
+        lines = self.wait(text).splitlines()
+        y = next(i for i, line in enumerate(lines) if text in line)
+        x = lines[y].index(text)
+        button = 65 if down else 64
+        packet = f"\x1b[<{button};{x+1};{y+1}M".encode()
+        self.tm("send-keys", "-H", *[f"{byte:02x}" for byte in packet])
+
+    def paste(self,text):
+        fixture=self.directory/"paste.txt";fixture.write_text(text)
+        self.tm("load-buffer","-b","fixture",str(fixture))
+        self.tm("paste-buffer","-p","-r","-d","-b","fixture")
+    def decisions_ready(self, *, plain=False):
+        return self.ready("oldest first", plain=plain, loaded=lambda s: "▌" in s and any(
+            "Answered" in line and "oldest first" in line for line in s.splitlines()))
+
+    def project_ready(self, *, plain=False):
+        return self.ready("Release the harbour beacon", "", plain=plain, loaded=loaded_project)
+
+    def ready(self, heading, hint="", *, plain=False, loaded=None):
+        def matches(screen):
+            footer = screen.splitlines()[-1]
+            return (heading in screen and hint in footer and (hint or not footer.lstrip().startswith("✓"))
+                    and (loaded is None or loaded(screen)))
+        return self.frame(matches, f"Missing {heading!r} and {hint!r}", plain=plain)
+
+    def wait_row(self, *needles, footer="", full_screen=False):
+        def matches(line):
+            return all(needle in line for needle in needles)
+
+        screen = self.frame(
+            lambda s: footer in s.splitlines()[-1] and any(map(matches, s.splitlines())),
+            f"Missing row {needles!r} with footer {footer!r}",
+        )
+        return screen if full_screen else next(filter(matches, screen.splitlines()))
+
+
+def project_picker(screen):
+    return "All projects" in screen and re.search(r"^ *▌ *[A-Z]+\d*\b(?!-)", screen, re.M)
+
+
+def loaded_project(screen):
+    return re.search(r"\d+ shown · (?:open|all|archived)", screen.splitlines()[-1])
+
+
+def plain_capture(ansi):
+    return re.sub(r"\x1b\[[0-9;:]*m", "", ansi)
+
+
+def select_link(terminal, peer):
+    screen = terminal.screen()
+    if "▌" not in screen:
+        terminal.keys("Home")
+        screen = terminal.wait("▌")
+    target = re.compile(rf"▌ *(?:blocked by|blocks|relates to|duplicates) {re.escape(peer)}\b", re.I)
+    for _ in range(55):
+        if target.search(screen):
+            return
+        terminal.keys("Down")
+        screen = terminal.frame(lambda s: s != screen and "▌" in s, f"Selection stopped before link to {peer}")
+    raise AssertionError(screen)
+
+
+def check_capture(screen, fixture, width, *, technical=False):
+    assert all(len(line) <= width for line in screen.splitlines()), screen
+    if not technical:
+        assert not re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z", screen), screen
+        assert not re.search(r"\(?session\b|-session-", screen, re.I), screen
+        for field, length in (("eventIds", None), ("sha256", 12), ("sessions", 6)):
+            for value in fixture["known"][field]:
+                assert value[:length] not in screen, (field, screen)
+    assert not re.search(r"\([^)]*…|\d{1,2}:\d{2}…|\d+[smhd] ago…|just now…", screen), screen
+    assert not re.search(r'\b[a-z_]+=\S|"[a-z_]+":|\{"', screen), screen
+    fields = screen
+    if technical:
+        fields = "\n".join(line for line in screen.splitlines()
+                           if not re.match(r"^\s*revision \d+ · ", line))
+    assert not re.search(r"^\s*▌?\s*(?:desc|revision|id|status|created_at|parent)(?:[ :]|$)", fields, re.M), screen
+    assert not re.search(r"\d+ [A-Z][a-z]{2} \d{4} \d{2}:\d{2} \(", screen), screen
+    assert "Type to filter commands" not in screen and "/tool" not in screen, screen
+    assert_no_question_writes(screen)
+
+
+def check_task_controls(screen, *, menu=False):
+    controls = screen if menu else screen.splitlines()[-1]
+    for label in ("Start flow", "Pause", "Await", "Resume", "Close flow",
+                  "Store file", "Link file", "Replace", "Remove file", "Open reference"):
+        assert label not in controls, (label, screen)
+
+
+def find_task_timeline_row(terminal, *needles):
+    screen = terminal.wait_row("▌", ":", full_screen=True)
+    first = next(line for line in screen.splitlines() if "▌" in line)
+    for _ in range(MAX_HISTORY_PAGES):
+        for _ in range(26):
+            if any(all(needle in line for needle in needles) for line in screen.splitlines()):
+                return screen, first
+            if LOAD_OLDER in screen:
+                terminal.keys("]")
+                screen = poll(lambda: s if re.search(r"↓ \d+ more events", s := terminal.screen()) else None,
+                              terminal.screen)
+                break
+            before = screen
+            terminal.keys("Down")
+            screen = poll(lambda: s if (s := terminal.screen()) != before else None, terminal.screen)
+    raise AssertionError(f"Missing timeline row {needles!r}\n{screen}")
+
+
+def check_task_layers(terminal, fixture, admin):
+    project = fixture["projects"]["BCN"]
+    ids = fixture["ids"]["BCN"]
+    terminal.resize(120, 40)
+    admin.call("task_log", project=project, task=ids["root"], text="Release checklist reviewed.", author=OWNER)
+    task = admin.call("task_show", project=project, task=ids["root"])
+    counts = task["counts"]
+    decisions = admin.call("task_decisions", project=project, task=ids["root"], state="any", limit=100)
+    files = admin.call("artifact_list", project=project, task=ids["root"], limit=100)
+    assert not decisions.get("next_cursor") and not files.get("next_cursor")
+    terminal.launch(project=project)
+    terminal.click(task["title"])
+    screen = terminal.wait_row(
+        "Work", f"Decisions {len(decisions['items'])}", f"Files {len(files['items'])}   Log",
+        f"Log {counts['logs']}", "Flow", "Timeline", full_screen=True,
+    )
+    check_task_controls(screen)
+    terminal.keys("BTab")
+    wait_title = admin.call("task_show", project=project, task=ids["wait_child"])["title"]
+    screen, first = find_task_timeline_row(terminal, "is waiting for a reply on", ids["wait_child"], wait_title)
+    check_capture(screen, fixture, 120)
+    check_task_controls(screen)
+    if first not in screen.splitlines():
+        terminal.keys("Home")
+        terminal.wait_row(first.strip())
+    terminal.keys("i")
+    terminal.wait("Recorded ")
+    terminal.keys("i")
+    terminal.gone("Recorded ")
+    terminal.keys("Escape")
+    terminal.project_ready()
+    terminal.launch(project=project)
+    terminal.project_ready()
+    terminal.keys("f")
+    terminal.wait("Filter ▏")
+    leaf_id = ids["chain"][-1]
+    terminal.type(leaf_id)
+    terminal.keys("Enter")
+    leaf = admin.call("task_show", project=project, task=leaf_id)
+    terminal.wait_row("▌", leaf_id, leaf["title"])
+    terminal.click(leaf["title"])
+
+    def leaf_task():
+        screen = terminal.screen()
+        lines = screen.splitlines()
+        if any("…" in line and leaf["parent_title"] in line for line in lines):
+            for line in lines:
+                if "Work" in line and "Decisions" in line:
+                    return screen, line
+
+    for width, height in SIZES:
+        terminal.resize(width, height)
+        screen, tabs = poll(leaf_task, terminal.screen)
+        assert "Log" not in tabs and "Flow" not in tabs, screen
+        assert leaf["root"]["title"] not in screen, screen
+        check_capture(screen, fixture, width)
+    terminal.keys("a")
+    check_task_controls(terminal.wait("Edit fields"), menu=True)
+    terminal.keys("Escape")
+    terminal.gone("Edit fields")
+    terminal.keys("?")
+    check_task_controls(terminal.ready("Keys", "esc close", plain=True), menu=True)
+    terminal.keys("End")
+    check_task_controls(terminal.wait("ctrl-c"), menu=True)
+
+
+def check_shell(terminal, fixture):
+    for width, height in SIZES:
+        terminal.resize(width, height)
+        terminal.launch()
+        screen = terminal.ready("Which lamp supplier", plain=True)
+        assert screen.splitlines()[0].count("Europe/Kyiv") == 1, screen
+        assert ("Times in Europe/Kyiv" in screen) == (width >= 100), screen
+        assert "Needs you 16" in screen.splitlines()[0], screen
+        assert "N new task" not in screen.splitlines()[-1], screen
+        assert "tab " not in screen.splitlines()[-1], screen
+        check_capture(screen, fixture, width)
+    for width in (109, 110, 149, 150):
+        terminal.resize(width, 40)
+        screen = poll(
+            lambda: s if ("All projects" in (s := terminal.screen())) == (width >= 110)
+            and ("Recent changes" in s) == (width >= 150) else None,
+            terminal.screen,
+        )
+        assert "N new task" not in screen.splitlines()[-1]
+        terminal.keys("Tab")
+        terminal.keys("?")
+        terminal.wait("esc close · ↑↓ scroll")
+        terminal.keys("Escape")
+        screen = terminal.wait("Which lamp supplier")
+        assert "enter open project" not in screen.splitlines()[-1], screen
+        if width == 109:
+            terminal.keys("p")
+            terminal.frame(project_picker, "Missing focused project")
+            terminal.keys("Escape")
+            terminal.gone("All projects")
+    for width in (33, 41):
+        terminal.resize(width, 24)
+        screen = terminal.wait("Europe/Kyiv")
+        top = screen.splitlines()[0]
+        assert "Needs you" in top and ("16" not in top or "Needs you 16" in top), screen
+    terminal.resize(80, 24)
+    terminal.keys("?")
+    terminal.ready("Keys", hint="esc close")
+    terminal.keys("End")
+    terminal.wait_row("ctrl-c", "exit")
+    terminal.keys("Escape")
+    terminal.gone("esc close · ↑↓ scroll")
+
+
+def check_pointer(terminal, fixture):
+    terminal.launch(project=fixture["projects"]["BCN"])
+    terminal.project_ready()
+    terminal.keys("Home")
+    def selected():
+        return next((line for line in terminal.screen().splitlines() if re.search(r"(?:^|│) *▌", line)), None)
+
+    root = fixture["ids"]["BCN"]["root"]
+    previous = poll(lambda: line if (line := selected()) and root in line.split() else None, terminal.screen)
+    terminal.wheel("Release the harbour beacon", down=True)
+    poll(lambda: line if (line := selected()) and line != previous else None, terminal.screen)
+    terminal.click("Release the harbour beacon")
+    terminal.wait_row("Work", "Decisions", "Files", "Timeline")
+    terminal.keys("Escape")
+
+
+def check_text_fields(terminal, root, fixture):
+    terminal.launch(project=root)
+    screen = terminal.project_ready(plain=True)
+    assert "N new task" in screen.splitlines()[-1]
+    terminal.keys("/")
+    terminal.wait_row("Best match", "closed hidden")
+    terminal.type("?")
+    screen = terminal.wait("/ ?▏")
+    assert "? keys" not in screen.splitlines()[-1]
+    terminal.keys("Tab")
+    terminal.ready("Best match")
+    terminal.keys("?")
+    terminal.ready("Keys", hint="esc close")
+    terminal.keys("Escape")
+    terminal.ready("Best match")
+    terminal.keys("Escape")
+    terminal.project_ready()
+    terminal.keys("N")
+    terminal.wait("New task in")
+    terminal.wait("‹ Task ›")
+    terminal.keys("Tab")
+    terminal.paste("Does it hold")
+    terminal.type("?")
+    screen = terminal.wait("Does it hold?")
+    assert "? keys" not in screen.splitlines()[-1]
+    terminal.keys("Escape")
+    terminal.wait("Discard changes?")
+    terminal.keys("Escape")
+    terminal.wait("Does it hold?")
+    terminal.keys("Escape")
+    terminal.wait("Discard changes?")
+    terminal.keys("Enter")
+    terminal.project_ready()
+
+def check_search_footer(screen, *, settings):
+    footer = screen.splitlines()[-1]
+    hints = re.split(r" · ", re.split(r" {2,}", footer.strip())[0])
+    allowed = ("enter open", "↑↓ results", "tab scope, mode, closed", "esc close")
+    if settings:
+        allowed += ("←→ change", "? keys")
+    assert all(hint in allowed for hint in hints), footer
+    if "No matches." in screen or "Searching…" in screen:
+        assert "enter open" not in hints and "↑↓ results" not in hints, footer
+    else:
+        assert hints[0] == "enter open", footer
+    assert ("? keys" in hints) == settings, footer
+
+
+def check_search(terminal, fixture, admin):
+    project = fixture["projects"]["BCN"]
+    ids = fixture["ids"]["BCN"]
+    name = fixture["artifacts"]["project"]["name"]
+    atl_milestone = fixture["ids"]["ATL"]["milestone"]
+    ready_search(admin, fixture)
+    for query, task, active_only in (
+        ("Dredge.*approach", atl_milestone, True),
+        ("Paint the lighthouse door", ids["closed"], False),
+    ):
+        def indexed():
+            hits = admin.call("search_query", all=True, text=query, mode="regex",
+                              verbose=True, active_only=active_only)["items"]
+            return any(hit.get("task_id") == task for hit in hits)
+
+        poll(indexed, lambda: f"Search index missing {task} for {query!r}")
+
+    for theme in THEMES:
+        for width, height in SIZES:
+            terminal.resize(width, height)
+            terminal.launch(project=project, theme=theme)
+            terminal.project_ready()
+            open_lantern_search(terminal, fixture)
+            screen = terminal.ready("/ lantern▏", "enter open", plain=True)
+            rows = [match[1] for line in screen.splitlines() if (match := TASK_ROW.match(line))]
+            assert len(rows) == len(set(rows)) and ids["milestone"] in rows, screen
+            check_search_footer(screen, settings=False)
+            check_capture(screen, fixture, width)
+
+            terminal.click(ids["milestone"])
+            terminal.wait_row("Work", "Decisions", "Files", "Timeline")
+            terminal.keys("Escape")
+            terminal.wait("/ lantern▏")
+            terminal.wait_row("▌", ids["milestone"], "Commission the lantern")
+
+            decision = ids["many_options"]
+            terminal.click(decision)
+            terminal.wait_row("Options", "25")
+            terminal.keys("Escape")
+            terminal.wait("/ lantern▏")
+            terminal.wait_row("▌", decision, "Which berth gets the first lantern?")
+
+            terminal.click(name)
+            terminal.wait_row("Kind", "Stored file")
+            terminal.keys("Escape")
+            terminal.wait("/ lantern▏")
+            terminal.wait_row("▌", name)
+
+            terminal.keys("C-u")
+            terminal.type("Dredge.*approach")
+            terminal.wait("/ Dredge.*approach▏")
+            terminal.keys("Tab")
+            screen = terminal.wait_row("/ Dredge.*approach", footer="? keys", full_screen=True)
+            check_search_footer(screen, settings=True)
+            terminal.keys("Tab", "Right", "Right")
+            poll(lambda: "In BCN · Pattern" in (screen := terminal.screen()) and "No matches." in screen,
+                 terminal.screen)
+            terminal.keys("BTab", "Right")
+            terminal.wait_row("All projects", "Pattern")
+            screen = terminal.wait_row(atl_milestone, "Dredge the approach", footer="? keys", full_screen=True)
+            check_search_footer(screen, settings=True)
+
+            terminal.keys("Tab", "Left")
+            terminal.wait_row("All projects", "Exact")
+            screen = terminal.wait_row("No matches.", footer="? keys", full_screen=True)
+            check_search_footer(screen, settings=True)
+
+            terminal.keys("Right")
+            terminal.wait_row(atl_milestone, "Dredge the approach")
+            terminal.keys("BTab", "BTab", "C-u")
+            terminal.type("Paint the lighthouse door")
+            terminal.wait("/ Paint the lighthouse door▏")
+            terminal.wait("No matches.")
+            terminal.keys("BTab", "Right")
+            terminal.wait_row("Pattern", "closed shown")
+            screen = terminal.wait_row(ids["closed"], "Paint the lighthouse door", footer="? keys", full_screen=True)
+            check_search_footer(screen, settings=True)
+            terminal.finish()
+
+
+def check_search_settings(terminal, fixture, cli, directory, server, stack):
+    project = fixture["projects"]["BCN"]
+    terminal.resize(120, 40)
+    terminal.launch(project=project)
+    terminal.project_ready()
+    terminal.keys("/")
+    terminal.wait_row("Best match", "closed hidden")
+    terminal.keys("Tab", "Tab", "Left")
+    terminal.wait_row("Similar meaning", "closed hidden")
+    server.close()
+    terminal.wait("Ori daemon is not reachable.")
+    disabled = stack.enter_context(ExitStack())
+    restart_same_port(cli[0], cli[2], directory / "registry", disabled, vectors=False)
+    with urlopen(f"http://127.0.0.1:{cli[2]}/admin/api/settings", timeout=10) as response:
+        settings = json.load(response)
+    assert settings["semantic_search"] is False
+    terminal.wait(settings["semantic_fix"])
+    terminal.keys("Right")
+    terminal.wait_row("Best match", "closed hidden")
+    terminal.gone(settings["semantic_fix"])
+    terminal.keys("Left")
+    terminal.wait_row("Similar meaning", "closed hidden")
+    terminal.wait(settings["semantic_fix"])
+    disabled.close()
+    terminal.wait("Ori daemon is not reachable.")
+    enabled = stack.enter_context(ExitStack())
+    restart_same_port(cli[0], cli[2], directory / "registry", enabled)
+
+    def reconnected():
+        screen = terminal.screen()
+        return ("Ori daemon is not reachable." not in screen and settings["semantic_fix"] not in screen
+                and any("Similar meaning" in line and "closed hidden" in line for line in screen.splitlines()))
+
+    poll(reconnected, terminal.screen)
+    return enabled
+
+
+def check_task_refresh(terminal, fixture, admin):
+    root = fixture["projects"]["BCN"]
+    ids = fixture["ids"]["BCN"]
+    terminal.resize(120, 40)
+    terminal.launch()
+    terminal.click("Lantern rotation drifts")
+    terminal.wait_row("Work", "Decisions", "Files", "Timeline")
+    admin.call("task_update", project=root, task=ids["defect"], title="Rotation diagnosis revised", author=OWNER)
+    decision = admin.add(root, "decision", "Confirm spare lamp shipment?", OWNER,
+                         parent=ids["root"], options=["Ship", "Hold"])
+    updated = terminal.wait("Rotation diagnosis revised")
+    assert ids["defect"] in updated, updated
+    terminal.keys("Escape")
+    open_decisions = admin.call("project_status", all=True)["counts"]["open_decisions"]
+    assert open_decisions == 16, open_decisions
+    terminal.wait(f"{open_decisions} decisions")
+    terminal.wait_row("▌", ids["defect"], "Rotation diagnosis revised")
+    terminal.keys("Enter")
+    terminal.wait_row("Work", "Decisions", "Files", "Timeline")
+    terminal.keys("a")
+    terminal.wait("Edit fields")
+    terminal.keys("x")
+    terminal.wait("Only top-level tasks can be archived")
+    admin.call("task_answer", project=root, task=decision, answer=1, author=OWNER)
+    admin.call("task_update", project=root, task=ids["defect"], title="Lantern rotation drifts", author=OWNER)
+
+
+def check_read_error(terminal, fixture):
+    empty = Path(fixture["projects"]["HRB"])
+    moved = empty.with_suffix(".moved")
+    terminal.launch()
+    terminal.ready("Which lamp supplier")
+    empty.rename(moved)
+    try:
+        terminal.keys("r")
+        screen = terminal.wait("Cannot read the project folder")
+        assert "HRB" in screen and "os error" not in screen, screen
+        assert "Check the project folder, restore access and refresh." in " ".join(
+            line.split("│")[1].strip() if "│" in line else line.strip() for line in screen.splitlines()
+        ), screen
+    finally:
+        moved.rename(empty)
+    terminal.keys("r")
+    terminal.wait("HRB is readable again.")
+    terminal.gone("HRB is readable again.")
+
+
+def check_register(terminal, directory, admin):
+    terminal.launch(cwd=directory)
+    terminal.ready("Which lamp supplier")
+    terminal.keys("R")
+    terminal.wait("Register a project")
+    terminal.keys("C-u")
+    terminal.type("absent-project")
+    terminal.keys("C-s")
+    terminal.wait("Give the absolute path of an existing directory.")
+    terminal.keys("Tab")
+    terminal.wait("▌ ▏")
+    terminal.keys("Tab")
+    terminal.wait_row("i details", "? keys")
+    terminal.keys("i")
+    error = terminal.wait("invalid_argument")
+    assert "absent-project" in error, error
+    registered = directory / "registered"
+    registered.mkdir()
+    terminal.keys("Tab")
+    terminal.keys("C-u")
+    terminal.type(registered.name)
+    terminal.keys("C-s")
+    terminal.wait("Registered")
+    assert str(registered) in admin.call("project_list")["projects"]
+
+
+def check_offline_start(terminal):
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        terminal.resize(120, 40)
+        terminal.launch(port=unused.getsockname()[1])
+        terminal.wait("No data loaded yet.")
+        views = ("Needs you", "Open decisions", "Timeline", "All tasks", "All flows", "All projects")
+        for key in (6, 1, 2, 3, 4, 5, 6):
+            terminal.keys(str(key))
+            heading = "│  " + views[key - 1]
+            screen = terminal.wait(heading)
+            assert "│ Ori daemon is not reachable." in screen and "│ No data loaded yet." in screen, screen
+            assert not any(text in screen for text in (
+                "No projects", "Register a directory", "No open tasks", "Nothing needs you",
+                "No decisions", "No events", "No flows", "No changes yet",
+            )), screen
+        terminal.finish()
+
+
+def check_offline_retry(terminal):
+    requests = SimpleQueue()
+
+    class Unavailable(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_error(503)
+
+        def do_POST(self):
+            requests.put(self.path)
+            self.send_error(503)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Unavailable) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            terminal.launch(port=server.server_port)
+            terminal.wait("Ori daemon is not reachable.")
+            assert requests.get(timeout=12) == "/admin/api/call/project_status"
+            assert requests.empty()
+            terminal.keys("r")
+            assert requests.get(timeout=12) == "/admin/api/call/project_status"
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def check_reconnect(terminal, fixture, admin, cli, directory, server, stack):
+    root = fixture["projects"]["BCN"]
+    ids = fixture["ids"]["BCN"]
+    terminal.launch(project=root)
+    terminal.project_ready()
+    terminal.keys("N")
+    terminal.wait("New task in")
+    terminal.wait("‹ Task ›")
+    terminal.keys("Tab")
+    terminal.type("Draft survives reconnect")
+    terminal.keys("Tab")
+    terminal.type("Capture evidence after the daemon restarts.")
+    terminal.wait("Capture evidence after the daemon restarts.")
+    server.close()
+    offline = terminal.wait("Showing data from")
+    assert "Ori daemon is not reachable." in offline and "Draft survives reconnect" in offline, offline
+    restart_same_port(cli[0], cli[2], directory / "registry", stack)
+    admin.call("task_update", project=root, task=ids["root"], title="Beacon after reconnect", author=OWNER)
+    online = terminal.gone("Ori daemon is not reachable.")
+    assert "Draft survives reconnect" in online, online
+    terminal.keys("C-s")
+    terminal.wait_row("Work", "Decisions", "Files", "Timeline")
+    assert any(task["title"] == "Draft survives reconnect"
+               for task in admin.call("task_list", project=root, root=True)["items"])
+    terminal.keys("Escape")
+    terminal.ready("Beacon after reconnect", loaded=loaded_project)
+
+
+TASK_ROW = re.compile(r"^\s*▌?\s*([A-Z]+-[A-Z]+-\d+) {2,}\S")
+AGE = r"(?:\d+[smhd] ago|just now)"
+
+
+def needs_rows(screen):
+    # The same column rule bounds all rows, including blanks in the main list.
+    return [(match[1], line.split("│")[-2] if line.count("│") == 2 else line.split("│")[-1])
+            for line in screen.splitlines()
+            if (match := TASK_ROW.match(line.split("│")[-2] if line.count("│") == 2
+                                       else line.split("│")[-1]))]
+
+
+def assert_no_question_writes(screen):
+    assert not re.search(r"\bAsk\b|Edit question|\bReopen\b|Related actions", screen), screen
+
+
+def check_needs(terminal, fixture, binary, directory, stack):
+    ids = fixture["ids"]
+    for width, height in SIZES:
+        terminal.resize(width, height)
+        terminal.launch()
+        screen = terminal.ready("15 decisions · 1 waiting on a reply · 3 blocked", plain=True)
+        rows = needs_rows(screen)
+        decisions = [line for task, line in rows if "-Q-" in task]
+        limit = 7 if height == 24 else 12
+        assert len(decisions) == limit and f"{15 - limit} more in Decisions" in screen, screen
+        assert "Blocked  3" in screen and "Waiting on a reply  1" in screen, screen
+        for row in decisions:
+            cell = re.split(r" {2,}", row.strip())[-1]
+            pattern = (r"[a-z][a-z-]* · " if width >= 120 else "") + AGE
+            assert re.fullmatch(pattern, cell), (cell, screen)
+        if width >= 120:
+            headings = ("Decisions  15 open, oldest first", "Blocked  3",
+                        "Waiting on a reply  1", "In progress  3 top-level")
+            offsets = [screen.index(heading) for heading in headings]
+            assert offsets == sorted(offsets), screen
+            identities = []
+            for task, row in rows:
+                cells = re.split(r" {2,}", row.strip().lstrip("▌ "))
+                project, = (cell for cell in cells[2:] if cell in fixture["projects"])
+                identities.append((project, task))
+            assert len(identities) == len(set(identities)), identities
+        else:
+            # At 80 columns project names move to the selected-row context line.
+            seen = set()
+            terminal.keys("Home")
+            previous = None
+            # Decisions, the Decisions link, three blocked, one waiting, three in progress.
+            for position in range(limit + 8):
+                def selection():
+                    lines = terminal.screen().splitlines()
+                    for index, line in enumerate(lines):
+                        if "▌" in line and line != previous:
+                            return index, line, lines
+                    return None
+
+                index, selected, lines = poll(selection, terminal.screen)
+                task = TASK_ROW.match(selected)
+                if task:
+                    context = lines[index + 1].strip()
+                    project = re.split(r" / | · ", context, maxsplit=1)[0]
+                    assert project in {"BCN", "ATL", "ATL2"}, (project, selected)
+                    identity = (project, task[1])
+                    assert identity not in seen, identity
+                    seen.add(identity)
+                if position < limit + 7:
+                    previous = selected
+                    terminal.keys("Down")
+            assert len(seen) == limit + 7, seen
+            assert ("ATL", ids["ATL"]["root"]) in seen
+            assert ("ATL2", ids["ATL2"]["root"]) in seen
+        check_capture(screen, fixture, width)
+        assert_no_question_writes(screen)
+
+    terminal.resize(120, 40)
+    terminal.launch()
+    terminal.wait("Lantern rotation drifts")
+    while "▌" not in terminal.wait_row(ids["BCN"]["defect"], "Lantern rotation drifts"):
+        previous = terminal.wait_row("▌")
+        terminal.keys("Down")
+        poll(lambda: terminal.wait_row("▌") != previous, terminal.screen)
+    terminal.wait("“Waiting for the replacement motor.”")
+
+    calm = start_daemon(stack, binary, directory / "calm-registry", os.environ)
+    portal["Admin"](int(calm[2])).call("project_add", project=fixture["projects"]["HRB"], key="HRB")
+    terminal.launch(port=calm[2])
+    terminal.ready("Nothing needs you right now")
+    screen = terminal.wait("Agents ask here when they need you.")
+    assert "No open decisions, no blocked tasks and no flows waiting on a reply." in screen
+    assert re.search(r"\b1 Needs you +2 Decisions +3 Timeline\b", screen.splitlines()[0]), screen
+    assert screen.splitlines()[-1].strip() == "4 all tasks · 3 timeline · / search · ? keys", screen
+
+
+def check_decisions(terminal, fixture, admin):
+    root = fixture["projects"]["BCN"]
+    ids = fixture["ids"]["BCN"]
+    terminal.resize(80, 24)
+
+    def open_decisions():
+        terminal.launch()
+        terminal.ready("Which lamp supplier")
+        terminal.keys("2")
+        terminal.decisions_ready()
+
+    open_decisions()
+    terminal.click(ids["many_options"])
+    for index in (1, 13, 25):
+        if index == 13:
+            terminal.keys(*(["Down"] * 12))
+        if index == 25:
+            terminal.keys("End")
+        screen = terminal.wait_row("▌", f"Berth {index}", footer=f"option {index} of 25", full_screen=True)
+        assert screen.count("▌") == 1, screen
+        shown = [int(n) for n in re.findall(
+            r"^ *▌? *\d+ +Berth (\d+)(?: +(?:Recommended|chosen))? *$", screen, re.M)]
+        assert shown and index in shown, screen
+        assert any("↑ " in line for line in screen.splitlines()[1:-1]) == (shown[0] > 1), screen
+        if shown[0] > 1:
+            assert f"↑ {shown[0] - 1} more" in screen, screen
+        if shown[-1] < 25:
+            assert f"↓ {25 - shown[-1]} more options" in screen, screen
+        else:
+            assert "↓" not in "\n".join(screen.splitlines()[1:-1]), screen
+        check_capture(screen, fixture, 80)
+    terminal.keys("+")
+    expected = ("The berth lights must stay visible in fog. " * 20)[:portal["CONTEXT_CHARACTERS"]].rstrip()
+    poll(lambda: expected in " ".join(terminal.screen().split()), terminal.screen)
+    terminal.keys("Escape")
+    terminal.wait("option 25 of 25")
+
+    terminal.keys("Enter")
+    screen = terminal.ready("Record “Berth 25” for " + ids["many_options"] + "?", "enter record answer", plain=True)
+    assert re.search(r"^ +─{4,} *\n +Record “Berth 25” for ", screen, re.M), screen
+    assert "✓ selected" in screen and "Write a different answer" not in screen, screen
+    footer = screen.splitlines()[-1].strip()
+    assert footer == "enter record answer · esc back to options", footer
+    assert admin.call("task_show", project=root, task=ids["many_options"])["resolution"] == "open"
+    terminal.type("All-weather access")
+    terminal.keys("Escape")
+    terminal.wait("Discard changes?")
+    terminal.keys("Escape")
+    def kept_reason():
+        screen = terminal.screen()
+        if "Discard changes?" not in screen and "All-weather access" in screen:
+            return screen
+    poll(kept_reason, terminal.screen)
+    terminal.keys("Enter")
+    terminal.wait(f"✓ Recorded “Berth 25” for {ids['many_options']}.")
+    recorded = admin.call("task_show", project=root, task=ids["many_options"])
+    assert (recorded["answer"], recorded["reason"], recorded["answerer"]["kind"]) == (
+        "Berth 25", "All-weather access", "owner")
+    terminal.keys("Tab")
+    terminal.ready("newest answer first", loaded=lambda s: "▌" in s)
+    terminal.click(ids["many_options"])
+    answered = terminal.wait_row("Answer  ", "option 25 of 25", full_screen=True)
+    assert "“All-weather access”" in answered, answered
+    terminal.keys("h")
+    history = terminal.frame(lambda s: "  asked" in s and "  answered  Berth 25" in s and "▌" in s,
+                             "Missing decision history")
+    assert history.splitlines()[2].strip() == f"History · {ids['many_options']}", history
+    assert history.count(ids["many_options"]) == 1, history
+    terminal.keys("Escape")
+    terminal.wait_row("Answer  ", "option 25 of 25")
+
+    open_decisions()
+    terminal.click(ids["duplicate_labels"])
+    terminal.wait("Options  3")
+    terminal.keys("End")
+    terminal.wait("option 3 of 3")
+    terminal.keys("Enter")
+    terminal.wait("Record “Revised report”")
+    terminal.keys("Enter")
+    terminal.wait("✓ Recorded “Revised report”")
+    assert admin.call("task_show", project=root, task=ids["duplicate_labels"])["chosen_option"] == 3
+
+    open_decisions()
+    terminal.click(ids["written_open"])
+    screen = terminal.ready("Written answer", "ctrl-s record answer", plain=True)
+    footer = screen.splitlines()[-1].strip()
+    assert footer == "ctrl-s record answer · enter new line · tab reason · esc back", footer
+    terminal.type("Green")
+    terminal.keys("Enter")
+    terminal.type("Flashing every four seconds")
+    terminal.keys("Tab")
+    terminal.type("Visible in fog")
+    terminal.keys("Enter")
+    terminal.ready("Visible in fog", "ctrl-s record answer")
+    terminal.keys("C-s")
+    terminal.wait("✓ Recorded")
+    answer = admin.call("task_show", project=root, task=ids["written_open"])
+    assert (answer["answer"], answer["reason"]) == ("Green\nFlashing every four seconds", "Visible in fog")
+    terminal.keys("Tab")
+    terminal.ready("newest answer first", loaded=lambda s: "▌" in s)
+    terminal.click(ids["written_open"])
+    written = terminal.ready("“Visible in fog”", plain=True, loaded=lambda s: "asked by" in s)
+    assert "written answer" in written, written
+
+    open_decisions()
+    decision = ids["decisions"][0]
+    terminal.click(decision)
+    terminal.wait("Options  2")
+    terminal.keys("Down")
+    terminal.wait("option 2 of 2")
+    terminal.keys("Enter")
+    terminal.wait("Record “Harbourlamp”")
+    admin.call("task_answer", project=root, task=decision, answer=1,
+               reason="Supplier confirmed.", author=portal["agent"](0))
+    terminal.keys("Enter")
+    screen = terminal.wait("Your answer was not recorded.")
+    conflict = " ".join(screen.split())
+    assert "harbour-reviewer answered this decision" in conflict and "Your choice: “Harbourlamp”" in conflict
+    assert any("Answer" in row and "option 1 of 2" in row and "Northlight" in row
+               for row in screen.splitlines()), screen
+    assert "“Supplier confirmed.”" in screen, screen
+    assert_no_question_writes(screen)
+    terminal.keys("?")
+    terminal.ready("Keys", "esc close")
+    terminal.keys("End")
+    assert_no_question_writes(terminal.wait("Forms and confirm"))
+
+
+def check_task_history(terminal, fixture):
+    root = fixture["projects"]["BCN"]
+    terminal.resize(120, 40)
+    terminal.launch(project=root)
+    terminal.click("Import the harbour specification")
+    terminal.wait_row("Work", "Decisions", "Files", "Timeline")
+    for _ in range(MAX_HISTORY_PAGES):
+        terminal.keys("End")
+        row = poll(
+            lambda: next((line for line in terminal.screen().splitlines()
+                          if "▌" in line and ("Older history" in line or IMPORTED_HISTORY in line)), None),
+            terminal.screen,
+        )
+        if IMPORTED_HISTORY in row:
+            break
+        terminal.keys("Enter")
+        terminal.frame(lambda s: any("▌" in line and "Older history" not in line for line in s.splitlines()),
+                       "History did not advance")
+    else:
+        raise AssertionError(f"Missing {IMPORTED_HISTORY!r} after {MAX_HISTORY_PAGES} pages")
+    terminal.keys("Escape")
+    terminal.ready("Import the harbour specification", loaded=loaded_project)
+
+
+def check_timeline(terminal, fixture, admin):
+    root = fixture["projects"]["BCN"]
+    spec = fixture["ids"]["BCN"]["spec"]
+    for width, height in SIZES:
+        terminal.resize(width, height)
+        terminal.launch()
+        terminal.ready("Which lamp supplier")
+        terminal.keys("3")
+        screen = terminal.ready("all projects, newest first", plain=True, loaded=lambda s: "▌" in s)
+        assert TIMELINE_FOOTER in screen.splitlines()[-1], screen
+        assert TIMELINE_FILTER in screen and "logged progress on" not in screen, screen
+        assert screen.count("▌") == 1, screen
+        check_capture(screen, fixture, width)
+        terminal.keys("p")
+        picker = terminal.frame(project_picker, "Missing focused project")
+        assert picker.count("▌") == 1, picker
+        terminal.keys("Escape")
+        terminal.ready(TIMELINE_FILTER, loaded=lambda s: any("▌" in line.split("│")[-1] for line in s.splitlines()))
+        terminal.keys("f")
+        editor = terminal.ready("Filter events", TIMELINE_FILTER_HINT, plain=True)
+        assert "Task ID" not in editor and "[x] Status" in editor, editor
+        assert "Period from (Europe/Kyiv)" in editor and "Period to (Europe/Kyiv" in editor, editor
+        check_capture(editor, fixture, width)
+        terminal.keys("Escape")
+
+    terminal.resize(120, 40)
+    terminal.launch(project=root)
+    terminal.project_ready()
+    terminal.keys("Tab")
+    terminal.decisions_ready()
+    terminal.keys("v")
+    terminal.ready("newest answer first", "tab next tab · v next segment")
+    terminal.keys("v")
+    terminal.ready("v next segment · V previous segment", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
+    terminal.keys("Tab")
+    terminal.ready(TIMELINE_FILTER, loaded=lambda s: "▌" in s)
+
+    def open_filter():
+        terminal.keys("f")
+        editor = terminal.ready("Filter events", TIMELINE_FILTER_HINT, plain=True)
+        check_capture(editor, fixture, 120)
+
+    events = {event["event_id"]: event for event in admin.events(project=root, task=spec)}
+    latest_note = next(event for event in events.values()
+                       if event["type"] == "note" and event["text"].startswith("Survey note "))
+    undated = events[fixture["ids"]["BCN"]["undated_log"]]
+    open_filter()
+    def focused_choice(label, value):
+        def matches(screen):
+            lines = screen.splitlines()
+            mark = "x" if value == "On" else " "
+            return any(f"▌[{mark}] {label}" in line for line in lines)
+        terminal.frame(matches, f"Missing focused {label} choice")
+
+    terminal.keys("Space", "Tab")
+    focused_choice("Notes", "On")
+    terminal.keys("Tab", "Space", "Tab", "Space", "Tab", "Space", "Tab", "Space", "Tab", "Tab")
+    terminal.type(spec)
+    terminal.keys("C-s")
+    terminal.ready("Showing notes  logs off")
+    first_note = next(event for event in events.values() if event["type"] == "note")
+    terminal.ready("Long survey note.")
+    assert first_note["text"].startswith("Long survey note.")
+    def selected_note(note):
+        def selected(screen):
+            lines = screen.splitlines()
+            return any("▌" in line and note["text"] in lines[i + 1] for i, line in enumerate(lines[:-1]))
+        return terminal.frame(selected, f"Missing selected note {note['text']!r}")
+
+    terminal.keys("Down")
+    before = selected_note(latest_note)
+    check_capture(before, fixture, 120)
+    revision = f"revision {latest_note['revision']}"
+    assert revision not in before, before
+    terminal.keys("i")
+    after = terminal.wait(latest_note["event_id"])
+    assert f"Event {latest_note['event_id']} · {revision}" in after, after
+    assert latest_note["recorded_at"] in after and latest_note["author"]["session"] in after, after
+    check_capture(after, fixture, 120, technical=True)
+    terminal.keys("i")
+    terminal.gone(latest_note["event_id"])
+    terminal.keys("Enter")
+    terminal.ready("Branch activity · logs hidden", loaded=lambda s: "Work" in s and "▌" in s)
+    terminal.keys("Escape")
+    terminal.ready("Showing notes  logs off", loaded=lambda s: "▌" in s)
+
+    notes = [event for event in events.values() if event["type"] == "note"]
+    last_on_first_page, next_note = notes[24:26]
+
+    terminal.keys("End")
+    selected_note(last_on_first_page)
+    terminal.keys("]")
+    poll(lambda: re.search(r"↓ \d+ more events", terminal.screen()), terminal.screen)
+    terminal.keys("Down")
+    selected_note(next_note)
+    terminal.keys("i")
+    terminal.wait(next_note["event_id"])
+    terminal.keys("i")
+    terminal.gone(next_note["event_id"])
+
+    open_filter()
+    terminal.keys("Tab")
+    focused_choice("Notes", "On")
+    terminal.keys("Tab", "Tab", "Tab", "Tab", "Tab")
+    focused_choice("Logs", "Off")
+    terminal.keys("Space", "C-s")
+    terminal.ready("Showing notes  logs on")
+    for _ in range(MAX_HISTORY_PAGES):
+        terminal.keys("End")
+        screen = poll(lambda: s if LOAD_OLDER in (s := terminal.screen()) or undated["text"] in s else None,
+                      terminal.screen)
+        if undated["text"] in screen:
+            break
+        terminal.keys("]")
+        poll(lambda: re.search(r"↓ \d+ more events", terminal.screen()), terminal.screen)
+    else:
+        raise AssertionError(screen)
+    assert LOAD_OLDER not in screen, screen
+    check_capture(screen, fixture, 120)
+
+    kyiv = ZoneInfo("Europe/Kyiv")
+    today = datetime.now(kyiv).date()
+
+    def heading(day):
+        if day == today:
+            return "Today"
+        if day == today - timedelta(days=1):
+            return "Yesterday"
+        return day.strftime("%A %d %B").replace(" 0", " ")
+
+    def event_row(event):
+        lines = screen.splitlines()
+        line = next(i for i, line in enumerate(lines) if event["text"] in line)
+        row = lines[line - 1].split("│", 1)[-1].lstrip(" ▌")
+        header = next(text for line in reversed(lines[:line - 1])
+                      if re.fullmatch(r"Today|Yesterday|Undated|[A-Z][a-z]+ \d+ [A-Z][a-z]+",
+                                      text := line.split("│", 1)[-1].strip()))
+        return row, header
+
+    row, header = event_row(undated)
+    recorded_date = undated.get("recorded_date")
+    expected_day = heading(datetime.fromisoformat(recorded_date).date()) if recorded_date else "Undated"
+    assert row.startswith("—") and header == expected_day, f"Undated import without a date:\n{screen}"
+
+    crosses_midnight = False
+    for event_id, recorded in fixture["dates"]["events"].items():
+        utc = datetime.fromisoformat(recorded).astimezone(timezone.utc)
+        local = utc.astimezone(kyiv)
+        row, header = event_row(events[event_id])
+        assert row.startswith(local.strftime("%H:%M") + " ") and header == heading(local.date()), screen
+        if utc.date() != local.date():
+            crosses_midnight = True
+            assert header != heading(utc.date()), screen
+    if not crosses_midnight:
+        print("Timeline UTC-date exclusion not applicable: fixture instants stay on the same date in Europe/Kyiv.")
+
+    terminal.keys("x")
+    terminal.ready(TIMELINE_FILTER)
+
+
+def check_decisions_and_history(terminal, fixture, admin):
+    root = fixture["projects"]["BCN"]
+    decision = fixture["ids"]["BCN"]["decisions"][1]
+    terminal.resize(120, 40)
+    terminal.launch()
+    terminal.ready("Which lamp supplier")
+    terminal.keys("2")
+    terminal.decisions_ready()
+    terminal.click(decision, task_row=True)
+    terminal.ready("Options  2")
+    confirmation = f"Record “Northlight” for {decision}?"
+    terminal.click("Northlight")
+    terminal.ready(confirmation, "enter record answer")
+    terminal.keys("Escape")
+    terminal.wait_row("▌", "Northlight", footer="option 1 of 2")
+    assert admin.call("task_show", project=root, task=decision)["resolution"] == "open"
+    terminal.click("Northlight")
+    terminal.ready(confirmation, "enter record answer")
+    terminal.keys("Enter")
+    terminal.wait(f"✓ Recorded “Northlight” for {decision}.")
+    terminal.keys("Tab")
+    terminal.ready("newest answer first", loaded=lambda s: "▌" in s)
+    terminal.click(decision, task_row=True)
+    terminal.wait_row("Answer", "Northlight", "by You")
+    assert admin.call("task_show", project=root, task=decision)["answer"] == "Northlight"
+    check_task_history(terminal, fixture)
+
+
+def check_no_filter_x(terminal, heading):
+    def normalized_screen(screen):
+        return "\n".join(line.rstrip() for line in screen.splitlines()).rstrip("\n")
+
+    before = normalized_screen(terminal.screen())
+    terminal.keys("x")
+    terminal.keys("?")
+    terminal.ready("Keys", hint="esc close")
+    terminal.keys("Escape")
+    screen = terminal.ready(heading, plain=True, loaded=lambda s: "esc close" not in s.splitlines()[-1])
+    after = normalized_screen(screen)
+    assert after == before, (before, after)
+    return screen
+
+
+def check_project_and_workspace_pages(terminal, fixture, admin):
+    project = fixture["projects"]["BCN"]
+    ids = fixture["ids"]["BCN"]
+
+    def select(task):
+        def selected():
+            return next((line for line in terminal.screen().splitlines()
+                         if re.search(r"(?:^|│) *▌", line)), "")
+
+        current = poll(selected, terminal.screen)
+        if ids["root"] not in current:
+            terminal.keys("Home")
+            current = poll(lambda: row if ids["root"] in (row := selected()) else None, terminal.screen)
+        for _ in range(80):
+            if re.search(rf"\b{re.escape(task)}\b", current):
+                return
+            terminal.keys("Down")
+            current = poll(lambda: row if (row := selected()) and row != current else None, terminal.screen)
+        raise AssertionError(terminal.screen())
+
+    for width, height in SIZES:
+        terminal.resize(width, height)
+        terminal.launch(project=project)
+        terminal.project_ready()
+        select(ids["root"])
+        screen = terminal.wait_row("Next: Verify the light sequence.")
+        assert "11…" not in screen and (width == 80 or "11 decisions open in this branch" in screen), screen
+        select(ids["defect"])
+        assert "“Waiting for the replacement motor.”" in terminal.wait("Waiting for the replacement motor.")
+        if width >= 150:
+            assert "8 more in Decisions" in terminal.wait("Waiting for your answer")
+        terminal.keys("f")
+        terminal.wait("Filter ▏")
+        terminal.type("lantern")
+        terminal.keys("Enter")
+        filtered = terminal.ready("ancestors dimmed", plain=True)
+        assert re.search(r"\d+ match, ancestors dimmed", filtered) and "Release the harbour beacon" in filtered
+        terminal.keys("x")
+        terminal.gone("ancestors dimmed")
+        terminal.keys("f")
+        terminal.wait("Filter ▏")
+        terminal.type("zzzzzzzzzzzz")
+        terminal.keys("Enter")
+        assert "No tasks match this filter." in terminal.wait("No tasks match this filter.")
+        terminal.keys("x")
+        terminal.project_ready()
+        check_capture(check_no_filter_x(terminal, "Release the harbour beacon"), fixture, width)
+
+    terminal.resize(120, 40)
+    select(ids["blocks_many"])
+    blocks = re.compile(
+        rf"\b{re.escape(ids['blocks_many'])}\b[^\n]*"
+        r"Blocks BCN-T-10, BCN-T-11, BCN-T-12 \+2\b"
+    )
+    poll(lambda: blocks.search(terminal.screen()), terminal.screen)
+    terminal.keys("Tab")
+    terminal.decisions_ready()
+    terminal.keys("v")
+    terminal.ready("newest answer first", "tab next tab · v next segment")
+    terminal.keys("v")
+    terminal.ready("v next segment · V previous segment", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
+    terminal.keys("Tab")
+    terminal.ready(TIMELINE_FILTER, loaded=lambda s: "▌" in s)
+    terminal.keys("Tab")
+    terminal.ready("Light characteristic chart")
+    terminal.keys("BTab")
+    terminal.ready(TIMELINE_FILTER, loaded=lambda s: "▌" in s)
+    terminal.keys("BTab")
+    terminal.ready("v next segment · V previous segment", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
+    terminal.keys("V")
+    terminal.ready("newest answer first", "v next segment")
+    terminal.keys("V")
+    terminal.decisions_ready()
+    terminal.keys("BTab")
+    terminal.ready(ids["blocks_many"], loaded=lambda s: loaded_project(s) and any(
+        "▌" in line and ids["blocks_many"] in line for line in s.splitlines()))
+    terminal.keys("BTab")
+    terminal.ready("Light characteristic chart")
+    terminal.wait_row("beacon-report.txt", ids["root"], "stored")
+    terminal.keys("Home")
+    terminal.wait_row("▌", fixture["artifacts"]["project"]["name"], footer="s save a copy")
+    terminal.keys("s")
+    terminal.wait("Save to local path")
+    terminal.keys("Escape")
+    terminal.gone("Save to local path")
+    terminal.click("Light characteristic chart")
+    details = "Location    https://example.test/charts/beacon"
+    terminal.ready(details)
+    terminal.keys("Escape")
+    terminal.ready("Light characteristic chart", loaded=lambda s: details not in s)
+
+    terminal.keys("4")
+    first = terminal.ready("All tasks  Open", " shown", plain=True, loaded=lambda s: "▌" in s)
+    selected = next(line for line in first.splitlines() if "▌" in line)
+    terminal.keys("End")
+    terminal.frame(lambda s: any("▌" in line and line != selected for line in s.splitlines()),
+                   "End did not move the selection")
+    terminal.keys("Home")
+    screen = terminal.wait_row(selected.strip(), full_screen=True)
+    duplicates = [line for line in screen.splitlines() if "ATL-T-1" in line]
+    assert len(duplicates) == 2, screen
+    assert any("Chart the approach channel" in line for line in duplicates), screen
+    assert any("Rebuild the outer breakwater" in line for line in duplicates), screen
+    terminal.keys("f")
+    terminal.wait("apply filters")
+    terminal.keys("Right", "Right", "Right", "Tab", "Right", "Right", "Right", "C-s")
+    terminal.ready("Filters Defect, Blocked", "ancestors dimmed")
+    terminal.keys("x")
+    terminal.wait_row("ATL-T-1", "Chart the approach channel", footer=" shown")
+    check_capture(check_no_filter_x(terminal, "All tasks  Open"), fixture, 120)
+
+    terminal.keys("5")
+    screen = terminal.wait_row("All flows", "Active", footer="shown, all loaded", full_screen=True)
+    assert "3 of 8, 1 in progress" in screen, screen
+    flow_data = admin.call("flow_list", all=True, limit=100)["items"]
+    states = ("waiting", "running", "paused", "closed")
+    counts = {state: sum(row["state"] == state for row in flow_data) for state in states}
+    header = next(line for line in screen.splitlines() if "All flows" in line and "Active" in line)
+    assert f"All {len(flow_data)}" in header, header
+    for state, count in counts.items():
+        assert f"{state.title()} {count}" in header, header
+    badges = ("◆ Waiting", "● Flow running", "‖ Flow paused", "✓ Flow closed")
+    for state, badge in zip(states, badges, strict=True):
+        terminal.keys("Tab")
+        screen = terminal.wait_row("▌", badge, footer=f"{counts[state]} shown, all loaded", full_screen=True)
+    terminal.keys("Tab")
+    screen = terminal.wait_row("▌", badges[0], footer=f"{len(flow_data)} shown, all loaded", full_screen=True)
+    assert [screen.index(label) for label in badges] == sorted(
+        screen.index(label) for label in badges
+    ), screen
+    assert ids["closed_flow"] in screen and ids["paused"] in screen
+    check_capture(screen, fixture, 120)
+
+    terminal.keys("6")
+    screen = terminal.wait_row("All projects", "With open work", full_screen=True)
+    assert "With open work" in screen and "No changes yet" not in screen, screen
+    terminal.keys("Tab")
+    terminal.wait_row("HRB", "No changes yet")
+    terminal.launch(project=fixture["projects"]["HRB"])
+    screen = terminal.wait("No tasks yet")
+    assert "N creates the first task. Agents add work over MCP." in screen
+    assert "Import an earlier ledger with ori project import SNAPSHOT" in screen
+    check_capture(screen, fixture, 120)
+
+
+def check_restoration(terminal):
+    for termination in ("q", signal.SIGINT, signal.SIGTERM):
+        terminal.launch()
+        terminal.ready("Which lamp supplier")
+        assert terminal.tm("display-message", "-p", "#{alternate_on}").strip() == "1"
+        if termination == "q":
+            terminal.keys("q")
+        else:
+            shell = int(terminal.tm("display-message", "-p", "#{pane_pid}"))
+            def child():
+                processes = subprocess.check_output(["ps", "-axo", "pid=,ppid=,comm="], text=True)
+                for line in processes.splitlines():
+                    pid, parent, executable = line.split(maxsplit=2)
+                    if int(parent) == shell and Path(executable).name == Path(terminal.binary).name:
+                        return int(pid)
+                return None
+            os.kill(poll(child, terminal.screen), termination)
+        poll(lambda: "Terminal restored" in terminal.raw_screen(), terminal.raw_screen)
+        assert terminal.tm("display-message", "-p", "#{alternate_on} #{mouse_sgr_flag}").strip() == "0 0"
+        terminal.launched = False
+
+
+def exercise(binary, directory, stack):
+    server = stack.enter_context(ExitStack())
+    cli, admin, fixture = seed(binary, directory, server)
+    terminal = Terminal(stack, directory, binary, cli[2])
+    check_shell(terminal, fixture)
+    check_needs(terminal, fixture, binary, directory, stack)
+    check_pointer(terminal, fixture)
+    check_text_fields(terminal, fixture["projects"]["BCN"], fixture)
+    check_search(terminal, fixture, admin)
+    check_project_and_workspace_pages(terminal, fixture, admin)
+    check_task_refresh(terminal, fixture, admin)
+    check_read_error(terminal, fixture)
+    check_offline_start(terminal)
+    check_offline_retry(terminal)
+    check_register(terminal, directory, admin)
+    check_decisions(terminal, fixture, admin)
+    check_decisions_and_history(terminal, fixture, admin)
+    check_timeline(terminal, fixture, admin)
+    check_task_layers(terminal, fixture, admin)
+    server = check_search_settings(terminal, fixture, cli, directory, server, stack)
+    check_reconnect(terminal, fixture, admin, cli, directory, server, stack)
+    check_restoration(terminal)
+
+
+if __name__ == "__main__":
+    binary = str(Path(sys.argv[1]).resolve(strict=True))
+    check_removals_and_docs(binary)
+    with tempfile.TemporaryDirectory(prefix="ot-") as temp, ExitStack() as stack:
+        exercise(binary, Path(temp).resolve(), stack)
+    print("Terminal shell, layers, search, decision, history, refresh, register and restoration checks passed.")

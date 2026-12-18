@@ -1,0 +1,774 @@
+use crate::tui::form::FormKind;
+mod decision;
+mod form;
+mod overview;
+mod search;
+mod shell;
+mod task;
+mod task_write;
+mod timeline;
+mod tree;
+mod workspace;
+use super::app::{App, Layer, Mode, View, row_title, task_label};
+use super::form::TaskWrite;
+use super::theme::{DrawContext, Palette, Role};
+use super::{Command, Navigation};
+use form::render_input;
+use jiff::Timestamp;
+use ratatui::prelude::Stylize;
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Paragraph, Wrap},
+};
+pub(super) use shell::SIDEBAR_WIDTH;
+use std::time::Instant;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone)]
+pub(super) enum Hit {
+    Cmd(Command),
+    Binding(super::bindings::Binding),
+    Menu(usize),
+    TreeToggle(usize),
+    FlowSegment(usize),
+    Inspector(crate::tui::app::InspectorAction),
+    InspectorIndex(usize),
+    Open(usize),
+    SearchResult(usize),
+    SearchFocus(super::app::search::Focus),
+    Project(String),
+    Field(usize),
+    MoveParent(String),
+    LinkChoice(usize),
+    ToggleMore,
+}
+pub(super) type Hits = Vec<(Rect, Hit)>;
+
+const SELECTION_BAR_WIDTH: u16 = 1;
+const MIN_TERMINAL_WIDTH: u16 = 28;
+const MIN_TERMINAL_HEIGHT: u16 = 9;
+const MIN_TASK_TITLE_CELLS: usize = 8;
+
+fn row_within(area: Rect, y: u16) -> Rect {
+    Rect::new(
+        area.x,
+        area.y.saturating_add(y.min(area.height)),
+        area.width,
+        u16::from(y < area.height),
+    )
+}
+fn styled(s: impl Into<String>, style: Style) -> Span<'static> {
+    Span::styled(s.into(), style)
+}
+fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                '�'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+fn panel<'a>(title: &'a str, p: &Palette) -> Block<'a> {
+    Block::default()
+        .title(format!(" {title} "))
+        .title_style(p.style(Role::Accent).bold())
+        .borders(Borders::TOP)
+        .border_style(p.style(Role::Faint))
+}
+fn sidebar_focused(app: &App) -> bool {
+    app.sidebar_selection().is_some() && !app.project_popup()
+}
+
+fn focused_panel<'a>(title: &'a str, focused: bool, p: &Palette) -> Block<'a> {
+    let block = panel(title, p);
+    if focused {
+        block.border_style(p.style(Role::Accent))
+    } else {
+        block
+    }
+}
+fn clear(frame: &mut Frame, area: Rect, p: &Palette) {
+    frame.render_widget(ratatui::widgets::Clear, area);
+    p.fill(frame.buffer_mut(), area);
+}
+fn range(index: usize, len: usize, height: u16) -> std::ops::Range<usize> {
+    let height = usize::from(height);
+    let start = index
+        .saturating_sub(height.saturating_sub(1))
+        .min(len.saturating_sub(height));
+    start..(start + height).min(len)
+}
+fn cursor_line(left: String, right: String, style: Style) -> Line<'static> {
+    Line::from(vec![Span::raw(left), styled("▏", style), Span::raw(right)])
+}
+enum BudgetFormat {
+    Task,
+    AllFlows,
+    Rail,
+}
+
+fn budget_summary(budget: &serde_json::Value, format: BudgetFormat) -> String {
+    let used = budget["used"].as_u64().expect("budget usage");
+    let open = budget["open"].as_u64().expect("open passes");
+    let finished = used.saturating_sub(open);
+    let cap = budget["cap"].as_u64();
+    let limit = cap.map(|cap| format!(" of {cap}")).unwrap_or_default();
+    let unit = match format {
+        BudgetFormat::Task => " rounds used",
+        BudgetFormat::Rail => "",
+        BudgetFormat::AllFlows => "",
+    };
+    let mut summary = format!("{finished}{limit}{unit}");
+    if open > 0 || matches!(format, BudgetFormat::Task) {
+        summary.push_str(&format!(", {open} in progress"));
+    }
+    summary
+}
+
+fn meter(value: &serde_json::Value, width: usize) -> [String; 3] {
+    let cap = value["cap"].as_u64().expect("budget cap");
+    let used = value["used"].as_u64().expect("budget usage");
+    let open = value["open"].as_u64().expect("open passes");
+    let cells = |n: u64| (u128::from(n.min(cap)) * width as u128 / u128::from(cap.max(1))) as usize;
+    let done = cells(used.saturating_sub(open));
+    let spent = cells(used);
+    [
+        "█".repeat(done),
+        "▒".repeat(spent - done),
+        "░".repeat(width - spent),
+    ]
+}
+fn browse_indent(area: Rect) -> u16 {
+    if area.x == 0 { 1 } else { 2 }
+}
+fn tab_buttons(
+    gap: u16,
+    frame: &mut Frame,
+    area: Rect,
+    tabs: &[(&str, Hit, bool)],
+    hits: &mut Hits,
+    p: &Palette,
+) {
+    let row = row_within(area, 0);
+    if row.is_empty() {
+        return;
+    }
+    let mut x = row.x;
+    for (label, hit, selected) in tabs {
+        let width = Span::raw(*label).width() as u16;
+        if x + width > area.right() {
+            break;
+        }
+        let (prefix, label) = if area.y == 0
+            && area.width > 0
+            && label.as_bytes().get(1) == Some(&b' ')
+            && label.starts_with(['1', '2', '3'])
+        {
+            label.split_at(2)
+        } else {
+            ("", *label)
+        };
+        let (name, count) = label
+            .rsplit_once(' ')
+            .filter(|(_, n)| n.parse::<usize>().is_ok())
+            .map_or((label, String::new()), |(name, n)| (name, format!(" {n}")));
+        let cell = Rect::new(x, area.y, (width + 2).min(area.right() - x), 1);
+        let style = if *selected {
+            p.style(Role::Accent).bold().underlined()
+        } else if matches!(hit, Hit::Inspector(_)) || area.y == 0 {
+            p.style(Role::Text)
+        } else {
+            p.style(Role::Muted)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                styled(prefix.to_owned(), p.style(Role::Muted)),
+                styled(name.to_owned(), style),
+                styled(count, p.style(Role::Muted)),
+            ])),
+            cell,
+        );
+        hits.push((cell, hit.clone()));
+        x += width + gap;
+    }
+}
+fn help_label_lines(label: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in label.split_whitespace() {
+        let word = tree::summary_line(word, width as u16);
+        let line = lines.last_mut().expect("help label line");
+        if line.is_empty() {
+            *line = word;
+        } else if line.width() + 1 + word.width() <= width {
+            line.push(' ');
+            line.push_str(&word);
+        } else {
+            lines.push(word);
+        }
+    }
+    lines
+}
+
+pub(super) fn draw(
+    frame: &mut Frame,
+    app: &mut App,
+    p: &Palette,
+    now: Timestamp,
+    instant: Instant,
+) -> Hits {
+    let area = frame.area();
+    app.decision_context_hint = false;
+    p.fill(frame.buffer_mut(), area);
+    let mut hits = Vec::new();
+    if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
+        frame.render_widget(Paragraph::new("Enlarge the terminal\nCtrl-C exits"), area);
+        return hits;
+    }
+    let [top, mut content, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(2),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    app.resize_overview(decision::overview_limit(content.height));
+    let layer = app.top_layer();
+    let page = DrawContext::new(
+        p,
+        matches!(
+            layer,
+            Layer::Browse
+                | Layer::Detail
+                | Layer::Decision
+                | Layer::Task
+                | Layer::Search
+                | Layer::Review
+        ) || (layer == Layer::RemoveLink && !app.has_layer(Layer::Actions)),
+    );
+    if p.terminal_theme() {
+        frame.render_widget(
+            Paragraph::new(styled(
+                "─".repeat(content.width.into()),
+                p.style(Role::Faint),
+            )),
+            row_within(content, 0),
+        );
+    }
+    shell::top(frame, app, top, &mut hits, p, now);
+    let error = if app.connection_notice().is_some() {
+        let age = app.updated.map_or_else(
+            || "No data loaded yet.".into(),
+            |at| {
+                let last = now
+                    .checked_sub(
+                        jiff::SignedDuration::try_from(instant.saturating_duration_since(at))
+                            .expect("snapshot age"),
+                    )
+                    .expect("snapshot timestamp");
+                format!("Showing data from {}.", super::time::age(last, now))
+            },
+        );
+        Some(format!(
+            "Ori daemon is not reachable.\n{age} Start it with ori serve; Ori reconnects on its own."
+        ))
+    } else if let Some(error) = &app.overview_error {
+        Some(error.clone())
+    } else if app.unregistered {
+        Some("This folder is not registered. Press R to register it.".into())
+    } else if app.error
+        && app.content_layer() != Layer::Search
+        && !matches!(app.mode, Mode::Form(_))
+    {
+        Some(app.status.clone())
+    } else {
+        None
+    };
+    let mut tree_status = None;
+    let overlay_area = content;
+    if layer != Layer::Keys && matches!(app.content_layer(), Layer::Browse | Layer::Filter) {
+        content = shell::browse_area(frame, app, content, &mut hits, p, now);
+    }
+    if app.connection_notice().is_some()
+        && matches!(&app.mode, Mode::Form(form) if form.kind == FormKind::Answer && form.refusal.is_some())
+        && content.height < form::ANSWER_ROWS + 6
+    {
+        frame.render_widget(
+            Paragraph::new(styled(" Offline · answer not saved", p.style(Role::Failure)).bold()),
+            row_within(content, 0),
+        );
+        content = workspace::below(content, 1);
+    } else if let Some(error) = error {
+        let mut block = workspace::below(content, 1);
+        block = workspace::columns(block, 1, block.width);
+        let lines = clean(&error)
+            .lines()
+            .enumerate()
+            .map(|(i, line)| {
+                if i == 0 {
+                    Line::from(styled(line.to_owned(), p.style(Role::Failure)).bold())
+                } else {
+                    Line::from(styled(line.to_owned(), p.style(Role::Muted)))
+                }
+            })
+            .collect::<Vec<_>>();
+        let body = Paragraph::new(lines).wrap(Wrap { trim: true });
+        block.height = (body.line_count(block.width) as u16).min(content.height.saturating_sub(2));
+        frame.render_widget(body, block);
+        content = workspace::below(content, block.height + 1);
+    }
+
+    let decision_card = app.loc.view == View::Decision
+        && (matches!(app.content_layer(), Layer::Decision | Layer::Review)
+            || matches!(&app.mode,Mode::Form(form) if form.kind==FormKind::Answer));
+    if layer == Layer::Keys {
+        let scroll = app.keys_scroll();
+        let mut entries = vec![
+            Line::default(),
+            Line::default(),
+            styled("  Keys", p.style(Role::Text)).bold().into(),
+        ];
+        const CHORD_INDENT: usize = 4;
+        const LABEL_GAP: usize = 2;
+        let columns = match content.width {
+            140.. => 3,
+            100.. => 2,
+            _ => 1,
+        };
+        let width = usize::from(content.width) / columns;
+        let chord_width = super::bindings::KEYS_HELP
+            .iter()
+            .flat_map(|(_, keys)| keys.iter())
+            .map(|(chord, _)| chord.width())
+            .max()
+            .unwrap()
+            + LABEL_GAP;
+        let mut groups = Vec::new();
+        for (title, shortcuts) in super::bindings::KEYS_HELP {
+            let label_column = CHORD_INDENT + chord_width;
+            groups.push((entries.len(), *title));
+            entries.push(Line::default());
+            entries.push(
+                styled(format!("  {title}"), p.style(Role::Text))
+                    .bold()
+                    .into(),
+            );
+            for &(chord, label) in *shortcuts {
+                let padding = " ".repeat(chord_width - chord.width());
+                let mut first = Some(
+                    styled(
+                        format!("{}{chord}{padding}", " ".repeat(CHORD_INDENT)),
+                        p.style(Role::Text),
+                    )
+                    .bold(),
+                );
+                for label in help_label_lines(label, width - label_column - 1) {
+                    let indent = first
+                        .take()
+                        .unwrap_or_else(|| Span::raw(" ".repeat(label_column)));
+                    entries.push(Line::from(vec![
+                        indent,
+                        styled(label, p.style(Role::Muted)),
+                    ]));
+                }
+            }
+        }
+        if columns > 1 {
+            let mut merged = entries[..3].to_vec();
+            for (column, chunk) in groups.chunks(groups.len().div_ceil(columns)).enumerate() {
+                let end = groups
+                    .iter()
+                    .find(|(index, _)| *index > chunk.last().unwrap().0)
+                    .map_or(entries.len(), |g| g.0);
+                for (y, line) in entries[chunk[0].0..end].iter().enumerate() {
+                    let i = y + 3;
+                    if merged.len() <= i {
+                        merged.push(Line::default());
+                    }
+                    let pad = (column * width).saturating_sub(merged[i].width());
+                    merged[i].push_span(Span::raw(" ".repeat(pad)));
+                    merged[i].spans.extend(line.spans.iter().cloned());
+                }
+            }
+            entries = merged;
+        }
+        let height = usize::from(content.height);
+        let start = scroll.min(entries.len().saturating_sub(height));
+        app.set_keys(Some(start));
+        if start > 0 {
+            clear(frame, row_within(content, 0), p);
+        }
+        if entries.len() > start + height {
+            let last_row = start + height - 1;
+            let remaining = entries.len() - last_row;
+            let (first_row, _) = groups
+                .iter()
+                .rev()
+                .copied()
+                .find(|(index, _)| *index <= last_row)
+                .unwrap_or(groups[0]);
+            if columns == 1 && start == 0 && first_row <= last_row && last_row - first_row <= 2 {
+                entries.truncate(first_row);
+                entries.resize_with(last_row, Line::default);
+            } else {
+                entries.truncate(last_row);
+            }
+            entries.push(styled(format!("  ↓ {remaining} more rows"), p.style(Role::Muted)).into());
+        }
+        frame.render_widget(
+            Paragraph::new(entries.into_iter().skip(start).collect::<Vec<_>>()),
+            content,
+        );
+    } else if decision_card {
+        decision::render(frame, app, content, &mut hits, &page, now);
+    } else {
+        match app.content_layer() {
+            Layer::Task => task::render(frame, app, content, &mut hits, &page, now),
+            Layer::Detail if app.loc.view == View::File => {
+                task::project_file(frame, app, content, &page, now);
+            }
+            Layer::Browse | Layer::Detail | Layer::Decision => {
+                tree_status = browse(frame, app, content, &mut hits, &page, now);
+            }
+            Layer::Filter => {
+                browse(frame, app, content, &mut Vec::new(), &page, now);
+            }
+            Layer::Search => search::render(frame, app, content, &mut hits, &page),
+            Layer::Form => {
+                let Mode::Form(form) = &app.mode else {
+                    unreachable!("form layer")
+                };
+                if form.is_write(TaskWrite::Status) {
+                    task::render(frame, app, content, &mut hits, &page, now);
+                } else {
+                    form::form_view(frame, form, content, &mut hits, p, layer == Layer::Form);
+                }
+            }
+            Layer::MoveResult => task_write::move_result(frame, app, content, p),
+            _ => unreachable!("content layer"),
+        }
+    }
+    if matches!(layer, Layer::Actions | Layer::RemoveLink) && app.has_layer(Layer::Actions) {
+        shell::actions(frame, app, content, &mut hits, p);
+    } else if layer == Layer::Projects && app.project_popup() {
+        shell::popup(frame, app, overlay_area, &mut hits, p);
+    }
+    if layer == Layer::RemoveLink {
+        task_write::remove_confirmation(frame, app, content, &mut hits, p);
+    }
+    if layer == Layer::Discard {
+        hits.clear();
+    }
+    if !decision_card
+        && layer == Layer::Discard
+        && !matches!(&app.mode, Mode::Form(form) if form.is_write(TaskWrite::Status))
+    {
+        clear(frame, row_within(content, content.height - 1), p);
+        frame.render_widget(
+            Paragraph::new(styled(" Discard changes?", p.style(Role::Attention)).bold()),
+            row_within(content, content.height - 1),
+        );
+    } else if !decision_card
+        && let Some(deferred) = &app.deferred
+        && matches!(layer, Layer::Form | Layer::Review)
+        && !matches!(&app.mode,Mode::Form(form) if form.conflict().is_some())
+    {
+        let line = row_within(content, content.height - 1);
+        clear(frame, line, p);
+        frame.render_widget(
+            Paragraph::new(styled(
+                format!(" {deferred}  ctrl-r reload"),
+                p.style(Role::Attention),
+            )),
+            line,
+        );
+    }
+    if layer == Layer::Browse
+        && let Some(first) = hits.iter().find_map(|(_, hit)| match hit {
+            Hit::Open(index) => Some(*index),
+            _ => None,
+        })
+    {
+        if matches!(app.loc.view, View::Tree(_)) {
+            app.scroll = u16::try_from(first).unwrap_or(u16::MAX);
+        }
+        tree_status = app.viewport.marker(first).or(tree_status);
+    } else if layer == Layer::Task
+        && let Some(task) = app.inspector.as_mut()
+        && let Some(first) = hits.iter().find_map(|(_, hit)| match hit {
+            Hit::InspectorIndex(index) => Some(*index),
+            _ => None,
+        })
+    {
+        tree_status = task.list_marker(first);
+    }
+    shell::footer(
+        frame,
+        app,
+        footer,
+        &mut hits,
+        p,
+        instant,
+        tree_status.as_deref(),
+    );
+    hits
+}
+
+fn browse(
+    frame: &mut Frame,
+    app: &mut App,
+    main: Rect,
+    hits: &mut Hits,
+    p: &DrawContext<'_>,
+    now: Timestamp,
+) -> Option<String> {
+    if app.overview.is_none() {
+        workspace::text(
+            frame,
+            row_within(main, 1),
+            &format!("  {}", app.loc.view.title()),
+            p.style(Role::Text).bold(),
+        );
+        return None;
+    }
+    if app.projects.is_empty()
+        && matches!(
+            app.loc.view,
+            View::Workspace
+                | View::AllTasks(_)
+                | View::AllFlows(_)
+                | View::Projects
+                | View::ActiveProjects
+        )
+    {
+        if app.loc.view == View::Workspace {
+            overview::render(frame, app, main, hits, p, now);
+        } else {
+            for (y, copy) in [
+                (1, "  No projects yet"),
+                (3, "  Register a directory to start tracking its work."),
+                (
+                    4,
+                    "  R registers this directory, or run ori project add in it.",
+                ),
+            ] {
+                workspace::text(
+                    frame,
+                    row_within(main, y),
+                    copy,
+                    p.style(if y == 1 { Role::Text } else { Role::Muted }),
+                );
+            }
+        }
+        return None;
+    }
+    let overview_view = matches!(app.loc.view, View::Workspace | View::Inbox(_));
+    let project_tab = app.project_tab();
+    if overview_view && project_tab.is_none() {
+        overview::render(frame, app, main, hits, p, now);
+        return None;
+    }
+    let main = if project_tab.is_some() {
+        workspace::project_head(frame, app, main, hits, p, now)
+    } else {
+        main
+    };
+    if main.is_empty() {
+        return None;
+    }
+    match app.loc.view {
+        View::Tree(filter) => {
+            workspace::task_segments(frame, app, row_within(main, 0), filter, hits, p);
+            return tree::rows(frame, app, workspace::below(main, 2), hits, p, now);
+        }
+        View::AllTasks(filter) => {
+            workspace::task_segments(frame, app, row_within(main, 1), filter, hits, p);
+            return tree::rows(frame, app, workspace::below(main, 3), hits, p, now);
+        }
+        View::AllFlows(segment) => {
+            workspace::flows(frame, app, main, segment, hits, p, now);
+            return None;
+        }
+        View::Projects | View::ActiveProjects if app.loc.project.is_none() => {
+            workspace::projects(frame, app, main, hits, p, now);
+            return None;
+        }
+        View::ProjectFiles => {
+            task::project_files(frame, app, main, hits, p, now);
+            return None;
+        }
+        _ => {}
+    }
+    if overview_view {
+        overview::render(frame, app, main, hits, p, now);
+        return None;
+    }
+    let label = app.loc.view.title();
+    let list = if project_tab.is_some() || app.loc.view == View::Timeline {
+        main
+    } else if app.loc.view == View::History {
+        let panel = workspace::columns(main, 2, main.width.saturating_sub(4));
+        workspace::text(
+            frame,
+            row_within(panel, 1),
+            &format!("History · {}", task_label(&app.loc.owner)),
+            p.style(Role::Text).bold(),
+        );
+        workspace::text(
+            frame,
+            row_within(panel, 2),
+            &tree::summary_line(app.loc.owner["title"].as_str().unwrap_or(""), panel.width),
+            p.style(Role::Muted),
+        );
+        workspace::below(panel, 4)
+    } else {
+        let b = focused_panel(label, !sidebar_focused(app), p);
+        let list = b.inner(main);
+        frame.render_widget(b, main);
+        list
+    };
+    if app.loc.view == View::Timeline {
+        timeline::render(frame, app, list, hits, p, now);
+        return None;
+    }
+    if !app.rows.is_empty() {
+        if app.loc.view == View::History {
+            let history = task::History::measure(&app.rows, &app.loc.owner, now);
+            let reason = |index: usize| {
+                let row = &app.rows[index];
+                let event = row.get("event").unwrap_or(row);
+                if app.loc.owner["show_details"] == true && index == app.loc.index {
+                    return Some(format!(
+                        "Technical details\n{}",
+                        timeline::event_metadata(app, event)
+                    ));
+                }
+                (event["type"] == "task_reopen")
+                    .then(|| event["reason"].as_str())
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            let height = |i: usize| 1 + reason(i).map_or(0, |s| s.lines().count() as u16);
+            for (index, y) in workspace::window(app.rows.len(), app.loc.index, list.height, height)
+            {
+                let Some(data) = app.rows.get(index) else {
+                    continue;
+                };
+                let r = row_within(list, y);
+                let body = workspace::columns(r, 1, r.width);
+                frame.render_widget(
+                    history.paragraph(data, &app.loc.owner, now, body.width, p),
+                    body,
+                );
+                p.select(frame.buffer_mut(), r, index == app.loc.index);
+                hits.push((r, Hit::Open(index)));
+                if let Some(text) = reason(index)
+                    && y + 1 < list.height
+                {
+                    let mut extra =
+                        workspace::below(workspace::columns(list, 3, list.width), y + 1);
+                    extra.height = extra.height.min(text.lines().count() as u16);
+                    frame.render_widget(Paragraph::new(text), extra);
+                    hits.push((extra, Hit::Open(index)));
+                }
+            }
+            return None;
+        }
+        for (y, index) in range(app.loc.index, app.rows.len(), list.height).enumerate() {
+            let data = &app.rows[index];
+            let current = index == app.loc.index;
+            let r = row_within(list, y as u16);
+            let row_project = data["project"].as_str();
+            let id = task_label(data);
+            let status = super::app::display_status(data).map(crate::vocabulary::status_label);
+            let extra = status.map_or_else(String::new, |status| format!("   {status}"));
+            let text_width = list.width.saturating_sub(3 + extra.width() as u16);
+            let text = if let Some(path) = data.as_str() {
+                tree::summary_line(&format!("{}  {path}", app.label(path)), text_width)
+            } else {
+                let title = row_title(data, Some(now));
+                let title_reserve = title.width().min(MIN_TASK_TITLE_CELLS) as u16;
+                let id = tree::summary_line(&id, text_width.saturating_sub(2 + title_reserve));
+                let id = if id.is_empty() { id } else { format!("{id}  ") };
+                let available = text_width.saturating_sub(id.width() as u16);
+                let project_width = available / 3;
+                let project = if project_width > 2
+                    && app.loc.project.is_none()
+                    && let Some(project) = row_project
+                {
+                    format!(
+                        "{}  ",
+                        tree::summary_line(app.label(project), project_width - 2)
+                    )
+                } else {
+                    String::new()
+                };
+                let title =
+                    tree::summary_line(&title, available.saturating_sub(project.width() as u16));
+                format!("{project}{id}{title}")
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::raw(if current { " › " } else { "   " }),
+                    Span::raw(clean(&text)),
+                    styled(extra, p.style(Role::Muted)),
+                ])),
+                r,
+            );
+            p.select(frame.buffer_mut(), r, current);
+            hits.push((r, Hit::Open(index)));
+        }
+    } else {
+        let text = if app.loc.view == View::HistoryEvent {
+            clean(&task::history_details(&app.loc.owner, &app.time, now))
+        } else if app.busy() {
+            "  Loading…".into()
+        } else if !app.connected() {
+            "".into()
+        } else if app.error {
+            if super::bindings::can_retry(app) {
+                format!("  {}\n\n  Press r to retry.", clean(&app.status))
+            } else {
+                format!("  {}", clean(&app.status))
+            }
+        } else if !app.next.is_null() {
+            "  No matches on this page. Press ] to continue.".into()
+        } else {
+            match &app.loc.view {
+                View::History => "No history for this task yet. Press Esc to return.".into(),
+                view => format!("{} has no results. Press Esc to return.", view.title()),
+            }
+        };
+        let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+        let max_scroll = paragraph
+            .line_count(list.width)
+            .saturating_sub(usize::from(list.height));
+        app.scroll = app
+            .scroll
+            .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+        frame.render_widget(paragraph.scroll((app.scroll, 0)), list);
+    }
+    None
+}
+
+fn editor_window(input: &super::form::Editor, width: u16, style: Style) -> Line<'static> {
+    let left = clean(&input.value[..input.cursor]).replace('\n', " ↵ ");
+    let capacity = usize::from(width.saturating_sub(SELECTION_BAR_WIDTH));
+    let skip = (left.width() + "▏".width()).saturating_sub(capacity);
+    let mut cells = 0;
+    let mut bytes = 0;
+    for grapheme in Span::raw(left.as_str()).styled_graphemes(Style::default()) {
+        if cells >= skip {
+            break;
+        }
+        cells += grapheme.symbol.width();
+        bytes += grapheme.symbol.len();
+    }
+    let right = clean(&input.value[input.cursor..]).replace('\n', " ↵ ");
+    cursor_line(left[bytes..].to_owned(), right, style)
+}

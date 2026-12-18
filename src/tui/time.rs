@@ -1,0 +1,168 @@
+use anyhow::{Context, Result};
+use jiff::{
+    Timestamp, ZonedDateTime,
+    civil::{Date, DateTime},
+    tz::TimeZone,
+};
+
+const PERIOD_DATE_TIME: &str = "%Y-%m-%d %H:%M";
+
+const ZONE_LABEL_WIDTH: u16 = 100;
+const SECONDS_PER_MINUTE: i64 = 60;
+const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
+const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
+
+pub(super) struct LocalTime {
+    zone: TimeZone,
+}
+
+impl LocalTime {
+    pub fn new(zone: TimeZone) -> Self {
+        Self { zone }
+    }
+
+    pub fn label(&self, now: Timestamp, width: u16) -> String {
+        let zone = self.zone.iana_name().map_or_else(
+            || {
+                let offset = self.zone.to_offset(now);
+                let sign = if offset.is_negative() { '-' } else { '+' };
+                let seconds = i64::from(offset.seconds()).abs();
+                format!(
+                    "UTC{sign}{:02}:{:02}",
+                    seconds / SECONDS_PER_HOUR,
+                    seconds % SECONDS_PER_HOUR / SECONDS_PER_MINUTE
+                )
+            },
+            str::to_owned,
+        );
+        if width >= ZONE_LABEL_WIDTH {
+            format!("Times in {zone}")
+        } else {
+            zone
+        }
+    }
+
+    fn zoned(&self, instant: &str) -> Option<ZonedDateTime> {
+        instant
+            .parse::<Timestamp>()
+            .ok()
+            .map(|at| at.to_zoned_datetime(self.zone.clone()))
+    }
+
+    pub fn exact_with_utc(&self, instant: &str) -> String {
+        match instant.parse::<Timestamp>() {
+            Ok(at) => format!(
+                "{} · {at}",
+                at.to_zoned_datetime(self.zone.clone()).strftime("%F %T")
+            ),
+            Err(_) => instant.to_owned(),
+        }
+    }
+    pub fn period_input(&self, instant: &str) -> String {
+        self.zoned(instant)
+            .expect("validated period")
+            .strftime(PERIOD_DATE_TIME)
+            .to_string()
+    }
+
+    pub fn parse_period(&self, input: &str) -> Result<Timestamp> {
+        let local = if input.contains(' ') {
+            DateTime::strptime(PERIOD_DATE_TIME, input)
+        } else {
+            Date::strptime("%Y-%m-%d", input).map(|date| date.at(0, 0, 0, 0))
+        }
+        .context("Enter a date (YYYY-MM-DD) or a local date and time (YYYY-MM-DD HH:MM)")?;
+        Ok(self.zone.to_ambiguous_timestamp(local).unambiguous()?)
+    }
+
+    pub fn clock(&self, instant: &str) -> String {
+        self.zoned(instant)
+            .map_or_else(|| "—".into(), |at| at.strftime("%H:%M").to_string())
+    }
+
+    pub fn deadline(&self, instant: &str) -> String {
+        self.zoned(instant).map_or_else(
+            || "—".into(),
+            |at| at.strftime("%a %-d %b %H:%M").to_string(),
+        )
+    }
+
+    pub fn day(&self, instant: &str) -> Option<Date> {
+        self.zoned(instant)
+            .map(|at| at.date())
+            .or_else(|| instant.parse().ok())
+    }
+
+    pub fn day_header(&self, day: Date, now: Timestamp) -> String {
+        let today = now.to_zoned_datetime(self.zone.clone()).date();
+        if day == today {
+            "Today".into()
+        } else if today.yesterday().ok() == Some(day) {
+            "Yesterday".into()
+        } else {
+            Self::long_date(day)
+        }
+    }
+
+    pub fn due_date(date: Date) -> String {
+        date.strftime("%a %-d %b").to_string()
+    }
+    pub fn activity_date(date: Date) -> String {
+        date.strftime("%-d %b %Y").to_string()
+    }
+
+    pub fn long_date(date: Date) -> String {
+        date.strftime("%A %-d %B").to_string()
+    }
+}
+
+pub(super) fn age(at: Timestamp, now: Timestamp) -> String {
+    let seconds = now.as_second() - at.as_second();
+    match seconds {
+        ..SECONDS_PER_MINUTE => "just now".into(),
+        SECONDS_PER_MINUTE..SECONDS_PER_HOUR => format!("{}m ago", seconds / SECONDS_PER_MINUTE),
+        SECONDS_PER_HOUR..SECONDS_PER_DAY => format!("{}h ago", seconds / SECONDS_PER_HOUR),
+        _ => format!("{}d ago", seconds / SECONDS_PER_DAY),
+    }
+}
+
+pub(super) fn relative(instant: &str, now: Timestamp) -> String {
+    instant
+        .parse()
+        .map(|at| age(at, now))
+        .unwrap_or_else(|_| "—".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offset_label_and_local_date() {
+        let time = LocalTime::new(TimeZone::posix("EET-2EEST,M3.5.0/3,M10.5.0/4").unwrap());
+        let utc = "2026-12-06T22:23:00Z";
+        let at = utc.parse().unwrap();
+        assert_eq!(time.label(at, 99), "UTC+02:00");
+        assert_eq!(time.label(at, 100), "Times in UTC+02:00");
+        assert_eq!(time.clock(utc), "00:23");
+        assert_eq!(
+            LocalTime::long_date(time.day(utc).unwrap()),
+            "Monday 7 December"
+        );
+        assert_eq!(time.clock("2026-12-06"), "—");
+        assert_eq!(time.day("2026-12-06").unwrap().day(), 6);
+    }
+
+    #[test]
+    fn compact_age() {
+        let at = "2026-12-06T22:23:00Z";
+        for (end, expected) in [
+            ("2026-12-06T22:23:30Z", "just now"),
+            ("2026-12-06T22:29:00Z", "6m ago"),
+            ("2026-12-07T01:23:00Z", "3h ago"),
+            ("2026-12-08T22:23:00Z", "2d ago"),
+        ] {
+            assert_eq!(relative(at, end.parse().unwrap()), expected);
+        }
+    }
+}

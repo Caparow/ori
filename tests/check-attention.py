@@ -1,0 +1,226 @@
+"""Check attention and decision ownership through project and workspace requests."""
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import runpy
+import sys
+import subprocess
+from urllib.request import urlopen
+import tempfile
+
+support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+
+
+def verify(binary, directory):
+    with ExitStack() as stack:
+        cli = support["start"](stack, str(binary), directory / "registry", os.environ)
+        mcp = support["Mcp"](cli)
+        with urlopen("http://127.0.0.1:" + cli[2] + "/admin/vocabulary.js", timeout=5) as response:
+            module = response.read()
+        subprocess.run(["node","--check","--input-type=module"],input=module,check=True)
+        subprocess.run(["node","--input-type=module"],input=module + b"""
+if (events.note !== "Note added" || events.log !== "Log entry" || actions.task_reopen !== "Reopen"
+    || authorLabel(null) !== "Unknown" || authorLabel({kind:"owner"}) !== "Owner"
+    || authorLabel({kind:"agent"}) !== "Unknown"
+    || timestamp("2026-09-01T10:00:00Z", Date.UTC(2026,8,1,10)) !== "1 Sep 2026 10:00 (just now)"
+    || !taskView.tabs.includes("Timeline") || !timelineTypes.includes("status") || timelineTypes.includes("paused")) process.exit(1);
+""",check=True)
+        owner = {"kind": "owner"}
+        agent = {"kind": "agent", "agent": "fixture", "session": "setup"}
+
+        def add(project, title, desc=None, *, kind="task", **attrs):
+            if desc is not None:
+                attrs["desc"] = desc
+            return mcp.call("task_add", project, type=kind, title=title, author=agent, **attrs)["id"]
+
+        projects = [directory / name for name in ("alpha", "beta")]
+        expected = []
+        for project in projects:
+            project.mkdir()
+            support["invoke"](cli, project, "project", "add", "--key", "REL")
+            root = add(project, "Release", "Coordinate work")
+            child = add(project, "Check build", "Await user", parent=root, status="blocked")
+            active = add(project, "Check build", "Compare versions", parent=child, status="in-progress")
+            decision = add(project, "Which build?", parent=active, kind="decision", options=["same", "same"])
+            expected.append((project, root, child, active, decision))
+
+        def require(page, selected):
+            n = len(selected)
+            assert page["counts"]["blocked"] == n, page["counts"]
+            assert page["counts"]["in_progress"] == n, page["counts"]
+            assert page["counts"]["open_tasks"] == n
+            assert page["counts"]["needs_input"] == 3*n
+            for key, index in (("blocked", 2), ("in_progress", 3)):
+                pairs = {(row["project"], row["id"], row["root"]["id"]) for row in page[key]}
+                assert pairs == {(str(row[0]), row[index], row[1]) for row in selected}, pairs
+            for row in page["blocked"]:
+                root = next(r[1] for r in selected if str(r[0]) == row["project"])
+                assert row["reason"] is None and row["recorded_at"], row
+                assert row["ancestors"] == [{"id": root, "title": "Release"}] and row["ancestors_omitted"] == 0, row
+            questions = {(q["project"], q["id"], q["parent"], q["root"]["id"]) for q in page["decisions_open"]}
+            assert questions == {(str(p), d, active, root) for p, root, _, active, d in selected}
+            assert all(q["parent_title"] == "Check build" and q["created_at"] and
+                       q["asker"] == {"kind":"agent", "agent":"fixture", "session":"setup"}
+                       for q in page["decisions_open"])
+
+        project, root, child, active, decision = expected[0]
+        detail = mcp.call("task_show",project,task=active)
+        ancestor = mcp.call("task_show",project,task=root)
+        question = mcp.call("task_show",project,task=decision)
+        tree = mcp.call("task_list", project, parent=active)["items"]
+        assert detail["parent_title"] == "Check build" and detail["root"] == {"id":root,"title":"Release"}, detail
+        assert detail["counts"] == {"children":1,"decisions":1,"notes":0,"logs":0,"artifacts":0,"links":0}, detail
+        assert detail["pending_decision"]["id"] == decision and detail["pending_decision"]["asker"] == agent
+        assert detail["updated_at"] and ancestor["pending_decision"] is None
+        mcp.call("task_note",project,task=root,author=owner,text="Count my note")
+        mcp.call("task_log",project,task=root,author=agent,text="Count my log")
+        mcp.call("artifact_link",project,author={"kind":"owner"}, task=root,name="report",location="https://example.org/report")
+        mcp.call("task_link",project,author={"kind":"owner"}, task=root,targets=[active],relation="relate")
+        counts=mcp.call("task_show",project,task=root)["counts"]
+        assert counts == {"children":1,"decisions":0,"notes":1,"logs":1,"artifacts":1,"links":1},counts
+        assert mcp.call("task_show",project,task=active)["counts"]["links"]==1
+        assert detail["needs_input"] and ancestor["needs_input"] and not question["needs_input"]
+        assert not next(r for r in tree if r["id"]==decision)["needs_input"]
+        for row in expected:
+            require(mcp.call("project_status", row[0]), [row])
+        workspace = mcp.send("tools/call", {"name":"project_status", "arguments":{"all":True}})["structuredContent"]
+        require(workspace, expected)
+        assert {(row["project"], row["key"]) for row in workspace["projects"]} == {(str(p), "REL") for p in projects}
+        assert mcp.call("project_status", projects[1])["key"] == "REL"
+        def expanded(scope, attention):
+            fields = dict(scope, attention=attention, limit=1)
+            found = []
+            while True:
+                reply = mcp.send("tools/call", {"name":"task_list","arguments":fields})
+                assert not reply.get("isError"), reply
+                page = reply["structuredContent"]
+                found.extend((row.get("project",scope.get("project")), row["id"]) for row in page["items"])
+                if not page["next_cursor"]: return found
+                assert fields.get("cursor") != page["next_cursor"]
+                fields["cursor"] = page["next_cursor"]
+
+        for queue, indices in (("blocked",[2]),("in_progress",[3]),("needs_input",[1,2,3])):
+            wanted = {(str(row[0]), row[i]) for row in expected for i in indices}
+            result = expanded({"all":True},queue)
+            assert len(result) == len(wanted) and set(result)==wanted,(queue,result,wanted)
+            result = expanded({"project":str(expected[0][0])},queue)
+            assert set(result) == {v for v in wanted if v[0]==str(expected[0][0])}
+        current = mcp.send("tools/call",{"name":"project_status","arguments":{"all":True,"limit":1}})["structuredContent"]
+        assert current["more"]["needs_input"] and current["more"]["blocked"] and current["more"]["in_progress"]
+        assert current["counts"]["active_projects"]==2
+        scoped = mcp.call("project_status", expected[0][0])["counts"]
+        assert (scoped["all_tasks"],scoped["archived_tasks"]) == (1,0),scoped
+        project, root, _, active, decision = expected[0]
+        mcp.call("task_answer", project, task=decision, answer=3, author=owner, error="invalid_argument")
+        chosen = mcp.call("task_answer", project, task=decision, answer=2, author=owner)
+        assert mcp.call("task_show",project,task=active)["pending_decision"] is None
+        assert (chosen["answer"], chosen["chosen_option"], chosen["answerer"]) == ("same", 2, owner)
+        opened = mcp.call("task_reopen", project, task=decision, reason="Changed priorities", author=agent)
+        assert opened["status"] == "in-progress" and opened["chosen_option"] is None
+        free = mcp.call("task_answer", project, task=decision, answer="2", author=agent)
+        assert free["answer"] == "2" and free["chosen_option"] is None and free["answerer"] == agent
+        mcp.call("task_update", project, author={"kind":"owner"}, task=root, status="closed")
+        require(mcp.call("project_status", project), [])
+        assert mcp.call("task_decisions", project, state="open")["items"] == []
+        for resolution in ("answered", "any"):
+            history = mcp.call("task_decisions", project, state=resolution)["items"]
+            assert [q["id"] for q in history] == [decision] and history[0]["ancestor_historical"]
+
+        branch = add(project, "Review archive")
+        questions = [add(project, "Archive question", kind="decision", parent=branch) for _ in range(5)]
+        for question in questions[:4]:
+            mcp.call("task_answer", project, task=question, answer="Accepted", author=owner)
+        mcp.call("task_archive", project, task=branch, archive_disposition="cancelled", author=owner)
+        for mode, wanted in [("open",set()),("answered",set(questions[:4])),("any",set(questions))]:
+            historical = mcp.call("task_decisions", project, task=branch, state=mode)["items"]
+            assert {q["id"] for q in historical} == wanted
+            assert all(q["ancestor_historical"] and q["root"]["id"] == branch for q in historical)
+        mcp.call("task_answer", project, task=questions[-1], answer="Too late", author=owner,error="conflict")
+        for mode, wanted in [("open",set()),("answered",set(questions[:4])),(None,set(questions))]:
+            args = {"all":True, "text":"Archive question"}
+            if mode:
+                args["state"] = mode
+            result = mcp.send("tools/call", {"name":"task_decisions","arguments":args})["structuredContent"]
+            assert {q["id"] for q in result["items"]} == wanted, result
+
+        leaf = add(project, "Wait for review", status="blocked")
+        child = add(project, "A child", parent=leaf)
+        bad_log = mcp.call("task_log", project, task=child, text="Attempt", author=owner, error="invalid_argument")
+        assert leaf in bad_log["message"]
+        mcp.call("task_archive", project, task=leaf, archive_disposition="finished", author=owner, error="invalid_argument")
+        archived = mcp.call("task_archive", project, task=leaf, archive_disposition="cancelled", author=owner)
+        assert archived["archived"]
+        restored = mcp.call("task_reopen", project, task=leaf, author=owner, reason="Review resumed")
+        assert not restored["archived"] and restored["status"] == "blocked"
+        closed = add(project, "Finished", status="closed")
+        assert mcp.call("task_archive", project, task=closed, author=agent)["disposition"] == "completed"
+        assert mcp.call("task_reopen", project, task=closed, author=agent)["status"] == "closed"
+
+        notes = ["Note %d" % n for n in range(10)]
+        for note in notes:
+            mcp.call("task_note", project, task=leaf, text=note, author=agent)
+        recent = mcp.call("timeline", project, task=leaf, limit=10)
+        assert [event["text"] for event in recent["items"]] == notes[::-1]
+        assert all(event["author"] == agent for event in recent["items"])
+        import json
+        task_title_term = len(recent["items"]) * len(',"task_title":'.encode() + json.dumps("Wait for review").encode())
+        assert len(json.dumps(recent, separators=(",", ":")).encode()) < 4096 + task_title_term
+        first = mcp.call("task_history", project, task=leaf, limit=3)
+        second = mcp.call("task_history", project, task=leaf, limit=3, cursor=first["next_cursor"])
+        assert [e["note"]["text"] for e in first["events"] + second["events"]] == notes[::-1][:6]
+        assert all(None not in e.values() for e in first["events"])
+
+        for p in projects:
+            p.rename(p.with_name(p.name + "-offline"))
+        for op in ("project_status", "task_list", "timeline", "task_decisions"):
+            reply = mcp.send("tools/call", {"name": op, "arguments": {"all": True}})
+            assert not reply.get("isError"), reply
+            page = reply["structuredContent"]
+            affected = page["projects"] if op == "project_status" else page["unavailable"]
+            assert len(affected) == len(projects), (op, affected)
+            assert all(isinstance(row["error"], dict) and row["error"]["code"] and row["error"]["fix"]
+                       for row in affected), (op, affected)
+            if op == "project_status":
+                assert page["counts_complete"] is False
+                assert "No tasks currently need attention" not in reply["content"][0]["text"]
+                assert "Check" in reply["content"][0]["text"]
+        for verbose in (True, False):
+            search = mcp.send("tools/call", {"name":"search_query","arguments":{"all":True,"text":"review","mode":"exact","verbose":verbose}})
+            result = search["structuredContent"]
+            assert result["partial"] and not result["items"]
+            assert all(row["state"] == "unavailable" and isinstance(row.get("error"),dict) and row["error"].get("fix") for row in result["coverage"]), result
+            assert "No matches." not in search["content"][0]["text"] and "Check" in search["content"][0]["text"]
+        for p in projects:
+            p.with_name(p.name + "-offline").rename(p)
+        assert mcp.send("tools/call", {"name":"project_status", "arguments":{"all":True}})["structuredContent"]["counts_complete"]
+
+
+def verify_decision_order(binary, directory):
+    with ExitStack() as stack:
+        cli = support["start"](stack, str(binary), directory / "registry", os.environ)
+        mcp = support["Mcp"](cli)
+        agent = {"kind": "agent", "agent": "fixture", "session": "order"}
+        first, second = (directory / name for name in ("first", "second"))
+        for project in (first, second):
+            project.mkdir()
+            support["invoke"](cli, project, "project", "add")
+        created = []
+        for project in (second, first):
+            parent = mcp.add_task(project, "Collect answers", "Hold questions")
+            for n in range(10):
+                question = mcp.call("task_add", project, type="decision", parent=parent, author=agent,
+                                    title=f"Question {n}")
+                created.append((str(project), question["id"]))
+        page = mcp.send("tools/call", {"name":"project_status", "arguments":{"all":True}})["structuredContent"]
+        listed = [(row["project"], row["id"]) for row in page["decisions_open"]]
+        assert set(listed) == set(created[:12]) and len(listed) == 12, listed
+        times = [row["created_at"] for row in page["decisions_open"]]
+        assert times == sorted(times), times
+        assert page["more"]["decisions_open"] and page["counts"]["open_decisions"] == 20, page["counts"]
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        verify(Path(sys.argv[1]).resolve(strict=True), Path(tmp).resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        verify_decision_order(Path(sys.argv[1]).resolve(strict=True), Path(tmp).resolve())

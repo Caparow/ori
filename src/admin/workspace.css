@@ -1,0 +1,33 @@
+.workspace-page[data-view=flows],.workspace-page[data-view=projects]{max-width:1036px}
+.workspace-task-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line)}
+.workspace-task-filters label{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:12.5px}
+.workspace-task-filters select{height:30px;padding:0 8px;background:var(--surface);border:1px solid var(--control-line);border-radius:7px}
+.workspace-root-filter{height:30px;padding:0 10px;border:1px solid var(--control-line);border-radius:15px;font-size:12.5px;color:var(--muted)}
+.workspace-root-filter:hover{border-color:var(--guide-strong);color:var(--ink)}
+.workspace-root-filter[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.workspace-task-group+.workspace-task-group{border-top:1px solid var(--line)}
+.workspace-group-head{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:12px 16px 6px;font-size:13px}
+.workspace-group-head b{font-weight:650}
+.workspace-group-head .mark{width:20px;height:20px;font-size:9px}
+.workspace-open-project{margin-inline-start:auto}
+.workspace-task-group .context .title,.workspace-task-group .context .id{color:var(--faint);font-weight:500}
+.workspace-read-error:not(:empty){padding:6px 16px 12px}
+.workspace-flow-budget{grid-column:2;font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.workspace-empty{padding:20px 16px}
+.workspace-project-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.workspace-project-row+.workspace-project-row{border-top:1px solid var(--line)}
+.workspace-project-link{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:12px 16px;color:var(--ink)}
+.workspace-project-link:hover{background:var(--raised);text-decoration:none}
+.workspace-project-name{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;min-width:0}
+.workspace-project-name b{font-weight:650}
+.workspace-project-name .id{flex-basis:100%;order:3;white-space:normal;overflow-wrap:anywhere}
+.workspace-project-name .faint{font-size:12px}
+.workspace-project-counts{grid-column:2;font-size:12.5px;color:var(--muted)}
+.workspace-project-side{grid-column:3;grid-row:1/3;display:grid;justify-items:end;gap:4px;font-size:12px;color:var(--faint)}
+@media (max-width:1000px){
+  .workspace-page[data-view=flows] .page-head{flex-wrap:wrap}
+  .workspace-page[data-view=flows] .seg{flex-wrap:wrap}
+}
+@media (max-width:520px){
+  .workspace-project-side{grid-column:2;grid-row:auto;justify-items:start}
+}

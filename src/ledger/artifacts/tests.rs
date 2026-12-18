@@ -1,0 +1,169 @@
+use super::*;
+use crate::ledger::Ledger;
+use std::{fs, os::unix::fs::symlink};
+
+#[test]
+fn managed_keys_reject_mismatched_digests_and_links() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let digest = hex(b"report");
+    let key = format!("storage/{digest}/report");
+    let path = base.join(&key);
+    fs::create_dir_all(path.parent().unwrap())?;
+    assert!(open_object(&base, &key, &digest).is_err());
+    let target = base.join("data");
+    fs::write(&target, b"report")?;
+    symlink(&target, &path)?;
+    assert!(open_object(&base, &key, &digest).is_err());
+    fs::remove_file(&path)?;
+    fs::rename(&target, &path)?;
+    assert!(open_object(&base, &key, &hex(b"other")).is_err());
+    verify_object(&base, &key, Some(6), &digest)?;
+    let directory = path.parent().unwrap();
+    fs::rename(directory, &target)?;
+    symlink(&target, directory)?;
+    assert!(open_object(&base, &key, &digest).is_err());
+    Ok(())
+}
+
+#[test]
+fn range_verifies_length_and_only_the_chunks_it_touches() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let files = Files::open(&base, true)?;
+    let db = Connection::open_in_memory()?;
+    init(&db)?;
+    let mut data = vec![0; CHUNK + 1];
+    let size = data.len() as u64;
+    let digest = hex(&data);
+    let key = format!("storage/{digest}/data");
+    let path = base.join(&key);
+    fs::create_dir(path.parent().unwrap())?;
+    for (part, chunk) in data.chunks(CHUNK).enumerate() {
+        db.execute(
+            "INSERT INTO artifact_hashes VALUES(?,?,?)",
+            params![digest, part, hex(chunk)],
+        )?;
+    }
+    let read = |count| files.read_range(&db, &key, size, &digest, size - 2, count);
+    fs::write(&path, &data)?;
+    assert_eq!(read(2)?, [0, 0]);
+    data[CHUNK] = 1;
+    fs::write(&path, &data)?;
+    assert_eq!(read(1)?, [0]);
+    assert_eq!(
+        read(2).unwrap_err().to_string(),
+        "integrity_error: managed content changed"
+    );
+    assert!(verify_object(&base, &key, Some(size), &digest).is_err());
+    fs::write(&path, &data[..CHUNK])?;
+    assert_eq!(
+        read(1).unwrap_err().to_string(),
+        "integrity_error: managed length changed"
+    );
+    Ok(())
+}
+
+#[test]
+fn cancellation_preserves_receipts_and_completed_uploads() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let ledger = Ledger::open(root.join("home"))?;
+    let project = ledger.register(project.to_str().unwrap())?;
+    let project = project.trim();
+    let call = |tool, args: &Value| ledger.native_call(project, tool, args);
+    for name in ["pending", "completed"] {
+        let begin = json!({"name":name,"filename":"file","request_key":name});
+        let receipt = call("artifact_upload_begin", &begin)?;
+        let id = string(&receipt, "upload")?;
+        let sha = hex(b"data");
+        let chunk =
+            json!({"upload":id,"offset":0,"sha256":sha,"bytes_base64":STANDARD.encode(b"data")});
+        let ack = call("artifact_upload_chunk", &chunk)?;
+        let finish = json!({"author":{"kind":"owner"},"upload":id,"size":4,"sha256":sha});
+        let base = ledger.base(project)?;
+        assert_eq!(Files::stage_size(&base, id)?, Some(4));
+        let published = if name == "completed" {
+            Some(call("artifact_upload_finish", &finish)?)
+        } else {
+            None
+        };
+        for _ in 0..2 {
+            ledger.discard_unfinished_upload(project, id)?;
+            assert_eq!(call("artifact_upload_begin", &begin)?, receipt);
+            assert_eq!(Files::stage_size(&base, id)?, None);
+            if let Some(expected) = &published {
+                assert_eq!(call("artifact_upload_chunk", &chunk)?, ack);
+                assert_eq!(&call("artifact_upload_finish", &finish)?, expected);
+            } else {
+                assert!(call("artifact_upload_status", &finish).is_err());
+                ledger.read_native(project, |db| {
+                    let count: i64 = db.query_row(
+                        "SELECT count(*) FROM artifact_upload_chunks WHERE upload=?",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(count, 0);
+                    Ok(())
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_blocks_new_attachment_mutations_but_allows_final_receipt_replay() -> Result<()> {
+    let f = tempfile::tempdir()?;
+    let path = f.path().join("p");
+    std::fs::create_dir(&path)?;
+    let l = Ledger::open(f.path().join("home"))?;
+    let p = l.register(path.canonicalize()?.to_str().unwrap())?;
+    let call = |tool: &str, args: Value| l.native_call(p.trim(), tool, &args);
+    let task = call(
+        "task_add",
+        json!({"type":"task","title":"Test","desc":"Test scope","author":{"kind":"agent","agent":"review","session":"fixture"}}),
+    )?;
+    let owner = &task["id"];
+    let initial = call(
+        "artifact_link",
+        json!({"author":{"kind":"owner"},"task":owner,"name":"source","location":"external"}),
+    )?;
+    let mut uploads = Vec::new();
+    for name in ["done", "pending"] {
+        uploads.push(call(
+            "artifact_upload_begin",
+            json!({"task":owner,"name":name,"filename":"proof"}),
+        )?);
+    }
+    let finish = |n: usize| json!({"author":{"kind":"owner"},"upload":uploads[n]["upload"],"size":0,"sha256":native::digest(b"")});
+    let published = call("artifact_upload_finish", finish(0))?;
+    call(
+        "task_archive",
+        json!({"task":owner,"archive_disposition":"completed","reason":"Verified acceptance","author":{"kind":"owner"}}),
+    )?;
+    for (tool, args) in [
+        (
+            "artifact_link",
+            json!({"author":{"kind":"owner"},"task":owner,"name":"late","location":"other"}),
+        ),
+        (
+            "artifact_upload_begin",
+            json!({"task":owner,"name":"late","filename":"report"}),
+        ),
+        (
+            "artifact_remove",
+            json!({"author":{"kind":"owner"},"task":owner,"name":"source","if_revision":initial["revision"]}),
+        ),
+        ("artifact_upload_finish", finish(1)),
+    ] {
+        assert!(
+            call(tool, args).is_err(),
+            "{tool} changed an archived owner"
+        );
+    }
+    assert_eq!(call("artifact_upload_finish", finish(0))?, published);
+    Ok(())
+}

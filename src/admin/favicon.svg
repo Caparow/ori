@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-labelledby="ori-icon-title">
+  <title id="ori-icon-title">Ori</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .ori-icon-ink { fill: #07172A; stroke: #83D4C8; stroke-width: 0.75; stroke-linejoin: round; }
+      .ori-icon-hood { fill: #12989A; }
+      .ori-icon-feather { fill: #FFC337; }
+      .ori-icon-paper { fill: #FFF0CA; }
+      .ori-icon-nose { fill: #FF913B; }
+      .ori-icon-book { fill: #FFB325; }
+    }
+  </style>
+  <path class="ori-icon-ink" fill="#040E1F" d="
+    M16 2 Q19.6 3 21.5 5.8 Q23.6 1.8 29 .4 Q32.5 7 25.5 12
+    Q28.1 15 29.5 17.8 L28 19.6 30.5 21.8 26.8 30
+    Q21.8 29.5 17.8 31.5 H14.2 Q10.2 29.5 5.2 30
+    L1.5 21.8 4 19.6 2.5 17.8 6 12.5 Q8 5.3 16 2Z"/>
+  <path class="ori-icon-hood" fill="#00777C" d="
+    M16 3.5 Q19.4 4.8 21 7.8 L20.7 9.1 18.4 8.6
+    Q25.5 13 28 17.6 L26.6 19 24.5 18.6 26 17
+    Q22 11 16 9.1 Q10 11 6 17 L7.5 18.6 5.4 19 4 17.6
+    L9.8 10.2 8 11 Q11 5.5 16 3.5Z"/>
+  <path class="ori-icon-feather" fill="#FFBC13" d="
+    M22 10 Q22.2 4.3 28 2.3 Q29 4.8 27.8 7 L26 7.8 27.4 7.8
+    Q26 10 23.8 11.5 L23.4 11 26 5.6 Q23.2 8.2 22.5 10.5Z"/>
+  <path class="ori-icon-paper" fill="#FFEDC2" d="
+    M11.2 12.6 L14 13 Q13.9 15 12.2 14.5 Q11.2 14 11.2 12.6Z
+    M20.8 12.6 L18 13 Q18.1 15 19.8 14.5 Q20.8 14 20.8 12.6Z
+    M8 15 Q9 17.4 11 16 Q12.2 15.2 13.2 15.6 L13 16.8
+    L16 18.7 19 16.8 18.8 15.6 Q19.8 15.2 21 16
+    Q23 17.4 24 15 Q24.4 21.8 16 19.1 Q7.6 21.8 8 15Z
+    M4 21.5 Q8.3 18 16 23 Q23.7 18 28 21.5 Q21 22 16 26 Q11 22 4 21.5Z"/>
+  <path class="ori-icon-nose" fill="#FF8827" d="M15 14 H17 L18 16.4 16 17.6 14 16.4Z"/>
+  <path class="ori-icon-book" fill="#FFB00D" d="
+    M4 23 Q10 23.5 15 27 V30 Q11 28.3 6 28.5Z
+    M28 23 Q22 23.5 17 27 V30 Q21 28.3 26 28.5Z"/>
+</svg>

@@ -1,0 +1,478 @@
+import { dialogHead, el, operationError, plural, statusChip } from "/admin/dom.js";
+
+const MODES = Object.freeze({
+  ranked: "Best match", exact: "Exact text", regex: "Pattern", semantic: "Similar meaning",
+});
+const FACETS = Object.freeze({ stype: "Type", sstatus: "Status", sfield: "Field" });
+const FIELDS = Object.freeze({
+  title: "Titles", description: "Descriptions", requirements: "Requirements", note: "Notes",
+  log: "Logs", question: "Decisions", file: "Files",
+});
+const FIELD_ARGUMENTS = Object.freeze({
+  question: "question,option,answer,reason",
+  file: "name,filename,file",
+});
+const PROJECT = "project";
+const ALL = "all";
+const RANKED = "ranked";
+const EXACT = "exact";
+const SEMANTIC = "semantic";
+const SEARCH = "search";
+const QUERY = "search_query";
+const FILE = "file";
+const DECISION = "decision";
+const KBD = "kbd";
+const TASK_SHOW = "task_show";
+const NOT_FOUND = "not_found";
+const UNAVAILABLE = "unavailable";
+const CURSOR_STALE = "cursor_stale";
+const STALE_RESTARTS = 3;
+const PAGE_SIZE = 20;
+const SNIPPET_LIMIT = 3;
+const RESULTS_ID = "search-results";
+const SEMANTIC_FIX_ID = "search-semantic-fix";
+const HIT = ".search-hit";
+const OPEN_NEW_TAB = "(opens in a new tab)";
+const MANAGED_STORAGE_KEY = /^storage\/[0-9a-f]{64}\//;
+
+function searchState(route, facets) {
+  const params = route.search;
+  return {
+    query: params.search,
+    project: route.project,
+    scope: route.project === null || params.sscope === ALL ? ALL : PROJECT,
+    mode: Object.hasOwn(MODES, params.mode) ? params.mode : RANKED,
+    active: params.sactive !== "0",
+    values: Object.fromEntries(Object.entries(facets).map(([key, options]) =>
+      [key, (params[key] ?? "").split(",").filter((value) => Object.hasOwn(options, value))])),
+  };
+}
+
+function queryArgs(state) {
+  const { stype, sstatus, sfield } = state.values;
+  const field = [...new Set(sfield.flatMap((key) => (FIELD_ARGUMENTS[key] ?? key).split(",")))];
+  return {
+    text: state.query.trim(), mode: state.mode, verbose: true, limit: PAGE_SIZE,
+    ...(state.scope === ALL ? { all: true } : { project: state.project }),
+    ...(stype.length ? { type: stype } : {}),
+    ...(sstatus.length ? { status: sstatus } : {}),
+    ...(field.length ? { field } : {}),
+    active_only: state.active,
+  };
+}
+
+function resultHref(ui, tab, dialog) {
+  return ui.router.href({ view: PROJECT, project: dialog.project, tab, dialog, form: null, search: null, filters: {} });
+}
+
+function newTabIcon() {
+  return el("span", { class: "search-new-tab", "aria-hidden": "true" }, "↗");
+}
+
+function linkEnd(chip) {
+  return el("span", { class: "search-hit-end" }, chip, newTabIcon(),
+    el("span", { class: "sr" }, OPEN_NEW_TAB));
+}
+
+function markedSnippet(root, hit) {
+  // The daemon counts UTF-8 bytes; decoding each span keeps offsets correct after multibyte characters.
+  const browser = root.ownerDocument.defaultView;
+  const bytes = new browser.TextEncoder().encode(hit.snippet);
+  const decoder = new browser.TextDecoder("utf-8", { ignoreBOM: true });
+  const parts = hit.snippet_truncated_start ? ["…"] : [];
+  let from = 0;
+  for (const { start_byte, end_byte } of hit.highlights) {
+    parts.push(decoder.decode(bytes.subarray(from, start_byte)),
+      el("mark", {}, decoder.decode(bytes.subarray(start_byte, end_byte))));
+    from = end_byte;
+  }
+  parts.push(decoder.decode(bytes.subarray(from)));
+  if (hit.snippet_truncated_end) parts.push("…");
+  return parts;
+}
+
+function snippets(root, hits, task) {
+  let visible = hits.filter((hit) => hit.field !== "location" || !MANAGED_STORAGE_KEY.test(hit.location));
+  if (!task) {
+    const hasOther = visible.some((hit) => hit.field !== "name" && hit.field !== "filename");
+    const seenNames = new Set();
+    visible = visible.filter((hit) => {
+      if (hit.field !== "name" && hit.field !== "filename") return true;
+      if (hasOther && hit.snippet === hit.artifact) return false;
+      if (seenNames.has(hit.snippet)) return false;
+      seenNames.add(hit.snippet);
+      return true;
+    });
+  }
+  const parts = visible.slice(0, SNIPPET_LIMIT).map((hit) => {
+    const systemField = hit.field === "session" || hit.field === "working_revision";
+    const label = hit.field === FILE ? "Line " + hit.line : hit.source_label;
+    return el("span", { class: "search-snippet", "data-field": hit.field },
+      el("b", { class: "faint" }, label), systemField ? null : [" ", markedSnippet(root, hit)]);
+  });
+  const remaining = visible.length - SNIPPET_LIMIT;
+  if (remaining > 0) parts.push(el("span", { class: "search-more-matches" },
+    remaining + " more " + plural(remaining, "match", "matches") + (task ? " in this task" : "")));
+  return parts;
+}
+
+function fileResult(ui, root, hits) {
+  const hit = hits[0];
+  const { project, artifact, task_id, source_kind } = hit;
+  const href = resultHref(ui, "files", { kind: "artifact", project, name: artifact, task: task_id });
+  return el("a", {
+    class: "search-hit search-file-hit", href, target: "_blank", rel: "noopener",
+    "data-focus": href, "data-project": project, "data-artifact": artifact,
+  },
+  el("span", { class: "search-hit-title" },
+    el("span", { class: "search-file-kind", "aria-hidden": "true" },
+      source_kind === "artifact" && /^https?:\/\//i.test(hit.location) ? "URL" : "FILE"),
+    el("span", { class: "id" }, artifact)),
+  linkEnd(null),
+  el("span", { class: "search-where" }, task_id === null
+    ? "Project file in " + ui.projects.name(project) : "File on " + task_id),
+  snippets(root, hits, false));
+}
+
+function taskResult(ui, root, group, ancestors) {
+  const { project, task_id, task_title, task_status, task_type } = group.task;
+  const decision = task_type === DECISION;
+  const dialog = decision ? { kind: DECISION, project, id: task_id }
+    : { kind: "task", project, id: task_id, tab: "work" };
+  const href = resultHref(ui, decision ? "decisions" : "tasks", dialog);
+  return el("div", { class: "search-task-group", "data-project": project, "data-task-id": task_id },
+    el("a", { class: "search-hit", href, target: "_blank", rel: "noopener", "data-focus": href },
+      el("span", { class: "search-hit-title" }, el("span", { class: "id" }, task_id), task_title),
+      linkEnd(statusChip(ui.vocabulary, { status: task_status, type: task_type, resolution: null })),
+      el("span", { class: "search-where" }, [ui.projects.name(project), ...ancestors].join(" / ")),
+      snippets(root, group.hits, true)),
+    [...group.files.values()].map((hits) => fileResult(ui, root, hits)));
+}
+
+function groupHits(items) {
+  const tasks = new Map();
+  const files = new Map();
+  for (const hit of items) {
+    let fileGroups = files;
+    if (hit.task_id !== null) {
+      const key = JSON.stringify([hit.project, hit.task_id]);
+      if (!tasks.has(key)) tasks.set(key, { task: hit, hits: [], files: new Map() });
+      const group = tasks.get(key);
+      if (hit.artifact === undefined) {
+        group.hits.push(hit);
+        continue;
+      }
+      fileGroups = group.files;
+    }
+    const key = JSON.stringify([hit.project, hit.artifact]);
+    if (!fileGroups.has(key)) fileGroups.set(key, []);
+    fileGroups.get(key).push(hit);
+  }
+  return { tasks, files };
+}
+
+async function taskPath(ui, hit) {
+  try {
+    const task = await ui.api.call(TASK_SHOW, { project: hit.project, task: hit.task_id });
+    return [
+      ...(task.ancestors_omitted > 0
+        ? ["… " + task.ancestors_omitted + plural(task.ancestors_omitted, " level", " levels")]
+        : []),
+      ...task.ancestors.map(({ title }) => title),
+    ];
+  } catch (error) {
+    if (!ui.api.isError(error, NOT_FOUND)) throw error;
+    return [];
+  }
+}
+
+function coverageNotices(ui, coverage) {
+  return coverage.flatMap((row) => {
+    const name = ui.projects.name(row.project);
+    if (row.state === UNAVAILABLE) {
+      return [el("div", { class: "search-read-error readerr", role: "status", "data-project": row.project },
+        el("span", {}, el("b", {}, name), " could not be searched: ", row.error.message, " ", row.error.fix))];
+    }
+    return row.partial ? [el("div", {
+      class: "search-partial", role: "status", "data-project": row.project,
+    }, name + " is still indexing; results may be incomplete.")] : [];
+  });
+}
+
+export function openSearch(ui, host, params) {
+  const facets = { stype: ui.vocabulary.kinds, sstatus: ui.vocabulary.status, sfield: FIELDS };
+  let state = searchState({ ...ui.router.route(), search: params }, facets);
+  let facet = null;
+  let semanticHelp = null;
+  let settings = null;
+  let items = new Map();
+  let paths = new Map();
+  let coverage = [];
+  let cursor = null;
+  let stale = false;
+  let failure = null;
+  let loading = false;
+  let sequence = 0;
+
+  const close = () => ui.dialogs.close();
+  const root = el("div", { class: "search-dialog dlg-frame", "data-dialog": SEARCH, onKeydown: moveFocus });
+  const input = el("input", {
+    type: "text", "aria-label": "Search", "aria-controls": RESULTS_ID, "data-focus": "search-query",
+    placeholder: "Search tasks, decisions, notes, logs and stored files", autocomplete: "off",
+    value: state.query, autofocus: true,
+    onInput: () => change({ search: input.value }, true),
+  });
+  const bar = dialogHead("Search", null, close, { hideTitle: true });
+  const title = bar.querySelector(".dlg-title");
+  title.prepend(el("span", { class: "faint", "aria-hidden": "true" }, "⌕"), input);
+  const closeButton = title.querySelector(".close-x");
+  closeButton.replaceChildren(el(KBD, { class: KBD }, "Esc"));
+  const controls = el("div", { class: "search-options" });
+  const facetPanel = el("div", { class: "search-facet", id: "search-facet", hidden: true });
+  const notices = el("div", { class: "search-notices" });
+  const results = el("div", { class: "search-results", id: RESULTS_ID });
+  const foot = el("div", { class: "search-footer" },
+    el("span", {}, newTabIcon(), " Results open in a new tab"),
+    el("span", {}, el(KBD, { class: KBD }, "↑"), " ", el(KBD, { class: KBD }, "↓"), " move"),
+    el("span", {}, el(KBD, { class: KBD }, "Enter"), " open"),
+    el("span", {}, el(KBD, { class: KBD }, "Esc"), " close"));
+  root.append(bar, controls, facetPanel, notices, results, foot);
+  drawControls();
+  drawResults();
+  host.show(root, { size: SEARCH });
+  function change(changes, replace) {
+    const route = ui.router.route();
+    if (!ui.router.go({ ...route, search: { ...route.search, ...changes } }, { replace })) {
+      input.value = state.query;
+    }
+  }
+
+  function moveFocus(event) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const hits = [...results.querySelectorAll(HIT)];
+    if (!hits.length) return;
+    const index = hits.indexOf(root.ownerDocument.activeElement);
+    const next = event.key === "ArrowDown" ? Math.min(index + 1, hits.length - 1) : index - 1;
+    event.preventDefault();
+    (hits[next] ?? input).focus();
+  }
+
+  function preserveFocus(containers, draw, fallback) {
+    const active = root.ownerDocument.activeElement;
+    if (!containers.some((container) => container.contains(active))) {
+      draw();
+      return;
+    }
+    const key = active.dataset.focus;
+    draw();
+    const restored = containers.flatMap((container) => [...container.querySelectorAll("[data-focus]")])
+      .find((node) => node.dataset.focus === key && !node.disabled);
+    (restored ?? fallback).focus();
+  }
+
+  function action(label, key, callback, props) {
+    return el("button", { type: "button", "data-focus": "search-" + key, onClick: callback, ...props }, label);
+  }
+
+  function drawControls() {
+    preserveFocus([controls, facetPanel], () => {
+      const scopeButton = (key, label) => action(label, "scope-" + key,
+        () => change({ sscope: key }, false), { "aria-pressed": String(state.scope === key) });
+      const scope = state.project === null
+        ? el("span", { class: "hint search-scope-note" }, "Searching all projects")
+        : el("div", { class: "seg", role: "group", "aria-label": "Scope" },
+          scopeButton(PROJECT, "In " + ui.projects.name(state.project)),
+          scopeButton(ALL, "All projects"));
+      const semanticOff = settings?.semantic_search === false;
+      const showFix = semanticOff && (semanticHelp ?? state.mode === SEMANTIC);
+      const modes = el("div", { class: "seg search-modes", role: "group", "aria-label": "Match" },
+        Object.entries(MODES).map(([key, label]) => {
+          const unavailable = key === SEMANTIC && semanticOff;
+          return action(label, key, () => {
+            if (!unavailable) return change({ mode: key }, false);
+            semanticHelp = true;
+            drawControls();
+          }, {
+            "aria-pressed": String(state.mode === key),
+            disabled: key === SEMANTIC && settings === null,
+            "aria-disabled": unavailable ? "true" : null,
+            "aria-describedby": unavailable ? SEMANTIC_FIX_ID : null,
+          });
+        }));
+      const chips = Object.entries(FACETS).map(([key, label]) => {
+        const chosen = state.values[key];
+        const suffix = chosen.length === 1 ? facets[key][chosen[0]] : chosen.length;
+        return action(chosen.length ? label + ": " + suffix : label, key, () => {
+          facet = facet === key ? null : key;
+          drawControls();
+        }, { class: "search-chip", "aria-pressed": String(chosen.length > 0),
+          "aria-expanded": String(facet === key), "aria-controls": facetPanel.id });
+      });
+      chips.push(action("Hide closed", "active", () => change({ sactive: state.active ? "0" : "1" }, false),
+        { class: "search-chip", "aria-pressed": String(state.active) }));
+      const semanticInfo = semanticOff
+        ? action("?", "semantic-info", () => {
+          semanticHelp = !showFix;
+          drawControls();
+        }, {
+          class: "search-semantic-info",
+          "aria-label": "Why Similar meaning is off",
+          title: "Why Similar meaning is off",
+          "aria-expanded": String(showFix),
+          "aria-controls": SEMANTIC_FIX_ID,
+          "aria-describedby": showFix ? SEMANTIC_FIX_ID : null,
+        })
+        : null;
+      const modeGroup = semanticInfo === null ? modes
+        : el("div", { class: "search-mode-group" }, modes, semanticInfo);
+      const fix = semanticOff
+        ? el("p", { class: "search-settings-fix", id: SEMANTIC_FIX_ID, role: "status" }, "Similar meaning is off. ",
+          settings.semantic_fix.split("`").map((part, index) => index % 2 ? el("code", {}, part) : part))
+        : null;
+      controls.replaceChildren(el("div", { class: "search-tools" }, scope, modeGroup), ...chips,
+        el("div", { hidden: !showFix, class: "search-settings" }, fix));
+      facetPanel.hidden = facet === null;
+      if (facet === null) {
+        facetPanel.replaceChildren();
+        return;
+      }
+      const selected = state.values[facet];
+      const options = Object.entries(facets[facet]).map(([key, label]) => {
+        const pressed = selected.includes(key);
+        return action(label, facet + "-" + key, () => {
+          const values = pressed ? selected.filter((value) => value !== key) : [...selected, key];
+          change({ [facet]: values.join(",") }, false);
+        }, { class: "search-chip", "aria-pressed": String(pressed) });
+      });
+      const label = el("span", { class: "search-facet-label" }, FACETS[facet]);
+      if (selected.length) options.push(action("Clear", "facet-clear", () => change({ [facet]: "" }, false),
+        { class: "link-btn" }));
+      facetPanel.replaceChildren(label, ...options);
+    }, input);
+  }
+
+  function emptyResult() {
+    const hasFilters = Object.values(state.values).some((values) => values.length);
+    return el("p", { class: "search-message muted" }, "No matches for “" + state.query.trim() + "”",
+      state.scope === PROJECT ? " in " + ui.projects.name(state.project) : null, ".",
+      state.mode === EXACT ? null : " Try Exact text for code or IDs.",
+      state.scope === PROJECT ? [" ", action("Search all projects", "expand-scope",
+        () => change({ sscope: ALL }, false), { class: "link-btn" })] : null,
+      hasFilters ? [" ", action("Clear filters", "clear", () => change({ stype: "", sstatus: "", sfield: "" }, false),
+        { class: "link-btn" })] : null);
+  }
+
+  function drawResults() {
+    preserveFocus([results], () => {
+      notices.replaceChildren(...coverageNotices(ui, coverage));
+      const pending = loading || (settings === null && Boolean(state.query.trim()));
+      results.setAttribute("aria-busy", String(pending));
+      if (!state.query.trim()) {
+        results.replaceChildren(el("p", { class: "search-message muted" },
+          "Search by ID, title, notes, logs or stored file contents. One result per task; matched fields are listed under it."));
+        return;
+      }
+      const { tasks, files } = groupHits(items.values());
+      const groups = [...tasks].map(([key, group]) => taskResult(ui, root, group, paths.get(key)));
+      const projectFiles = files.size ? el("section", { class: "search-project-files", "aria-label": "Project files" },
+        el("h3", {}, "Project files"), [...files.values()].map((hits) => fileResult(ui, root, hits))) : null;
+      const paging = stale
+        ? el("div", { class: "search-partial search-stale", role: "status" },
+          el("span", {}, "The results changed while you were paging."),
+          action("Restart search", "restart", restart, { class: "btn small" }))
+        : cursor !== null ? el("div", { class: "search-paging" },
+          action("Load more results", "more", () => load(cursor), {
+            class: "btn small", "aria-disabled": String(loading),
+          }))
+        : items.size && !failure ? el("p", { class: "search-end" }, "No more results.") : null;
+      const disabled = state.mode === SEMANTIC && settings?.semantic_search === false;
+      const empty = !items.size && failure === null && cursor === null && !disabled;
+      results.replaceChildren(...[
+        failure === null ? null : operationError("Ori could not search.", failure),
+        empty && pending ? el("p", { class: "search-message muted", role: "status" }, "Searching…") : null,
+        empty && !pending ? emptyResult() : null,
+        el("div", { "data-list": "items" }, groups), projectFiles, paging,
+      ].filter(Boolean));
+    }, input);
+  }
+
+  async function request(args, next) {
+    for (let restartCount = 0; ; restartCount += 1) {
+      try {
+        return await ui.api.call(QUERY, next === null ? args : { ...args, cursor: next });
+      } catch (error) {
+        if (next !== null || restartCount === STALE_RESTARTS || !ui.api.isError(error, CURSOR_STALE)) throw error;
+      }
+    }
+  }
+
+  async function load(next) {
+    if (loading || !state.query.trim() || settings === null ||
+        (state.mode === SEMANTIC && !settings.semantic_search)) return;
+    const version = sequence;
+    const isCurrent = () => version === sequence && root.isConnected;
+    loading = true;
+    failure = null;
+    drawResults();
+    try {
+      const page = await request(queryArgs(state), next);
+      if (!isCurrent()) return;
+      const incoming = groupHits(page.items);
+      const missing = [...incoming.tasks].filter(([key]) => !paths.has(key));
+      const resolved = await Promise.all(missing.map(async ([key, group]) => [key, await taskPath(ui, group.task)]));
+      if (!isCurrent()) return;
+      for (const [key, path] of resolved) paths.set(key, path);
+      for (const hit of page.items) items.set(hit.hit, hit);
+      coverage = page.coverage;
+      cursor = page.next_cursor;
+    } catch (error) {
+      if (!ui.api.isError(error, null)) throw error;
+      if (!isCurrent()) return;
+      if (next !== null && ui.api.isError(error, CURSOR_STALE)) stale = true;
+      else failure = error;
+    } finally {
+      if (isCurrent()) {
+        loading = false;
+        drawResults();
+      }
+    }
+  }
+
+  function restart() {
+    sequence += 1;
+    items = new Map();
+    paths = new Map();
+    coverage = [];
+    cursor = null;
+    stale = false;
+    failure = null;
+    loading = false;
+    results.scrollTop = 0;
+    if (settings === null || !state.query.trim() || (state.mode === SEMANTIC && !settings.semantic_search)) drawResults();
+    else load(null);
+  }
+
+  return {
+    update(route) {
+      const next = searchState(route, facets);
+      if (JSON.stringify(state) === JSON.stringify(next)) return true;
+      if (next.project !== state.project || next.mode !== state.mode) semanticHelp = null;
+      state = next;
+      if (input.value !== state.query) input.value = state.query;
+      drawControls();
+      restart();
+      return true;
+    },
+    async refresh(change) {
+      const current = await ui.api.settings();
+      if (!change.canApply()) return;
+      const changed = settings === null || current.semantic_search !== settings.semantic_search ||
+        current.semantic_fix !== settings.semantic_fix;
+      settings = current;
+      if (changed) {
+        drawControls();
+        restart();
+      }
+    },
+  };
+}
