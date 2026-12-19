@@ -337,10 +337,11 @@ export function zoneLabel(clock) {
   return el("span", { class: "zone", "data-zone": true }, "Times in " + clock.zone);
 }
 
-export function statusChip(vocabulary, { status, type, resolution }, { fit } = { fit: false }) {
+export function statusChip(vocabulary, { status, type, resolution, disposition }, { fit } = { fit: false }) {
   const decision = type === "decision";
-  const key = decision ? resolution ?? (status === "closed" ? "answered" : "open") : status;
-  const label = (decision ? vocabulary.decisions : vocabulary.status)[key];
+  const closure = !decision && status === "closed" && Object.hasOwn(vocabulary.closures, disposition ?? "");
+  const key = decision ? resolution ?? (status === "closed" ? "answered" : "open") : closure ? disposition : status;
+  const label = (decision ? vocabulary.decisions : closure ? vocabulary.closures : vocabulary.status)[key];
   if (label === undefined) throw new RangeError("Unknown status: " + key);
   return el("span", { class: fit ? "chip chip-fit" : "chip", "data-status": key }, label);
 }

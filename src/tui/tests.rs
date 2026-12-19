@@ -10341,6 +10341,36 @@ fn all_tasks_aligns_status_chips() {
 }
 
 #[test]
+fn rejected_closure_has_its_own_status_chip() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('4'));
+    respond(
+        &mut app,
+        json!({"items":[
+            {"project":PROJECT,"id":"T1","title":"First","status":"planned"},
+            {"project":PROJECT,"id":"T2","title":"Second","status":"closed","disposition":"completed"},
+            {"project":PROJECT,"id":"T3","title":"Third","status":"closed","disposition":"rejected"}
+        ]}),
+    );
+    let screen = render(&mut app, 120, 40).0;
+    let (buffer, _) = render_buffer(&mut app, 120, 40, jiff::Timestamp::UNIX_EPOCH);
+    let colour = |chip: &str| {
+        let (y, row) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(chip))
+            .unwrap_or_else(|| panic!("{chip} missing: {screen}"));
+        let x = row.split_once(chip).unwrap().0.chars().count();
+        buffer[(x as u16, y as u16)].fg
+    };
+    assert_ne!(colour("✕ Rejected"), colour("✓ Closed"));
+    assert!(
+        screen.contains("T2 Second") && screen.contains("T3 Third"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn overview_rail_leaves_two_columns() {
     let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
     overview_reply(

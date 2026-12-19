@@ -61,6 +61,8 @@ def run(binary, root):
         roots = ["X-01", "W-01", "V-01", "Y-01", "Z-01", "U-01", "P-01", "C-01", "B-01", "A-01"]
         result = ordered(api, project, children=True)
         assert result == roots, (result, roots)
+        closed = api.call("task_list", project, children=True, status="closed", limit=10)["items"]
+        assert [(item["title"], item["disposition"]) for item in closed] == [("B-01", None), ("A-01", "rejected")], closed
         assert ordered(api, project) == roots[:1] + ["S-Z", "S-A"] + roots[1:]
         assert ordered(api, project, text="S-Z") == ["X-01", "S-Z"]
         api.call("task_update", project, author={"kind":"owner"}, task=ids["A-01"], status="paused")

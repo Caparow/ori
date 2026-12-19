@@ -109,7 +109,7 @@ pub(super) fn status_role(state: &str) -> Role {
         "open" => Role::Needs,
         "paused" => Role::Attention,
         "closed" => Role::Success,
-        "answered" | "planned" => Role::Muted,
+        "answered" | "planned" | "rejected" => Role::Muted,
         "in-progress" => Role::Accent,
         _ => Role::Text,
     }

@@ -981,6 +981,21 @@ async function decisionProjectionAndTopLevel(base, api) {
   assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(group + " [role=treeitem]")})]
     .map(e=>[e.dataset.taskId,e.getAttribute('aria-level')])`), [[root, "1"], [child, "2"]],
   "All tasks promotes the child under the retained root and omits the decision");
+
+  const closure = {};
+  for (const disposition of ["completed", "rejected"]) {
+    closure[disposition] = (await api("task_add", { project: proj, type: "task", title: "Closed as " + disposition, author: OWNER })).id;
+    await api("task_update", { project: proj, task: closure[disposition], status: "closed", disposition, author: OWNER });
+  }
+  await openProject(base, proj, { filter: "all" });
+  const chip = (id) => evaluate(`(()=>{const e=document.querySelector(${js(row(id) + " .chip")});const s=getComputedStyle(e);
+    return {text:e.innerText,status:e.dataset.status,colour:s.color,background:s.backgroundColor};})()`);
+  const completed = await chip(closure.completed), rejected = await chip(closure.rejected);
+  assert.deepEqual([completed.text, completed.status], ["Closed", "closed"], "Completed closure reads Closed");
+  assert.deepEqual([rejected.text, rejected.status], ["Rejected", "rejected"], "Rejected closure reads Rejected");
+  assert.notEqual(rejected.colour, completed.colour, "Rejected chip colour differs from Closed");
+  assert.notEqual(rejected.background, completed.background, "Rejected chip background differs from Closed");
+  assert.deepEqual((await shownIds()).slice(-2), [closure.completed, closure.rejected], "Rejected closure sorts after other closed tasks");
 }
 
 async function standaloneDecisionProject(base, api, fixture) {

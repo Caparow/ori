@@ -68,6 +68,8 @@ pub(crate) fn display_status(row: &Value) -> Option<&str> {
         } else {
             "open"
         }))
+    } else if status == "closed" && row["disposition"] == "rejected" {
+        Some("rejected")
     } else {
         Some(status)
     }
@@ -140,10 +142,14 @@ const STATUS: &[(&str, &str, &str)] = &[
 const DECISION_STATES: &[(&str, &str, &str)] =
     &[("open", "Open", "?"), ("answered", "Answered", "✓")];
 
+// Shown in place of "closed" for the matching close disposition; not a status.
+const CLOSURE_STATES: &[(&str, &str, &str)] = &[("rejected", "Rejected", "✕")];
+
 pub(crate) fn status_label(status: &str) -> &str {
     STATUS
         .iter()
         .chain(DECISION_STATES)
+        .chain(CLOSURE_STATES)
         .find(|(key, _, _)| *key == status)
         .map_or(status, |(_, label, _)| label)
 }
@@ -152,6 +158,7 @@ pub(crate) fn status_glyph(status: &str) -> &str {
     STATUS
         .iter()
         .chain(DECISION_STATES)
+        .chain(CLOSURE_STATES)
         .find(|(key, _, _)| *key == status)
         .map_or("", |(_, _, glyph)| glyph)
 }
@@ -311,9 +318,14 @@ pub(crate) fn module() -> String {
         .iter()
         .map(|&(key, label, _)| (key, label))
         .collect();
+    let closures: Vec<_> = CLOSURE_STATES
+        .iter()
+        .map(|&(key, label, _)| (key, label))
+        .collect();
     let glyphs: Vec<_> = STATUS
         .iter()
         .chain(DECISION_STATES)
+        .chain(CLOSURE_STATES)
         .map(|&(key, _, glyph)| (key, glyph))
         .collect();
     let mut module = String::new();
@@ -328,6 +340,7 @@ pub(crate) fn module() -> String {
         ("statusGlyphs", glyphs.as_slice()),
         ("events", EVENTS),
         ("decisions", decisions.as_slice()),
+        ("closures", closures.as_slice()),
         ("kinds", KINDS),
         ("relations", RELATIONS),
         ("flows", FLOWS),
@@ -381,6 +394,27 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn rejected_closure_displays_as_rejected() {
+        let rejected = json!({"type":"task","status":"closed","disposition":"rejected"});
+        assert_eq!(display_status(&rejected), Some("rejected"));
+        assert_eq!(status_label("rejected"), "Rejected");
+        assert!(!status_glyph("rejected").is_empty());
+        assert_ne!(status_glyph("rejected"), status_glyph("closed"));
+        for row in [
+            json!({"type":"task","status":"closed","disposition":"completed"}),
+            json!({"type":"task","status":"closed","disposition":null}),
+            json!({"type":"task","status":"closed"}),
+        ] {
+            assert_eq!(display_status(&row), Some("closed"));
+        }
+        let reopened = json!({"type":"task","status":"planned","disposition":"rejected"});
+        assert_eq!(display_status(&reopened), Some("planned"));
+        let decision = json!({"type":"decision","status":"closed","disposition":"rejected"});
+        assert_eq!(display_status(&decision), Some("answered"));
+        assert!(STATUS.iter().all(|(key, _, _)| *key != "rejected"));
     }
 
     #[test]

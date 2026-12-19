@@ -227,7 +227,7 @@ function rowItem(ui, row, depth, project) {
       line ? el("span", { class: "desc" }, line) : null)),
   el("span", { class: "row-secondary" },
     el("span", { class: "meta" }, taskTags(ui.vocabulary, row), needs(row) ? needsInput() : null),
-    statusChip(ui.vocabulary, { status: row.status, type: row.type, resolution: null })));
+    statusChip(ui.vocabulary, { status: row.status, type: row.type, resolution: null, disposition: row.disposition })));
 }
 
 function validMap(value, check) {

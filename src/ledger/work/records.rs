@@ -409,7 +409,8 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
         json_extract(n.data,'$.finding.severity'),substr(json_extract(n.data,'$.assignee'),1,512),
         (SELECT json_group_array(public_id) FROM (SELECT t.public_id FROM task_links l JOIN task_ids t ON t.owner=l.target
             WHERE l.source=n.id AND l.relation='block' ORDER BY l.target LIMIT {LISTED_BLOCKS})),
-        (SELECT count(*) FROM task_links WHERE source=n.id AND relation='block'),{is_context}
+        (SELECT count(*) FROM task_links WHERE source=n.id AND relation='block'),{is_context},
+        json_extract(n.data,'$.disposition')
         FROM {source} JOIN task_ids i ON i.owner=n.id LEFT JOIN task_ids p ON p.owner={parent}
         JOIN entry_status s ON s.entry_id=n.id WHERE {scope_filter} AND {selection}
         ORDER BY {order} LIMIT ?8");
@@ -440,7 +441,8 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
             "title":r.get::<_,String>(4)?,"status":r.get::<_,String>(10)?,"desc":r.get::<_,String>(11)?,"needs_input":r.get::<_,bool>(12)?,"finding_kind":r.get::<_,Option<String>>(5)?,
             "blocking":r.get::<_,Option<bool>>(6)?,"affected":serde_json::from_str::<Value>(&r.get::<_,String>(7)?)?,
             "severity":r.get::<_,Option<String>>(15)?,"assignee":r.get::<_,Option<String>>(16)?,
-            "blocks":serde_json::from_str::<Value>(&r.get::<_,String>(17)?)?,"blocks_count":r.get::<_,i64>(18)?});
+            "blocks":serde_json::from_str::<Value>(&r.get::<_,String>(17)?)?,"blocks_count":r.get::<_,i64>(18)?,
+            "disposition":r.get::<_,Option<String>>(20)?});
         if r.get::<_, bool>(19)? {
             value["context"] = true.into();
         }

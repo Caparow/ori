@@ -111,6 +111,8 @@ a.btn:hover{text-decoration:none}
 .chip[data-status=paused]::before{width:7px;border-left:2.5px solid currentColor;border-right:2.5px solid currentColor;border-radius:var(--r-none)}
 .chip[data-status=closed]{color:var(--done);background:var(--done-soft)}
 .chip[data-status=closed]::before{background:currentColor}
+.chip[data-status=rejected]{color:var(--muted);background:var(--raised)}
+.chip[data-status=rejected]::before{content:"×";width:auto;height:auto;font-weight:800;font-size:13px;line-height:1;border-radius:var(--r-none)}
 .chip[data-status=open]{color:var(--you);background:var(--you-soft)}
 .chip[data-status=open]::before{content:"?";width:auto;height:auto;font-weight:800;font-size:12px;border-radius:var(--r-none)}
 .chip[data-status=answered]{color:var(--done);background:var(--done-soft)}
