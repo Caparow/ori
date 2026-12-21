@@ -343,7 +343,8 @@ export function boot(window) {
 
   function applyRestore() {
     const restore = state.restore;
-    if (restore === null) return;
+    // Only the page needs to finish rendering. A dialog request can outlive the dialog.
+    if (restore === null || state.mounted.loading) return;
     state.restore = null;
     if (restore.scroll !== null) window.scrollTo(0, restore.scroll);
     if (restore.focus === null) return;
@@ -541,7 +542,10 @@ export function boot(window) {
           .catch((error) => window.reportError(error));
       },
       refresh: () => enqueue({ fetch: true, projects: null, view: true, layers: new Set() }),
-      reloadView: () => enqueue({ fetch: false, projects: null, view: true, reload: true, layers: new Set() }),
+      reloadView() {
+        state.mounted.loading = true;
+        return enqueue({ fetch: false, projects: null, view: true, reload: true, layers: new Set() });
+      },
     }),
     drafts,
     toast: createToasts(byId("toasts")),
@@ -654,6 +658,7 @@ export function boot(window) {
     renderNav();
     renderView(next);
     syncLayers(next);
+    applyRestore();
     scheduleZone();
   }
 
@@ -667,25 +672,11 @@ export function boot(window) {
     clearConnecting();
     const empty = state.overview.status.projects.length === 0;
     const key = (empty ? "empty:" : "") + route.view + "\n" + (route.project ?? "");
-    if (state.mounted !== null && state.mounted.key === key && state.mounted.view.update(route)) {
-      const restore = state.restore;
-      if (restore !== null && state.queue.running !== null) {
-        // A rejection of the queue reaches the callers of enqueue; this continuation only restores the view.
-        state.queue.running.then(() => {
-          if (state.restore === restore) applyRestore();
-        }, () => {});
-      } else {
-        applyRestore();
-      }
-      return;
-    }
+    if (state.mounted !== null && state.mounted.key === key && state.mounted.view.update(route)) return;
     state.mounted?.view.dispose();
     const view = empty ? emptyWorkspace(ui, viewRoot, route.view, register) : mountView(ui, viewRoot, route);
-    const mount = { key, view, stale: new Set() };
-    state.mounted = mount;
-    enqueue({ fetch: false, projects: null, view: true, layers: new Set() }).then(() => {
-      if (state.mounted === mount) applyRestore();
-    });
+    state.mounted = { key, view, stale: new Set(), loading: true };
+    enqueue({ fetch: false, projects: null, view: true, layers: new Set() });
   }
 
   // Modal layers: after every render the host's stack equals the route's chain.
@@ -1131,6 +1122,10 @@ export function boot(window) {
       if (canApply()) {
         mount.stale.clear();
         await refreshOwner(part, viewRoot, mount.view, { projects: changes, overview, canApply, reload, initial: false });
+        if (state.mounted === mount && mount.loading && !state.queue.pending?.reload) {
+          mount.loading = false;
+          applyRestore();
+        }
         // Dirty kept cards were skipped: their refresh stays pending until the layer settles.
         if (state.mounted === mount && drafts.dirty(viewRoot)) for (const changed of changes) mount.stale.add(changed);
       }

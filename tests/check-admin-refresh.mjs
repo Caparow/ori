@@ -40,9 +40,32 @@ test("Markdown handles large unmatched delimiter runs without repeated suffix sc
 
 // Exercise the shell's private queue without starting the DOM or EventSource.
 const app = await readFile(new URL("../src/admin/app.js", import.meta.url), "utf8");
+const restore = app.slice(app.indexOf("  function applyRestore("), app.indexOf("  function confirmNavigation("));
 const queue = app.slice(app.indexOf("  function enqueue("), app.indexOf("  function onSnapshot("));
 const createQueue = new Function("state", "api", "DAEMON_UNREACHABLE", "viewRoot", "drafts",
-  "idle", "loadOverview", "renderNav", queue + "\nreturn enqueue;");
+  "idle", "loadOverview", "renderNav", "window", restore + queue + "\nreturn { enqueue, applyRestore };");
+
+test("a refresh skipped for a dirty draft cannot defer scroll restoration until the draft closes", async () => {
+  const project = "BCN";
+  const state = {
+    queue: { pending: null, running: null }, route: { project }, overview: { status: { projects: [{ project }] } },
+    mounted: { view: { refresh: async () => {} }, stale: new Set(), loading: false }, layers: [],
+    restore: { scroll: 0, focus: null },
+  };
+  let scroll;
+  let dirty = true;
+  const { enqueue, applyRestore } = createQueue(state, {}, DAEMON_UNREACHABLE, {}, { dirty: () => dirty },
+    async () => {}, async () => true, () => {}, { scrollTo: (_, y) => { scroll = y; } });
+  const pending = enqueue({ fetch: true, projects: null, view: true, layers: new Set() });
+  applyRestore();
+  assert.equal(scroll, 0);
+  scroll = 1150;
+  await pending;
+  assert(state.mounted.stale.has(project));
+  dirty = false;
+  await enqueue({ fetch: false, projects: state.mounted.stale, view: true, layers: new Set() });
+  assert.equal(scroll, 1150);
+});
 
 for (const owner of ["project", "task", "task with failed read", "opening task"]) {
   test(owner + " applies a queued timeline filter once", async () => {
@@ -79,10 +102,10 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
     } };
     const state = {
       queue: { pending: null, running: null }, route: { project }, overview: { status: { projects: [{ project }] } },
-      mounted: task ? null : { view, stale: new Set() },
+      restore: null, mounted: task ? null : { view, stale: new Set() },
       layers: task ? [{ kind: "dialog", object: view, ref: { project }, handle: { root: () => root }, stale: new Set() }] : [],
     };
-    const enqueue = createQueue(state, api, DAEMON_UNREACHABLE, root, { dirty: () => false },
+    const { enqueue } = createQueue(state, api, DAEMON_UNREACHABLE, root, { dirty: () => false },
       async () => {}, async () => true, () => {});
     const live = () => enqueue({ fetch: true, projects: new Set([project]), view: false, layers: new Set() });
     if (owner === "opening task") {

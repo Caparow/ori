@@ -21,6 +21,7 @@ const PHRASE = "BeaconScopeMarker";
 const INDEX_FILE = "portal-search-index.txt";
 const INDEX_TEXT = "PartialCoverageMarker";
 const PAGING = "Survey note [1-3][0-9]\\b";
+const SETTINGS_PATH = "/api/StatusService/settings";
 const QUERY_PATH = "/api/SearchService/searchQuery";
 const SEMANTIC_TITLE = "Restore interrupted transfers when the laptop wakes up.";
 const SEMANTIC_TEXT = "Restart downloads after notebook sleep";
@@ -52,7 +53,7 @@ const url = (fixture, params) => origin(fixture) + "/" + (params ? "?" + new URL
 const control = (key) => SEARCH + ' button[data-focus=' + js("search-" + key) + ']';
 const group = (path, id) => RESULTS + ' [data-project=' + js(path) + '][data-task-id=' + js(id) + ']';
 const file = (name) => 'a[data-artifact=' + js(name) + ']';
-const settingRequests = (requests) => requests.filter(({ url }) => url.endsWith("/api/StatusService/settings"));
+const settingRequests = (requests) => requests.filter(({ url }) => url.endsWith(SETTINGS_PATH));
 const pressed = (selector) => attr(selector, "aria-pressed");
 
 function startWithIndexingHold(path) {
@@ -250,6 +251,31 @@ async function debounce(fixture) {
   await idle();
   await key("Escape");
   await gone(MODAL);
+}
+
+async function scrollAfterSearch(fixture) {
+  await navigate(url(fixture));
+  await ready("#view [data-view=needs] .queue [data-group]");
+  let held = false;
+  const hold = await session.interceptRequests("*" + SETTINGS_PATH, () => {
+    held = true;
+    return "hold";
+  });
+  try {
+    await key("/");
+    await ready(INPUT);
+    await wait(() => held, "Search settings held");
+    await type(PHRASE);
+    await key("Escape");
+    await gone(MODAL);
+    await evaluate('document.addEventListener("scrollend", () => window.scrolled = scrollY, { once: true })');
+    await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: 600, y: 400, deltaX: 0, deltaY: 1304 });
+    const scrolled = await wait(() => evaluate("window.scrolled"), "Dashboard scrolled after closing search");
+    await session.releaseResponse(hold, "text", SETTINGS_PATH);
+    assert.equal(await evaluate("scrollY"), scrolled, "Late search settings preserve dashboard scrolling");
+  } finally {
+    await hold.remove();
+  }
 }
 
 async function openingAndChips(fixture, task, width) {
@@ -644,6 +670,7 @@ try {
   const api = adminApi(fixture.port);
   const task = await seedFields(fixture, api);
   await session.start();
+  await scrollAfterSearch(fixture);
   await forEachLayout(async ({ width }) => {
     await openingAndChips(fixture, task, width);
     await resultLinks(fixture, task);

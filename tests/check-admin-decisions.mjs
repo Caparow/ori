@@ -222,7 +222,6 @@ async function draftUnderDialogs(base, api, fixture) {
     await wait(() => pending, "Search settings pending");
     await click(CLOSE);
     await gone(MODAL);
-    // History restores the dashboard scroll after the pending refresh completes.
     await session.releaseResponse(hold, "text", settings);
   } finally {
     await hold.remove();
@@ -243,7 +242,28 @@ async function draftUnderDialogs(base, api, fixture) {
   assert.equal(await evaluate("history.state.id"), entry);
   assert.equal(session.prompts(), prompts);
   assert.equal(await node(reason(selector), "value"), REASON);
-  await cancel(selector);
+  // Cancel releases the dashboard refresh deferred by the dirty decision.
+  const tasks = "/api/TaskService/taskList";
+  let held = false;
+  const refresh = await interceptRequests("*" + tasks, () => {
+    held = true;
+    return "hold";
+  });
+  try {
+    await cancel(selector);
+    await wait(() => held, "Dashboard refresh after cancel");
+    await focusIn(option(selector, 1));
+    await evaluate(`window.oldOption = document.activeElement;
+      document.addEventListener("scrollend", () => window.scrolled = scrollY, { once: true })`);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: 600, y: 400, deltaX: 0, deltaY: 1304 });
+    const offset = await wait(() => evaluate("window.scrolled"), "Dashboard scrolled after cancel");
+    await session.releaseResponse(refresh, "text", tasks);
+    await wait(() => evaluate("!window.oldOption.isConnected"), "Decision controls replaced");
+    await focusIn(option(selector, 1));
+    assert.equal(await evaluate("scrollY"), offset, "Restoring decision focus preserves dashboard scrolling");
+  } finally {
+    await refresh.remove();
+  }
 }
 
 async function needs(base, api, fixture, width) {

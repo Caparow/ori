@@ -453,7 +453,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
         : [...card.querySelectorAll("[" + focused.name + "]")].find((item) => item.getAttribute(focused.name) === focused.value);
       const target = same ?? card.querySelector(".decision-open") ?? card;
       if (target === card) card.setAttribute("tabindex", "-1");
-      target.focus();
+      target.focus({ preventScroll: true });
     }
   }
 
