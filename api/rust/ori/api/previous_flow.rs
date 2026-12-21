@@ -11,7 +11,7 @@ pub struct PreviousFlow {
     pub wait: Option<Wait>,
     pub outcome: Option<String>,
     pub previous_state: Option<String>,
-    pub open_passes: Vec<OpenPass>,
+    pub open_passes: Option<Vec<OpenPass>>,
 }
 
 
@@ -77,12 +77,15 @@ impl PreviousFlow {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
-        obj.insert("openPasses".to_string(), {
+        obj.insert("openPasses".to_string(), match &self.open_passes {
+            None => serde_json::Value::Null,
+            Some(v) => {
             let mut items = Vec::new();
-            for item in (self.open_passes).iter() {
+            for item in ((*v)).iter() {
                 items.push((*item).encode_json(ctx)?);
             }
             serde_json::Value::Array(items)
+        },
         });
         Ok(serde_json::Value::Object(obj))
     }
@@ -117,12 +120,15 @@ impl PreviousFlow {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("PreviousFlow: {}", e)))?),
             },
-            open_passes: {
+            open_passes: match obj.get("openPasses") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
                 let mut items = Vec::new();
-                for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "openPasses", "PreviousFlow")?, "PreviousFlow")?.iter() {
+                for item in crate::baboon_runtime::json_tools::expect_array(v, "PreviousFlow")?.iter() {
                     items.push(OpenPass::decode_json(ctx, item)?);
                 }
                 items
+            }),
             },
         })
     }
@@ -258,9 +264,15 @@ impl crate::baboon_runtime::BaboonBinEncode for PreviousFlow {
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
-                crate::baboon_runtime::bin_tools::write_i32(&mut buffer, value.open_passes.len() as i32)?;
-            for item in (value.open_passes).iter() {
-                item.encode_ueba(ctx, &mut buffer)?;
+                match &value.open_passes {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
             }
                 let after = buffer.len();
                 let length = after - before;
@@ -315,9 +327,15 @@ impl crate::baboon_runtime::BaboonBinEncode for PreviousFlow {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
-            crate::baboon_runtime::bin_tools::write_i32(writer, value.open_passes.len() as i32)?;
-            for item in (value.open_passes).iter() {
-                item.encode_ueba(ctx, writer)?;
+            match &value.open_passes {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, writer)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -357,8 +375,11 @@ impl crate::baboon_runtime::BaboonBinDecode for PreviousFlow {
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
         let open_passes = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
             let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
             (0..count).map(|_| Ok(OpenPass::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        }) }
         };
         Ok(PreviousFlow {
             address,

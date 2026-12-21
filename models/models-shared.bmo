@@ -374,7 +374,7 @@ data PreviousFlow {
   wait: opt[Wait]
   outcome: opt[str]
   previousState: opt[str]
-  openPasses: lst[OpenPass]
+  openPasses: opt[lst[OpenPass]]
 }
 
 data BudgetReceipt {

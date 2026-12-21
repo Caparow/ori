@@ -12,7 +12,7 @@ export declare class PreviousFlow implements BaboonGeneratedLatest {
     private readonly _outcome;
     private readonly _previousState;
     private readonly _openPasses;
-    constructor(address: string | undefined, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass>);
+    constructor(address: string | undefined, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass> | undefined);
     get address(): string | undefined;
     get state(): string;
     get revision(): bigint;
@@ -21,7 +21,7 @@ export declare class PreviousFlow implements BaboonGeneratedLatest {
     get wait(): Wait | undefined;
     get outcome(): string | undefined;
     get previousState(): string | undefined;
-    get openPasses(): Array<OpenPass>;
+    get openPasses(): Array<OpenPass> | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         address?: string | undefined;
@@ -32,7 +32,7 @@ export declare class PreviousFlow implements BaboonGeneratedLatest {
         wait?: Wait | undefined;
         outcome?: string | undefined;
         previousState?: string | undefined;
-        openPasses?: Array<OpenPass>;
+        openPasses?: Array<OpenPass> | undefined;
     }): PreviousFlow;
     static fromPlain(obj: {
         address: string | undefined;
@@ -43,7 +43,7 @@ export declare class PreviousFlow implements BaboonGeneratedLatest {
         wait: Wait | undefined;
         outcome: string | undefined;
         previousState: string | undefined;
-        openPasses: Array<OpenPass>;
+        openPasses: Array<OpenPass> | undefined;
     }): PreviousFlow;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

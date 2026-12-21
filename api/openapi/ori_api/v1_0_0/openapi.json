@@ -2233,8 +2233,7 @@
         "type" : "object",
         "required" : [
           "state",
-          "revision",
-          "openPasses"
+          "revision"
         ],
         "properties" : {
           "address" : {
@@ -2305,10 +2304,17 @@
             ]
           },
           "openPasses" : {
-            "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/ori_api_OpenPass"
-            }
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ori_api_OpenPass"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },

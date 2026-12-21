@@ -15,7 +15,12 @@ import tempfile
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from ori_api.ori.api.ActivityService_Client import ActivityServiceClient
+from ori_api.ori.api.FlowService_Client import FlowServiceClient
+from ori_api.ori.api.activityservice.timeline.In import In as Timeline
+from ori_api.ori.api.flowservice.flowstatus.In import In as FlowStatus
 from support.daemon import start_daemon
+from support.rpc import client
 from support.static_snapshot import entry, write
 
 support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
@@ -217,11 +222,37 @@ def validate_fields(cli, root):
     api = support["Mcp"](cli)
     result = api.call("flow_budget_adopt", project, author={"kind":"owner"}, task="SC-T-1", used=0, cap=3, deadline=deadline)
     assert result["deadline"] == deadline
+    imported_flow_history(cli, project, api)
     for number in (2, 3, 4):
         task_id = f"SC-Q-{number}"
         history = api.call("task_history", project, task=task_id, status=["closed"])["events"]
         assert len(history) == 1 and history[0].get("description") is None, history
         assert history[0].get("previous_status") == ("planned" if number == 4 else None)
+
+
+def imported_flow_history(cli, project, api):
+    origin = "http://127.0.0.1:" + cli[2]
+    task = "SC-T-1"
+    flows = client(origin, FlowServiceClient)
+    status = FlowStatus(project=str(project), task=task)
+    api.call("flow_pass_reserve", project, task=task, key="check", assignment="Verify", author=owner)
+    active, = flows.flowStatus_json(status).flow.openPasses
+    assert active.key == "check"
+    api.call("flow_pause", project, task=task, author=owner)
+    api.call("flow_pass_finish", project, task=task, key="check", outcome="Verified", author=owner)
+    api.call("flow_resume", project, task=task, author=owner)
+    assert flows.flowStatus(status).flow.openPasses == []
+    api.call("flow_close", project, task=task, outcome="Done", author=owner)
+
+    activity = client(origin, ActivityServiceClient)
+    query = Timeline(project=str(project), task=task, event=["flow_pause", "flow_resume", "flow_close"],
+                     all=None, cursor=None, descendants=None, limit=None, since=None, until=None)
+    for read in (activity.timeline_json, activity.timeline):
+        closed, resumed, paused = read(query).items
+        assert paused.payload.previous.state == "running"
+        assert paused.payload.previous.openPasses is None
+        assert resumed.payload.previous.openPasses == [active]
+        assert closed.payload.previous.openPasses == []
 
 
 def state(api, project):

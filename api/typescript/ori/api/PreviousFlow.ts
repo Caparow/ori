@@ -12,9 +12,9 @@ export class PreviousFlow implements BaboonGeneratedLatest {
     private readonly _wait: Wait | undefined;
     private readonly _outcome: string | undefined;
     private readonly _previousState: string | undefined;
-    private readonly _openPasses: Array<OpenPass>;
+    private readonly _openPasses: Array<OpenPass> | undefined;
 
-    constructor(address: string | undefined, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass>) {
+    constructor(address: string | undefined, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass> | undefined) {
         this._address = address
         this._state = state
         this._revision = revision
@@ -50,7 +50,7 @@ export class PreviousFlow implements BaboonGeneratedLatest {
     public get previousState(): string | undefined {
         return this._previousState;
     }
-    public get openPasses(): Array<OpenPass> {
+    public get openPasses(): Array<OpenPass> | undefined {
         return this._openPasses;
     }
 
@@ -64,11 +64,11 @@ export class PreviousFlow implements BaboonGeneratedLatest {
             wait: this._wait !== undefined ? this._wait : undefined,
             outcome: this._outcome !== undefined ? this._outcome : undefined,
             previousState: this._previousState !== undefined ? this._previousState : undefined,
-            openPasses: this._openPasses
+            openPasses: this._openPasses !== undefined ? this._openPasses : undefined
         };
     }
 
-    public with(overrides: {address?: string | undefined; state?: string; revision?: bigint; checkpoint?: string | undefined; next?: string | undefined; wait?: Wait | undefined; outcome?: string | undefined; previousState?: string | undefined; openPasses?: Array<OpenPass>}): PreviousFlow {
+    public with(overrides: {address?: string | undefined; state?: string; revision?: bigint; checkpoint?: string | undefined; next?: string | undefined; wait?: Wait | undefined; outcome?: string | undefined; previousState?: string | undefined; openPasses?: Array<OpenPass> | undefined}): PreviousFlow {
         return new PreviousFlow(
             'address' in overrides ? overrides.address! : this._address,
             'state' in overrides ? overrides.state! : this._state,
@@ -82,7 +82,7 @@ export class PreviousFlow implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {address: string | undefined; state: string; revision: bigint; checkpoint: string | undefined; next: string | undefined; wait: Wait | undefined; outcome: string | undefined; previousState: string | undefined; openPasses: Array<OpenPass>}): PreviousFlow {
+    public static fromPlain(obj: {address: string | undefined; state: string; revision: bigint; checkpoint: string | undefined; next: string | undefined; wait: Wait | undefined; outcome: string | undefined; previousState: string | undefined; openPasses: Array<OpenPass> | undefined}): PreviousFlow {
         return new PreviousFlow(
             obj.address,
             obj.state,
@@ -143,7 +143,7 @@ export class PreviousFlow_JsonCodec {
             "wait": value.wait === undefined ? null : Wait_JsonCodec.instance.encode(BaboonCodecContext.Default, value.wait),
             "outcome": value.outcome === undefined ? null : value.outcome,
             "previousState": value.previousState === undefined ? null : value.previousState,
-            "openPasses": Array.from(value.openPasses).map(item => OpenPass_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "openPasses": value.openPasses === undefined ? null : Array.from(value.openPasses).map(item => OpenPass_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): PreviousFlow {
@@ -161,7 +161,7 @@ export class PreviousFlow_JsonCodec {
             obj["wait"] === undefined || obj["wait"] === null ? undefined : obj["wait"] === undefined || obj["wait"] === null ? undefined : Wait_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["wait"]),
             obj["outcome"] === undefined || obj["outcome"] === null ? undefined : obj["outcome"] === undefined || obj["outcome"] === null ? undefined : obj["outcome"] as string,
             obj["previousState"] === undefined || obj["previousState"] === null ? undefined : obj["previousState"] === undefined || obj["previousState"] === null ? undefined : obj["previousState"] as string,
-            (obj["openPasses"] as unknown[]).map(item => OpenPass_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            obj["openPasses"] === undefined || obj["openPasses"] === null ? undefined : obj["openPasses"] === undefined || obj["openPasses"] === null ? undefined : (obj["openPasses"] as unknown[]).map(item => OpenPass_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
         )
     }
 
@@ -313,9 +313,14 @@ export class PreviousFlow_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.openPasses === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
                 BinTools.writeI32(buffer, Array.from(value.openPasses).length);
-            for (const item of value.openPasses) {
-                OpenPass_UEBACodec.instance.encode(ctx, item, buffer);
+                for (const item of value.openPasses) {
+                    OpenPass_UEBACodec.instance.encode(ctx, item, buffer);
+                }
             }
                 const after = buffer.position();
                 const length = after - before;
@@ -364,9 +369,14 @@ export class PreviousFlow_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.previousState);
             }
-            BinTools.writeI32(writer, Array.from(value.openPasses).length);
-            for (const item of value.openPasses) {
-                OpenPass_UEBACodec.instance.encode(ctx, item, writer);
+            if (value.openPasses === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.openPasses).length);
+                for (const item of value.openPasses) {
+                    OpenPass_UEBACodec.instance.encode(ctx, item, writer);
+                }
             }
         }
     }
@@ -386,7 +396,7 @@ export class PreviousFlow_UEBACodec {
         const wait = (BinTools.readByte(reader) === 0 ? undefined : Wait_UEBACodec.instance.decode(ctx, reader));
         const outcome = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const previousState = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
-        const openPasses = Array.from({ length: BinTools.readI32(reader) }, () => OpenPass_UEBACodec.instance.decode(ctx, reader));
+        const openPasses = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => OpenPass_UEBACodec.instance.decode(ctx, reader)));
         return new PreviousFlow(
             address,
             state,
