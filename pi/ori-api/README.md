@@ -51,7 +51,7 @@ try {
 import { Changes } from "ori-api";
 
 const subscription = new Changes(daemon, {
-  online(connected, error) { console.log(connected ? "Refresh from snapshot" : error); },
+  online(connected, error) { console.log(connected ? subscription.projects : error); },
   invalidate() { console.log("Discard pending reads"); },
   changed() { console.log("Read the latest state"); },
 });
@@ -60,4 +60,4 @@ subscription.setActive(true);
 subscription.setActive(false);
 ```
 
-Share one subscription among callers. `online` reports snapshots and disconnections. `invalidate` runs immediately on a changed generation, then `changed` coalesces refreshes. Deactivation cancels the stream and reconnect timers. The caller decides which records to read again.
+Share one subscription among callers. `online` reports snapshots and disconnections. The `Changes.projects` getter returns the latest known project paths as a read-only array, or an empty array while disconnected. Read it again in `changed` to pick up new registrations. `invalidate` runs immediately on a changed generation, then `changed` coalesces refreshes. Deactivation cancels the stream and reconnect timers. The caller decides which records to read again.

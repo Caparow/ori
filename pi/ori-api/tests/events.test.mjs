@@ -70,6 +70,7 @@ test("a session shares its subscription, reconnects and ignores duplicate genera
   emit("event: snap");
   emit('shot\r\ndata: {"projects":[{"project":"/p","generation":1}]}\r\n\r\n');
   await until(() => changes.online, "online");
+  assert.deepEqual(changes.projects, ["/p"]);
   emit('event: change\ndata: {"project":"/p","generation":2}\n\n');
   await until(() => refreshed === 1, "refresh");
   emit('event: change\ndata: {"project":"/p","generation":2}\n\n');
@@ -80,6 +81,7 @@ test("a session shares its subscription, reconnects and ignores duplicate genera
   assert.equal(invalidations, 1);
   emit('event: snapshot\ndata: {"projects":[]}\n\n');
   await until(() => changes.online, "reconnected");
+  assert.deepEqual(changes.projects, []);
   assert.deepEqual(connection, [true, false, true]);
   changes.setActive(false);
   assert(signals[1].aborted);

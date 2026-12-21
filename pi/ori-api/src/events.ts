@@ -44,6 +44,7 @@ export class Changes {
   private running?: AbortController;
   private refresh?: NodeJS.Timeout;
   private connected = false;
+  private readonly known = new Map<string, number | undefined>();
 
   constructor(
     private readonly daemon: Daemon,
@@ -52,6 +53,10 @@ export class Changes {
 
   get online(): boolean {
     return this.connected;
+  }
+
+  get projects(): readonly string[] {
+    return this.connected ? [...this.known.keys()] : [];
   }
 
   setActive(active: boolean): void {
@@ -84,7 +89,7 @@ export class Changes {
         const active = AbortSignal.any([signal, connection.signal]);
         const { events } = await this.daemon.client(active).status.streamsJson(new StatusService.methods.streams.In());
         const body = await this.daemon.events(events, active);
-        const known = new Map<string, number | undefined>();
+        const known = this.known;
         for await (const message of messages(body)) {
           active.throwIfAborted();
           timeout.refresh();
