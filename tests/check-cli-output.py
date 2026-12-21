@@ -1,6 +1,7 @@
 """Golden output through the CLI and its private daemon."""
 from contextlib import ExitStack
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -9,12 +10,115 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
+from urllib.request import Request, urlopen
 
 start = runpy.run_path(str(Path(__file__).parent / "support/daemon.py"))["start_daemon"]
 
 
+def check_status(binary, root):
+    work = root / "status"
+    work.mkdir()
+    with ExitStack() as stack:
+        cli = start(stack, binary, root / "status-registry", os.environ)
+        origin = f"http://127.0.0.1:{cli[2]}"
+
+        def output(*args):
+            return subprocess.check_output([*cli, *args], cwd=work, text=True, timeout=15)
+
+        assert "init [PATH]" in output("--help") and "status " in output("--help")
+        assert "ori project add" in output("init", "--help")
+        assert "--json" in output("status", "-h")
+        for args in [("status", "--project", "."), ("status", "--all"), ("status", "init"),
+                     ("init", ".", "--project", "."), ("init", "--key")]:
+            bad = subprocess.run([*cli, *args], cwd=work, capture_output=True, text=True, timeout=15)
+            assert bad.returncode == 2 and not bad.stdout and "invalid_argument" in bad.stderr, bad
+        version = output("--version").split()[1]
+        empty = {
+            "cli_version": version, "daemon": "online", "semantic_search": False,
+            "portal": origin + "/", "mcp": origin + "/mcp", "baboon_http": origin + "/api/",
+            "baboon_ws": f"ws://127.0.0.1:{cli[2]}/api/ws",
+            "projects": {"registered": 0, "readable": 0}, "counts_complete": True,
+            "counts": {"open_root_tasks": 0, "open_decisions": 0, "running_flows": 0},
+        }
+        assert json.loads(output("--json", "status")) == empty
+        text = output("status")
+        for name in ("portal", "mcp", "baboon_http", "baboon_ws"):
+            assert empty[name] in text.split(), text
+        assert "0 of 0 readable" in text and "Partial" not in text
+        check_status_errors(binary, origin)
+
+        added = output("init", "--key", "HOME")
+        assert added == output("project", "add", "--key", "HOME")
+        assert json.loads(output("--project", ".", "init", "--json")) == json.loads(
+            output("project", "add", ".", "--json"))
+        second = work / "--json"
+        second.mkdir()
+        assert output("init", "--json", "--", "--json") == output("project", "add", str(second), "--json")
+        assert len(output("project", "list").splitlines()) == 2
+        task = json.loads(output("task", "add", "--type", "task", "--title", "Root", "--json"))["id"]
+        child = json.loads(output("task", "add", "--parent", task, "--type", "task",
+                                  "--title", "Child", "--json"))["id"]
+        output("flow", "start", child)
+        output("task", "add", "--type", "decision", "--parent", child, "--title", "Go?")
+        full = json.loads(output("status", "--json"))
+        assert full["counts_complete"] and full["projects"] == {"registered": 2, "readable": 2}
+        assert full["counts"] == {"open_root_tasks": 1, "open_decisions": 1, "running_flows": 1}, full
+        assert "Needs you" in output() and "Needs you" in output("project", "status", "--all")
+        second.rename(root / "hidden")
+        partial = json.loads(output("status", "--json"))
+        assert partial["projects"] == {"registered": 2, "readable": 1}
+        assert partial["counts"] == full["counts"] and not partial["counts_complete"]
+        assert "Partial workspace" in output("status")
+        work.rename(root / "hidden-work")
+        work = root
+        unavailable = json.loads(output("status", "--json"))
+        assert unavailable["projects"] == {"registered": 2, "readable": 0}
+        assert unavailable["counts"] is None and not unavailable["counts_complete"]
+        text = output("status")
+        assert "counts unavailable" in text and "Open root tasks" not in text
+
+
+def check_status_errors(binary, origin):
+    request = Request(origin + "/api/ProjectService/projectStatus", data=b'{"all":true,"limit":"1"}',
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=15) as reply:
+        page = json.load(reply)
+
+    class Stub(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/api/StatusService/settings":
+                code, body = 200, {"semanticSearch": True}
+            else:
+                code, body = response
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Stub) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            command = [binary, "status", "--port", str(server.server_port), "--json"]
+            response = (200, page)
+            assert json.loads(subprocess.check_output(command, timeout=15))["semantic_search"]
+            response = (503, {"code": "project_unavailable", "message": "Unavailable", "fix": "Restore it"})
+            bad = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            assert bad.returncode == 2 and not bad.stdout, bad
+            assert bad.stderr == "project_unavailable: Unavailable\nRestore it\n", bad
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def check(binary, root):
+    check_status(binary, root)
     with ExitStack() as stack:
         project = root / "work"
         project.mkdir()
@@ -176,7 +280,7 @@ def check(binary, root):
         offset = first["next_offset"]
         assert len(chunk.stdout.encode()) == offset and chunk.stderr == f"Next offset: {offset}\n"
         assert chunk.stdout + output("search","read",hits[0]["hit"],"--offset",str(offset)) == payload
-    for command in (("project","list"), ("mcp","tools")):
+    for command in (("project","list"), ("mcp","tools"), ("status", "--json")):
         result = run(*command)
         assert result.returncode == 2 and not result.stdout, result
         assert result.stderr.splitlines() == [

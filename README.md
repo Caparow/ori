@@ -14,10 +14,14 @@ Ori keeps a task ledger for each project. It provides a CLI, a custom MCP server
 
 With Nix flakes enabled, run `nix build .#ori`. From the checkout, run `export PATH="$PWD/result/bin:$PATH"` in each terminal. Start the daemon with `ori serve` in the first terminal.
 
-Open the [dashboard](http://127.0.0.1:7319/) or use a second terminal. The examples use an empty project directory and `jq` for JSON. Run the command blocks in order. Exit the terminal workbench with `q`.
+In a second terminal run `ori status` to check the connection and find the [dashboard](http://127.0.0.1:7319/), MCP and Baboon links. For another port use `ori status --port 7431`. The version shown belongs to the CLI. Semantic search shows the daemon’s configured setting.
+
+`ori status --json` reports registered and readable projects, open root tasks, open decisions and running flows. A partial workspace has `counts_complete: false`. Counts cover readable projects only. If every registered project is unavailable, `counts` is null. An empty workspace reports zero counts. Run bare `ori` for the workspace attention list or `ori project status` for one project.
+
+`ori init` registers the current directory. It is a shortcut for `ori project add` and accepts the same arguments, including a path or `--project PATH`, `--key` and `--json`. The examples use an empty project directory and `jq` for JSON. Run the command blocks in order. Exit the terminal workbench with `q`.
 
 ```sh
-ori project add . --key ORI
+ori init --key ORI
 ori task add --type task --title "Verify release evidence" --desc "Check retry timeout handling."
 ori project status
 ori tui

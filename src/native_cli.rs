@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 use std::{ffi::OsString, path::PathBuf};
 
 pub enum Action {
+    Status,
     Import(PathBuf),
     Call(&'static str),
     Store(PathBuf),
@@ -175,8 +176,12 @@ impl Native {
                 tokens.push("--all");
             }
         }
+        let init = tokens[0] == "init";
+        if init {
+            tokens.splice(..1, ["project", "add"]);
+        }
         let group = tokens[0];
-        if !OPERATIONS.iter().any(|op| op.path[0] == group) {
+        if group != "status" && !OPERATIONS.iter().any(|op| op.path[0] == group) {
             return Ok(None);
         }
         let mut native = Self {
@@ -186,6 +191,17 @@ impl Native {
             args: Map::new(),
             action: Action::Help(String::new()),
         };
+        if group == "status" {
+            ensure!(native.project.is_none(), "status takes no project");
+            native.action = match &tokens[1..] {
+                [] => Action::Status,
+                ["--help" | "-h"] => Action::Help(
+                    "Usage: ori status [--port PORT] [--json]\nShow daemon status, links and workspace counts.\n".into(),
+                ),
+                _ => bail!("usage: ori status [--port PORT] [--json]"),
+            };
+            return Ok(Some(native));
+        }
         if let Some(rest) = tokens.strip_prefix(&["project", "import"]) {
             native.action = match rest {
                 ["--help" | "-h"] => Action::Help(include_str!("project-import.md").into()),
@@ -231,6 +247,8 @@ impl Native {
         if matches!(tail.first(), Some(&"--help" | &"-h")) {
             native.action = Action::Help(if save {
                 "Usage: ori artifact save NAME [--task ID] [--revision R] [-o FILE]\n".into()
+            } else if init {
+                "Usage: ori init [PATH | --project PATH] [--key KEY] [--port PORT] [--json]\nAlias for ori project add. Register PATH or the current directory.\n".into()
             } else {
                 help(op)
             });

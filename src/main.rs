@@ -12,6 +12,7 @@ mod rpc;
 mod rpc_client;
 mod search;
 mod services;
+mod status;
 mod store;
 mod transport;
 mod tui;

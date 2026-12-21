@@ -290,15 +290,13 @@ pub(crate) async fn connect(port: u16) -> Result<RunningService<RoleClient, Clie
     ClientConfig::default()
         .serve(transport)
         .await
-        .with_context(|| {
-            crate::error::OriError::new(
-                crate::error::ErrorCode::DaemonUnreachable,
-                format!("Cannot connect to Ori at {address}."),
-            )
-        })
+        .with_context(|| crate::error::OriError::unreachable(port))
 }
 
 pub async fn run(native: Native) -> Result<()> {
+    if let Action::Status = native.action {
+        return crate::status::run(native.port, native.json).await;
+    }
     if let Action::Help(text) = native.action {
         return Ok(io::stdout().lock().write_all(text.as_bytes())?);
     }
@@ -339,7 +337,7 @@ pub async fn run(native: Native) -> Result<()> {
         Action::Store(_) => "artifact_add",
         Action::Save(_) => "artifact_show",
         Action::Chunk(_) => "artifact_upload_chunk",
-        Action::Help(_) | Action::Import(_) => unreachable!(),
+        Action::Help(_) | Action::Import(_) | Action::Status => unreachable!(),
     };
     let op = crate::operations::lookup(tool)?;
     let project = if op.has("project") && args.get("all") != Some(&Value::Bool(true)) {
@@ -359,7 +357,7 @@ pub async fn run(native: Native) -> Result<()> {
     let project_path_for_detail = project.clone();
     let mut search_feedback = None;
     let value = match native.action {
-        Action::Help(_) | Action::Import(_) => unreachable!(),
+        Action::Help(_) | Action::Import(_) | Action::Status => unreachable!(),
         Action::Store(path) => {
             transfer_file(
                 peer.peer(),

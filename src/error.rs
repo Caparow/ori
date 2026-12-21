@@ -42,6 +42,13 @@ impl fmt::Display for OriError {
 impl std::error::Error for OriError {}
 
 impl OriError {
+    pub(crate) fn unreachable(port: u16) -> Self {
+        Self::new(
+            ErrorCode::DaemonUnreachable,
+            format!("Cannot connect to Ori at 127.0.0.1:{port}."),
+        )
+    }
+
     pub(crate) fn new(code: ErrorCode, message: impl ToString) -> Self {
         use ErrorCode::*;
         let message = message.to_string();
