@@ -454,13 +454,14 @@ export function portalSession(directory) {
 
   async function replaceDocument(command) {
     await browser.captureCoverage();
-    await evaluate("window." + DOCUMENT_MARK + "=true");
     const before = browser.mainFrameNavigations();
+    // Back can restore a document marked by an earlier navigation.
+    await evaluate("window." + DOCUMENT_MARK + "=" + before);
     await command();
     // Evaluating in the outgoing document can fail while Chrome destroys its execution context.
     await wait(() => browser.mainFrameNavigations() > before, "Main frame navigation committed");
     await wait(
-      () => evaluate("!window." + DOCUMENT_MARK + " && document.readyState==='complete'"),
+      () => evaluate("window." + DOCUMENT_MARK + "!==" + before + " && document.readyState==='complete'"),
       "The document was replaced",
     );
   }
@@ -474,6 +475,10 @@ export function portalSession(directory) {
 
   async function reload() {
     await replaceDocument(() => cdp("Page.reload"));
+  }
+
+  async function backToDocument() {
+    await replaceDocument(() => evaluate("history.back()"));
   }
 
   /** Click with the mouse, as a user gesture, the one enabled element whose computed role and accessible name match. */
@@ -724,7 +729,7 @@ export function portalSession(directory) {
   }
 
   return {
-    start, close, cdp, evaluate, wait, errors, navigate, reload, clickByName, rects, checkToastPaint, forEachLayout, newTab,
+    start, close, cdp, evaluate, wait, errors, navigate, reload, backToDocument, clickByName, rects, checkToastPaint, forEachLayout, newTab,
     captureRequests, uniqueItems, systemDataHidden, localTimes, previewsActivate, singleDialog,
     secondaryDialogReturns, checkScreen, expectDialog, interceptRequests, releaseResponse, entry, declineTraversal, prompts: browser.prompts,
   };

@@ -380,7 +380,7 @@ async function openingAndChips(fixture, task, width) {
   const searchUrl = await evaluate("location.href");
   await navigate(url(fixture, { view: "decisions" }));
   await gone(MODAL);
-  await evaluate("history.back()");
+  await session.backToDocument();
   await ready(row);
   assert.equal(await evaluate("location.href"), searchUrl, "Back restores the search URL");
   assert.equal(await node(INPUT, "value"), PHRASE);
