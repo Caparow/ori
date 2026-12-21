@@ -138,7 +138,7 @@ The TUI opens on **Needs you**. Use `1` through `6` for Needs you, Decisions, Ti
 
 ### Pi
 
-Open [the Ori extension](pi/README.md) with `/ori` in Pi 1.10.0. Review tasks, stage an answer by number or write one with `a`, then use Ctrl-S to save. When Pi creates a decision through Ori MCP, a verified owner answer can wake the originating session. Use `/ori wake off` to stop new notifications for that session.
+Open [the Ori extension](pi/README.md) with `/ori` in Pi 1.10.0 or click 🧙 on supported editor borders. Ori opens the registered project containing your working directory, or All Projects if none matches. Press `p` to open another project and Tab to switch projects. Stage an answer by number or write one with `a`, then use Ctrl-S to save. When Pi creates a decision through Ori MCP, a verified owner answer can wake the originating session. Use `/ori wake off` to stop new notifications for that session.
 
 The flake exports `ori` (also `default`), `ori-pi` and `ori-api` on Linux and macOS for x86_64 and aarch64. [Use one flake input](pi/README.md#nix) for the daemon and extension.
 

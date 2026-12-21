@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createAgentSession,
@@ -15,7 +16,8 @@ import {
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { ActivityService, DecisionService, TaskService, Author, Answer_Literal } from "ori-api";
+import { ActivityService, DecisionService, ProjectService, TaskService, Author, Answer_Literal, input } from "ori-api";
+import { workspaceAttention } from "../dist/ui/browse.js";
 import { fixture, until } from "../../tests/fixture.mjs";
 import ori from "../dist/index.js";
 
@@ -36,10 +38,12 @@ const model = {
 
 async function setup(
   t,
-  { mcp = true, hooks = [], exposure = "direct", mode = "tui", tokens = 0, cold = false, earlier, later } = {},
+  { mcp = true, hooks = [], exposure = "direct", mode = "tui", tokens = 0, cold = false, earlier, later, border = false,
+    directory = f => f.project } = {},
 ) {
   const f = await fixture(t);
-  const cwd = f.project;
+  const cwd = directory(f);
+  await mkdir(cwd, { recursive: true });
   const agentDir = join(f.dir, "agent");
   await mkdir(agentDir);
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -133,7 +137,19 @@ async function setup(
   });
   let pane;
   const warnings = [];
+  const statuses = [];
+  const views = [];
+  let badge;
+  const theme = { fg: (_, s) => s, bg: (_, s) => s, bold: s => s };
+  const tui = { terminal: { rows: 40 }, requestRender() {} };
   const uiContext = {
+    ...(border ? {
+      setFooterOptions() {},
+      setWidget(_, factory) { badge = factory?.(tui, theme); },
+    } : {}),
+    setStatus(key, value) {
+      statuses.push([key, value]);
+    },
     notify(text) {
       warnings.push(text);
     },
@@ -141,16 +157,16 @@ async function setup(
       return true;
     },
     custom(factory, options) {
-      assert(options.overlay);
+      views.push(options);
       return new Promise(resolve => {
         pane = factory(
-          { terminal: { rows: 40 }, requestRender() {} },
-          { fg: (_, s) => s, bg: (_, s) => s, bold: s => s },
+          tui,
+          theme,
           {},
-          () => {
-            pane.dispose();
+          result => {
+            pane.dispose?.();
             pane = undefined;
-            resolve();
+            resolve(result);
           },
         );
       });
@@ -188,7 +204,8 @@ async function setup(
       },
     };
   };
-  return { ...f, session, sessionManager, requests, steps, errors, entries, ask, open, warnings };
+  return { ...f, session, sessionManager, requests, steps, errors, entries, ask, open, warnings, statuses,
+    views, get pane() { return pane; }, get badge() { return badge; } };
 }
 
 test("stock Pi binds a local MCP decision and wakes on an owner answer", async t => {
@@ -215,11 +232,11 @@ test("stock Pi binds a local MCP decision and wakes on an owner answer", async t
   assert(JSON.stringify(f.requests[2].messages).includes("Ori recorded owner answers"));
 });
 
-test("stock overlay saves a choice and CLI answers after reopening and toggling wake", async t => {
+test("stock pane saves a choice and CLI answers after reopening and toggling wake", async t => {
   const f = await setup(t);
   await f.ask({ options: ["ship", "hold"] });
   const id = f.entries("ori-watch-v1")[0].data.id;
-  const { pane, close } = await f.open("o choose");
+  const { pane, close } = await f.open("1–9 choose");
   pane.handleInput("2");
   pane.handleInput("\u0013");
   await until(() => f.entries("ori-answer-v1").length === 1, "pane answer");
@@ -249,14 +266,358 @@ test("stock overlay saves a choice and CLI answers after reopening and toggling 
   assert.deepEqual(f.errors, []);
 });
 
-test("manual overlay without MCP makes no provider call", async t => {
+test("manual inline pane without MCP makes no provider call", async t => {
   const f = await setup(t, { mcp: false });
+  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"]]);
   const commands = f.session.extensionRunner.getRegisteredCommands();
   assert.deepEqual(commands.filter(command => command.name === "ori").map(command => command.invocationName), ["ori"]);
   const { close } = await f.open("Needs you");
+  assert(!f.views[0]?.overlay);
+  f.pane.handleInput("\x1bOS");
+  await until(() => f.pane && f.views.length === 2, "stock maximize");
+  assert(f.views[1].overlay);
   await close();
   assert.equal(f.requests.length, 0);
   assert(f.warnings.some(text => text.includes("Ori MCP")));
+  await f.session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"], ["ori", undefined]]);
+});
+
+for (const local of [true, false]) test("opening scope and badge in " + (local ? "a registered subtree" : "an unregistered directory"), async t => {
+  const f = await setup(t, { border: true, mcp: false, directory: f => local ? join(f.project, "src") : f.dir });
+  const other = join(f.dir, "second");
+  await mkdir(other);
+  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SECOND", other));
+  for (const project of [other, f.project]) {
+    await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+      { project, author: owner, type: "decision", title: project === other ? "Other question" : "Local question" }));
+  }
+  const { pane, close } = await f.open("Local question");
+  const screen = () => pane.render(140).join("\n");
+  const badge = () => f.badge.renderCompact(8);
+  await until(() => badge() === (local ? "🧙 1" : "🧙 2"), "scoped counter");
+  assert(screen().includes("[Needs you]"));
+  assert.equal(screen().includes("Other question"), !local);
+  assert(screen().includes(local ? "All Projects  [project]" : "[All Projects]"));
+  assert.equal(screen().includes("⇥ project"), local);
+  pane.handleInput("\x1b[C");
+  await until(() => screen().includes("[Tasks]") && !screen().includes("Loading…"), "tasks");
+  pane.handleInput("\t");
+  await until(() => screen().includes("[All Projects]") && screen().includes("[Tasks]"), "workspace tasks");
+  if (local) {
+    pane.handleInput("\x1b[D");
+    await until(() => screen().includes("Other question"), "workspace decisions");
+    assert.equal(badge(), "🧙 1");
+    pane.handleInput("\t");
+    await until(() => screen().includes("Local question") && !screen().includes("Other question"), "local decisions");
+  } else {
+    assert(!screen().includes("[All Projects]  project"));
+  }
+  await close();
+  await answer(f, "ORI-Q-1");
+  await until(() => badge() === (local ? "🧙" : "🧙 1"), "remaining scoped count");
+});
+
+test("registering a deeper project during refresh keeps parent rows out of the new scope", async t => {
+  const request = fetch;
+  const gate = Promise.withResolvers();
+  t.after(gate.resolve);
+  let held;
+  let refresh;
+  let hold = false;
+  let lists = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/taskList")) lists++;
+    const response = await request(url, options);
+    if (url instanceof URL && options.method === undefined) {
+      const body = response.body.pipeThrough(new TransformStream({
+        transform(bytes, controller) {
+          controller.enqueue(bytes);
+          if (refresh && Buffer.from(bytes).toString().includes("/nested")) {
+            setImmediate(refresh);
+            refresh = undefined;
+          }
+        },
+      }));
+      return new Response(body, { headers: response.headers });
+    }
+    if (hold && String(url).endsWith("/projectStatus")) {
+      hold = false;
+      held = JSON.parse(options.body).project;
+      await gate.promise;
+    }
+    return response;
+  });
+  const f = await setup(t, { mcp: false, directory: f => join(f.project, "nested", "src") });
+  const view = await f.open("No items");
+  await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title: "Parent question" }));
+  await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori" && view.pane.render(140).join("\n").includes("Parent question"),
+    "parent scope");
+  const before = lists;
+  refresh = () => {
+    hold = true;
+    view.pane.handleInput("r");
+  };
+  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NEST", join(f.project, "nested")));
+  await until(() => held !== undefined, "held project status");
+  assert.equal(held, f.project);
+  await until(() => lists >= before + 2, "manual and coalesced refresh");
+  assert(view.pane.render(140).join("\n").includes("[project]"));
+  await view.close();
+  const fresh = await f.open("[nested]");
+  gate.resolve();
+  const screen = () => fresh.pane.render(140).join("\n");
+  await until(() => !screen().includes("Loading…"), "nested scope");
+  assert(!screen().includes("Parent question"), screen());
+  assert(screen().includes("No items"));
+  assert.equal(f.statuses.at(-1)[1], "🧙 /ori");
+  assert(!f.warnings.some(message => message.includes("AbortError")));
+  await fresh.close();
+});
+
+test("renaming the working directory keeps the pane open and warns once while using workspace counts", async t => {
+  const directory = f => join(f.project, "src");
+  const f = await setup(t, { border: true, mcp: false, directory });
+  const other = join(f.dir, "second");
+  await mkdir(other);
+  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SECOND", other));
+  const ask = (project, title) => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project, author: owner, type: "decision", title }));
+  const badge = () => f.badge.renderCompact(8);
+  await ask(f.project, "Local question");
+  const local = await f.open("Local question");
+  await until(() => badge() === "🧙 1", "initial project count");
+  const moved = join(f.project, "moved");
+  await rename(directory(f), moved);
+  await ask(other, "Other question");
+  await until(() => badge() === "🧙 2", "workspace count after rename");
+  assert(local.pane.render(140).join("\n").includes("All Projects  [project]"));
+  await local.close();
+  const workspace = await f.open("Other question");
+  assert(workspace.pane.render(140).join("\n").includes("[All Projects]"));
+  await workspace.close();
+  await answer(f, "ORI-Q-1");
+  await until(() => badge() === "🧙 1", "further workspace change");
+  assert.equal(f.warnings.filter(message => message.includes(directory(f))).length, 1);
+  await rename(moved, directory(f));
+  await ask(other, "Another question");
+  await until(() => badge() === "🧙", "working project count after restore");
+  await ask(f.project, "Restored question");
+  const restored = await f.open("Restored question");
+  assert(restored.pane.render(140).join("\n").includes("All Projects  [project]"));
+  await restored.close();
+});
+
+test("the live badge shares project reads, toggles inline and preserves editing across resizing", async t => {
+  const request = fetch;
+  let reads = 0;
+  const gate = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/projectStatus") && ++reads === 1) await gate.promise;
+    return request(url, options);
+  });
+  const f = await setup(t, { border: true, mcp: false });
+  await until(() => reads === 1, "initial badge read");
+  const click = () => f.badge.handleMouse({ type: "click", button: "left" });
+  click();
+  assert(f.views[0].retainEditorBorders);
+  gate.resolve();
+  const shows = text => f.pane?.render(120).join("\n").includes(text);
+  await until(() => shows("No items"), "initial attention");
+  assert.equal(reads, 1);
+  assert.equal(f.badge.renderCompact(4), "🧙");
+  const { task } = await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title: "Which bridge?" }));
+  await until(() => f.badge.renderCompact(4) === "🧙 1" && shows("a answer"), "decision count");
+  assert.equal(f.badge.renderCompact(2), "🧙");
+  assert.equal(reads, 2);
+  for (const key of "aWest") f.pane.handleInput(key);
+  f.pane.handleInput("\x1bOS");
+  await until(() => f.views.length === 2 && shows("West"), "maximize keeps draft");
+  assert(f.views[1].fullscreen);
+  f.pane.handleInput("\x1bOS");
+  await until(() => f.views.length === 3 && shows("West"), "restore keeps draft");
+  assert(f.views[2].retainEditorBorders);
+  click();
+  await until(() => !f.pane, "badge closed pane");
+  assert.equal(reads, 2);
+  await answer(f, task.id);
+  await until(() => f.badge.renderCompact(4) === "🧙", "badge clears after the last decision");
+  assert.equal(reads, 3);
+  assert.deepEqual(f.requests, []);
+});
+
+test("changes during a workspace read coalesce without publishing the stale count", async t => {
+  const request = fetch;
+  const gate = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  let roots = 0;
+  let reads = 0;
+  let hold = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/taskList")) roots++;
+    const response = await request(url, options);
+    if (String(url).endsWith("/projectStatus")) {
+      reads++;
+      if (hold) {
+        hold = false;
+        held.resolve();
+        await gate.promise;
+      }
+    }
+    return response;
+  });
+  const f = await setup(t, { mcp: false });
+  const { close } = await f.open("No items");
+  const add = title => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title }));
+  const initial = reads;
+  hold = true;
+  await add("First");
+  await held.promise;
+  for (const title of ["Second", "Third"]) {
+    const before = roots;
+    await add(title);
+    await until(() => roots > before, "pane saw " + title);
+  }
+  assert.equal(reads, initial + 1);
+  gate.resolve();
+  await until(() => f.statuses.at(-1)[1] === "🧙 3 /ori", "current workspace count");
+  assert.equal(reads, initial + 2);
+  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"], ["ori", "🧙 3 /ori"]]);
+  await close();
+});
+
+test("the badge counts decisions and all waiting pages only with complete workspace data", async () => {
+  const status = { counts: { openDecisions: 15n }, countsComplete: true };
+  const second = { items: [{}] };
+  const client = {
+    projects: { projectStatusJson: async () => status },
+    flows: { flowListJson: async ({ state, all, cursor }) => {
+      assert.equal(state, "waiting");
+      assert.equal(all, true);
+      return cursor ? second : { items: [{}], nextCursor: "next" };
+    } },
+  };
+  const count = async () => (await workspaceAttention(client)).count;
+  assert.equal(await count(), 17n);
+  status.countsComplete = false;
+  assert.equal(await count(), undefined);
+  status.countsComplete = true;
+  second.unavailable = [{ project: "/missing" }];
+  assert.equal(await count(), undefined);
+});
+
+test("a change frame invalidates a delayed badge before the coalesced refresh", async t => {
+  const request = fetch;
+  const held = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  let hold = false;
+  let release = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const response = await request(url, options);
+    if (url instanceof URL && options.method === undefined) {
+      const body = response.body.pipeThrough(new TransformStream({
+        transform(bytes, controller) {
+          controller.enqueue(bytes);
+          if (release && Buffer.from(bytes).toString().includes("change")) setImmediate(gate.resolve);
+        },
+      }));
+      return new Response(body, { headers: response.headers });
+    }
+    if (hold && String(url).endsWith("/projectStatus")) {
+      hold = false;
+      held.resolve();
+      await gate.promise;
+    }
+    return response;
+  });
+  const f = await setup(t, { mcp: false });
+  const { close } = await f.open("No items");
+  hold = true;
+  const add = title => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title }));
+  await add("First");
+  await held.promise;
+  release = true;
+  await add("Second");
+  await until(() => f.statuses.at(-1)[1] === "🧙 2 /ori", "current workspace count");
+  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"], ["ori", "🧙 2 /ori"]]);
+  await close();
+});
+
+test("ordered editor launcher shares one pane and retires its callbacks with the session", async t => {
+  const hooks = new Map();
+  const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+  const { getThemeByName } = await import(new URL("./modes/interactive/theme/theme.js", sdk));
+  const widgets = [];
+  const messages = [];
+  const pending = [];
+  const request = t.mock.method(globalThis, "fetch", (_, { signal }) =>
+    new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
+  const ui = {
+    setFooterOptions() {},
+    setStatus() { assert.fail("Expected the launcher on the ordered editor border"); },
+    setWidget(key, factory, options) {
+      widgets.push({ key, widget: factory?.({}, getThemeByName("light")), options });
+    },
+    custom(factory) {
+      const gate = Promise.withResolvers();
+      pending.push({ ...gate, factory });
+      return gate.promise;
+    },
+    notify(message) { messages.push(message); },
+  };
+  const ctx = {
+    ui, mode: "tui", sessionManager: { getSessionId: () => "local", getEntries: () => [] },
+  };
+  let command;
+  ori({
+    on(event, handler) { hooks.set(event, handler); },
+    registerCommand(_, spec) { command = spec.handler; },
+    getAllTools: () => [{ name: CREATE }],
+  });
+  const start = () => hooks.get("session_start")({}, ctx);
+  t.after(() => hooks.get("session_shutdown")());
+  start();
+  const { widget, key, options } = widgets[0];
+  assert.equal(key, "ori");
+  assert.deepEqual(options, { placement: "borderBottomLeft", order: 55 });
+  for (const [width, label] of ["", "", "🧙", "🧙", "🧙"].entries()) {
+    assert.deepEqual(widget.render(width), [width === 4 ? " 🧙 " : label]);
+    assert.equal(widget.renderCompact(width), label);
+  }
+  const [wide] = widget.render(160);
+  assert.equal(stripTerminalSequences(wide), " 🧙 ");
+  assert.equal(visibleWidth(wide), 4);
+  assert.match(wide, /\x1b\[48;/);
+  assert.match(wide, /\x1b\[49m/);
+  assert.equal(widget.handleMouse({ type: "click", button: "right" }), undefined);
+  assert.equal(widget.handleMouse({ type: "press", button: "left" }), undefined);
+  assert.equal(pending.length, 0);
+  const click = current => current.handleMouse({ type: "click", button: "left" });
+  assert(click(widget).handled);
+  const duplicate = command("", ctx);
+  assert.equal(pending.length, 1);
+  pending[0].reject(new Error("cannot open"));
+  await until(() => messages.some(message => message.includes("cannot open")), "click failure");
+  await duplicate;
+  click(widget);
+  assert.equal(pending.length, 2);
+  start();
+  assert.equal(widgets[1].widget, undefined);
+  click(widget);
+  assert.equal(pending.length, 2);
+  pending[1].factory({}, {}, {}, pending[1].resolve);
+  await pending[1].promise;
+  assert.equal(request.mock.callCount(), 2);
+  hooks.get("session_shutdown")();
+  assert(request.mock.calls.every(call => call.arguments[1].signal.aborted));
+  click(widgets[2].widget);
+  assert.equal(pending.length, 2);
+  assert.equal(widgets[3].widget, undefined);
+  assert.deepEqual(widgets.map(item => item.key), ["ori", "ori", "ori", "ori"]);
 });
 
 test("answer during a busy turn appends one visible message and preserves hook order", async t => {
@@ -523,13 +884,15 @@ test("one stream per session survives repeated opens and closes on shutdown", as
   const first = await f.open("Needs you");
   await until(() => count() === 1, "open stream");
   await first.close();
-  assert.equal(count(), 0);
-  await f.open("Needs you");
+  assert.equal(count(), 1);
+  const second = await f.open("Needs you");
   await until(() => count() === 1, "reopened");
+  await second.close();
   const third = await f.open("Needs you");
   await until(() => count() === 1, "repeated invocation");
   await third.close();
-  assert.equal(count(), 0);
+  assert.equal(count(), 1);
+  assert.equal(streams.length, 1);
   await f.ask();
   await until(() => count() === 1, "watch stream");
   const watched = await f.open("Needs you");
@@ -542,6 +905,7 @@ test("one stream per session survives repeated opens and closes on shutdown", as
 
 test("noninteractive mode has no pane, watch or automatic model call", async t => {
   const f = await setup(t, { mode: "rpc" });
+  assert.deepEqual(f.statuses, []);
   await f.session.prompt("/ori");
   assert.equal(f.requests.length, 0);
   assert(f.warnings.some(text => text.includes("interactive")));

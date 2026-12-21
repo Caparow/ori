@@ -1,10 +1,79 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { mixColors, parseColor, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { Changes, Daemon, suggestedProject } from "ori-api";
+import { workspaceAttention } from "./ui/browse.js";
 import { createWorkbench, createWorkbenchSession } from "./ui/index.js";
+import type { Presentation } from "./ui/render.js";
 import { Wake } from "./wake.js";
 import { CREATE } from "./watches.js";
 
 type Workbench = ReturnType<typeof createWorkbench>;
+const LAUNCHER = "ori";
+const BORDER_ORDER = 55;
+const ICON = "🧙";
+const WIDE_BORDER = 120;
+const SURFACE = { light: parseColor("#f7f6f6"), dark: parseColor("#21252c") };
+const BORDER_TINT = 0.2;
+
+type BorderUI = ExtensionContext["ui"] & {
+  setWidget(key: string, factory: (tui: TUI, theme: Theme) => Component,
+    options: { placement: "borderBottomLeft"; order: number }): void;
+};
+
+function hasOrderedBorder(ui: ExtensionContext["ui"]): ui is BorderUI {
+  return "setFooterOptions" in ui && typeof ui.setFooterOptions === "function";
+}
+
+function presentationOptions(ui: ExtensionContext["ui"], mode: Presentation) {
+  if (hasOrderedBorder(ui))
+    return { overlay: false, retainEditorBorders: mode === "inline", fullscreen: mode === "maximized" };
+  return { overlay: mode === "maximized", overlayOptions: { width: "96%", maxHeight: "100%" } as const };
+}
+
+function launcher(ui: ExtensionContext["ui"], toggle: () => void) {
+  let label = ICON;
+  let repaint: () => void;
+  if (hasOrderedBorder(ui)) ui.setWidget(LAUNCHER, (tui, theme) => {
+    repaint = () => tui.requestRender();
+    function compact(width: number) {
+      if (width < visibleWidth(ICON)) return "";
+      return visibleWidth(label) <= width ? label : ICON;
+    }
+    function badge(width: number) {
+      if (width < visibleWidth(label) + 2) return compact(width);
+      const padded = " " + label + " ";
+      if (width < WIDE_BORDER) return padded;
+      const bg = mixColors(SURFACE[theme.appearance], theme.colors.border, BORDER_TINT, "srgb");
+      return theme.style(padded, { fg: "text", bg });
+    }
+    return {
+      render: width => [badge(width)],
+      renderCompact: compact,
+      invalidate() {},
+      handleMouse(event: { type: string; button: string }) {
+        if (event.type !== "click" || event.button !== "left") return;
+        toggle();
+        return { handled: true };
+      },
+    };
+  }, { placement: "borderBottomLeft", order: BORDER_ORDER });
+  else {
+    repaint = () => ui.setStatus(LAUNCHER, label + " /ori");
+    repaint();
+  }
+  return {
+    update(count?: bigint) {
+      const next = count && count > 0n ? ICON + " " + count : ICON;
+      if (next === label) return;
+      label = next;
+      repaint();
+    },
+    dispose() {
+      if (hasOrderedBorder(ui)) ui.setWidget(LAUNCHER, undefined);
+      else ui.setStatus(LAUNCHER, undefined);
+    },
+  };
+}
 
 class Session {
   readonly calls = new Map<string, string>();
@@ -12,12 +81,19 @@ class Session {
   readonly changes: Changes;
   private readonly drafts = createWorkbenchSession();
   private readonly lifetime = new AbortController();
+  private readonly badge: ReturnType<typeof launcher>;
+  private reading?: AbortController;
+  private attention?: ReturnType<typeof workspaceAttention>;
+  private pending?: Promise<void>;
+  private release?: () => void;
   private pane?: Workbench;
+  private project?: string;
+  private directoryError?: string;
   private close?: () => void;
   private offline?: string;
 
   constructor(
-    pi: ExtensionAPI,
+    private readonly pi: ExtensionAPI,
     readonly ctx: ExtensionContext,
     private readonly daemon: Daemon,
   ) {
@@ -27,69 +103,150 @@ class Session {
       ctx.ui.notify("Ori wakes unavailable: " + String(error), "error");
     }
     this.changes = new Changes(daemon, {
-      invalidate: () => this.wake?.invalidate(),
+      invalidate: () => {
+        this.wake?.invalidate();
+        // Invalidate immediately, but wait for the stream's coalesced change before reading again.
+        if (this.reading && !this.release) this.pending = new Promise(resolve => { this.release = resolve; });
+      },
       online: (online, error) => {
+        if (online) {
+          this.wake?.changed();
+          this.refreshAttention();
+        } else {
+          this.cancelAttention();
+          this.badge.update();
+          if (this.offline !== error) ctx.ui.notify("Ori offline: " + error, "warning");
+        }
         this.pane?.setOnline(online);
-        if (online) this.wake?.changed();
-        else if (this.offline !== error) ctx.ui.notify("Ori offline: " + error, "warning");
         this.offline = error;
       },
       changed: () => {
-        this.pane?.refresh();
         this.wake?.changed();
+        this.refreshAttention();
+        this.pane?.refresh();
       },
     });
-    this.sync();
+    this.badge = launcher(ctx.ui, () => this.close ? this.close() : void this.open());
+    this.changes.setActive(true);
   }
 
-  sync() {
-    this.changes.setActive(!this.lifetime.signal.aborted && (!!this.pane || !!this.wake?.active));
+  private cancelAttention() {
+    this.reading?.abort();
+    this.release?.();
+    this.release = undefined;
+    this.pending = undefined;
+    this.reading = undefined;
+    this.attention = undefined;
+  }
+
+  private refreshAttention() {
+    let project: string | undefined;
+    try {
+      project = suggestedProject(this.ctx.cwd, this.changes.projects);
+      this.directoryError = undefined;
+    } catch (error) {
+      const message = String(error);
+      if (this.directoryError !== message)
+        this.ctx.ui.notify("Ori could not resolve the working directory. Using All Projects. " + message, "warning");
+      this.directoryError = message;
+    }
+    if (project !== this.project) this.cancelAttention();
+    this.project = project;
+    this.release?.();
+    this.release = undefined;
+    if (!this.reading) void this.readAttention().catch(error => {
+      if (this.changes.online && project === this.project) this.ctx.ui.notify("Ori attention: " + String(error), "warning");
+    });
+  }
+
+  private readAttention() {
+    if (this.attention) return this.attention;
+    const controller = new AbortController();
+    this.reading = controller;
+    const client = this.daemon.client(controller.signal);
+    const read = async () => {
+      try {
+        for (;;) {
+          this.pending = undefined;
+          const result = await workspaceAttention(client, this.project).catch(error => {
+            if (!this.pending) throw error;
+          });
+          controller.signal.throwIfAborted();
+          if (!result || this.pending) {
+            await this.pending;
+            controller.signal.throwIfAborted();
+            continue;
+          }
+          this.badge.update(result.count);
+          return result;
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) this.badge.update();
+        throw error;
+      } finally {
+        if (this.reading === controller) this.cancelAttention();
+      }
+    };
+    return this.attention = read();
   }
 
   dispose() {
     this.lifetime.abort();
+    this.cancelAttention();
+    this.badge.dispose();
     this.close?.();
     this.changes.setActive(false);
   }
 
   async open() {
-    this.close?.();
+    if (this.lifetime.signal.aborted || this.close) return;
     const ctx = this.ctx;
-    await ctx.ui.custom<void>(
-      (tui, theme, keybindings, done) => {
-        const lifetime = new AbortController();
-        const close = () => {
-          if (lifetime.signal.aborted) return;
-          lifetime.abort();
-          this.pane = undefined;
-          this.close = undefined;
-          this.sync();
-          done();
-        };
-        this.close = close;
-        const pane = createWorkbench({
-          tui,
-          theme,
-          keybindings,
-          cwd: ctx.cwd,
-          session: this.drafts,
-          done: close,
-          online: this.changes.online,
-          client: signal => this.daemon.client(AbortSignal.any([signal, lifetime.signal])),
-          suggestedProject: projects => suggestedProject(ctx.cwd, projects),
-        });
-        this.pane = pane;
-        this.sync();
-        return pane;
-      },
-      { overlay: true, overlayOptions: { width: "96%", maxHeight: "100%" } },
-    );
+    let presentation: Presentation | undefined = "inline";
+    let finish: ((next?: Presentation) => void) | undefined;
+    const close = () => {
+      if (this.close !== close) return;
+      this.pane?.dispose();
+      this.pane = undefined;
+      this.close = undefined;
+      finish?.();
+    };
+    this.close = close;
+    try {
+      if (!this.pi.getAllTools().some(tool => tool.name === CREATE))
+        ctx.ui.notify("New answer watches require a decision created here using Ori MCP.", "info");
+      while (this.close === close && presentation) {
+        const mode: Presentation = presentation;
+        presentation = await ctx.ui.custom<Presentation | undefined>((tui, theme, keybindings, done) => {
+          if (this.close !== close) {
+            done(undefined);
+            return { render: () => [], invalidate() {} };
+          }
+          finish = done;
+          this.pane ??= createWorkbench({
+            tui,
+            theme,
+            keybindings,
+            currentProject: () => this.project,
+            session: this.drafts,
+            done: close,
+            toggleSize: () => finish?.(presentation === "inline" ? "maximized" : "inline"),
+            online: this.changes.online,
+            client: signal => this.daemon.client(signal),
+            workspaceAttention: () => this.readAttention(),
+          });
+          return this.pane.view(mode);
+        }, presentationOptions(ctx.ui, mode));
+      }
+    } catch (error) {
+      if (!this.lifetime.signal.aborted) ctx.ui.notify("Could not open Ori: " + String(error), "error");
+    } finally {
+      close();
+    }
   }
 }
 
 export default function ori(pi: ExtensionAPI) {
   let session: Session | undefined;
-  const mcp = () => pi.getAllTools().some(tool => tool.name === CREATE);
   pi.on("session_start", (_event, ctx) => {
     session?.dispose();
     session = undefined;
@@ -128,7 +285,6 @@ export default function ori(pi: ExtensionAPI) {
       if (input !== JSON.stringify(event.input)) throw new Error("Ori decision call changed. No watch added.");
       await current.wake.observe(event);
       if (session !== current) return;
-      current.sync();
       if (current.changes.online) current.wake.changed();
     } catch (error) {
       if (session === current) current.ctx.ui.notify("Ori watch failed: " + String(error), "warning");
@@ -151,15 +307,10 @@ export default function ori(pi: ExtensionAPI) {
       const current = session;
       if (!current) return ctx.ui.notify("Ori needs an interactive Pi terminal.", "warning");
       const action = args.trim();
-      if (!action) {
-        if (!mcp()) ctx.ui.notify("New answer watches require a decision created here using Ori MCP.", "info");
-        await current.open();
-        return;
-      }
+      if (!action) return current.open();
       if (!current.wake) return ctx.ui.notify("Ori wakes unavailable. Check the session journal.", "error");
       if (action === "wake on" || action === "wake off") {
         current.wake.toggle(action === "wake on");
-        current.sync();
         if (current.changes.online) current.wake.changed();
         ctx.ui.notify("Ori " + action, "info");
       } else if (action === "wake retry") {

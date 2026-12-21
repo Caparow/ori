@@ -5,7 +5,6 @@ import { activeFields, type Draft } from "./edit.js";
 export class Form {
   private readonly editors: Editor[];
   private position = 0;
-  escaping = false;
   stale = false;
 
   constructor(tui: TUI, theme: Theme, readonly draft: Draft) {
@@ -40,7 +39,6 @@ export class Form {
   }
 
   handleInput(data: string) {
-    this.escaping = false;
     if (matchesKey(data, Key.tab) || matchesKey(data, Key.shift("tab"))) {
       const count = activeFields(this.draft).length;
       this.position = (this.position + (matchesKey(data, Key.tab) ? 1 : -1) + count) % count;

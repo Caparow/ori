@@ -38,12 +38,13 @@ export interface Submission {
 }
 
 export interface WorkbenchSession {
+  projects: string[];
   drafts: Map<string, Draft>;
   uncertain?: Submission;
 }
 
 export function createWorkbenchSession(): WorkbenchSession {
-  return { drafts: new Map() };
+  return { projects: [], drafts: new Map() };
 }
 
 export function draftKey(draft: Draft): string {

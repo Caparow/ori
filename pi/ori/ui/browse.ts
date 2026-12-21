@@ -50,10 +50,12 @@ export interface Row {
 export interface List {
   rows: Row[];
   warnings: string[];
+  nextCursor?: string;
+  older?: boolean;
 }
 
 export interface Detail {
-  lines: string[];
+  sections: { label: string; body: string; markdown?: boolean }[];
   record?: RecordDetail;
 }
 
@@ -84,7 +86,24 @@ function owningProject(path: string | undefined, scope: string | undefined) {
   return project;
 }
 
-export async function browse(client: Clients, route: Route): Promise<List> {
+function flowPages(client: Clients, scope: { project?: string; all?: boolean }, state?: string) {
+  return pages(cursor => client.flows.flowListJson(input(FlowService.methods.flowlist.In, { ...scope, state, cursor })));
+}
+
+export async function workspaceAttention(client: Clients, project?: string) {
+  const scope = project ? { project } : { all: true };
+  const [status, waiting] = await Promise.all([
+    client.projects.projectStatusJson(input(ProjectService.methods.projectstatus.In, scope)),
+    flowPages(client, scope, "waiting"),
+  ]);
+  const count = status.countsComplete && !waiting.some(page => page.unavailable?.length)
+    ? waiting.reduce((total, page) => total + BigInt(page.items.length), status.counts.openDecisions)
+    : undefined;
+  return { status, waiting, count };
+}
+
+export async function browse(client: Clients, route: Route, cursor?: string,
+  sharedAttention?: () => ReturnType<typeof workspaceAttention>): Promise<List> {
   const { view } = route;
   const project = view === "Files" ? route.project ?? route.fileProject : route.project;
   const scope = project ? { project } : { all: true };
@@ -96,21 +115,18 @@ export async function browse(client: Clients, route: Route): Promise<List> {
     }
     return parts.flatMap(part => part.items);
   }
-  const flows = async (state?: string) => collect(await pages(cursor =>
-    client.flows.flowListJson(input(FlowService.methods.flowlist.In, { ...scope, state, cursor })))).map(f =>
+  const flows = (parts: Awaited<ReturnType<typeof flowPages>>) => collect(parts).map(f =>
       row(owningProject(f.project, project), f.taskId, f.state, f.title, { kind: "flow" }));
 
   switch (view) {
     case "Projects": {
       const list = await client.projects.projectListJson(input(ProjectService.methods.projectlist.In, {}));
-      rows.push(row("", "", "", "All projects", { kind: "project" }));
       for (const path of list.projects) rows.push(row(path, "", "", path, { kind: "project" }));
       break;
     }
     case "Needs you": {
-      const [status, waiting, roots] = await Promise.all([
-        client.projects.projectStatusJson(input(ProjectService.methods.projectstatus.In, scope)),
-        flows("waiting"),
+      const [{ status, waiting }, roots] = await Promise.all([
+        sharedAttention ? sharedAttention() : workspaceAttention(client, project),
         pages(cursor => client.tasks.taskListJson(input(TaskService.methods.tasklist.In,
           { ...scope, root: true, status: "in-progress", excludeDecisions: true, cursor }))),
       ]);
@@ -120,7 +136,7 @@ export async function browse(client: Clients, route: Route): Promise<List> {
       }
       for (const item of status.decisionsOpen) rows.push(row(item.project, item.id, "open", item.title, { kind: "task" }));
       for (const item of status.needsInput) rows.push(row(item.project, item.id, "needs input", item.title, { kind: "task" }));
-      rows.push(...status.blocked.map(taskRow), ...waiting, ...collect(roots).map(taskRow));
+      rows.push(...status.blocked.map(taskRow), ...flows(waiting), ...collect(roots).map(taskRow));
       break;
     }
     case "Tasks": {
@@ -136,13 +152,13 @@ export async function browse(client: Clients, route: Route): Promise<List> {
       break;
     }
     case "Timeline": {
-      const parts = await pages(cursor => client.activity.timelineJson(input(ActivityService.methods.timeline.In, { ...scope, cursor })));
-      for (const event of collect(parts)) rows.push(row(owningProject(event.project, project),
+      const part = await client.activity.timelineJson(input(ActivityService.methods.timeline.In, { ...scope, cursor, limit: 25n }));
+      for (const event of collect([part])) rows.push(row(owningProject(event.project, project),
         event.taskId ?? "", event.type_, event.taskTitle ?? event.description ?? event.recordedAt ?? "", { kind: "event", event }));
-      break;
+      return { rows, warnings: [...warnings], nextCursor: part.nextCursor, older: cursor !== undefined };
     }
     case "Flows":
-      rows.push(...await flows());
+      rows.push(...flows(await flowPages(client, scope)));
       break;
     case "Search":
       if (route.query) {
@@ -172,64 +188,106 @@ export function projectName(path: string) {
   return path ? basename(path) || path : "All projects";
 }
 
-export async function inspect(client: Clients, item: Row): Promise<Detail> {
+function eventLabel(key: string) {
+  const words = key.replaceAll("_", " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  return words === "desc" ? "Description" : words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export async function inspect(client: Clients, item: Row, expanded: boolean): Promise<Detail> {
   const { target, project, id: task } = item;
   const scope = { project, task };
+  const sections: Detail["sections"] = [];
+  function add(label: string, body: string | undefined, markdown?: boolean) {
+    if (body) sections.push({ label, body, markdown });
+  }
   switch (target.kind) {
     case "task": {
       const record = await readTask(client, project, task);
       const t = record.task;
-      const lines = [t.desc ?? ""];
-      if (t.parent) lines.unshift("Parent  " + t.parent + "  " + (t.parentTitle ?? ""));
+      if (t.archived || t.ancestorHistorical) add("Read only", "Historical branch");
+      if (t.parent) add("Parent", t.parent + "  " + (t.parentTitle ?? ""));
+      add("Description", t.desc, true);
       if (t.type_ === "decision") {
-        if (t.answer !== undefined) lines.push("Answer  " + (t.chosenOption ? "#" + t.chosenOption + "  " : "Written  ") + t.answer,
-          t.reason ?? "", "By " + (t.answerer?.agent ?? t.answerer?.kind ?? "unknown"));
-        if (t.archived || t.ancestorHistorical) lines.unshift("Read only · historical branch");
+        if (t.answer !== undefined) {
+          add(t.chosenOption ? "Answer #" + t.chosenOption : "Written answer", t.answer, true);
+          add("Reason", t.reason, true);
+          add("By", t.answerer?.agent ?? t.answerer?.kind ?? "unknown");
+        }
       } else {
         const children = await pages(cursor => client.decisions.taskDecisionsJson(input(DecisionService.methods.taskdecisions.In,
           { ...scope, cursor, direct: true })));
         for (const child of children.flatMap(page => page.items)) {
-          lines.push("Decision  " + child.id + "  " + child.resolution + "  " + child.title);
+          add("Decision", child.id + "  " + child.resolution + "  " + child.title);
         }
       }
-      for (const note of record.notes) lines.push("Note  " + note);
-      return { record, lines: lines.filter(Boolean) };
+      for (const note of record.notes) add("Note", note, true);
+      return { record, sections };
     }
     case "flow": {
       const { flow } = await client.flows.flowStatusJson(input(FlowService.methods.flowstatus.In, scope));
-      const lines = ["Flow  " + flow.state];
-      if (flow.wait) lines.push("Waiting for  " + flow.wait.key + "  " + (flow.wait.reason ?? ""));
+      add("Flow", flow.state);
+      if (flow.wait) add("Waiting for", flow.wait.key + "  " + (flow.wait.reason ?? ""));
       for (const key of ["checkpoint", "next", "outcome"] as const) {
         const text = await complete(client, project, task, flow.continuations, key, flow[key]);
-        if (text) lines.push(key + "  " + text);
+        add(key, text, true);
       }
-      if (flow.budget) lines.push("Budget  " + flow.budget.used + " / " + (flow.budget.cap ?? "unlimited")
+      if (flow.budget) add("Budget", flow.budget.used + " / " + (flow.budget.cap ?? "unlimited")
         + "  ·  " + flow.budget.open + " open  " + (flow.budget.deadline ?? ""));
-      for (const pass of flow.openPasses) lines.push("Pass " + pass.round + "  " + pass.key + "  " + pass.assignment);
-      return { lines };
+      for (const pass of flow.openPasses) add("Pass " + pass.round, pass.key + "  " + pass.assignment);
+      break;
     }
     case "file": {
       const { name, taskId, revision } = target.file;
       const { artifact: file } = await client.artifacts.artifactShowJson(input(ArtifactService.methods.artifactshow.In,
         { project, name, task: taskId, revision, versions: true }));
-      const lines: string[] = [];
       const describe = (version: Pick<Artifact, "revision" | "source" | "size" | "sha256">) => {
-        lines.push("Revision " + version.revision + "  ·  " + version.source,
-          version.size === undefined ? "Size unknown" : version.size + " bytes",
-          version.sha256 ? "SHA-256  " + version.sha256 : "No digest");
+        add("Revision " + version.revision, version.source);
+        add("Size", version.size === undefined ? "Unknown" : version.size + " bytes");
+        add("SHA-256", version.sha256 ?? "No digest");
       };
       describe(file);
-      lines.push(file.location);
+      add("Location", file.location);
       for (const version of file.versions ?? []) if (version.revision !== revision) describe(version);
-      if (file.more) lines.push("More revisions available in Ori");
-      return { lines };
+      if (file.more) add("History", "More revisions available in Ori");
+      break;
     }
     case "event": {
       const e = target.event;
-      const lines = [e.recordedAt, e.author?.agent ?? e.author?.kind, e.description, e.reason, e.newStatus].filter(v => v !== undefined);
-      if (e.cursor) lines.push(JSON.stringify(JSON.parse(await remainder(client, project, e.taskId, e.cursor)), null, 2));
-      else if (e.payload) lines.push(JSON.stringify(e.payload.toJSON(), (_, v) => typeof v === "bigint" ? String(v) : v, 2));
-      return { lines };
+      add("When", e.recordedAt);
+      add("By", e.author?.agent ?? e.author?.kind);
+      add("Status", e.newStatus);
+      // A Timeline pin reads the original event, not a second Baboon payload.
+      const full = expanded && e.cursor;
+      const fields: Record<string, unknown> = full
+        ? JSON.parse(await remainder(client, project, e.taskId, full))
+        : { description: e.description, reason: e.reason, ...e.payload?.toJSON() };
+      if (!expanded && e.payload) {
+        if ("patch" in e.payload && e.payload.patch) {
+          const changed = Object.entries(e.payload.patch.toJSON()).filter(([, v]) => v !== undefined);
+          add("Changed", changed.map(([k]) => eventLabel(k).toLowerCase()).join(", "));
+        }
+        if ("artifactChange" in e.payload) add("File", e.payload.artifactChange.name);
+      }
+      function field(key: string, label: string, value: unknown) {
+        if (Array.isArray(value)) {
+          if (!value.length) add(label, "[]");
+          value.forEach((entry, index) => field(key, label + " " + (index + 1), entry));
+        } else if (value && typeof value === "object") {
+          const record = "toJSON" in value && typeof value.toJSON === "function" ? value.toJSON() : value;
+          const entries = Object.entries(record).filter(([, v]) => v !== undefined);
+          if (!entries.length) add(label, "{}");
+          for (const [name, entry] of entries) field(name, label + " · " + eventLabel(name), entry);
+        } else {
+          const prose = ["text", "description", "desc", "reason", "answer", "question", "options", "checkpoint", "outcome", "assignment", "result"].includes(key);
+          add(label, String(value), prose);
+        }
+      }
+      for (const [key, value] of Object.entries(fields)) {
+        if (value === undefined || ["project", "type", "task_id", "recorded_at", "new_status"].includes(key)) continue;
+        if ((key === "description" || key === "title" || key === "question") && value === item.title) continue;
+        if (expanded || typeof value !== "object") field(key, eventLabel(key), value);
+      }
+      break;
     }
     case "hit": {
       const { hit } = target.hit;
@@ -240,9 +298,11 @@ export async function inspect(client: Clients, item: Row): Promise<Detail> {
         text += part.text;
         offset = part.nextOffset;
       }
-      return { lines: [target.hit.text, text] };
+      add("Match", text);
+      break;
     }
     case "project":
-      return { lines: [project || "Browse every registered project"] };
+      add("Project", project);
   }
+  return { sections };
 }
