@@ -1127,7 +1127,9 @@ def check_timeline(terminal, fixture, admin):
     terminal.keys("i")
     after = terminal.wait(latest_note["event_id"])
     assert f"Event {latest_note['event_id']} · {revision}" in after, after
-    assert latest_note["recorded_at"] in after and latest_note["author"]["session"] in after, after
+    recorded = re.search(r"Recorded .* · (\S+Z) · session (\S+)", after)
+    assert recorded and recorded[2] == latest_note["author"]["session"], after
+    assert datetime.fromisoformat(recorded[1]) == datetime.fromisoformat(latest_note["recorded_at"]), after
     check_capture(after, fixture, 120, technical=True)
     terminal.keys("i")
     terminal.gone(latest_note["event_id"])
