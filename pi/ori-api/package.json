@@ -1,0 +1,20 @@
+{
+  "name": "ori-api",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["contract", "dist"],
+  "scripts": {
+    "build": "rm -rf contract && mkdir contract && cp -R ../../api/declarations/. contract/ && cp ../../api/browser.mjs contract/index.js && tsc -p .",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "7.1.2"
+  }
+}

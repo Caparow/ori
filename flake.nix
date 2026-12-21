@@ -36,6 +36,8 @@
       packages = forSystems (system: let pkgs = packagesFor system; in rec {
         ori = package pkgs;
         default = ori;
+        ori-api = import ./pi/ori-api/package.nix { inherit pkgs; };
+        ori-pi = import ./pi/package.nix { inherit pkgs; };
       });
       devShells = forSystems (system: let pkgs = packagesFor system; in {
         default = pkgs.mkShell {

@@ -31,6 +31,18 @@ The coverage runner builds instrumented Rust binaries, then drives private daemo
 
 The [admin refresh check](../tests/check-admin-refresh.mjs) uses `node:test` for unit tests and takes no binary.
 
+## Verify the Pi workspace
+
+The daemon coverage gate measures Rust and JavaScript under `src/`. Run the Pi checks separately with Node 24. The [workspace](../pi/package.json) builds the standalone [ori-api toolkit](../pi/ori-api/README.md) before the [ori extension](../pi/README.md). Use a daemon from the same revision.
+
+```sh
+mdl :pi
+```
+
+The [consumer test](../pi/ori-api/tests/consumer.test.mjs) compiles TypeScript outside the workspace against a packed toolkit. The [host tests](../pi/ori/tests/host.test.mjs) use stock Pi 1.10.0, private daemons and scripted model responses. The terminal check uses tmux in regular and fullscreen modes. Set `TUI_TMUX` to select another tmux executable.
+
+To check packaged builds, set `ORI_API_PACKAGE` to the toolkit directory and `ORI_PI_PACKAGE` to the extension directory before running the tests. For the terminal check set `ORI_PI_EXTENSION` to the extension’s absolute `dist/index.js` path.
+
 ## Portal and terminal checks
 
 The portal suites accept the absolute path to a built Ori binary. The [admin API suite](../tests/check-admin-api.py) checks packaged assets and HTTP behavior. The browser suites start an isolated daemon and cover the [shell](../tests/check-admin-browser.mjs), [project layout](../tests/check-admin-layout.mjs), [decisions](../tests/check-admin-decisions.mjs), [timeline](../tests/check-admin-timeline.mjs), [workspace views](../tests/check-admin-workspace.mjs), [search](../tests/check-admin-search.mjs), [task dialog](../tests/check-admin-dialog.mjs), and [rails and Timeline tab refresh](../tests/check-admin-rails.mjs).
@@ -42,6 +54,8 @@ The TUI suites take the absolute path to a built Ori binary and use isolated dae
 | Change | Source | Verification |
 | --- | --- | --- |
 | Baboon models and transports | [Model](../models/current.baboon), [generation](../.mdl/defs/main.md), [transport](../src/transport.rs), [service](../src/rpc.rs) | [Operation registry](../tests/check-operation-registry.py), [client parity](../tests/check-baboon-service.mjs) |
+| Node.js toolkit | [Public exports](../pi/ori-api/src/index.ts), [RPC](../pi/ori-api/src/client.ts), [change stream](../pi/ori-api/src/events.ts) | [Isolated consumer](../pi/ori-api/tests/consumer.test.mjs), [events](../pi/ori-api/tests/events.test.mjs) |
+| Pi extension | [Session](../pi/ori/index.ts), [delivery](../pi/ori/wake.ts), [workbench](../pi/ori/ui/index.ts) | [Host](../pi/ori/tests/host.test.mjs), [workbench](../pi/ori/tests/ui.test.mjs), [terminal](../pi/ori/tests/ui-terminal.mjs) |
 | CLI and MCP operations | [Registry](../src/operations/registry.rs), [field definitions](../src/operations/fields.rs) | [CLI and MCP capability tests](../tests/check-operation-registry.py) |
 | Task identity, decisions and relations | [Task operations](../src/ledger/work/tasks.rs), [decision operations](../src/ledger/work/decisions.rs), [links](../src/ledger/work/links.rs) | Task models, decision histories and cross-project move checks |
 | Static snapshots | [Importer](../src/ledger/import.rs), [schema](../src/ledger/import/schema.rs), [validation](../src/ledger/work/snapshot.rs) | [CLI and storage example tests](../tests/check-project-import.py), isolated SQLite preparation, one generation per import. Every record that writes an event requires `author`. |

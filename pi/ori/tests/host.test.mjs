@@ -1,0 +1,875 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  createAgentSession,
+  createToolSearchExtension,
+  createMcpExtension,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  ModelRuntime,
+} from "@earendil-works/pi-coding-agent";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { ActivityService, DecisionService, TaskService, Author, Answer_Literal } from "ori-api";
+import { fixture, until } from "../../tests/fixture.mjs";
+import ori from "../dist/index.js";
+
+const CREATE = "mcp__ori__task_add";
+const owner = new Author("owner", undefined, undefined);
+const model = {
+  id: "script",
+  name: "Script",
+  provider: "script",
+  api: "script",
+  baseUrl: "http://127.0.0.1:0",
+  reasoning: false,
+  input: ["text"],
+  contextWindow: 128000,
+  maxTokens: 4096,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+};
+
+async function setup(
+  t,
+  { mcp = true, hooks = [], exposure = "direct", mode = "tui", tokens = 0, cold = false, earlier, later } = {},
+) {
+  const f = await fixture(t);
+  const cwd = f.project;
+  const agentDir = join(f.dir, "agent");
+  await mkdir(agentDir);
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.ORI_PORT = f.port;
+  await writeFile(
+    join(agentDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        ori: { type: "http", url: f.origin + "/mcp", exposure },
+      },
+    }),
+  );
+  const sessionManager = SessionManager.create(cwd, join(f.dir, "sessions"));
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(agentDir, "auth.json"),
+    modelsPath: null,
+    refreshOnCreate: false,
+  });
+  modelRuntime.registerNativeProvider({
+    id: "script",
+    name: "Script",
+    baseUrl: model.baseUrl,
+    getModels: () => [model],
+    auth: { apiKey: { name: "Fixture", resolve: async () => ({ auth: { apiKey: "fixture" }, source: "test" }) } },
+    stream: () => assert.fail("live model request"),
+    streamSimple: () => assert.fail("live model request"),
+  });
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir,
+    settingsManager,
+    extensionFactories: [
+      ...(mcp ? [createMcpExtension(cold ? { startupWaitMs: 10 } : {})] : []),
+      ...hooks,
+      ...(earlier ? [{ name: "earlier", factory: earlier }] : []),
+      ...(process.env.ORI_PI_PACKAGE ? [] : [ori]),
+      ...(later ? [{ name: "later", factory: later }] : []),
+    ],
+    extensionsOverride(result) {
+      // Pi loads packaged paths before inline factories. Exercise either order in both builds.
+      const rank = extension =>
+        extension.path === "<inline:earlier>" ? -1 : extension.path === "<inline:later>" ? 1 : 0;
+      return { ...result, extensions: [...result.extensions].sort((a, b) => rank(a) - rank(b)) };
+    },
+    additionalExtensionPaths: process.env.ORI_PI_PACKAGE ? [process.env.ORI_PI_PACKAGE] : [],
+  });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({
+    cwd,
+    agentDir,
+    sessionManager,
+    settingsManager,
+    modelRuntime,
+    resourceLoader,
+    model,
+  });
+  const requests = [];
+  const steps = [];
+  const errors = [];
+  session.agent.streamFunction = (model, context, options) => {
+    const stream = createAssistantMessageEventStream();
+    requests.push(context);
+    const step = steps.shift();
+    Promise.resolve(step ? step(options.signal) : [{ type: "text", text: "ok" }]).then(content => {
+      const stopped =
+        content === null ? "error" : content.some(block => block.type === "toolCall") ? "toolUse" : "stop";
+      stream.end({
+        role: "assistant",
+        content: content ?? [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: tokens,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: tokens,
+          cost: { ...model.cost, total: 0 },
+        },
+        stopReason: options.signal?.aborted ? "aborted" : stopped,
+        timestamp: Date.now(),
+      });
+    });
+    return stream;
+  };
+  t.after(async () => {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    session.dispose();
+  });
+  let pane;
+  const warnings = [];
+  const uiContext = {
+    notify(text) {
+      warnings.push(text);
+    },
+    async confirm() {
+      return true;
+    },
+    custom(factory, options) {
+      assert(options.overlay);
+      return new Promise(resolve => {
+        pane = factory(
+          { terminal: { rows: 40 }, requestRender() {} },
+          { fg: (_, s) => s, bg: (_, s) => s, bold: s => s },
+          {},
+          () => {
+            pane.dispose();
+            pane = undefined;
+            resolve();
+          },
+        );
+      });
+    },
+  };
+  await session.bindExtensions({ mode, uiContext, onError: e => errors.push(e) });
+  if (mcp && !cold)
+    await until(() => session.getAllTools().some(tool => tool.name === CREATE), "Built-in Ori MCP connected");
+  const entries = type => sessionManager.getEntries().filter(entry => entry.customType === type);
+  const ask = (options = {}) => {
+    steps.push(() => [
+      {
+        type: "toolCall",
+        id: "ask-" + requests.length,
+        name: CREATE,
+        arguments: {
+          project: cwd,
+          type: "decision",
+          title: "Ship?",
+          author: { kind: "agent", agent: "pi", session: sessionManager.getSessionId() },
+          ...options,
+        },
+      },
+    ]);
+    return session.prompt("Ask for a decision");
+  };
+  const open = async text => {
+    const pending = session.prompt("/ori");
+    await until(() => pane?.render(120).join("\n").includes(text), "Ori overlay: " + text);
+    return {
+      pane,
+      close: async () => {
+        pane.handleInput("\u001b");
+        await pending;
+      },
+    };
+  };
+  return { ...f, session, sessionManager, requests, steps, errors, entries, ask, open, warnings };
+}
+
+test("stock Pi binds a local MCP decision and wakes on an owner answer", async t => {
+  const f = await setup(t);
+  await f.ask();
+  assert.equal(
+    f.entries("ori-watch-v1").length,
+    1,
+    JSON.stringify([f.errors, f.sessionManager.getEntries()]).slice(-1500),
+  );
+  const id = f.entries("ori-watch-v1")[0].data.id;
+  await f.client.decisions.taskAnswerJson(
+    new DecisionService.methods.taskanswer.In(new Answer_Literal("ship"), owner, undefined, f.project, undefined, undefined, id),
+  );
+  await until(() => f.requests.length === 3, "idle owner answer wakes Pi");
+  await f.session.waitForIdle();
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.deepEqual(f.errors, []);
+  const journal = await readFile(f.sessionManager.getSessionFile(), "utf8");
+  assert(journal.includes('"customType":"ori-answer-v1"'));
+  const notice = f.entries("ori-answer-v1")[0];
+  assert(notice.display);
+  assert(!notice.content.includes("ship"));
+  assert(JSON.stringify(f.requests[2].messages).includes("Ori recorded owner answers"));
+});
+
+test("stock overlay saves a choice and CLI answers after reopening and toggling wake", async t => {
+  const f = await setup(t);
+  await f.ask({ options: ["ship", "hold"] });
+  const id = f.entries("ori-watch-v1")[0].data.id;
+  const { pane, close } = await f.open("o choose");
+  pane.handleInput("2");
+  pane.handleInput("\u0013");
+  await until(() => f.entries("ori-answer-v1").length === 1, "pane answer");
+  await f.session.waitForIdle();
+  await close();
+  assert.equal((await f.client.tasks.taskShowJson(new TaskService.methods.taskshow.In(f.project, id))).task.chosenOption, 2n);
+  await f.session.prompt("/ori wake off");
+  await f.client.tasks.taskReopenJson(
+    new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "again", undefined, id),
+  );
+  execFileSync(process.env.ORI_BIN, [
+    "--port",
+    f.port,
+    "task",
+    "answer",
+    id,
+    "--project",
+    f.project,
+    "--answer-index",
+    "1",
+  ]);
+  assert.equal(f.requests.length, 3);
+  await f.session.prompt("/ori wake on");
+  await until(() => f.requests.length === 4, "CLI answer after enable");
+  await f.session.waitForIdle();
+  assert.equal(f.entries("ori-answer-v1").length, 2);
+  assert.deepEqual(f.errors, []);
+});
+
+test("manual overlay without MCP makes no provider call", async t => {
+  const f = await setup(t, { mcp: false });
+  const commands = f.session.extensionRunner.getRegisteredCommands();
+  assert.deepEqual(commands.filter(command => command.name === "ori").map(command => command.invocationName), ["ori"]);
+  const { close } = await f.open("Needs you");
+  await close();
+  assert.equal(f.requests.length, 0);
+  assert(f.warnings.some(text => text.includes("Ori MCP")));
+});
+
+test("answer during a busy turn appends one visible message and preserves hook order", async t => {
+  const hooks = [
+    pi =>
+      pi.on("turn_end", event => ({
+        entries: [...event.entries, { type: "custom", customType: "probe", data: { fixture: true } }],
+      })),
+  ];
+  const f = await setup(t, { hooks });
+  await f.ask();
+  const id = f.entries("ori-watch-v1")[0].data.id;
+  const hold = Promise.withResolvers();
+  f.steps.push(async () => {
+    await hold.promise;
+    return [{ type: "text", text: "work" }];
+  });
+  const run = f.session.prompt("independent work");
+  await until(() => f.requests.length === 3, "busy provider");
+  const view = await f.open("a answer");
+  await f.client.decisions.taskAnswerJson(
+    new DecisionService.methods.taskanswer.In(new Answer_Literal("ship"), owner, undefined, f.project, undefined, undefined, id),
+  );
+  // Finish the stream refresh before testing the order of simultaneous turn_end drafts.
+  await until(() => view.pane.render(120).join("\n").includes("No items in this view"), "answer reached the pane");
+  await view.close();
+  await f.session.prompt("/ori wake on");
+  f.session.clearQueue();
+  hold.resolve();
+  await run;
+  await until(() => f.requests.length === 4, "single continuation");
+  await f.session.waitForIdle();
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.equal(f.entries("probe").length, 4);
+  const log = f.sessionManager.getEntries();
+  const attempt = log.indexOf(f.entries("ori-attempt-v1")[0]);
+  // Stock Pi loads extension paths before factories. Our probe precedes Ori only in the factory build.
+  assert.deepEqual(
+    log.slice(attempt, attempt + 3).map(entry => entry.customType),
+    process.env.ORI_PI_PACKAGE
+      ? ["ori-attempt-v1", "ori-answer-v1", "probe"]
+      : ["ori-attempt-v1", "probe", "ori-answer-v1"],
+  );
+  assert.deepEqual(f.errors, []);
+});
+
+async function answer(f, id, author = owner) {
+  return f.client.decisions.taskAnswerJson(
+    new DecisionService.methods.taskanswer.In(
+      new Answer_Literal("Private answer"),
+      author,
+      undefined,
+      f.project,
+      undefined,
+      undefined,
+      id,
+    ),
+  );
+}
+
+test("an answer at pre-settlement continues a completed run despite empty initial continuation context", async t => {
+  const blocked = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let armed = false;
+  const f = await setup(t, {
+    hooks: [
+      pi =>
+        pi.on("agent_before_settle", async event => {
+          if (!armed) return;
+          armed = false;
+          blocked.resolve(event.context.canContinue);
+          await resume.promise;
+        }),
+    ],
+  });
+  await f.ask();
+  armed = true;
+  const run = f.session.prompt("Another task");
+  assert.equal(await blocked.promise, false);
+  await answer(f, f.entries("ori-watch-v1")[0].data.id);
+  await f.session.prompt("/ori wake on");
+  resume.resolve();
+  await run;
+  await until(() => f.requests.length === 4, "answer after pre-settlement");
+  await f.session.waitForIdle();
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test("wake receipts survive compaction and reload, agent replies stay silent", async t => {
+  const f = await setup(t);
+  await f.ask();
+  const id = f.entries("ori-watch-v1")[0].data.id;
+  await answer(f, id);
+  await until(() => f.requests.length === 3, "first answer");
+  await f.session.waitForIdle();
+  f.sessionManager.appendCompaction("Summary", null, 80);
+  await f.session.reload();
+  await until(() => f.session.getActiveToolNames().includes(CREATE), "MCP after reload");
+  await f.ask();
+  const second = f.entries("ori-watch-v1")[1].data.id;
+  await answer(f, second, new Author("agent", "worker", "other"));
+  await f.session.prompt("/ori wake on");
+  await f.session.prompt("Check");
+  await f.session.waitForIdle();
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.equal(f.requests.length, 6);
+  assert.deepEqual(f.errors, []);
+});
+
+test("six notices drain as two messages without repeating earlier keys", async t => {
+  const f = await setup(t);
+  await f.session.prompt("/ori wake off");
+  for (let n = 0; n < 6; n++) {
+    await f.ask();
+    await answer(f, f.entries("ori-watch-v1")[n].data.id);
+  }
+  await f.session.prompt("/ori wake on");
+  await until(() => f.entries("ori-answer-v1").length === 2, "two batches");
+  await f.session.waitForIdle();
+  assert.deepEqual(
+    f.entries("ori-answer-v1").map(x => x.details.length),
+    [5, 1],
+  );
+  assert.equal(new Set(f.entries("ori-answer-v1").flatMap(x => x.details.map(row => row.eventId))).size, 6);
+  assert.equal(f.requests.length, 14);
+  assert.deepEqual(f.errors, []);
+});
+
+test("mismatched agent session cannot bind another session's creation", async t => {
+  const f = await setup(t);
+  await f.ask({ author: { kind: "agent", agent: "pi", session: "different" } });
+  assert.equal(f.entries("ori-watch-v1").length, 0);
+  assert(f.warnings.some(text => text.includes("No watch")));
+  assert.equal(f.requests.length, 2);
+});
+
+for (const mode of ["abort", "error"]) {
+  test(mode + " does not request a continuation at a busy boundary", async t => {
+    let slow = false;
+    const f = await setup(t, {
+      earlier: pi =>
+        pi.on("agent_settled", async () => {
+          if (slow) await delay(550);
+        }),
+    });
+    await f.ask();
+    slow = true;
+    const release = Promise.withResolvers();
+    f.steps.push(async signal => {
+      signal.addEventListener("abort", () => release.resolve(), { once: true });
+      await release.promise;
+      return mode === "abort" ? [] : null;
+    });
+    const run = f.session.prompt("independent work");
+    await until(() => f.requests.length === 3, "run started");
+    await answer(f, f.entries("ori-watch-v1")[0].data.id);
+    if (mode === "abort") await f.session.abort();
+    else release.resolve();
+    await run;
+    await f.session.waitForIdle();
+    slow = false;
+    await delay(650);
+    assert.equal(f.requests.length, 3);
+    assert.equal(f.entries("ori-answer-v1").length, 0);
+    const id = f.entries("ori-watch-v1")[0].data.id;
+    await f.session.reload();
+    await f.client.tasks.taskAddJson(
+      TaskService.methods.taskadd.In.fromPlain({ author: owner, type: "task", project: f.project, title: "Unrelated" }),
+    );
+    await delay(350);
+    assert.equal(f.requests.length, 3);
+    await f.client.tasks.taskReopenJson(
+      new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "new decision", undefined, id),
+    );
+    await answer(f, id);
+    await until(() => f.entries("ori-answer-v1").length === 1, "new answer wakes");
+    await f.session.waitForIdle();
+    assert.equal(f.requests.length, 4);
+    assert.deepEqual(f.errors, []);
+  });
+}
+
+test("a prompt preparation race never forces duplicate submission", async t => {
+  const preparing = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const f = await setup(t, {
+    hooks: [
+      pi =>
+        pi.on("input", async event => {
+          if (event.text === "contested") {
+            preparing.resolve();
+            await resume.promise;
+          }
+        }),
+    ],
+  });
+  await f.ask();
+  const pending = f.session.prompt("contested", { streamingBehavior: "steer" });
+  await preparing.promise;
+  const release = Promise.withResolvers();
+  f.steps.push(async () => {
+    await release.promise;
+    return [{ type: "text", text: "noted" }];
+  });
+  await answer(f, f.entries("ori-watch-v1")[0].data.id);
+  await until(() => f.requests.length === 3, "answer submitted while prompt still preparing");
+  resume.resolve();
+  await pending;
+  release.resolve();
+  await f.session.waitForIdle();
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.equal(f.entries("ori-attempt-v1").length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test("an interrupted attempt after reservation stays uncertain until confirmed retry", async t => {
+  const f = await setup(t);
+  await f.ask();
+  await f.session.prompt("/ori wake off");
+  const id = f.entries("ori-watch-v1")[0].data.id;
+  await answer(f, id);
+  const page = await f.client.activity.timelineJson(
+    new ActivityService.methods.timeline.In(undefined, undefined, undefined, ["task_answer"], 1n, f.project, undefined, id, undefined),
+  );
+  const delivery = { project: f.project, id, session: f.sessionManager.getSessionId(), eventId: page.items[0].eventId };
+  f.sessionManager.appendCustomEntry("ori-attempt-v1", [delivery]);
+  await f.session.reload();
+  assert(f.warnings.some(x => x.includes("Unconfirmed")));
+  await f.session.prompt("/ori wake on");
+  await f.session.prompt("Check");
+  assert.equal(f.entries("ori-answer-v1").length, 0);
+  await f.session.prompt("/ori wake retry");
+  await until(() => f.entries("ori-answer-v1").length === 1, "explicit retry");
+  await f.session.waitForIdle();
+  assert.equal(f.entries("ori-attempt-v1").length, 2);
+  assert.equal(f.requests.length, 4);
+  assert.deepEqual(f.errors, []);
+});
+
+test("deferred MCP decisions bind when discovered through stock tool search", async t => {
+  const f = await setup(t, { exposure: "deferred", hooks: [createToolSearchExtension()] });
+  f.steps.push(() => [{ type: "toolCall", id: "discover", name: "tool_search", arguments: { query: CREATE } }]);
+  await f.ask();
+  assert.equal(f.entries("ori-watch-v1").length, 1, JSON.stringify(f.requests.at(-1).messages).slice(-800));
+  assert(JSON.stringify(f.requests[0]).includes(f.sessionManager.getSessionId()));
+  await answer(f, f.entries("ori-watch-v1")[0].data.id);
+  await until(() => f.requests.length === 4, "deferred MCP answer");
+  await f.session.waitForIdle();
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test("one stream per session survives repeated opens and closes on shutdown", async t => {
+  const streams = [];
+  const request = fetch;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (url instanceof URL && options?.method === undefined) streams.push(options.signal);
+    return request(url, options);
+  });
+  const count = () => streams.filter(signal => !signal.aborted).length;
+  const f = await setup(t);
+  const first = await f.open("Needs you");
+  await until(() => count() === 1, "open stream");
+  await first.close();
+  assert.equal(count(), 0);
+  await f.open("Needs you");
+  await until(() => count() === 1, "reopened");
+  const third = await f.open("Needs you");
+  await until(() => count() === 1, "repeated invocation");
+  await third.close();
+  assert.equal(count(), 0);
+  await f.ask();
+  await until(() => count() === 1, "watch stream");
+  const watched = await f.open("Needs you");
+  await watched.close();
+  assert.equal(count(), 1);
+  await f.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  assert.equal(count(), 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test("noninteractive mode has no pane, watch or automatic model call", async t => {
+  const f = await setup(t, { mode: "rpc" });
+  await f.session.prompt("/ori");
+  assert.equal(f.requests.length, 0);
+  assert(f.warnings.some(text => text.includes("interactive")));
+  await f.ask();
+  assert.equal(f.entries("ori-watch-v1").length, 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test("manual compaction reconciles an answer received during the summary", async t => {
+  const f = await setup(t, {
+    tokens: 45000,
+    hooks: [
+      pi =>
+        pi.on("session_before_compact", async event => {
+          await answer(f, f.entries("ori-watch-v1")[0].data.id);
+          await delay(250);
+          return {
+            compaction: {
+              summary: "Fixture",
+              firstKeptEntryId: event.preparation.firstKeptEntryId,
+              tokensBefore: event.preparation.tokensBefore,
+            },
+          };
+        }),
+    ],
+  });
+  await f.ask();
+  await f.session.prompt("a".repeat(90000));
+  await f.session.prompt("b".repeat(90000));
+  await f.session.compact();
+  await delay(500);
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.equal(f.requests.length, 5);
+  assert.deepEqual(f.errors, []);
+});
+
+test("a transient taskShow failure retries reads on a healthy subscription", async t => {
+  const request = fetch;
+  let fail = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (fail && String(url).endsWith("/taskShow")) {
+      fail = false;
+      return new Response("busy", { status: 503 });
+    }
+    return request(url, init);
+  });
+  const f = await setup(t);
+  await f.ask();
+  await delay(300);
+  fail = true;
+  await answer(f, f.entries("ori-watch-v1")[0].data.id);
+  await delay(3500);
+  assert.equal(fail, false);
+  assert.equal(f.entries("ori-answer-v1").length, 1);
+  assert.equal(f.entries("ori-attempt-v1").length, 1);
+  assert.equal(f.requests.length, 3);
+});
+
+test("change frame invalidates an idle read immediately, before a coalesced refresh", async t => {
+  const request = fetch;
+  let armed = false;
+  let checkReopen = false;
+  const counts = new Map();
+  const hold = Promise.withResolvers();
+  let observed = false;
+  let a, b;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await request(url, init);
+    if (url instanceof URL && init.method === undefined) {
+      const body = response.body.pipeThrough(
+        new TransformStream({
+          transform(bytes, controller) {
+            controller.enqueue(bytes);
+            if (checkReopen && Buffer.from(bytes).toString().includes("change")) observed = true;
+          },
+        }),
+      );
+      return new Response(body, { headers: response.headers });
+    }
+    if (armed && String(url).endsWith("/taskShow")) {
+      const id = JSON.parse(init.body).task;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      if (id === b && counts.get(id) === 2) await hold.promise;
+    }
+    return response;
+  });
+  const f = await setup(t);
+  await f.session.prompt("/ori wake off");
+  await f.ask();
+  await f.ask();
+  [a, b] = f.entries("ori-watch-v1").map(entry => entry.data.id);
+  await answer(f, a);
+  await answer(f, b);
+  armed = true;
+  await f.session.prompt("/ori wake on");
+  await until(() => counts.get(a) === 2 && counts.get(b) === 2, "both answers verified");
+  await delay(10);
+  checkReopen = true;
+  await f.client.tasks.taskReopenJson(
+    new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "again", undefined, a),
+  );
+  await until(() => observed, "SSE change");
+  await delay(5);
+  hold.resolve();
+  await until(() => f.entries("ori-answer-v1").length > 0, "fresh notice");
+  assert.deepEqual(
+    f.entries("ori-answer-v1").flatMap(e => e.details.map(d => d.id)),
+    [b],
+  );
+});
+
+async function interruptedAnswers(t, count, uncertain, intercept) {
+  const request = fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/taskShow")) {
+      const response = await intercept(JSON.parse(init.body).task);
+      if (response) return response;
+    }
+    return request(url, init);
+  });
+  const f = await setup(t);
+  await f.session.prompt("/ori wake off");
+  for (let i = 0; i < count; i++) await f.ask();
+  const ids = f.entries("ori-watch-v1").map(entry => entry.data.id);
+  for (const [index, id] of ids.entries()) {
+    await answer(f, id);
+    if (index >= uncertain) continue;
+    const page = await f.client.activity.timelineJson(
+      new ActivityService.methods.timeline.In(
+        undefined,
+        undefined,
+        undefined,
+        ["task_answer"],
+        1n,
+        f.project,
+        undefined,
+        id,
+        undefined,
+      ),
+    );
+    const delivery = {
+      project: f.project,
+      id,
+      session: f.sessionManager.getSessionId(),
+      eventId: page.items[0].eventId,
+    };
+    f.sessionManager.appendCustomEntry("ori-attempt-v1", [delivery]);
+  }
+  return { ...f, ids, notices: () => f.entries("ori-answer-v1").flatMap(entry => entry.details.map(d => d.id)) };
+}
+
+test("retrying an interrupted notice preserves concurrent fresh answers", async t => {
+  const held = Promise.withResolvers();
+  let block = false;
+  let reads = 0;
+  const f = await interruptedAnswers(t, 2, 1, async () => {
+    if (block) {
+      reads++;
+      await held.promise;
+    }
+  });
+  block = true;
+  await f.session.prompt("/ori wake on");
+  await until(() => reads > 0, "initial answer read pending");
+  await f.session.prompt("/ori wake retry");
+  held.resolve();
+  await until(() => f.notices().length > 0, "confirmed notice");
+  await f.session.waitForIdle();
+  assert.deepEqual(f.notices().sort(), f.ids);
+  assert.equal(f.entries("ori-attempt-v1").flatMap(e => e.data).length, 3);
+  assert.deepEqual(f.errors, []);
+});
+
+test("confirmed retry survives a transient read failure without replaying committed answers", async t => {
+  let fail = false;
+  const f = await interruptedAnswers(t, 2, 1, id => {
+    if (fail && id === f.ids[0]) {
+      fail = false;
+      return new Response("busy", { status: 503 });
+    }
+  });
+  await f.session.prompt("/ori wake on");
+  await until(() => f.notices().length === 1, "fresh notice");
+  await f.session.waitForIdle();
+  assert.deepEqual(f.notices(), [f.ids[1]]);
+  fail = true;
+  await f.session.prompt("/ori wake retry");
+  await delay(1700);
+  await f.session.waitForIdle();
+  assert.equal(fail, false);
+  assert.deepEqual(f.notices(), [f.ids[1], f.ids[0]]);
+  assert.deepEqual(f.errors, []);
+});
+
+test("confirmed uncertain keys span batches without a second confirmation", async t => {
+  const f = await interruptedAnswers(t, 6, 6, () => undefined);
+  await f.session.prompt("/ori wake on");
+  await f.session.prompt("Check before retry");
+  assert.deepEqual(f.notices(), []);
+  await f.session.prompt("/ori wake retry");
+  await until(() => f.notices().length > 0, "first retry batch");
+  await f.session.waitForIdle();
+  assert.deepEqual(f.notices().sort(), f.ids);
+  assert.deepEqual(
+    f.entries("ori-answer-v1").map(e => e.details.length),
+    [5, 1],
+  );
+});
+
+for (const during of [false, true])
+  test("aborting " + (during ? "during verification" : "before a completed boundary") + " blocks a wake", async t => {
+    let armed = false;
+    let active;
+    let reads = 0;
+    let aborted = false;
+    const request = fetch;
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const response = await request(url, init);
+      if (active && String(url).endsWith("/taskShow") && ++reads === 2 && during) {
+        active.abort();
+        aborted = active.signal.aborted;
+      }
+      return response;
+    });
+    const f = await setup(t, {
+      earlier: pi =>
+        pi.on("turn_end", async (event, ctx) => {
+          if (!armed) return;
+          armed = false;
+          await answer(f, f.entries("ori-watch-v1")[0].data.id);
+          await delay(150);
+          active = ctx;
+          if (!during) {
+            ctx.abort();
+            aborted = ctx.signal.aborted;
+          }
+        }),
+    });
+    await f.ask();
+    armed = true;
+    await f.session.prompt("Independent work");
+    await f.session.waitForIdle();
+    assert.deepEqual(f.errors, []);
+    assert(aborted);
+    assert.equal(f.entries("ori-attempt-v1").length, 0);
+    assert.equal(f.entries("ori-answer-v1").length, 0);
+    assert.equal(f.requests.length, 3);
+  });
+
+test("transient verification of a creation retries only the read", async t => {
+  let reads = 0;
+  const request = fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/taskShow") && ++reads === 1) return new Response("busy", { status: 503 });
+    return request(url, init);
+  });
+  const f = await setup(t);
+  await f.ask();
+  assert.equal(f.entries("ori-watch-v1").length, 1);
+  assert(reads >= 2);
+  assert.equal(f.requests.length, 2);
+  await answer(f, "ORI-Q-1");
+  await until(() => f.entries("ori-answer-v1").length === 1, "answer wakes session");
+  await f.session.waitForIdle();
+  assert.equal(f.requests.length, 3);
+});
+
+for (const exposure of ["direct", "deferred"])
+  test("cold " + exposure + " prompt identifies the session before MCP registration", async t => {
+    const connected = Promise.withResolvers();
+    const request = fetch;
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+      if (String(url).endsWith("/mcp")) await connected.promise;
+      return request(url, options);
+    });
+    const f = await setup(t, { cold: true, exposure, hooks: [createToolSearchExtension()] });
+    try {
+      await f.session.prompt("Prepare to ask");
+      assert(!f.session.getAllTools().some(tool => tool.name === CREATE));
+    } finally {
+      connected.resolve();
+    }
+    assert(JSON.stringify(f.requests[0].messages).includes(f.sessionManager.getSessionId()));
+    await until(() => f.session.getAllTools().some(tool => tool.name === CREATE), "MCP ready");
+    if (exposure === "deferred")
+      f.steps.push(() => [{ type: "toolCall", id: "discover", name: "tool_search", arguments: { query: CREATE } }]);
+    await f.ask();
+    assert.equal(f.entries("ori-watch-v1").length, 1);
+  });
+
+for (const earlier of [true, false])
+  for (const forced of [true, false])
+    test(
+      "guidance composes with a " +
+        (forced ? "forced" : "structured") +
+        " prompt registered " +
+        (earlier ? "before" : "after") +
+        " Ori",
+      async t => {
+        const sibling = pi =>
+          pi.on("before_agent_start", event => {
+            if (forced) return { systemPrompt: event.systemPrompt + "\nSibling guidance" };
+            event.systemPromptOptions.sections.companion = "Sibling guidance";
+          });
+        const f = await setup(t, earlier ? { earlier: sibling } : { later: sibling });
+        await f.session.prompt("Prompt check");
+        const messages = JSON.stringify(f.requests[0].messages);
+        assert.deepEqual(f.errors, []);
+        assert(messages.includes("Sibling guidance"));
+        assert(messages.includes(f.sessionManager.getSessionId()));
+        if (!forced) assert(messages.includes("<ori>"));
+      },
+    );
+
+test("abort cancels verification backoff and leaves no unverified watch", async t => {
+  const request = fetch;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/taskShow") && ++reads === 1) return new Response("busy", { status: 503 });
+    return request(url, init);
+  });
+  const f = await setup(t);
+  const run = f.ask();
+  await until(() => reads === 1, "origin verification failed");
+  await f.session.abort();
+  await run;
+  await delay(650);
+  assert.equal(reads, 1);
+  assert.equal(f.entries("ori-watch-v1").length, 0);
+  assert.deepEqual(f.errors, []);
+});

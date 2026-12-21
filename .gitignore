@@ -5,4 +5,5 @@
 /.codegraph/
 /result
 /agents/
+ori-*.tgz
 __pycache__/

@@ -1,0 +1,22 @@
+{
+  "name": "ori",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "pi": { "extensions": ["./dist/index.js"] },
+  "scripts": {
+    "build": "tsc -p ."
+  },
+  "dependencies": {
+    "ori-api": "1.0.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
+    "@types/node": "^24",
+    "typescript": "7.1.2"
+  }
+}

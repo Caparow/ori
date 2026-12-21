@@ -55,3 +55,15 @@ Run the instrumented public suites and report Rust and JavaScript coverage.
 dep action.baboon
 python3 tests/coverage.py
 ```
+
+# action: pi
+
+Build and test the Pi workspace and run the interactive terminal checks.
+
+```bash
+dep action.build
+export ORI_BIN="$PWD/target/debug/ori"
+npm --prefix pi install --no-package-lock
+npm --prefix pi test
+node --test pi/ori/tests/ui-terminal.mjs
+```

@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "workspaces": ["ori-api", "ori"],
+  "scripts": {
+    "build": "npm run build -w ori-api && npm run build -w ori",
+    "test": "npm run build && node --test ori-api/tests/*.test.mjs ori/tests/*.test.mjs"
+  }
+}
