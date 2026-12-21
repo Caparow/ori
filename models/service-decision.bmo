@@ -1,0 +1,38 @@
+root service DecisionService {
+  def taskDecisions (
+    data in {
+      all: opt[bit]
+      cursor: opt[str]
+      direct: opt[bit]
+      limit: opt[i64]
+      project: opt[str]
+      state: opt[str]
+      task: opt[str]
+      text: opt[str]
+    }
+    data out {
+      project: opt[str]
+      generation: opt[i64]
+      items: lst[DecisionSummary]
+      unavailable: opt[lst[UnavailableProject]]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def taskAnswer (
+    data in {
+      answer: Answer
+      author: Author
+      ifRevision: opt[i64]
+      project: str
+      reason: opt[str]
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      task: TaskReceipt
+    }
+    data err { error: Failure }
+  )
+}

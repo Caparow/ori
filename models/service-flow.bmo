@@ -1,0 +1,171 @@
+root service FlowService {
+  def flowList (
+    data in {
+      all: opt[bit]
+      cursor: opt[str]
+      limit: opt[i64]
+      project: opt[str]
+      state: opt[str]
+    }
+    data out {
+      project: opt[str]
+      generation: opt[i64]
+      items: lst[FlowSummary]
+      unavailable: opt[lst[UnavailableProject]]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def flowStatus (
+    data in {
+      project: str
+      task: str
+    }
+    data out {
+      flow: Flow
+    }
+    data err { error: Failure }
+  )
+
+  def flowStart (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      project: str
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      flow: Flow
+    }
+    data err { error: Failure }
+  )
+
+  def flowPause (
+    data in {
+      author: Author
+      checkpoint: opt[str]
+      ifRevision: opt[i64]
+      next: opt[TextChange]
+      project: str
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      flow: Flow
+    }
+    data err { error: Failure }
+  )
+
+  def flowAwait (
+    data in {
+      author: Author
+      checkpoint: opt[str]
+      ifRevision: opt[i64]
+      next: opt[TextChange]
+      project: str
+      reason: str
+      requestKey: opt[str]
+      task: str
+      waitKey: opt[str]
+    }
+    data out {
+      flow: Flow
+    }
+    data err { error: Failure }
+  )
+
+  def flowResume (
+    data in {
+      answer: opt[str]
+      author: Author
+      ifRevision: opt[i64]
+      project: str
+      requestKey: opt[str]
+      task: str
+      waitKey: opt[str]
+    }
+    data out {
+      flow: Flow
+    }
+    data err { error: Failure }
+  )
+
+  def flowClose (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      outcome: str
+      project: str
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      flow: Flow
+    }
+    data err { error: Failure }
+  )
+
+  def flowBudgetAdopt (
+    data in {
+      author: Author
+      cap: opt[i64]
+      deadline: opt[TextChange]
+      ifRevision: opt[i64]
+      project: str
+      requestKey: opt[str]
+      task: str
+      used: i64
+    }
+    data out {
+      receipt: BudgetReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def flowPassReserve (
+    data in {
+      assignment: str
+      author: Author
+      ifRevision: opt[i64]
+      key: str
+      project: str
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      receipt: BudgetReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def flowPassFinish (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      key: str
+      outcome: str
+      project: str
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      receipt: BudgetReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def flowPassAssertIdle (
+    data in {
+      project: str
+      task: str
+    }
+    data out {
+      project: str
+      idle: bit
+      taskId: str
+    }
+    data err { error: Failure }
+  )
+}

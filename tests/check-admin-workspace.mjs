@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, clippedByAncestor, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, methodPath, clippedByAncestor, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-workspace-")));
@@ -44,8 +44,8 @@ const focus = (key, value = "") => '[data-focus=' + js("workspace:" + key + ":" 
 const count = () => evaluate("document.querySelectorAll(" + js(GROUP + TREE_ROW) + ").length");
 
 function calls(requests, operation) {
-  return requests.filter(({ url }) => new URL(url).pathname === "/admin/api/call/" + operation)
-    .map(({ postData }) => JSON.parse(postData));
+  return requests.filter(({ url }) => new URL(url).pathname === methodPath(operation))
+    .map(({ postData }) => readRequest(postData));
 }
 
 async function fill(selector, next, event) {

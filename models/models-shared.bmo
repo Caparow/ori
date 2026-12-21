@@ -1,0 +1,558 @@
+data Author {
+  kind: str
+  agent: opt[str]
+  session: opt[str]
+}
+
+adt Answer {
+  data Choice { option: i64 }
+  data Literal { text: str }
+}
+
+// Presence sets the field. An absent value explicitly clears it.
+data TextChange {
+  value: opt[str]
+}
+
+data Failure {
+  code: str
+  message: str
+  fix: str
+  detail: opt[FailureDetail]
+}
+
+data PassReference {
+  key: str
+  taskId: str
+}
+
+data DatabaseHeader {
+  applicationId: i64
+  version: i64
+}
+
+data FailureDetail {
+  path: opt[str]
+  role: opt[str]
+  found: opt[DatabaseHeader]
+  expected: opt[DatabaseHeader]
+  currentRevision: opt[i64]
+  changedFields: opt[lst[str]]
+  passes: opt[lst[PassReference]]
+  total: opt[i64]
+}
+
+data UnavailableProject {
+  project: str
+  error: Failure
+}
+
+data Continuation {
+  field: str
+  encoding: opt[str]
+  offset: i64
+  total: i64
+  cursor: str
+}
+
+data TaskRef {
+  id: str
+  title: str
+}
+
+data TaskLink {
+  source: str
+  target: str
+  relation: str
+}
+
+data Move {
+  sourceProject: str
+  sourceId: str
+  destinationProject: str
+  destinationId: str
+}
+
+data TaskNote {
+  text: str
+  author: Author
+}
+
+data NotePreview {
+  total: i64
+  items: lst[TaskNote]
+}
+
+data PendingDecision {
+  id: str
+  title: str
+  asker: opt[Author]
+  createdAt: opt[str]
+}
+
+data TaskCounts {
+  children: i64
+  decisions: i64
+  notes: i64
+  logs: i64
+  artifacts: i64
+  links: i64
+}
+
+data BranchCounts {
+  openDecisions: i64
+  artifacts: i64
+  decisions: i64
+}
+
+data TaskReceipt {
+  project: str
+  id: str
+  parent: opt[str]
+  type: str
+  title: str
+  status: str
+  revision: i64
+  archived: bit
+  disposition: opt[str]
+  resolution: opt[str]
+  answer: opt[str]
+  chosenOption: opt[i64]
+  answerer: opt[Author]
+}
+
+data TaskSummary {
+  project: str
+  id: str
+  parent: opt[str]
+  type: str
+  title: str
+  status: str
+  revision: i64
+  archived: bit
+  hasChildren: bit
+  desc: opt[str]
+  needsInput: bit
+  next: opt[str]
+  findingKind: opt[str]
+  blocking: opt[bit]
+  affected: opt[str]
+  severity: opt[str]
+  assignee: opt[str]
+  blocks: opt[lst[str]]
+  blocksCount: opt[i64]
+  disposition: opt[str]
+  context: opt[bit]
+  continuations: opt[lst[Continuation]]
+}
+
+data DecisionSummary {
+  project: str
+  id: str
+  parent: opt[str]
+  type: str
+  title: str
+  status: str
+  revision: i64
+  archived: bit
+  parentTitle: opt[str]
+  asker: opt[Author]
+  createdAt: opt[str]
+  root: TaskRef
+  reason: opt[str]
+  answeredAt: opt[str]
+  desc: opt[str]
+  options: lst[str]
+  optionsTotal: i64
+  freeResponse: bit
+  ancestorHistorical: bit
+  resolution: opt[str]
+  answer: opt[str]
+  chosenOption: opt[i64]
+  answerer: opt[Author]
+}
+
+data TaskDetail {
+  project: str
+  id: str
+  parent: opt[str]
+  type: str
+  title: str
+  status: str
+  revision: i64
+  archived: bit
+  parentTitle: opt[str]
+  root: TaskRef
+  createdAt: opt[str]
+  updatedAt: opt[str]
+  author: opt[Author]
+  origin: opt[str]
+  desc: opt[str]
+  requirements: opt[lst[str]]
+  acceptance: opt[str]
+  next: opt[str]
+  position: opt[str]
+  assignee: opt[str]
+  disposition: opt[str]
+  workingRevision: opt[str]
+  prUrl: opt[str]
+  findingKind: opt[str]
+  findingStatus: opt[str]
+  affected: opt[str]
+  blocking: opt[bit]
+  severity: opt[str]
+  evidence: opt[str]
+  artifact: opt[Artifact]
+  notes: opt[lst[TaskNote]]
+  notesPreview: opt[NotePreview]
+  references: opt[lst[str]]
+  options: opt[lst[str]]
+  freeResponse: opt[bit]
+  reason: opt[str]
+  answeredAt: opt[str]
+  asker: opt[Author]
+  resolution: opt[str]
+  answer: opt[str]
+  chosenOption: opt[i64]
+  answerer: opt[Author]
+  ancestorHistorical: opt[bit]
+  historical: bit
+  needsInput: bit
+  pendingDecision: opt[PendingDecision]
+  counts: TaskCounts
+  branchCounts: BranchCounts
+  ancestors: lst[TaskRef]
+  ancestorsOmitted: i64
+  continuations: opt[lst[Continuation]]
+}
+
+data AttentionItem {
+  project: str
+  id: str
+  type: str
+  title: str
+  status: str
+  root: TaskRef
+  ancestors: opt[lst[TaskRef]]
+  ancestorsOmitted: opt[i64]
+  reason: opt[str]
+  recordedAt: opt[str]
+}
+
+data DashboardCounts {
+  openTasks: i64
+  openDecisions: i64
+  blocked: i64
+  inProgress: i64
+  needsInput: i64
+  runningFlows: i64
+  states: map[str,i64]
+  projects: i64
+  activeProjects: i64
+  allTasks: opt[i64]
+  archivedTasks: opt[i64]
+  artifacts: opt[i64]
+  flows: opt[i64]
+}
+
+data ProjectSummary {
+  project: str
+  key: opt[str]
+  lastActivityAt: opt[str]
+  error: opt[Failure]
+  openTasks: opt[i64]
+  openDecisions: opt[i64]
+  blocked: opt[i64]
+  inProgress: opt[i64]
+  needsInput: opt[i64]
+  runningFlows: opt[i64]
+  states: opt[map[str,i64]]
+}
+
+data MoreAttention {
+  decisionsOpen: bit
+  blocked: bit
+  inProgress: bit
+  needsInput: bit
+}
+
+data ArtifactVersion {
+  revision: i64
+  size: opt[i64]
+  sha256: opt[str]
+  source: str
+  author: opt[Author]
+  recordedAt: opt[str]
+}
+
+data Artifact {
+  project: str
+  taskId: opt[str]
+  name: str
+  revision: i64
+  source: str
+  location: str
+  size: opt[i64]
+  sha256: opt[str]
+  path: str
+  storageKey: opt[str]
+  url: opt[str]
+  author: opt[Author]
+  recordedAt: opt[str]
+  versionCount: opt[i64]
+  versions: opt[lst[ArtifactVersion]]
+  more: opt[bit]
+  retiredRevision: opt[i64]
+}
+
+data UploadStatusInfo {
+  project: str
+  upload: str
+  nextOffset: i64
+  maxChunkBytes: i64
+  revision: opt[i64]
+}
+
+data Wait {
+  key: opt[str]
+  reason: opt[str]
+}
+
+data OpenPass {
+  key: str
+  round: i64
+  assignment: str
+}
+
+data Budget {
+  adopted: opt[i64]
+  used: i64
+  cap: opt[i64]
+  deadline: opt[str]
+  open: i64
+}
+
+data Flow {
+  project: str
+  taskId: str
+  state: str
+  revision: i64
+  checkpoint: opt[str]
+  next: opt[str]
+  wait: opt[Wait]
+  outcome: opt[str]
+  previousState: opt[str]
+  openPasses: lst[OpenPass]
+  since: opt[str]
+  budgetRevision: opt[i64]
+  budget: opt[Budget]
+  continuations: opt[lst[Continuation]]
+}
+
+data FlowSummary {
+  project: opt[str]
+  taskId: str
+  state: str
+  revision: i64
+  title: str
+  checkpoint: opt[str]
+  wait: opt[Wait]
+  outcome: opt[str]
+  budget: opt[Budget]
+  since: opt[str]
+  budgetRoot: opt[str]
+  ancestors: lst[TaskRef]
+  ancestorsOmitted: i64
+}
+
+data PreviousFlow {
+  address: opt[str]
+  state: str
+  revision: i64
+  checkpoint: opt[str]
+  next: opt[str]
+  wait: opt[Wait]
+  outcome: opt[str]
+  previousState: opt[str]
+  openPasses: lst[OpenPass]
+}
+
+data BudgetReceipt {
+  project: str
+  taskId: str
+  key: opt[str]
+  receipt: str
+  used: i64
+  adopted: i64
+  cap: opt[i64]
+  deadline: opt[str]
+  revision: i64
+}
+
+data ArtifactChange {
+  name: str
+  previousRevision: opt[i64]
+  revision: opt[i64]
+}
+
+data TaskPatch {
+  task: opt[str]
+  title: opt[str]
+  desc: opt[str]
+  status: opt[str]
+  reason: opt[str]
+  options: opt[lst[str]]
+  assignee: opt[TextChange]
+  next: opt[TextChange]
+  position: opt[TextChange]
+  acceptance: opt[str]
+  workingRevision: opt[str]
+  prUrl: opt[TextChange]
+  severity: opt[str]
+  findingStatus: opt[str]
+  evidence: opt[str]
+  affected: opt[str]
+  blocking: opt[bit]
+  disposition: opt[str]
+  artifact: opt[str]
+  artifactOwner: opt[str]
+  artifactRevision: opt[i64]
+  author: opt[Author]
+  ifRevision: opt[i64]
+  requestKey: opt[str]
+}
+
+adt EventData {
+  data Creation {
+    question: opt[str]
+    desc: opt[str]
+    parent: opt[str]
+    options: opt[lst[str]]
+    patch: opt[TaskPatch]
+  }
+  data Update { patch: TaskPatch }
+  data Transition { patch: opt[TaskPatch] }
+  data Note { text: str }
+  data Log { text: str }
+  data Decision { question: str answer: opt[str] option: opt[i64] }
+  data Archive { root: opt[str] disposition: opt[str] }
+  data Movement {
+    id: opt[str]
+    sourceProject: opt[str]
+    sourceId: opt[str]
+    destinationProject: opt[str]
+    destinationId: opt[str]
+    sourceParent: opt[str]
+    destinationParent: opt[str]
+  }
+  data Relation { link: TaskLink }
+  data File { artifactChange: ArtifactChange }
+  data FlowChange {
+    instance: opt[i64]
+    previousState: opt[str]
+    state: opt[str]
+    previous: opt[PreviousFlow]
+    result: opt[str]
+    checkpoint: opt[str]
+    outcome: opt[str]
+    waitKey: opt[str]
+  }
+  data Retirement { retiredInstance: i64 root: str }
+  data Adoption { adopted: i64 cap: opt[i64] deadline: opt[str] }
+  data Pass { key: str round: i64 assignment: str outcome: opt[str] }
+}
+
+data Event {
+  type: str
+  id: opt[i64]
+  eventId: opt[str]
+  project: opt[str]
+  taskId: opt[str]
+  taskTitle: opt[str]
+  taskType: opt[str]
+  author: opt[Author]
+  revision: opt[i64]
+  recordedAt: opt[str]
+  recordedDate: opt[str]
+  description: opt[str]
+  reason: opt[str]
+  status: opt[str]
+  previousStatus: opt[str]
+  newStatus: opt[str]
+  artifact: opt[Artifact]
+  originalOwner: opt[str]
+  evidence: opt[str]
+  workingRevision: opt[str]
+  truncated: opt[bit]
+  cursor: opt[str]
+  continuations: opt[lst[Continuation]]
+  title: opt[str]
+  next: opt[str]
+  payload: opt[EventData]
+}
+
+data UnavailableSource {
+  sourceId: i64
+  state: str
+  label: str
+  location: str
+}
+
+data Coverage {
+  project: str
+  state: str
+  partial: bit
+  unavailableCount: i64
+  pendingFiles: i64
+  error: opt[Failure]
+  semanticPending: opt[i64]
+  semanticReady: opt[bit]
+  semanticError: opt[str]
+  generation: opt[i64]
+  indexedGeneration: opt[i64]
+  seq: opt[i64]
+  target: opt[i64]
+  states: opt[map[str,i64]]
+  unavailableSources: opt[lst[UnavailableSource]]
+}
+
+data Highlight {
+  startByte: i64
+  endByte: i64
+}
+
+data SearchHit {
+  type: str
+  field: str
+  text: str
+  hit: str
+  line: i64
+  project: opt[str]
+  task: opt[str]
+  artifact: opt[str]
+  truncated: opt[bit]
+  semanticOnly: opt[bit]
+  page: opt[i64]
+  taskId: opt[str]
+  taskTitle: opt[str]
+  taskStatus: opt[str]
+  taskType: opt[str]
+  sourceId: opt[i64]
+  sourceKey: opt[str]
+  sourceFamily: opt[str]
+  sourceKind: opt[str]
+  sourceLabel: opt[str]
+  snippetTruncatedStart: opt[bit]
+  snippetTruncatedEnd: opt[bit]
+  label: opt[str]
+  location: opt[str]
+  revision: opt[str]
+  digest: opt[str]
+  snippet: opt[str]
+  snippetStartByte: opt[i64]
+  startByte: opt[i64]
+  endByte: opt[i64]
+  score: opt[f64]
+  matchedBy: opt[lst[str]]
+  highlights: opt[lst[Highlight]]
+}

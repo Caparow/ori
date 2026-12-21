@@ -8,8 +8,12 @@ mod native_cli;
 mod native_client;
 mod operations;
 mod records;
+mod rpc;
+mod rpc_client;
 mod search;
+mod services;
 mod store;
+mod transport;
 mod tui;
 mod vocabulary;
 

@@ -162,7 +162,7 @@ function groupHits(items) {
       const key = JSON.stringify([hit.project, hit.task_id]);
       if (!tasks.has(key)) tasks.set(key, { task: hit, hits: [], files: new Map() });
       const group = tasks.get(key);
-      if (hit.artifact === undefined) {
+      if (hit.artifact === null) {
         group.hits.push(hit);
         continue;
       }

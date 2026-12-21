@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, clippedByAncestor, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, clippedByAncestor, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const STEP = 16;
@@ -339,8 +339,8 @@ async function textFilter(fixture) {
   // Typing runs through the shell's queue: one task_list in flight, the keys typed meanwhile join one follow-up.
   const texts = [];
   const state = { hold: true };
-  const lists = await session.interceptRequests("*/admin/api/call/task_list*", ({ postData }) => {
-    texts.push(JSON.parse(postData).text ?? null);
+  const lists = await session.interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
+    texts.push(readRequest(postData).text ?? null);
     return state.hold ? "hold" : "continue";
   });
   await evaluate("document.querySelector('#view .tree-tools input').focus()");
@@ -635,7 +635,7 @@ async function history(base, fixture) {
     document.getElementById('project-tab-files').click()`);
   await projectReady();
   let held = false;
-  const lists = await session.interceptRequests("*/admin/api/call/task_list", () => {
+  const lists = await session.interceptRequests("*/api/TaskService/taskList", () => {
     held = true;
     return "hold";
   });
@@ -702,7 +702,7 @@ async function replaceDuringRestore(base, fixture) {
     document.querySelector('#top a[data-focus="view:timeline"]').click()`);
   await wait(() => exists("#view .timeline-event"), "Timeline loaded");
   let held = false;
-  const lists = await session.interceptRequests("*/admin/api/call/task_list*", () => {
+  const lists = await session.interceptRequests("*/api/TaskService/taskList*", () => {
     held = true;
     return "hold";
   });
@@ -864,8 +864,8 @@ async function debounceRace(base, fixture) {
   await openProject(base, fixture.projects.BCN, {});
   const seen = [];
   const state = { holdFirst: true };
-  const lists = await session.interceptRequests("*/admin/api/call/task_list*", ({ postData }) => {
-    const text = JSON.parse(postData).text ?? null;
+  const lists = await session.interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
+    const text = readRequest(postData).text ?? null;
     seen.push(text);
     if (state.holdFirst && text === "beacon") return "hold";
     return "continue";
@@ -901,17 +901,17 @@ async function debounceRace(base, fixture) {
 
 async function pageTwoIdWidth(base, api, fixture) {
   const project = fixture.projects.BCN;
-  const full = await api("task_list", { project, view: "current", exclude_decisions: true, limit: 256 });
+  const full = await api.wire("task_list", { project, view: "current", exclude_decisions: true, limit: 256 });
   const shortRows = full.items.filter((item) => item.id.length <= 7);
   const longRows = full.items.filter((item) => item.id.length > 7);
   assert(shortRows.length > 0 && longRows.length > 0, "BCN has both <=7 and >7 char IDs");
   const maxLong = Math.max(...full.items.map((item) => item.id.length));
-  const paged = await session.interceptRequests("*/admin/api/call/task_list*", ({ postData }) => {
-    const body = JSON.parse(postData);
+  const paged = await session.interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
+    const body = readRequest(postData);
     if (body.project !== project) return "continue";
     const items = body.cursor === "p2-long" ? longRows : shortRows;
     const next_cursor = body.cursor === "p2-long" ? null : "p2-long";
-    return { fulfill: { status: 200, headers: { "content-type": "application/json" }, body: js({ items, next_cursor }) } };
+    return { fulfill: { status: 200, headers: { "content-type": "application/json" }, body: js({ items, nextCursor: next_cursor }) } };
   });
   try {
     await openProject(base, project, {});

@@ -1,0 +1,122 @@
+# Ori service bindings
+
+[The contract](../models/current.baboon) defines a single `ori.api` model at
+`1.0.0`. Edit this model in place. Distribute the generated bindings and the
+daemon from the same revision. `getVersionInfo` reports the current and minimum
+version, which cannot distinguish different edits to version 1.
+
+The model includes [shared records](../models/models-shared.bmo) and eight services.
+The service and method together identify a call.
+
+| Service | Operations |
+| --- | --- |
+| [StatusService](../models/service-status.bmo) | Model version, search settings and stream URLs |
+| [ProjectService](../models/service-project.bmo) | Register, list and summarize projects |
+| [ActivityService](../models/service-activity.bmo) | Recap and timeline |
+| [TaskService](../models/service-task.bmo) | Tasks, history, links and reopening |
+| [DecisionService](../models/service-decision.bmo) | `taskDecisions` and `taskAnswer` |
+| [SearchService](../models/service-search.bmo) | Queries and source reads |
+| [ArtifactService](../models/service-artifact.bmo) | Artifact metadata, bytes and uploads |
+| [FlowService](../models/service-flow.bmo) | Flow state, budgets and passes |
+
+## Generation
+
+Run from the repository root. The [Baboon action](../.mdl/defs/main.md) uses the
+tools in the Nix development shell.
+
+```sh
+nix develop
+mdl :baboon
+mdl :check
+```
+
+`mdl :baboon` generates Rust, TypeScript, Python and OpenAPI from the same model,
+then emits TypeScript declarations and bundles the browser module. The Python
+test clients live in the ignored `tests/ori_api/` directory.
+`mdl :coverage` regenerates the bindings and runs the [live service checks](../tests/check-baboon-service.mjs).
+
+## Consumers
+
+A Rust crate can depend on `ori-api = { path = "/path/to/ori/api" }`.
+Construct a client with two asynchronous transport functions. Each accepts a
+service name, method name and encoded request and returns an encoded response
+in the same format.
+
+```rust
+use ori_api::baboon_runtime::BaboonCodecContext;
+use ori_api::ori::api::{projectservice, project_service_client::ProjectServiceClient};
+
+let client = ProjectServiceClient::new(transport_ueba, transport_json, BaboonCodecContext::Compact);
+let page = client.project_list_json(projectservice::projectlist::input::In {}).await?;
+```
+
+TypeScript consumers can install the local package at `api/`. A browser can
+import the same symbols from the bundled ES module `browser.mjs`.
+
+```ts
+import { ProjectService } from "@ori/api";
+
+const client = new ProjectService.ProjectServiceClient(transportUeba, transportJson);
+const page = await client.projectListJson(new ProjectService.methods.projectlist.In());
+```
+
+Methods with a `Json` or `_json` suffix use JSON. The corresponding unsuffixed
+method uses UEBA. Keep 64-bit integers as `bigint` in TypeScript. Pass cursors
+unchanged. For a nullable change, omit the change to preserve the old value,
+send a `TextChange` without a value to clear it and supply its value to set it.
+`new Answer_Choice(1n)` selects the first option in TypeScript.
+`new Answer_Literal("1")` records the literal text.
+
+## Implementation
+
+The Rust crate re-exports the generated module through `lib.rs`.
+`index.ts` exports the generated service namespaces, method types, shared models and codec
+runtime. The application supplies transport functions and implements each
+generated service trait. Keep application behavior outside generated files.
+
+## Transport
+
+POST `/api/{service}/{method}` (for example `/api/ProjectService/projectList`) with `application/json` or `application/octet-stream` for Compact UEBA. Replies use the request encoding. The portal serves the TypeScript bundle at `/api/browser.mjs`. The daemon binds to IPv4 loopback and checks the host and any supplied origin. Browser POST requests need a supported content type.
+
+Open `ws://127.0.0.1:7319/api/ws` for WebSocket calls. A JSON request uses a text frame like this one.
+
+```json
+{"kind":0,"messageId":"92001023-38b8-4e4f-9b76-72ed4481ffb1","serviceName":"StatusService","methodName":"getVersionInfo","payload":"{}"}
+```
+
+Correlate replies by UUID. A success has kind 1 and an encoded payload. An error has kind 2 and a message. For binary frames the [example transport](../examples/transport.ts) writes the kind, mixed-endian UUID, service and method strings, and length-prefixed UEBA bytes using Baboon's runtime. A binary error carries a string after the UUID.
+
+For both encodings, the HTTP error body or WebSocket error message contains a JSON `Failure` for domain refusals. Decode it with `Failure::from_json` or `decodeFailure()`. Handle framing, connection and media type errors separately. For an uncertain write, reuse its request key only for the identical request. For a stale revision, reload the record before submitting a new edit.
+
+Call `StatusService`’s `streams` method for relative SSE, upload and download URLs. Preserve SSE snapshot and generation handling across reconnects. The upload endpoint takes a binary request body and query parameters such as `project`, `task`, `name` and `filename`. Include the local origin for uploads. The download endpoint takes the owning scope, name and revision and accepts HTTP byte ranges. Snapshot import remains a CLI operation.
+
+## Run the examples
+
+The [Rust](../examples/ledger.rs) and [TypeScript](../examples/ledger.ts) examples each **change a task title** and verify a stale edit fails. The following check runs both examples against disposable projects on private daemons across HTTP and WebSocket, JSON and UEBA. It also compares all ledger operations with MCP.
+
+```sh
+mdl :build
+node tests/check-baboon-service.mjs target/debug/ori
+```
+
+For an existing **disposable** task, the Rust example takes the daemon origin, transport, encoding, project and task.
+
+```sh
+cargo run --locked --example ledger -- http://127.0.0.1:7319 ws ueba /absolute/project ORI-T-1
+```
+
+For TypeScript, install the local `api/` directory as `@ori/api` in a project with ES modules and bundler resolution. Copy both example TypeScript files, compile them for ES2022 and run with Node 24 or later.
+
+```ts
+import { edit } from "./ledger.js";
+
+await edit("http://127.0.0.1:7319", "http", "json", "/absolute/project", "ORI-T-1");
+```
+
+The examples issue one request at a time per connection. They use the generated failure decoder to inspect the current revision and changed fields. They never retry a write automatically.
+
+## OpenAPI
+
+The [generated schemas](openapi/ori_api/v1_0_0/openapi.json) describe service
+inputs, outputs and shared records. The terminal follows
+these schemas to distinguish 64-bit integers from strings in JSON responses.

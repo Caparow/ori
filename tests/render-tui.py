@@ -77,7 +77,7 @@ def render_size(binary, output, directory, stack, theme, width, height):
     empty_project = Path(fixture["projects"]["HRB"])
     missing = empty_project.with_suffix(".missing")
     calm_cli = tui["start_daemon"](stack, str(binary), directory / "calm-registry", os.environ)
-    tui["portal"]["Admin"](int(calm_cli[2])).call("project_add", project=str(empty_project), key="HRB")
+    tui["portal"]["Admin"](calm_cli).call("project_add", project=str(empty_project), key="HRB")
     ids = fixture["ids"]["BCN"]
     project = fixture["projects"]["BCN"]
     root_id = ids["root"]

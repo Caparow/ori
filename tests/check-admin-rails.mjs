@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-rails-")));
@@ -328,8 +328,8 @@ async function projectRails(base, api, fixture, expected, uncapped, width, schem
   });
   await wait(() => evaluate('document.activeElement?.id === "project-tab-timeline"'),
     "Project rail Timeline link focuses the Timeline tab");
-  const timelines = requests.filter(({ url }) => new URL(url).pathname === "/admin/api/call/timeline")
-    .map(({ postData }) => JSON.parse(postData));
+  const timelines = requests.filter(({ url }) => new URL(url).pathname === "/api/ActivityService/timeline")
+    .map(({ postData }) => readRequest(postData));
   assert.deepEqual(timelines, [{ project, limit: 50 }], "Opening the project Timeline loads one page");
 
   await navigate(address);

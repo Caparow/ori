@@ -8,16 +8,17 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+
+from ori_api.ori.api.StatusService_Client import StatusServiceClient
+from ori_api.ori.api.statusservice.settings.In import In as Settings
+from support.rpc import client, post
 
 support = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))
 start, Mcp, invoke, until = (support[name] for name in ("start", "Mcp", "invoke", "until"))
 
 
 def settings(cli):
-    with urlopen(f"http://127.0.0.1:{cli[2]}/admin/api/settings", timeout=10) as response:
-        return json.load(response)
+    return client(f"http://127.0.0.1:{cli[2]}", StatusServiceClient).settings_json(Settings())
 
 
 def check(binary, root):
@@ -79,15 +80,11 @@ def check(binary, root):
                                  cwd=project, text=True, capture_output=True, timeout=10)
         assert command.returncode and "--search-vectors usearch" in command.stderr, command
         origin = f"http://127.0.0.1:{cli[2]}"
-        request = Request(origin + "/admin/api/call/search_query",
-                          data=json.dumps(dict(project=str(project), text="phrase", mode="semantic")).encode(),
-                          headers={"Content-Type": "application/json", "Origin": origin})
-        try:
-            urlopen(request, timeout=10).close()
-            raise AssertionError("disabled semantic search succeeded")
-        except HTTPError as response:
-            assert response.code == 400 and json.load(response) == error
-        assert settings(cli) == {"semantic_search": False, "semantic_fix": error["fix"]}
+        status, refusal = post(origin, "SearchService/searchQuery",
+                               dict(project=str(project), text="phrase", mode="semantic"))
+        assert status == 400 and refusal == {**error, "detail": None}, refusal
+        current = settings(cli)
+        assert current.semanticSearch is False and current.semanticFix == error["fix"]
         first = metadata()
         reject("--search-vectors", "usearch")
         assert metadata() == first
@@ -104,8 +101,9 @@ def check(binary, root):
                         "--search-vectors", mode)
             mcp = Mcp(cli)
             verify_mode(mode == "usearch")
-            assert settings(cli) == {"semantic_search": mode == "usearch",
-                                     "semantic_fix": None if mode == "usearch" else error["fix"]}
+            current = settings(cli)
+            assert current.semanticSearch == (mode == "usearch")
+            assert current.semanticFix == (None if mode == "usearch" else error["fix"])
             assert metadata()["generation"] != first["generation"]
             query(mcp)
             mcp.call("search_read", project, hit=hit, error="cursor_invalid")

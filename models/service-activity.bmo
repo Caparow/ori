@@ -1,0 +1,41 @@
+root service ActivityService {
+  def recap (
+    data in {
+      all: opt[bit]
+      cursor: opt[str]
+      descendants: opt[bit]
+      event: opt[lst[str]]
+      limit: opt[i64]
+      project: opt[str]
+      since: opt[str]
+      task: opt[str]
+      until: opt[str]
+    }
+    data out {
+      items: lst[Event]
+      unavailable: lst[UnavailableProject]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def timeline (
+    data in {
+      all: opt[bit]
+      cursor: opt[str]
+      descendants: opt[bit]
+      event: opt[lst[str]]
+      limit: opt[i64]
+      project: opt[str]
+      since: opt[str]
+      task: opt[str]
+      until: opt[str]
+    }
+    data out {
+      items: lst[Event]
+      unavailable: lst[UnavailableProject]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+}

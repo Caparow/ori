@@ -1,0 +1,131 @@
+import { type BaboonGeneratedLatest } from '../../../../BaboonSharedRuntime';
+import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../../../BaboonSharedRuntime';
+import { AttentionItem } from '../../AttentionItem';
+import { DashboardCounts } from '../../DashboardCounts';
+import { DecisionSummary } from '../../DecisionSummary';
+import { Event } from '../../Event';
+import { MoreAttention } from '../../MoreAttention';
+import { ProjectSummary } from '../../ProjectSummary';
+import { TaskSummary } from '../../TaskSummary';
+export declare class Out implements BaboonGeneratedLatest {
+    private readonly _project;
+    private readonly _key;
+    private readonly _generation;
+    private readonly _flowStates;
+    private readonly _counts;
+    private readonly _countsComplete;
+    private readonly _more;
+    private readonly _decisionsOpen;
+    private readonly _blocked;
+    private readonly _inProgress;
+    private readonly _needsInput;
+    private readonly _recent;
+    private readonly _lastActivityAt;
+    private readonly _items;
+    private readonly _projects;
+    private readonly _priorityItems;
+    private readonly _nextCursor;
+    constructor(project: string | undefined, key: string | undefined, generation: bigint | undefined, flowStates: Record<string, bigint> | undefined, counts: DashboardCounts, countsComplete: boolean, more: MoreAttention, decisionsOpen: Array<DecisionSummary>, blocked: Array<AttentionItem>, inProgress: Array<AttentionItem>, needsInput: Array<AttentionItem>, recent: Array<Event>, lastActivityAt: string | undefined, items: Array<TaskSummary>, projects: Array<ProjectSummary>, priorityItems: Array<TaskSummary>, nextCursor: string | undefined);
+    get project(): string | undefined;
+    get key(): string | undefined;
+    get generation(): bigint | undefined;
+    get flowStates(): Record<string, bigint> | undefined;
+    get counts(): DashboardCounts;
+    get countsComplete(): boolean;
+    get more(): MoreAttention;
+    get decisionsOpen(): Array<DecisionSummary>;
+    get blocked(): Array<AttentionItem>;
+    get inProgress(): Array<AttentionItem>;
+    get needsInput(): Array<AttentionItem>;
+    get recent(): Array<Event>;
+    get lastActivityAt(): string | undefined;
+    get items(): Array<TaskSummary>;
+    get projects(): Array<ProjectSummary>;
+    get priorityItems(): Array<TaskSummary>;
+    get nextCursor(): string | undefined;
+    toJSON(): Record<string, unknown>;
+    with(overrides: {
+        project?: string | undefined;
+        key?: string | undefined;
+        generation?: bigint | undefined;
+        flowStates?: Record<string, bigint> | undefined;
+        counts?: DashboardCounts;
+        countsComplete?: boolean;
+        more?: MoreAttention;
+        decisionsOpen?: Array<DecisionSummary>;
+        blocked?: Array<AttentionItem>;
+        inProgress?: Array<AttentionItem>;
+        needsInput?: Array<AttentionItem>;
+        recent?: Array<Event>;
+        lastActivityAt?: string | undefined;
+        items?: Array<TaskSummary>;
+        projects?: Array<ProjectSummary>;
+        priorityItems?: Array<TaskSummary>;
+        nextCursor?: string | undefined;
+    }): Out;
+    static fromPlain(obj: {
+        project: string | undefined;
+        key: string | undefined;
+        generation: bigint | undefined;
+        flowStates: Record<string, bigint> | undefined;
+        counts: DashboardCounts;
+        countsComplete: boolean;
+        more: MoreAttention;
+        decisionsOpen: Array<DecisionSummary>;
+        blocked: Array<AttentionItem>;
+        inProgress: Array<AttentionItem>;
+        needsInput: Array<AttentionItem>;
+        recent: Array<Event>;
+        lastActivityAt: string | undefined;
+        items: Array<TaskSummary>;
+        projects: Array<ProjectSummary>;
+        priorityItems: Array<TaskSummary>;
+        nextCursor: string | undefined;
+    }): Out;
+    static readonly BaboonDomainVersion = "1.0.0";
+    baboonDomainVersion(): string;
+    static readonly BaboonDomainIdentifier = "ori.api";
+    baboonDomainIdentifier(): string;
+    static readonly BaboonTypeIdentifier = "ori.api/ProjectService/projectStatus#out";
+    baboonTypeIdentifier(): string;
+    static readonly BaboonSameInVersions: string[];
+    baboonSameInVersions(): string[];
+    static readonly BaboonForwardReadable: {
+        readonly [version: string]: string;
+    };
+    baboonForwardReadable(): {
+        readonly [version: string]: string;
+    };
+    static readonly BaboonMinReaderVersions: {
+        readonly [tier: string]: string;
+    };
+    baboonMinReaderVersions(): {
+        readonly [tier: string]: string;
+    };
+    static jsonCodec(): Out_JsonCodec;
+    static binCodec(): Out_UEBACodec;
+}
+export declare class Out_JsonCodec {
+    encode(ctx: BaboonCodecContext, value: Out): unknown;
+    decode(ctx: BaboonCodecContext, json: unknown): Out;
+    static readonly BaboonDomainVersion = "1.0.0";
+    baboonDomainVersion(): string;
+    static readonly BaboonDomainIdentifier = "ori.api";
+    baboonDomainIdentifier(): string;
+    static readonly BaboonTypeIdentifier = "ori.api/ProjectService/projectStatus#out";
+    baboonTypeIdentifier(): string;
+    static lazyInstance: Lazy<Out_JsonCodec>;
+    static get instance(): Out_JsonCodec;
+}
+export declare class Out_UEBACodec {
+    encode(ctx: BaboonCodecContext, value: Out, writer: BaboonBinWriter): void;
+    decode(ctx: BaboonCodecContext, reader: BaboonBinReader): Out;
+    static readonly BaboonDomainVersion = "1.0.0";
+    baboonDomainVersion(): string;
+    static readonly BaboonDomainIdentifier = "ori.api";
+    baboonDomainIdentifier(): string;
+    static readonly BaboonTypeIdentifier = "ori.api/ProjectService/projectStatus#out";
+    baboonTypeIdentifier(): string;
+    static lazyInstance: Lazy<Out_UEBACodec>;
+    static get instance(): Out_UEBACodec;
+}

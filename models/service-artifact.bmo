@@ -1,0 +1,161 @@
+root service ArtifactService {
+  def artifactAdd (
+    data in {
+      author: Author
+      bytesBase64: str
+      filename: opt[str]
+      ifRevision: opt[i64]
+      name: opt[str]
+      project: str
+      requestKey: opt[str]
+      sha256: opt[str]
+      size: opt[i64]
+      task: opt[str]
+    }
+    data out {
+      artifact: Artifact
+    }
+    data err { error: Failure }
+  )
+
+  def artifactUploadBegin (
+    data in {
+      filename: opt[str]
+      ifRevision: opt[i64]
+      name: str
+      project: str
+      requestKey: opt[str]
+      sha256: opt[str]
+      size: opt[i64]
+      task: opt[str]
+    }
+    data out {
+      upload: UploadStatusInfo
+    }
+    data err { error: Failure }
+  )
+
+  def artifactUploadChunk (
+    data in {
+      bytesBase64: str
+      offset: i64
+      project: str
+      sha256: str
+      upload: str
+    }
+    data out {
+      upload: UploadStatusInfo
+    }
+    data err { error: Failure }
+  )
+
+  def artifactUploadStatus (
+    data in {
+      project: str
+      upload: str
+    }
+    data out {
+      upload: UploadStatusInfo
+    }
+    data err { error: Failure }
+  )
+
+  def artifactUploadFinish (
+    data in {
+      author: Author
+      project: str
+      requestKey: opt[str]
+      sha256: str
+      size: i64
+      upload: str
+    }
+    data out {
+      artifact: Artifact
+    }
+    data err { error: Failure }
+  )
+
+  def artifactLink (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      location: str
+      name: opt[str]
+      project: str
+      requestKey: opt[str]
+      task: opt[str]
+    }
+    data out {
+      artifact: Artifact
+    }
+    data err { error: Failure }
+  )
+
+  def artifactList (
+    data in {
+      cursor: opt[str]
+      direct: opt[bit]
+      limit: opt[i64]
+      project: str
+      task: opt[str]
+    }
+    data out {
+      project: str
+      generation: i64
+      items: lst[Artifact]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def artifactShow (
+    data in {
+      name: str
+      project: str
+      revision: opt[i64]
+      task: opt[str]
+      versions: opt[bit]
+    }
+    data out {
+      artifact: Artifact
+    }
+    data err { error: Failure }
+  )
+
+  def artifactRead (
+    data in {
+      length: opt[i64]
+      name: str
+      offset: opt[i64]
+      project: str
+      revision: opt[i64]
+      task: opt[str]
+    }
+    data out {
+      project: str
+      path: str
+      bytesBase64: str
+      offset: i64
+      eof: bit
+      nextOffset: i64
+      size: i64
+      sha256: str
+    }
+    data err { error: Failure }
+  )
+
+  def artifactRemove (
+    data in {
+      author: Author
+      ifRevision: i64
+      name: str
+      project: str
+      requestKey: opt[str]
+      task: opt[str]
+    }
+    data out {
+      artifact: Artifact
+    }
+    data err { error: Failure }
+  )
+}

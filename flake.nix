@@ -4,7 +4,14 @@
 
   inputs.nixpkgs-intel.url = "github:NixOS/nixpkgs/4f20addfa414fa0a4a02818ed93f9f0c755d257b";
 
-  outputs = { self, nixpkgs, nixpkgs-intel }:
+  inputs.mudyla.url = "github:7mind/mudyla/v0.6.1";
+  inputs.mudyla.inputs.nixpkgs.follows = "nixpkgs";
+  inputs.baboon.url = "github:7mind/baboon/v0.0.200";
+  inputs.baboon.inputs.nixpkgs.follows = "nixpkgs";
+  inputs.baboon.inputs.mudyla.follows = "mudyla";
+  inputs.baboon.inputs.flake-utils.follows = "mudyla/flake-utils";
+
+  outputs = { self, nixpkgs, nixpkgs-intel, baboon, mudyla }:
     let
       forSystems = nixpkgs.lib.genAttrs [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
       packagesFor = system: (if system == "x86_64-darwin" then nixpkgs-intel else nixpkgs).legacyPackages.${system};
@@ -14,7 +21,7 @@
         version = "0.1.3";
         src = pkgs.lib.fileset.toSource {
           root = ./.;
-          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./notices ];
+          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./api/Cargo.toml ./api/lib.rs ./api/openapi ./api/rust ./api/browser.mjs ./models ./notices ];
         };
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = [ pkgs.makeWrapper pkgs.pkg-config ];
@@ -26,12 +33,20 @@
         meta.mainProgram = "ori";
       };
     in {
-      packages = forSystems (system: let ori = package (packagesFor system); in { inherit ori; default = ori; });
+      packages = forSystems (system: let pkgs = packagesFor system; in rec {
+        ori = package pkgs;
+        default = ori;
+      });
       devShells = forSystems (system: let pkgs = packagesFor system; in {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${system}.ori ];
           packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.sqlite pkgs.bash pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gnugrep
-            pkgs.rustc.llvmPackages.llvm (pkgs.python3.withPackages (p: [ p.jsonschema p.rich ])) pkgs.nodejs_24 pkgs.tmux ];
+            pkgs.rustc.llvmPackages.llvm (pkgs.python3.withPackages (p: [ p.jsonschema p.pydantic p.rich ])) pkgs.nodejs_24 pkgs.tmux
+            pkgs.typescript pkgs.bun pkgs.git baboon.packages.${system}.default mudyla.packages.${system}.default ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.procps ];
+          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+            export PATH="$PATH:/bin:/usr/sbin"
+          '';
           ORI_MODEL_DIR = model pkgs;
         };
       });

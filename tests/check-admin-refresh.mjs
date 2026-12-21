@@ -51,17 +51,22 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
     const held = Promise.withResolvers();
     const started = Promise.withResolvers();
     const api = createApi(async (path, init) => {
-      if (path.endsWith("/task_show")) {
+      if (path.endsWith("/taskShow")) {
         if (owner === "task with failed read" && calls.length) return new Response("failed", { status: 500 });
-        return Response.json({});
+        return Response.json({ task: {
+          project, id: "BCN-T-1", type: "task", title: "Read", status: "planned", revision: "1",
+          archived: false, historical: false, needsInput: false, root: { id: "BCN-T-1", title: "Read" },
+          counts: { children: "0", decisions: "0", notes: "0", logs: "0", artifacts: "0", links: "0" },
+          branchCounts: { decisions: "0", openDecisions: "0", artifacts: "0" }, ancestors: [], ancestorsOmitted: "0",
+        } });
       }
       assert(path.endsWith("/timeline"));
-      calls.push(JSON.parse(init.body));
+      calls.push(Object.fromEntries(Object.entries(JSON.parse(init.body)).filter(([, v]) => v !== null)));
       if (calls.length === 1) {
         started.resolve();
         await held.promise;
       }
-      return Response.json({ items: [] });
+      return Response.json({ items: [], unavailable: [] });
     }, { host: "localhost" });
     let filter = {};
     const panel = { el: { isConnected: true }, refresh: () => api.call("timeline", filter) };
@@ -97,3 +102,36 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
     assert.deepEqual(calls, [{}, filter]);
   });
 }
+
+test("service client preserves sparse changes and a typed revision conflict", async () => {
+  const api = createApi(async (path, init) => {
+    assert.equal(path, "/api/TaskService/taskUpdate");
+    const input = JSON.parse(init.body);
+    assert.equal(input.ifRevision, "17");
+    assert.deepEqual(input.next, { value: null });
+    assert.equal(input.position, null);
+    assert.equal(input.requestKey, "edit");
+    return Response.json({
+      code: "conflict", message: "The revision changed.", fix: "Reload",
+      detail: { currentRevision: "18", changedFields: ["next"] },
+    }, { status: 409 });
+  }, { host: "localhost" });
+  await assert.rejects(api.call("task_update", {
+    project: "/p", task: "BCN-T-1", author: { kind: "owner" }, if_revision: 17, next: null, request_key: "edit",
+  }), error => {
+    assert(api.isError(error, "conflict"));
+    assert.equal(error.status, 409);
+    assert.equal(error.detail.current_revision, 18);
+    assert.deepEqual(error.detail.changed_fields, ["next"]);
+    return true;
+  });
+});
+
+test("portal rejects unsafe integers and distinguishes HTTP errors from domain failures", async () => {
+  const api = createApi(async path => path.endsWith("/taskList")
+    ? Response.json({ generation: "9007199254740993", items: [] })
+    : Response.json({ code: "unexpected" }, { status: 503 }), { host: "localhost" });
+  await assert.rejects(api.call("task_list", { all: true }), RangeError);
+  await assert.rejects(api.call("task_list", { limit: Number.MAX_SAFE_INTEGER + 1 }), /MAX_SAFE_INTEGER/);
+  await assert.rejects(api.settings(), api.isUnreachable);
+});

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { stopProcess } from "./support/browser.mjs";
-import { adminApi, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-timeline-")));
@@ -63,8 +63,8 @@ async function fill(selector, value, type) {
 }
 
 function bodies(requests, operation) {
-  return requests.filter(({ url }) => new URL(url).pathname === "/admin/api/call/" + operation)
-    .map(({ postData }) => JSON.parse(postData));
+  return requests.filter(({ url }) => new URL(url).pathname === methodPath(operation))
+    .map(({ postData }) => readRequest(postData));
 }
 
 function reply(status, body) {
@@ -244,7 +244,7 @@ async function projectFilterOffline(base, fixture) {
   await evaluate(`window.bannerShown=false;new MutationObserver(()=>{
     if(!document.querySelector('#banner').hidden)window.bannerShown=true;
   }).observe(document.querySelector('#banner'),{attributes:true,attributeFilter:['hidden']})`);
-  const offline = await interceptRequests("*/admin/api/call/timeline", () => ({
+  const offline = await interceptRequests("*/api/ActivityService/timeline", () => ({
     fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" },
   }));
   try {
@@ -382,11 +382,11 @@ async function allHistory(base, fixture, expected, dateOnly) {
 }
 
 async function decisionsAndStale(base, api) {
-  const firstPage = await api("timeline", { all: true, event: ["created", "task_answer", "task_reopen"], limit: 1 });
-  assert(firstPage.next_cursor !== null);
+  const firstPage = await api.wire("timeline", { all: true, event: ["created", "task_answer", "task_reopen"], limit: 1 });
+  assert(firstPage.nextCursor !== null);
   let short = true;
-  const paging = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
-    const args = JSON.parse(postData);
+  const paging = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
+    const args = readRequest(postData);
     if (short && args.event?.includes("task_answer") && !args.cursor) return reply(200, firstPage);
   });
   try {
@@ -401,7 +401,7 @@ async function decisionsAndStale(base, api) {
       await ready(ROWS + '[data-event-type="task_answer"]');
       await contains(ROWS + '[data-event-type="created"] .timeline-verb', "asked");
     });
-    assert.deepEqual(bodies(requests, "timeline")[0].cursor, firstPage.next_cursor);
+    assert.deepEqual(bodies(requests, "timeline")[0].cursor, firstPage.nextCursor);
     assert.match(await text(ROWS + '[data-event-type="task_answer"] .timeline-verb'), /^answered$/);
   } finally {
     await paging.remove();
@@ -409,8 +409,8 @@ async function decisionsAndStale(base, api) {
 
   await navigate(address(base));
   await ready(LOAD);
-  const stale = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
-    if (JSON.parse(postData).cursor) return reply(409, { code: "cursor_stale", message: "timeline changed" });
+  const stale = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
+    if (readRequest(postData).cursor) return reply(409, { code: "cursor_stale", message: "timeline changed", fix: "Restart" });
   });
   try {
     const previous = await count();
@@ -429,8 +429,8 @@ async function decisionsAndStale(base, api) {
 
 async function timelineRequest(action, matches) {
   let received = null;
-  const probe = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
-    const args = JSON.parse(postData);
+  const probe = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
+    const args = readRequest(postData);
     if (matches(args)) received = args;
   });
   try {
@@ -658,8 +658,8 @@ async function emptyStates(empty) {
   await previewsActivate();
 
   // Hold the host's scoped status reply so the first render through staticPart can be observed.
-  const held = await interceptRequests("*/admin/api/call/project_status", ({ postData }) =>
-    JSON.parse(postData).project === empty.project ? "hold" : "continue");
+  const held = await interceptRequests("*/api/ProjectService/projectStatus", ({ postData }) =>
+    readRequest(postData).project === empty.project ? "hold" : "continue");
   const panel = "#view [role=tabpanel][data-tab=timeline] [data-component=timeline-panel]";
   try {
     await navigate(empty.base + "?" + new URLSearchParams({ project: empty.project, tab: "timeline" }));
@@ -674,8 +674,8 @@ async function emptyStates(empty) {
 }
 
 async function workspaceFailure(base) {
-  const failure = await interceptRequests("*/admin/api/call/timeline", () =>
-    reply(500, { code: "internal", message: "Workspace read failed" }));
+  const failure = await interceptRequests("*/api/ActivityService/timeline", () =>
+    reply(500, { code: "internal", message: "Workspace read failed", fix: "Retry" }));
   try {
     await navigate(address(base));
     await contains(VIEW + " .refusal", "Workspace read failed");
@@ -709,8 +709,8 @@ async function livePanel(base, api, fixture, dialog) {
     await session.cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   }
   const calls = [];
-  const capture = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
-    const args = JSON.parse(postData);
+  const capture = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
+    const args = readRequest(postData);
     if (args.project !== project || Boolean(args.descendants) !== dialog) return "continue";
     calls.push(args.event);
     return calls.length === 1 ? "hold" : "continue";

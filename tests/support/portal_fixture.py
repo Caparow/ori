@@ -12,15 +12,13 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 support = Path(__file__).resolve().parent
+Mcp = runpy.run_path(str(support.parent / "check-decisions.py"))["Mcp"]
 start_daemon = runpy.run_path(str(support / "daemon.py"))["start_daemon"]
 snapshot = runpy.run_path(str(support / "static_snapshot.py"))
 
 RESERVED_PORTS = frozenset({7319, 7411, 7420})
-REQUEST_TIMEOUT = 15
 IMPORT_TIMEOUT = 15  # `ori project import` of the snapshot.
 PAGE_LIMIT = 100  # Largest timeline page; one more row than this always spans two pages.
 PREVIEW_BYTES = 1024  # src/ledger/timeline/detail.rs PREVIEW_BYTES
@@ -51,19 +49,15 @@ def instant(moment):
 
 
 class Admin:
-    """Call daemon operations through the portal's HTTP API."""
+    """Seed project and workspace records through MCP."""
 
-    def __init__(self, port):
-        self.origin = f"http://127.0.0.1:{port}"
+    def __init__(self, cli):
+        self.mcp = Mcp(cli)
 
     def call(self, operation, /, **args):
-        request = Request(self.origin + "/admin/api/call/" + operation, data=json.dumps(args).encode(),
-                          headers={"Origin": self.origin, "Content-Type": "application/json"})
-        try:
-            with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
-                return json.load(response)
-        except HTTPError as error:
-            raise AssertionError((operation, args, error.code, error.read().decode())) from None
+        reply = self.mcp.send("tools/call", {"name": operation, "arguments": args})
+        assert not reply.get("isError"), (operation, args, reply)
+        return reply["structuredContent"]
 
     def add(self, project, kind, title, author, **fields):
         return self.call("task_add", project=project, type=kind, title=title, author=author, **fields)["id"]
@@ -272,6 +266,6 @@ if __name__ == "__main__":
         cli = start_daemon(stack, str(binary), directory / "home", os.environ, *options)
         port = int(cli[2])
         assert port not in RESERVED_PORTS, port
-        print(json.dumps({"port": port, **seed(Admin(port), cli, directory, started)}), flush=True)
+        print(json.dumps({"port": port, **seed(Admin(cli), cli, directory, started)}), flush=True)
         # The suite closes stdin when it finishes with the daemon.
         sys.stdin.read()

@@ -1,0 +1,19 @@
+root service StatusService {
+  def getVersionInfo (
+    data in {}
+    data out { current: str minimum: str }
+    data err { error: Failure }
+  )
+
+  def settings (
+    data in {}
+    data out { semanticSearch: bit semanticFix: opt[str] }
+    data err { error: Failure }
+  )
+
+  def streams (
+    data in {}
+    data out { upload: str download: str events: str }
+    data err { error: Failure }
+  )
+}

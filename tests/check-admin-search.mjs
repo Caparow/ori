@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { adminApi, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const OWNER = { kind: "owner" };
@@ -21,7 +21,7 @@ const PHRASE = "BeaconScopeMarker";
 const INDEX_FILE = "portal-search-index.txt";
 const INDEX_TEXT = "PartialCoverageMarker";
 const PAGING = "Survey note [1-3][0-9]\\b";
-const QUERY_PATH = "/admin/api/call/search_query";
+const QUERY_PATH = "/api/SearchService/searchQuery";
 const SEMANTIC_TITLE = "Restore interrupted transfers when the laptop wakes up.";
 const SEMANTIC_TEXT = "Restart downloads after notebook sleep";
 const KEY_CODES = { "/": ["Slash", 191], Escape: ["Escape", 27], Enter: ["Enter", 13],
@@ -52,7 +52,7 @@ const url = (fixture, params) => origin(fixture) + "/" + (params ? "?" + new URL
 const control = (key) => SEARCH + ' button[data-focus=' + js("search-" + key) + ']';
 const group = (path, id) => RESULTS + ' [data-project=' + js(path) + '][data-task-id=' + js(id) + ']';
 const file = (name) => 'a[data-artifact=' + js(name) + ']';
-const settingRequests = (requests) => requests.filter(({ url }) => url.endsWith("/admin/api/settings"));
+const settingRequests = (requests) => requests.filter(({ url }) => url.endsWith("/api/StatusService/settings"));
 const pressed = (selector) => attr(selector, "aria-pressed");
 
 function startWithIndexingHold(path) {
@@ -121,7 +121,7 @@ async function querySent(action, where) {
     await action();
     await idle();
   });
-  const matches = requests.filter(({ url }) => url.endsWith(QUERY_PATH)).map(({ postData }) => JSON.parse(postData));
+  const matches = requests.filter(({ url }) => url.endsWith(QUERY_PATH)).map(({ postData }) => readRequest(postData));
   assert.equal(matches.length, 1, JSON.stringify(matches));
   const [actual] = matches;
   for (const [field, value] of Object.entries(where)) assert.deepEqual(actual[field], value, "Search body " + field);
@@ -229,7 +229,7 @@ async function debounce(fixture) {
   let held = false;
   let latest;
   const hold = await session.interceptRequests("*" + QUERY_PATH, ({ postData }) => {
-    if (JSON.parse(postData).text !== "EarlierUnmatchedQuery") return "continue";
+    if (readRequest(postData).text !== "EarlierUnmatchedQuery") return "continue";
     held = true;
     return "hold";
   });
@@ -240,7 +240,7 @@ async function debounce(fixture) {
     await idle();
     await contains(RESULTS, PHRASE);
     latest = await text(RESULTS);
-    await session.releaseResponse(hold, "json", QUERY_PATH);
+    await session.releaseResponse(hold, "text", QUERY_PATH);
   } finally {
     await hold.remove();
   }
@@ -526,7 +526,7 @@ async function paging(fixture, api) {
   });
   const initial = requests.find(({ url }) => url.endsWith(QUERY_PATH));
   assert(initial);
-  const body = JSON.parse(initial.postData);
+  const body = readRequest(initial.postData);
   const reply = await api("search_query", body);
   assert.equal(typeof reply.next_cursor, "string");
   const since = new Date().toISOString();
@@ -536,7 +536,7 @@ async function paging(fixture, api) {
   await waitIndex(api, body, ({ partial }) => !partial);
   const staleResponse = await fetch(origin(fixture) + QUERY_PATH, {
     method: "POST", headers: { Origin: origin(fixture), "Content-Type": "application/json" },
-    body: JSON.stringify({ ...body, cursor: reply.next_cursor }),
+    body: JSON.stringify({ ...JSON.parse(initial.postData), cursor: reply.next_cursor }),
   });
   assert.equal(staleResponse.status, 409);
   assert.equal((await staleResponse.json()).code, "cursor_stale");
@@ -544,7 +544,7 @@ async function paging(fixture, api) {
     await click(control("more"));
     await ready(control("restart"));
   });
-  assert(pageRequests.some(({ url, postData }) => url.endsWith(QUERY_PATH) && JSON.parse(postData).cursor));
+  assert(pageRequests.some(({ url, postData }) => url.endsWith(QUERY_PATH) && readRequest(postData).cursor));
   assert.equal(await text(RESULTS + " .search-stale span"), "The results changed while you were paging.");
   assert.equal(await count(group(path, fixture.ids.BCN.spec)), 1, "Stale paging keeps the first page");
   await searchScreen(fixture);

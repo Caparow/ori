@@ -2,11 +2,11 @@
 from contextlib import ExitStack
 from pathlib import Path
 from hashlib import sha256
-import json
 import re
 import runpy
 import sys
 import tempfile
+from support.rpc import post
 
 
 tests = Path(__file__).resolve().parent
@@ -549,13 +549,9 @@ def move(terminal, admin, fixture):
     mapping = next(row for row in result.splitlines() if branch in row and "→" in row)
     new_id = re.search(r"→ (ATL-M-\d+)", mapping).group(1)
     assert "enter open " + new_id in result.splitlines()[-1]
-    try:
-        admin.call("task_show", project=project, task=branch)
-    except AssertionError as error:
-        _, _, status, body = error.args[0]
-        assert status == 404 and json.loads(body)["code"] == "not_found", error
-    else:
-        raise AssertionError(f"{branch} still resolves in the source project")
+    status, body = post(f"http://127.0.0.1:{terminal.port}", "TaskService/taskShow",
+                        {"project": project, "task": branch})
+    assert status == 404 and body["code"] == "not_found", (status, body)
     moved = admin.call("task_show", project=destination, task=new_id)
     assert moved["title"] == "Commission the lantern" and moved["parent"] == atl_root, moved
     assert event(admin, destination, new_id, "move")["source_id"] == branch

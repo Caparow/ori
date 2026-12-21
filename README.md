@@ -8,7 +8,7 @@
 
 # Ori
 
-Ori keeps a task ledger for each project and serves it through a terminal workbench, a browser and MCP. A project's canonical directory identifies it. Task IDs are local to that project.
+Ori keeps a task ledger for each project. It provides a CLI, a custom MCP server and Baboon services shared by the browser, terminal workbench and external tools. A project's canonical directory identifies it. Task IDs are local to that project.
 
 ## Start
 
@@ -131,6 +131,18 @@ The portal opens on **Needs you**. Open decisions come first, followed by blocke
 The portal shows dates and times in the browser's local time and labels the time zone on pages and dialogs that display times. Press `/` to open Search. Results open in a new tab.
 
 The TUI opens on **Needs you**. Use `1` through `6` for Needs you, Decisions, Timeline, All tasks, All flows and All projects, or `p` to pick a project. Enter opens a task, decision or file. Tab and Shift-Tab switch project or task tabs. On project Tasks and Decisions, use `v` and `V` to cycle segments forward and backward. On workspace Decisions, All tasks, All flows and All projects, Tab and Shift-Tab cycle segments. Use `i` for details including local and UTC timestamps, `s` to save a stored file, and Ctrl-S to record a written answer. Esc goes back and `?` shows the keys. Press `/` to search. Use Tab and the arrow keys to adjust scope, matching mode and whether to show closed tasks. Enter opens the selected result in place, and Esc returns to the same query and selection. Run `ori tui PATH` to open a particular project directory. Choose `--theme terminal`, `--theme light` or `--theme dark`. The TUI displays local times and labels the time zone. Terminals configured to treat East Asian ambiguous-width characters as wide are unsupported. The TUI uses single cells for ○ ◐ ● ◆ ▌ █ ▾ ▸ · … ← → ↑ ↓ ─ │ └ ‖ ▒ ▏ • ■ — “ ” � ░ ‹ › ↵ ✓. To ask a decision, use `ori task add --type decision`. Use `ori task update` to amend it and `ori task reopen` to reopen it. Manage flows with `ori flow start`, `ori flow pause`, `ori flow await`, `ori flow resume` and `ori flow close`. Store a file with `ori artifact add`, or use the same name and `--if-revision` to add a replacement revision. Use `ori artifact link` to link a file and `ori artifact remove` to remove one. Removal requires `--if-revision` with the current revision, for example `ori artifact remove report.txt --task BCN-T-3 --if-revision 2`.
+
+## Baboon services
+
+Use the [generated Rust or TypeScript clients](api/README.md) from the same revision as your daemon. The [Baboon contract](models/current.baboon) stays at version `1.0.0` and changes in place. It exposes the 44 ledger operations with camelCase names, plus `getVersionInfo`, `settings` and `streams`.
+
+The HTTP base is `/api/`. POST to `/api/{service}/{method}` using the [service for that method](api/README.md#ori-service-bindings). For a JSON request, replace the project path and task ID with your own.
+
+```sh
+curl --json '{"project":"/absolute/project","task":"ORI-T-1"}' http://127.0.0.1:7319/api/TaskService/taskShow
+```
+
+HTTP POST and WebSocket (`/api/ws`) support both JSON and Compact UEBA. Use `StatusService.streams` for relative URLs for live updates over server-sent events, upload and download. The [Rust](examples/ledger.rs) and [TypeScript](examples/ledger.ts) examples show how to guard writes and handle revision conflicts.
 
 ## MCP and automation
 

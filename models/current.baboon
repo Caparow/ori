@@ -1,0 +1,12 @@
+model ori.api
+version "1.0.0"
+
+include "models-shared.bmo"
+include "service-status.bmo"
+include "service-project.bmo"
+include "service-activity.bmo"
+include "service-task.bmo"
+include "service-decision.bmo"
+include "service-search.bmo"
+include "service-artifact.bmo"
+include "service-flow.bmo"

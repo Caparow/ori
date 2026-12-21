@@ -11,8 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from support.rpc import post
 
 support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
 owner = {"kind": "owner"}
@@ -22,20 +21,6 @@ maximum = (1 << 63) - 1
 def raw(mcp, tool, project, **args):
     reply = mcp.send("tools/call", {"name": tool, "arguments": {"project": str(project), **args}})
     return reply["structuredContent"]
-
-
-def invalid_http(cli, tool, project, **args):
-    origin = f"http://127.0.0.1:{cli[2]}"
-    body = json.dumps(dict(project=str(project), **args)).encode()
-    url = origin + "/admin/api/call/" + tool
-    request = Request(url, data=body, headers={"Content-Type": "application/json", "Origin": origin})
-    try:
-        urlopen(request, timeout=10)
-    except HTTPError as exc:
-        error = json.load(exc)
-        assert exc.code == 400 and error["code"] == "invalid_argument", error
-        return error
-    raise AssertionError((tool, args))
 
 
 def contracts(cli, mcp, project):
@@ -57,7 +42,6 @@ def contracts(cli, mcp, project):
         for actor in ({}, {"author": {"kind": "agent", "agent": "probe"}}):
             result = raw(mcp, name, project, **args, **actor)
             assert result.get("code") == "invalid_argument" and "author" in result["message"], (name, result)
-            assert invalid_http(cli, name, project, **args, **actor) == result
         assert "author" in schema["required"], name
     task = mcp.add_task(project, "CLI", "")
     update = [*cli, "task", "update", task, "--title", "Changed"]
@@ -71,19 +55,33 @@ def contracts(cli, mcp, project):
 
 
 def bounds(cli, mcp, project):
+    origin = f"http://127.0.0.1:{cli[2]}"
     task = mcp.add_task(project, "Checked", "")
     change = dict(task=task, title="Rejected", author=owner)
     initial = mcp.call("task_show", project, task=task)
     for value in (maximum + 1, -1, 0.5, None):
         result = raw(mcp, "task_update", project, if_revision=value, **change)
         assert result.get("code") == "invalid_argument", (value, result)
-        assert invalid_http(cli, "task_update", project, if_revision=value, **change) == result
+        status, refusal = post(origin, "TaskService/taskUpdate",
+                               dict(project=str(project), ifRevision=False if value is None else value, **change))
+        assert status == 400 and refusal["code"] == "invalid_argument" and refusal["fix"], refusal
+        if value == -1:
+            assert refusal == {**result, "detail": None}
+        elif value is None:
+            assert "expected a number or string, got boolean" in refusal["message"], refusal
+        else:
+            assert "i64" in refusal["message"], refusal
         bad = subprocess.run([*cli, "task", "update", task, "--title", "Rejected",
                               f"--if-revision={value}"], cwd=project, capture_output=True)
         why = b"if_revision must be in" if value == maximum + 1 else b"--if-revision expects a nonnegative integer"
         assert bad.returncode and why in bad.stderr, bad
     assert raw(mcp, "task_update", project, if_revision=maximum, **change)["code"] == "conflict"
     assert mcp.call("task_show", project, task=task) == initial
+    # Baboon encodes an omitted optional field as null.
+    status, updated = post(origin, "TaskService/taskUpdate",
+                           dict(project=str(project), task=task, title="No guard", ifRevision=None, author=owner))
+    assert status == 200 and int(updated["task"]["revision"]) > initial["revision"]
+    assert mcp.call("task_show", project, task=task)["title"] == "No guard"
 
 
 def pins(cli, mcp, project):

@@ -1,0 +1,505 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { copyFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BaboonBinWriter, BaboonCodecContext, Failure } from "../api/browser.mjs";
+import { binding } from "./support/baboon.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const binary = resolve(process.argv[2]);
+const ctx = BaboonCodecContext.Default;
+const camel = (key) => key.replace(/_(.)/g, (_, c) => c.toUpperCase());
+const snake = (key) => key.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
+const owner = { kind: "owner" };
+const agent = { kind: "agent", agent: "reviewer", session: "session-1" };
+
+async function daemon(folder, vectors, check) {
+  const dir = await realpath(await mkdtemp(resolve(folder, "instance-")));
+  const proc = spawn(binary, ["--port", "0", "serve", "--search-vectors", vectors], {
+    env: { ...process.env, ORI_HOME: dir + "/home" },
+  });
+  const end = once(proc, "exit");
+  let log = "";
+  proc.stderr.setEncoding("utf8").on("data", (data) => {
+    log += data;
+  });
+  try {
+    const url = await new Promise((done, fail) => {
+      proc.stderr.on("data", () => {
+        const match = log.match(/Ori listening on (http:\/\/127\.0\.0\.1:\d+)\//);
+        if (match) done(match[1]);
+      });
+      end.then(() => fail(new Error(log)));
+    });
+    await check(dir, url);
+  } finally {
+    proc.kill("SIGINT");
+    const [code] = await end;
+    assert.equal(code, 0, log);
+  }
+}
+
+async function control(origin) {
+  const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+  async function send(method, params) {
+    const notification = method === "notifications/initialized";
+    const response = await fetch(origin + "/mcp", {
+      method: "POST",
+      headers,
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ jsonrpc: "2.0", id: notification ? undefined : 1, method, params }),
+    });
+    assert(response.ok, String(response.status));
+    if (notification) return;
+    return (await response.json()).result;
+  }
+  const info = await send("initialize", {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "comparison", version: "1" },
+  });
+  headers["MCP-Protocol-Version"] = info.protocolVersion;
+  await send("notifications/initialized", {});
+  const catalog = (await send("tools/list", {})).tools.map((t) => t.name);
+  return {
+    catalog,
+    async call(name, args) {
+      const result = await send("tools/call", { name, arguments: args });
+      if (result.isError) throw new Error(JSON.stringify(result.structuredContent));
+      return result.structuredContent;
+    },
+  };
+}
+
+function inputs(name, args) {
+  const wire = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (name === "task_answer" && k === "answer")
+      wire.answer = typeof v === "string" ? { Literal: { text: v } } : { Choice: { option: v } };
+    else if (
+      ["task_add", "task_update"].includes(name) &&
+      ["assignee", "position", "next", "pr_url"].includes(k)
+    )
+      wire[camel(k)] = { value: v };
+    else wire[camel(k)] = v;
+  }
+  return wire;
+}
+
+function flatten(value) {
+  if (Array.isArray(value)) return value.map(flatten);
+  if (value === null || typeof value !== "object") return value;
+  const result = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "patch" && v) {
+      result.patch = flatten(v);
+      for (const key of ["assignee", "next", "position", "pr_url"])
+        if (result.patch[key]) result.patch[key] = result.patch[key].value;
+    } else if (k === "payload") {
+      if (v) {
+        const payload = flatten(Object.values(v)[0]);
+        for (const [field,item] of Object.entries(payload)) if (item !== null) result[field]=item;
+      }
+    } else result[snake(k)] = flatten(v);
+  }
+  return result;
+}
+
+function decode(name, wire) {
+  const row = flatten(wire);
+  if (name === "task_move") return { ...row.task, mapping: row.mapping };
+  if (name.startsWith("task_") && row.task) return row.task;
+  if (name.startsWith("artifact_")) return row.artifact ?? row.upload ?? row;
+  if (name.startsWith("flow_")) return row.flow ?? row.receipt ?? row;
+  return row;
+}
+
+function remote(peer, format) {
+  return async (name, args) => {
+    const method = camel(name);
+    const { In, Out, Client } = binding(method);
+    const request = In.jsonCodec().decode(ctx, inputs(name, args));
+    const client = new Client(peer.ueba, peer.json);
+    const output = await client[method + (format === "json" ? "Json" : "")](request);
+    return decode(name, Out.jsonCodec().encode(ctx, output));
+  };
+}
+
+function normalize(value, dir, key) {
+  if (value == null) return null;
+  if (Array.isArray(value)) return value.map((item) => normalize(item, dir, ""));
+  if (typeof value === "object") {
+    if (key === "note") return value.text;
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, v]) => v != null)
+        .map(([k, v]) => [k === "note" ? "text" : k, normalize(v, dir, k)]),
+    );
+  }
+  if (
+    [
+      "recorded_at",
+      "last_activity_at",
+      "since",
+      "created_at",
+      "updated_at",
+      "answered_at",
+      "event_id",
+      "upload",
+      "cursor",
+      "next_cursor",
+      "hit",
+    ].includes(key)
+  ) {
+    assert.equal(typeof value, "string");
+    assert(value.length > 0);
+    return "<" + key + ">";
+  }
+  if (key === "source_id" && /^\d+$/.test(value)) {
+    assert(Number(value) > 0);
+    return "<source_id>";
+  }
+  if (typeof value === "boolean") return value;
+  return String(value).replaceAll(dir, "$dir");
+}
+
+function encoded(method, request) {
+  const { In } = binding(method);
+  const writer = new BaboonBinWriter();
+  In.binCodec().encode(ctx, In.jsonCodec().decode(ctx, request), writer);
+  return writer.toBytes();
+}
+
+async function rejectHeaders(origin, link) {
+  for (const [headers, status] of [
+    [{ Host: "wrong.example", "Content-Type": "application/json" }, 403],
+    [{ Origin: "https://wrong.example", "Content-Type": "application/json" }, 403],
+    [{ "Content-Type": "text/plain" }, 415],
+    [{ "Content-Type": "application/json; charset" }, 400],
+    [{ Origin: origin }, 415],
+  ]) {
+    const req = request(origin + "/api/TaskService/taskLink", {
+      method: "POST",
+      headers,
+      signal: AbortSignal.timeout(15000),
+    });
+    const response = once(req, "response");
+    req.end(JSON.stringify(link));
+    const [res] = await response;
+    res.resume();
+    assert.equal(res.statusCode, status);
+  }
+}
+
+async function rejectWrites(peer, format, control, scope, target, decision, origin) {
+  async function snapshot() {
+    const { generation } = await control("project_status", { project: scope.project });
+    assert(Number.isInteger(generation));
+    const revisions = [];
+    for (const task of [scope.task, target, decision]) {
+      const { revision } = await control("task_show", { project: scope.project, task });
+      assert(Number.isInteger(revision));
+      revisions.push(revision);
+    }
+    return { generation, revisions };
+  }
+  const before = await snapshot();
+  const link = { ...scope, author: owner, relation: "block", targets: [target] };
+  const answer = {
+    project: scope.project,
+    task: decision,
+    author: owner,
+    answer: { Literal: { text: "1" } },
+  };
+  const reject = (method, body) =>
+    assert.rejects(
+      peer[format](binding(method).service, method, body),
+      (e) => {
+        assert.equal(e.failure.code, "invalid_argument");
+        assert.equal(e.status, peer.protocol === "http" ? 400 : undefined);
+        return true;
+      },
+    );
+  const body = format === "json" ? JSON.stringify(answer) : encoded("taskAnswer", answer);
+  for (const [service, message] of [["TaskService", "Unknown method"], ["Ledger", "Unknown service"]]) {
+    if (peer.protocol === "http") {
+      const response = await fetch(origin + "/api/" + service + "/taskAnswer", {
+        method: "POST",
+        headers: { "Content-Type": format === "json" ? "application/json" : "application/octet-stream" },
+        body,
+        signal: AbortSignal.timeout(15000),
+      });
+      assert.equal(response.status, 404);
+      assert.equal(await response.text(), message);
+    } else {
+      await assert.rejects(peer[format](service, "taskAnswer", body), { message });
+    }
+  }
+  if (format === "json") {
+    await rejectHeaders(origin, link);
+    await reject("taskLink", "{");
+    await reject("taskLink", JSON.stringify({ ...link, author: undefined }));
+    await reject("taskLink", JSON.stringify({ ...link, targets: 1 }));
+    await reject("taskAnswer", JSON.stringify({ ...answer, answer: { Unknown: {} } }));
+  } else {
+    const bytes = encoded("taskLink", link);
+    await reject("taskLink", bytes.slice(0, -1));
+    await reject("taskLink", Uint8Array.from([...bytes, 0]));
+    const bad = encoded("taskAnswer", answer);
+    bad[1] = 2;
+    await reject("taskAnswer", bad);
+  }
+  assert.deepEqual(await snapshot(), before);
+}
+
+async function rejectAuthors(peer, mcp, name, args) {
+  const method = camel(name);
+  const { service } = binding(method);
+  for (const author of [undefined, { kind: "agent", agent: "probe" }]) {
+    const invalid = { ...args, author };
+    let refusal;
+    await assert.rejects(peer.json(service, method, JSON.stringify(inputs(name, invalid))), error => {
+      assert.equal(error.status, 400, name);
+      refusal = error.failure;
+      assert.equal(refusal.code, "invalid_argument", name);
+      assert.match(refusal.message, /author/, name);
+      assert(refusal.fix, name);
+      return true;
+    });
+    if (author) {
+      await assert.rejects(mcp.call(name, invalid), error => {
+        assert.deepEqual(Failure.jsonCodec().decode(ctx, JSON.parse(error.message)), refusal, name);
+        return true;
+      });
+    }
+  }
+}
+
+async function exercise(dir, origin, baseline, protocol, format, connection) {
+  const mcp = await control(origin);
+  const peer = protocol && (await connection(origin, protocol));
+  const call = peer ? remote(peer, format) : mcp.call;
+  const project = dir + "/main";
+  const other = dir + "/other";
+  await mkdir(project);
+  await mkdir(other);
+  const checked = new Set();
+  const checkAuthors = protocol === "http" && format === "json";
+  const authored = new Set();
+  let index = 0;
+  async function run(name, args) {
+    if (checkAuthors && args.author && !authored.has(name)) {
+      await rejectAuthors(peer, mcp, name, args);
+      authored.add(name);
+    }
+    const result = await call(name, args).catch((e) => {
+      throw new Error(name + " " + protocol + " " + format + " " + e.message);
+    });
+    const sample = [name, normalize(result, dir, "")];
+    if (name === "task_read") {
+      assert(result.eof);
+      const event = JSON.parse(result.text);
+      assert(result.text.includes("UniqueNeedle"));
+      sample[1].text = normalize(event, dir, "");
+    }
+    if (peer) assert.deepEqual(sample, baseline[index]);
+    else baseline.push(sample);
+    checked.add(name);
+    index++;
+    return result;
+  }
+  try {
+    if (peer) {
+      const version = await call("get_version_info", {});
+      assert.deepEqual(version, { current: "1.0.0", minimum: "1.0.0" });
+      assert.equal((await call("settings", {})).semantic_search, false);
+      assert.deepEqual(await call("streams", {}), {
+        events: "/admin/api/events",
+        upload: "/admin/api/artifacts/upload",
+        download: "/admin/api/artifacts/download",
+      });
+    }
+    await run("project_list", {});
+    await run("project_add", { project, key: "ORI" });
+    await run("project_add", { project: other, key: "DST" });
+    await run("project_status", { project });
+    const root = await run("task_add", { project, type: "task", title: "Main", author: owner });
+    const task = root.id;
+    const scope = { project, task };
+    const write = { ...scope, author: agent };
+    const otherTask = await run("task_add", { project, type: "task", title: "Second", author: agent });
+    const update = { ...write, next: "read", request_key: "one", if_revision: Number(root.revision) };
+    const updated = await run("task_update", update);
+    await run("task_update", update);
+    const before = await run("project_status", { project });
+    await assert.rejects(call("task_update", { ...update, request_key: "two", next: "stale" }), (error) => {
+      if (peer) assert.equal(error.status, protocol === "http" ? 409 : undefined);
+      const refusal = peer ? flatten(Failure.jsonCodec().encode(ctx, error.failure)) : JSON.parse(error.message);
+      assert.equal(refusal.code, "conflict");
+      assert.deepEqual(refusal.detail.changed_fields, ["next"]);
+      assert.equal(Number(refusal.detail.current_revision), Number(updated.revision));
+      return true;
+    });
+    assert.equal((await run("project_status", { project })).generation, before.generation);
+    await run("task_update", { ...write, next: null });
+    await run("task_note", { ...write, text: "note" });
+    await run("task_log", { ...write, text: "log" });
+    await run("task_link", { ...write, relation: "block", targets: [otherTask.id] });
+    await run("task_links", scope);
+    await run("task_unlink", { ...write, relation: "block", targets: [otherTask.id] });
+    const q = await run("task_add", {
+      project,
+      parent: task,
+      type: "decision",
+      title: "Choose",
+      author: agent,
+      options: ["First", "Second"],
+    });
+    if (peer) await rejectWrites(peer, format, mcp.call, scope, otherTask.id, q.id, origin);
+    await run("task_list", { project });
+    await run("project_status", { project });
+    await run("task_decisions", { project });
+    await run("task_answer", { project, task: q.id, answer: 2, author: owner });
+    await run("task_reopen", { project, task: q.id, author: owner });
+    await run("task_answer", { project, task: q.id, answer: "2", author: owner });
+    await run("task_show", { project, task: q.id });
+    await run("task_move", { project, task: otherTask.id, parent:task, author:agent });
+    const activity = await run("project_status", {project});
+    assert.equal(activity.recent[0].id,otherTask.id);
+    const local = await run("timeline", {project, event:["move"]});
+    assert.equal(local.items[0].id,otherTask.id);
+    const changes = await run("task_history", {project, task:otherTask.id});
+    assert(Number(changes.events[0].id) > 0);
+    await run("task_move", { project, task: otherTask.id, to_project: other, root: true, author: agent });
+    const moved = { project: other, task: "DST-T-1", author: agent };
+    await run("task_archive", { ...moved, archive_disposition: "cancelled" });
+    await run("task_reopen", moved);
+    const first = await run("task_list", { all: true, limit: 1 });
+    assert(first.next_cursor);
+    await run("task_list", { all: true, limit: 1, cursor: first.next_cursor });
+    await run("flow_status", scope);
+    await run("flow_budget_adopt", { ...write, used: 0, cap: 3 });
+    await run("flow_start", write);
+    await run("flow_pass_reserve", { ...write, key: "round", assignment: "read" });
+    await run("flow_pass_finish", { ...write, key: "round", outcome: "verified" });
+    await run("flow_pass_assert_idle", scope);
+    await run("flow_pause", { ...write, checkpoint: "x".repeat(24000) });
+    const flow = await run("flow_status", scope);
+    assert.equal(flow.checkpoint.length, 4096);
+    assert.equal(flow.continuations[0].field, "/checkpoint");
+    await run("flow_resume", write);
+    await run("flow_await", { ...write, reason: "reason", wait_key: "waiting" });
+    await run("flow_list", { all: true });
+    await run("flow_resume", { ...write, answer: "ok", wait_key: "waiting" });
+    await run("flow_close", { ...write, outcome: "finished" });
+    const content = Buffer.from("File text");
+    const sha256 = createHash("sha256").update(content).digest("hex");
+    const bytes_base64 = content.toString("base64");
+    const file = { ...scope, name: "a.txt" };
+    const added = await run("artifact_add", { ...file, author: owner, bytes_base64 });
+    await run("artifact_read", { ...file, revision: Number(added.revision), offset: 2, length: 3 });
+    await run("artifact_show", { ...file, versions: true });
+    await run("artifact_remove", { ...file, if_revision: Number(added.revision), author: agent });
+    await run("artifact_link", { ...write, name: "link", location: "https://example.org/file" });
+    const { upload } = await run("artifact_upload_begin", { ...scope, name: "b.txt" });
+    await run("artifact_upload_chunk", { project, upload, offset: 0, bytes_base64, sha256 });
+    await run("artifact_upload_status", { project, upload });
+    await run("artifact_upload_finish", { project, upload, size: content.length, sha256, author: owner });
+    await run("artifact_list", scope);
+    assert.equal((await run("task_show", scope)).next, null);
+    await run("timeline", { project });
+    await run("task_note", { ...write, text: "UniqueNeedle" + "x".repeat(24000) });
+    const history = await run("task_history", scope);
+    assert(history.events[0].continuations.length);
+    const edits = history.events.filter((event) => event.type === "updated");
+    assert.equal(edits[0].patch.next, null);
+    assert.equal(edits[1].patch.next, "read");
+    const timeline = await run("timeline", { project, limit: 1 });
+    assert(timeline.items[0].truncated);
+    await run("task_read", { ...scope, cursor: timeline.items[0].cursor, limit: 65536 });
+    await run("recap", { project, limit: 5 });
+    await run("project_status", { all: true });
+    const query = { project, mode: "exact", text: "UniqueNeedle" };
+    const deadline = Date.now() + 15000;
+    while (!(await call("search_query", query)).items.length) {
+      assert(Date.now() < deadline);
+      await sleep(30);
+    }
+    const found = await run("search_query", query);
+    await run("search_read", { project, hit: found.items[0].hit, limit: 4 });
+    assert.deepEqual(checked, new Set(mcp.catalog));
+    if (checkAuthors) assert.equal(authored.size, 22);
+    if (peer) assert.equal(index, baseline.length);
+    console.log(protocol || "MCP", format, checked.size, "operations", index, "calls");
+  } finally {
+    if (peer) peer.close();
+  }
+}
+
+async function buildConsumers(folder) {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const modules = resolve(folder, "node_modules/@ori");
+  await mkdir(modules, { recursive: true });
+  await symlink(resolve(root, "api"), resolve(modules, "api"), "dir");
+  await writeFile(resolve(folder, "package.json"), JSON.stringify({ type: "module" }));
+  for (const file of ["ledger.ts", "transport.ts"]) {
+    await copyFile(resolve(root, "examples", file), resolve(folder, file));
+  }
+  execFileSync(process.env.TSC || "tsc", [
+    "--strict", "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "bundler", "ledger.ts",
+  ], { cwd: folder, stdio: "inherit" });
+  const { connection } = await import(pathToFileURL(resolve(folder, "transport.js")).href);
+  const { edit } = await import(pathToFileURL(resolve(folder, "ledger.js")).href);
+  const builds = execFileSync("cargo", [
+    "build", "--offline", "--locked", "--example", "ledger", "--message-format=json",
+  ], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  const rust = builds.trim().split("\n").map(line => JSON.parse(line)).find(row => row.executable).executable;
+  return { connection, edit, rust };
+}
+
+async function checkConsumers(dir, origin, protocol, format, examples) {
+  const { call } = await control(origin);
+  const project = dir + "/examples";
+  await mkdir(project);
+  await call("project_add", { project, key: "EX" });
+  for (const language of ["typescript", "rust"]) {
+    const { id: task } = await call("task_add", { project, type:"task", title:"Sample", author:owner });
+    const { generation } = await call("project_status", { project });
+    const args = [origin, protocol, format, project, task];
+    if (language === "rust") execFileSync(examples.rust, args, { stdio: "inherit" });
+    else await examples.edit(...args);
+    assert.equal((await call("project_status", { project })).generation, generation + 1);
+    const { events } = await call("task_history", { project, task });
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[0].author, { kind: "agent", agent: language, session: "example" });
+    assert.equal(events[0].patch.title, "Sample edited");
+    console.log(language, protocol, format, "guarded write and stale conflict verified");
+  }
+}
+
+const folder = await mkdtemp(resolve(tmpdir(), "ori-baboon-"));
+try {
+  const examples = await buildConsumers(folder);
+  const { connection } = examples;
+  const baseline = [];
+  await daemon(folder, "off", (dir, origin) => exercise(dir, origin, baseline, null, null, connection));
+  for (const protocol of ["http", "ws"]) {
+    for (const format of ["json", "ueba"]) {
+      await daemon(folder, "off", async (dir, origin) => {
+        await exercise(dir, origin, baseline, protocol, format, connection);
+        await checkConsumers(dir, origin, protocol, format, examples);
+      });
+    }
+  }
+  await daemon(folder, "usearch", async (_, origin) => {
+    const peer = await connection(origin, "http");
+    assert.equal((await remote(peer, "json")("settings", {})).semantic_search, true);
+  });
+} finally {
+  await rm(folder, { recursive: true, force: true });
+}

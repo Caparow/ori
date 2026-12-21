@@ -8,7 +8,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stopProcess } from "./support/browser.mjs";
-import { adminApi, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const PHONE_WIDTH = 390;
@@ -846,7 +846,7 @@ async function routerMemory(base, fixture) {
 /** Check 6: the first load waits for its overview without a banner; non-JSON 503 replies show the offline banner. */
 async function loading(base, fixture) {
   let paused = false;
-  const first = await interceptRequests("*/admin/api/call/project_status*", () => {
+  const first = await interceptRequests("*/api/ProjectService/projectStatus*", () => {
     if (paused) return "continue";
     paused = true;
     return "hold";
@@ -866,8 +866,8 @@ async function loading(base, fixture) {
   await first.remove();
 
   const api = adminApi(fixture.port);
-  const unavailable = await interceptRequests("*/admin/api/call/*", ({ url }) => {
-    if (!/\/(project_status|flow_list)$/.test(new URL(url).pathname)) return "continue";
+  const unavailable = await interceptRequests("*/api/*Service/*", ({ url }) => {
+    if (!/\/(projectStatus|flowList)$/.test(new URL(url).pathname)) return "continue";
     return { fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } };
   });
   const write = (title) => api("task_add", { project: fixture.projects.HRB, type: "task", title, author: { kind: "owner" } });
@@ -895,7 +895,7 @@ async function loading(base, fixture) {
   await evaluate(`window.bannerShown=false;new MutationObserver(()=>{if(!document.querySelector('#banner').hidden)window.bannerShown=true;})
     .observe(document.querySelector('#banner'),{attributes:true,attributeFilter:['hidden']})`);
   const once = { failed: false };
-  const transient = await interceptRequests("*/admin/api/call/task_list*", () => {
+  const transient = await interceptRequests("*/api/TaskService/taskList*", () => {
     if (once.failed) return "continue";
     once.failed = true;
     return { fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } };
@@ -909,12 +909,12 @@ async function loading(base, fixture) {
 
   // A view fetch that keeps failing while the overview succeeds: one follow-up overview fetch, no loop (R-M3a-4).
   const failed = { lists: 0, overviews: 0 };
-  const failing = await interceptRequests("*/admin/api/call/task_list*", () => {
+  const failing = await interceptRequests("*/api/TaskService/taskList*", () => {
     failed.lists += 1;
     return { fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } };
   });
-  const overviews = await interceptRequests("*/admin/api/call/project_status*", ({ postData }) => {
-    if (JSON.parse(postData).all === true) failed.overviews += 1;
+  const overviews = await interceptRequests("*/api/ProjectService/projectStatus*", ({ postData }) => {
+    if (readRequest(postData).all === true) failed.overviews += 1;
     return "continue";
   });
   await evaluate("document.querySelector('#view .tree-tools input').focus()");
@@ -931,7 +931,7 @@ async function loading(base, fixture) {
   await wait(() => evaluate("document.querySelector('#banner').hidden"), "The next change hides the banner");
 
   // The banner without a time: the first overview fails, so there is no data yet.
-  const down = await interceptRequests("*/admin/api/call/project_status*", () =>
+  const down = await interceptRequests("*/api/ProjectService/projectStatus*", () =>
     ({ fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } }));
   await navigate(base + "?view=needs");
   await wait(() => evaluate("!document.querySelector('#banner').hidden"), "Offline banner on the first load");
@@ -955,7 +955,7 @@ async function openFailure(base, fixture) {
     await wait(() => modalRoot("[data-dialog=error]"), "Open failure block");
     const text = await evaluate("document.querySelector('dialog#modal [data-dialog=error]').innerText");
     const origin = "http://127.0.0.1:" + fixture.port;
-    const refusal = await (await fetch(origin + "/admin/api/call/task_show", {
+    const refusal = await (await fetch(origin + "/api/TaskService/taskShow", {
       method: "POST",
       headers: { Origin: origin, "Content-Type": "application/json" },
       body: js({ project: path, task }),

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-dialog-")));
@@ -140,8 +140,8 @@ async function write(project, operation, action, absentFields = []) {
   const requests = await captureRequests(action);
   const tool = { created: "task_add", status: "task_update", updated: "task_update",
     note: "task_note", log: "task_log", move: "task_move", archive: "task_archive", reopen: "task_reopen" }[operation] ?? operation;
-  const writes = requests.filter((request) => request.url.endsWith("/admin/api/call/" + tool))
-    .map((request) => JSON.parse(request.postData));
+  const writes = requests.filter((request) => request.url.endsWith(methodPath(tool)))
+    .map((request) => readRequest(request.postData));
   assert(writes.length, "The portal submitted " + tool);
   for (const write of writes) {
     assert.deepEqual(write.author, OWNER);
@@ -288,8 +288,8 @@ async function workAndDecisions({ width }) {
     await contains(BODY, "harbour-master-reply");
   });
   assert(calls.some(({ url: requestUrl, postData }) => {
-    if (!requestUrl.endsWith("/admin/api/call/timeline") || !postData) return false;
-    const scope = JSON.parse(postData);
+    if (!requestUrl.endsWith("/api/ActivityService/timeline") || !postData) return false;
+    const scope = readRequest(postData);
     return scope.task === root && scope.descendants === true;
   }), "The Timeline panel explicitly reads descendant events");
   await screen();
@@ -305,8 +305,8 @@ async function workAndDecisions({ width }) {
     });
     observer.observe(banner, { attributeFilter: ["hidden"] });
   })()`);
-  const unavailable = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
-    if (!postData || !JSON.parse(postData).descendants) return "continue";
+  const unavailable = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
+    if (!postData || !readRequest(postData).descendants) return "continue";
     return { fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } };
   });
   try {
@@ -316,10 +316,10 @@ async function workAndDecisions({ width }) {
   } finally {
     await unavailable.remove();
   }
-  const empty = await interceptRequests("*/admin/api/call/timeline", ({ postData }) => {
-    if (!postData || !JSON.parse(postData).descendants) return "continue";
+  const empty = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
+    if (!postData || !readRequest(postData).descendants) return "continue";
     return { fulfill: { status: 200, headers: { "Content-Type": "application/json" },
-      body: js({ items: [], next_cursor: null, project }) } };
+      body: js({ items: [], nextCursor: null, unavailable: [] }) } };
   });
   try {
     await openTask(project, chain.at(-1), "timeline");
@@ -329,21 +329,21 @@ async function workAndDecisions({ width }) {
     await empty.remove();
   }
 
-  const same = { previous_status: "closed", new_status: "closed", author: OWNER };
+  const same = { previousStatus: "closed", newStatus: "closed", author: OWNER };
   const events = [
     { ...same, type: "status" },
     { type: "branch_reopen", author: OWNER },
     { type: "branch_archive", author: OWNER },
     { ...same, type: "reopen" },
-    { ...same, type: "archive", disposition: "completed" },
-    { type: "updated", patch: { disposition: "rejected" }, author: OWNER },
-    { ...same, type: "task_reopen", new_status: "in-progress" },
-    { ...same, type: "task_answer", previous_status: "in-progress", answer: "Yes" },
-    { ...same, type: "updated", previous_status: "planned" },
+    { ...same, type: "archive", payload: { Archive: { disposition: "completed" } } },
+    { type: "updated", payload: { Update: { patch: { disposition: "rejected" } } }, author: OWNER },
+    { ...same, type: "task_reopen", newStatus: "in-progress" },
+    { ...same, type: "task_answer", previousStatus: "in-progress", payload: { Decision: { question: "Confirm", answer: "Yes" } } },
+    { ...same, type: "updated", previousStatus: "planned" },
   ];
-  const history = await interceptRequests("*/admin/api/call/task_history", () => ({
+  const history = await interceptRequests("*/api/TaskService/taskHistory", () => ({
     fulfill: { status: 200, headers: { "Content-Type": "application/json" },
-      body: js({ project, task_id: closed, events, next_cursor: null }) },
+      body: js({ project, taskId: closed, events, nextCursor: null }) },
   }));
   try {
     await openTask(project, closed);
@@ -437,8 +437,8 @@ async function activityDuringRefresh() {
       const changed = "Survey " + kind + (refreshFirst ? " refresh first" : " page first");
       let held = false;
       const operation = refreshFirst ? "timeline" : "task_history";
-      const hold = await interceptRequests("*/admin/api/call/" + operation + "*", ({ postData }) => {
-        const args = JSON.parse(postData);
+      const hold = await interceptRequests("*" + methodPath(operation) + "*", ({ postData }) => {
+        const args = readRequest(postData);
         if (held || args.task !== scope.task || (refreshFirst && (!args.cursor || !args.event.includes(kind)))) return "continue";
         held = true;
         return "hold";
@@ -497,8 +497,8 @@ async function supersededActivityFailure() {
     const size = await count(notes);
     const changed = "Superseded " + operation;
     let held = false;
-    const hold = await interceptRequests("*/admin/api/call/" + operation + "*", ({ postData }) => {
-      const args = JSON.parse(postData);
+    const hold = await interceptRequests("*" + methodPath(operation) + "*", ({ postData }) => {
+      const args = readRequest(postData);
       if (held || args.task !== scope.task) return "continue";
       if (operation === "timeline" && (!args.cursor || !args.event.includes("note"))) return "continue";
       held = true;
@@ -542,8 +542,8 @@ async function olderNotesRefusal() {
     await openTask(scope.project, scope.task);
     await ready(older);
     let reads = 0;
-    const hold = await interceptRequests("*/admin/api/call/timeline*", ({ postData }) => {
-      const args = JSON.parse(postData);
+    const hold = await interceptRequests("*/api/ActivityService/timeline*", ({ postData }) => {
+      const args = readRequest(postData);
       if (args.task !== scope.task || !args.cursor || !args.event.includes("note")) return "continue";
       reads += 1;
       if (failRetry && reads === 2) return { fulfill: { status: 500, headers: { "content-type": "text/plain" }, body: "Failed" } };
@@ -721,8 +721,8 @@ async function historyDuringOpen() {
     await click(CLOSE);
     await gone(MODAL);
     let held = false;
-    const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
-      if (held || JSON.parse(postData).task !== task) return "continue";
+    const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
+      if (held || readRequest(postData).task !== task) return "continue";
       held = true;
       return "hold";
     });
@@ -749,8 +749,8 @@ async function markdownAndLoading() {
     "<img src=x onerror=alert(1)> [unsafe](javascript:alert) " + "word ".repeat(1000) + "\n\n```\n**literal**\n```";
   const task = await create(project, "Markdown preview", { desc });
   let held = false;
-  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
-    if (JSON.parse(postData).task !== task) return "continue";
+  const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
+    if (readRequest(postData).task !== task) return "continue";
     held = true;
     return "hold";
   });
@@ -763,7 +763,7 @@ async function markdownAndLoading() {
     await gone(MODAL);
     await wait(async () => !("task" in await route()), "Escape removes the loading task from the route");
     const reads = ["task_show", "task_decisions", "task_decisions", "artifact_list", "flow_status", "task_history"];
-    await session.releaseResponse(hold, "json", ...reads.map(name => "/admin/api/call/" + name));
+    await session.releaseResponse(hold, "text", ...reads.map(name => methodPath(name)));
   } finally {
     await hold.remove();
   }
@@ -915,7 +915,7 @@ async function liveFiles() {
   assert.equal(await text("#view .timeline-mini .timeline-target"), "Project files");
   await navigate(url({ project, tab: "files" }));
   await ready(fileRow("#view", name));
-  const offline = await interceptRequests("*/admin/api/call/artifact_list", () => ({
+  const offline = await interceptRequests("*/api/ArtifactService/artifactList", () => ({
     fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } }));
   try {
     await create(project, "Refresh while Files is offline");
@@ -931,8 +931,8 @@ async function retryWrites() {
   await openTask(project, task);
   async function retry(operation, send, refusal, success) {
     const keys = [];
-    const replies = await interceptRequests("*/admin/api/call/" + operation, ({ postData }) => {
-      keys.push(JSON.parse(postData).request_key);
+    const replies = await interceptRequests("*" + methodPath(operation), ({ postData }) => {
+      keys.push(readRequest(postData).request_key);
       if (keys.length === 1) return { fulfill: { status: 503, headers: { "content-type": "text/plain" },
         body: "Service Unavailable" } };
     });
@@ -956,8 +956,8 @@ async function retryWrites() {
   await type(field("edit", "next"), "Keep this edit");
   await api("task_update", { project, task, title: "Concurrent change", author: AGENT });
   const attempts = [];
-  const edits = await interceptRequests("*/admin/api/call/task_update", ({ postData }) => {
-    attempts.push(JSON.parse(postData));
+  const edits = await interceptRequests("*/api/TaskService/taskUpdate", ({ postData }) => {
+    attempts.push(readRequest(postData));
     if (attempts.length === 2) return { fulfill: { status: 503, headers: { "content-type": "text/plain" },
       body: "Service Unavailable" } };
   });

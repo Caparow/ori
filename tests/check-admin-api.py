@@ -17,6 +17,20 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from ori_api.ori.api.ActivityService_Client import ActivityServiceClient
+from ori_api.ori.api.FlowService_Client import FlowServiceClient
+from ori_api.ori.api.ProjectService_Client import ProjectServiceClient
+from ori_api.ori.api.StatusService_Client import StatusServiceClient
+from ori_api.ori.api.TaskService_Client import TaskServiceClient
+from ori_api.ori.api.activityservice.timeline.In import In as Timeline
+from ori_api.ori.api.flowservice.flowlist.In import In as FlowList
+from ori_api.ori.api.projectservice.projectadd.In import In as ProjectAdd
+from ori_api.ori.api.projectservice.projectstatus.In import In as ProjectStatus
+from ori_api.ori.api.statusservice.settings.In import In as Settings
+from ori_api.ori.api.taskservice.tasklist.In import In as TaskList
+from ori_api.ori.api.taskservice.taskshow.In import In as TaskShow
+from support.rpc import client, post
+
 start = runpy.run_path(str(Path(__file__).parent / "support/daemon.py"))["start_daemon"]
 ADMIN = Path(__file__).resolve().parents[1] / "src/admin"
 # Plan 3.5: /admin/portal.css concatenates these files in this order.
@@ -33,7 +47,7 @@ IMPORTS = {
     "task": {"dom", "decision", "timeline", "files"},
     "workspace": {"dom", "tree"},
     **{name: {"dom"} for name in ("decision", "timeline", "files", "forms", "search", "tree")},
-    "api": set(),
+    "api": {"../../api/browser.mjs"},
     "dom": set(),
 }
 RETIRED = ("/admin.js", "/admin-tree.js", "/admin-details.js", "/admin-workspace.js", "/admin.css",
@@ -84,7 +98,7 @@ BLANK_STRING = re.compile(r'"\s*"|\'\s*\'')
 NUMBER = re.compile(r"-?(\d[\d_]*(\.\d+)?([eE][+-]?\d+)?|0[xXoObB][\da-fA-F_]+)")
 BLANK_REGEX = re.compile(r"/\s*/([a-z]*)")
 CONSTANT = re.compile(r"(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(.*);", re.S)
-IMPORT = re.compile(r'import\s*(\{[\w\s,$]*\}|\*\s*as\s+[\w$]+)\s*from\s*"(/admin/\w+\.js)"\s*;')
+IMPORT = re.compile(r'import\s*(\{[\w\s,$]*\}|\*\s*as\s+[\w$]+)\s*from\s*"(/admin/\w+\.js|\.\./\.\./api/browser\.mjs)"\s*;')
 FUNCTION = re.compile(r"(?:export\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)\s*\(")
 CLASS = re.compile(r"(?:export\s+)?class\s+[\w$]+(?:\s+extends\s+[\w$.]+)?\s*\{")
 BOOT = "boot(window);"
@@ -540,6 +554,7 @@ def check_assets(url, port):
         else:
             raise AssertionError(f"Retired portal URL still served: {retired}")
     served = [(f"/admin/{name}.js", "text/javascript", (ADMIN / f"{name}.js").read_bytes()) for name in MODULES]
+    served.append(("/api/browser.mjs", "text/javascript", (ADMIN.parents[1] / "api/browser.mjs").read_bytes()))
     served.append(("/admin/portal.css", "text/css", b"".join((ADMIN / f"{name}.css").read_bytes() for name in CSS_ORDER)))
     served.append(("/", "text/html", (ADMIN / "index.html").read_bytes()))
     for path, kind, body in served:
@@ -549,16 +564,10 @@ def check_assets(url, port):
             assert "script-src 'self'" in response.headers["Content-Security-Policy"], path
             assert "style-src 'self'" in response.headers["Content-Security-Policy"], path
             assert response.read() == body, path
-    with get("/admin/api/settings") as response:
-        assert json.load(response) == {"semantic_search": False, "semantic_fix": SEMANTIC_FIX}
+    settings = client(url, StatusServiceClient).settings_json(Settings())
+    assert settings.semanticSearch is False and settings.semanticFix == SEMANTIC_FIX
     for headers in ({"Host": "example.test:" + port}, {"Origin": "https://other.example"}):
-        try:
-            get("/admin/api/settings", headers).close()
-        except HTTPError as error:
-            assert error.code == 403, (headers, error.code)
-        else:
-            raise AssertionError(f"settings served despite {headers}")
-
+        assert post(url, "StatusService/settings", {}, headers)[0] == 403, headers
 
 
 def check(binary, root):
@@ -596,30 +605,47 @@ def check(binary, root):
                 assert response.status == status, (path, response.status, data)
                 return json.loads(data) if response.headers.get_content_type()=="application/json" else data
 
-        def op(name, project, **params):
-            return request("call/" + name, {"project": str(project), **params})
+        projects = client(url, ProjectServiceClient)
+        tasks = client(url, TaskServiceClient)
+        owner = {"kind": "owner"}
 
-        def status(**args):
-            return request("call/project_status", {"all": True, **args})
+        def rpc(path, args, headers=None, status=200):
+            code, data = post(url, path, args, headers)
+            assert code == status, (path, code, data)
+            return data
 
-        def search(**args):
-            return request("call/task_list", {"all": True, **args})
+        def status(project=None):
+            return projects.projectStatus_json(ProjectStatus(
+                all=True if project is None else None, project=project, cursor=None, limit=None, priorities=None))
 
-        assert status()["counts"]["projects"] == 0
+        def search(*, project=None, attention=None, flowState=None, text=None, limit=None, cursor=None):
+            return tasks.taskList_json(TaskList(
+                all=True if project is None else None, project=project, attention=attention, flowState=flowState,
+                text=text, limit=limit, cursor=cursor, active=None, blocking=None, children=None, desc=None,
+                excludeDecisions=None, parent=None, root=None, status=None, task=None, title=None,
+                treeContext=None, type=None, unassigned=None, view=None))
+
+        assert status().counts.projects == 0
         a, b = [root / name for name in ("alpha", "beta")]
-        for project in (a,b):
+        for project in (a, b):
             project.mkdir()
-            assert request("call/project_add", {"project": str(project), "key":"SHARED"}) == {"project": str(project), "key": "SHARED"}
+            added = projects.projectAdd_json(ProjectAdd(project=str(project), key="SHARED"))
+            assert added.project == str(project) and added.key == "SHARED"
+
         def add(project, title, desc, **params):
-            return op("task_add", project, type="task", author={"kind":"owner"}, title=title, desc=desc, **params)["id"]
+            return rpc("TaskService/taskAdd", dict(project=str(project), type="task", author=owner,
+                                                    title=title, desc=desc, **params))["task"]["id"]
+
         ids = {}
         for project, name, state in [(a,"FIRST-01","in-progress"), (a,"SECOND-01","blocked"), (b,"THIRD-01","planned")]:
             ids[name] = add(project, "Task " + name, "¡Ängström! + 100%", status=state)
-        op("flow_start", a, author={"kind":"owner"}, task=ids["FIRST-01"])
-        op("task_log", b, author={"kind":"owner"}, task=ids["THIRD-01"], text="Reviewed ledger path")
+        first = dict(project=str(a), task=ids["FIRST-01"])
+        third = dict(project=str(b), task=ids["THIRD-01"])
+        rpc("FlowService/flowStart", dict(first, author=owner))
+        rpc("TaskService/taskLog", dict(third, author=owner, text="Reviewed ledger path"))
         # The reader must see an external commit even when it preserves the logical generation.
         def first_title():
-            return op("task_show", a, task=ids["FIRST-01"])["title"]
+            return tasks.taskShow_json(TaskShow(**first)).task.title
         assert first_title() == first_title() == "Task FIRST-01"
         dbfile = a / ".ori/ledger.db"
         with closing(sqlite3.connect(dbfile)) as db:
@@ -627,34 +653,38 @@ def check(binary, root):
                 db.execute("UPDATE work_nodes SET data=json_set(data,'$.title',?) WHERE id=(SELECT owner FROM task_ids WHERE public_id=?)", [title,ids["FIRST-01"]])
                 db.commit()
                 assert first_title() == title
-        page=status()
-        assert page["counts"]["projects"]==2 and page["counts"]["open_tasks"]==3
-        assert page["counts"]["blocked"]==1 and page["counts"]["running_flows"]==1
-        assert [v["id"] for v in page["blocked"]]==[ids["SECOND-01"]]
-        q=op("project_status",a)
-        assert q["counts"]["open_tasks"]==2 and q["counts"]["running_flows"]==1
-        assert op("flow_list",a)["items"][0]["task_id"]==ids["FIRST-01"]
-        needle = op("task_list",a,text="ängström",limit=1)
-        assert len(needle["items"])==1 and needle["next_cursor"]
-        stable = needle["next_cursor"]
-        assert len(op("task_list",a,text="ängström",limit=1,cursor=stable)["items"])==1
-        op("task_log",a,author={"kind":"owner"},task=ids["FIRST-01"],text="changed")
-        stale = request("call/task_list",{"project":str(a),"text":"ängström","limit":1,"cursor":stable},status=409)
-        assert stale["code"]=="cursor_stale",stale
-        req = {"project":str(b),"task":ids["THIRD-01"],"title":"unauthorized"}
-        for origin in ("null","https://other.example"):
-            request("call/task_update",req,headers={"Origin":origin},status=403)
-        assert op("task_show",b,task=ids["THIRD-01"])["title"]=="Task THIRD-01"
-        initial=op("task_show",a,task=ids["FIRST-01"])
-        op("task_update",a,author={"kind":"owner"}, task=ids["FIRST-01"],if_revision=initial["revision"],title="Revised")
-        conflict=request("call/task_update",{"author":{"kind":"owner"},"project":str(a),"task":ids["FIRST-01"],"if_revision":initial["revision"],"title":"Older"},status=409)
-        assert conflict["code"]=="conflict"
+        page = status()
+        assert page.counts.projects == 2 and page.counts.openTasks == 3
+        assert page.counts.blocked == 1 and page.counts.runningFlows == 1
+        assert [v.id for v in page.blocked] == [ids["SECOND-01"]]
+        q = status(str(a))
+        assert q.counts.openTasks == 2 and q.counts.runningFlows == 1
+        flows = client(url, FlowServiceClient).flowList_json(FlowList(
+            project=str(a), all=None, cursor=None, limit=None, state=None))
+        assert flows.items[0].taskId == ids["FIRST-01"]
+        query = dict(project=str(a), text="ängström", limit=1)
+        needle = search(**query)
+        assert len(needle.items) == 1 and needle.nextCursor
+        assert len(search(**query, cursor=needle.nextCursor).items) == 1
+        rpc("TaskService/taskLog", dict(first, author=owner, text="changed"))
+        stale = rpc("TaskService/taskList", dict(query, cursor=needle.nextCursor), status=409)
+        assert stale["code"] == "cursor_stale", stale
+        req = dict(third, author=owner, title="unauthorized")
+        for origin in ("null", "https://other.example"):
+            rpc("TaskService/taskUpdate", req, headers={"Origin": origin}, status=403)
+        assert tasks.taskShow_json(TaskShow(**third)).task.title == "Task THIRD-01"
+        initial = tasks.taskShow_json(TaskShow(**first)).task
+        update = dict(first, author=owner, ifRevision=str(initial.revision))
+        rpc("TaskService/taskUpdate", dict(update, title="Revised"))
+        conflict = rpc("TaskService/taskUpdate", dict(update, title="Older"), status=409)
+        assert conflict["code"] == "conflict"
         params={"project":str(a),"task":ids["FIRST-01"],"name":"evidence"}
         raw=bytes(range(256))*5000
         upload=request("artifacts/upload?"+urlencode(dict(params,filename="résumé.bin")),raw,headers={"Content-Type":"application/octet-stream"})
         assert upload["sha256"]==sha256(raw).hexdigest()
-        published, = op("timeline", a, task=ids["FIRST-01"], event=["artifact_add"])["items"]
-        assert published["author"] == {"kind":"owner"}
+        published, = client(url, ActivityServiceClient).timeline_json(Timeline(
+            **first, event=["artifact_add"], all=None, cursor=None, descendants=None, limit=None, since=None, until=None)).items
+        assert published.author.model_dump(exclude_none=True) == owner
         download="artifacts/download?"+urlencode(dict(params,revision=upload["revision"]))
         assert request(download)==raw
         assert request(download, headers={"Range":"bytes=123-679813"},status=206)==raw[123:679814]
@@ -683,45 +713,49 @@ def check(binary, root):
         with closing(sqlite3.connect((a/".ori/ledger.db").as_uri()+"?mode=ro",uri=True)) as db:
             assert db.execute("SELECT count(*) FROM work_nodes WHERE kind='task'").fetchone()==(2,)
         a.rename(root/"offline")
-        page=status()
-        assert page["counts"]["projects"]==2 and page["counts"]["open_tasks"]==1
-        assert any(v.get("error") and v["project"]==str(a) for v in page["projects"])
-        (root/"offline").rename(a)
-        second_beta=add(b,"Duplicate ID across projects","Ängström")
-        hits=search(text="ängström")
-        assert {(v["project"],v["id"]) for v in hits["items"] if v["id"]==second_beta}=={(str(a),ids["SECOND-01"]),(str(b),second_beta)}
-        assert [v["id"] for v in search(attention="blocked")["items"]]==[ids["SECOND-01"]]
-        assert [v["id"] for v in search(flow_state="running")["items"]]==[ids["FIRST-01"]]
-        for field in ("status","view","flow_state"):
-            error=request("call/task_list",{"all":True,field:"invalid"},status=400)
-            assert error["code"]=="invalid_argument", error
-        assert request("call/task_list",{"all":True,"limit":257},status=400)["code"]=="invalid_argument"
-        cursor=search(limit=1)["next_cursor"]
-        assert isinstance(cursor,str)
-        for changes in ({"view":"archived"},{"text":"another"},{"root":True},{"status":"blocked"},{"flow_state":"running"}):
-            error=request("call/task_list",{"all":True,**changes,"cursor":cursor},status=409)
-            assert error["code"]=="cursor_stale",error
-        actual=[]; cursor=None
+        page = status()
+        assert page.counts.projects == 2 and page.counts.openTasks == 1
+        assert any(v.error and v.project == str(a) for v in page.projects)
+        (root / "offline").rename(a)
+        second_beta = add(b, "Duplicate ID across projects", "Ängström")
+        hits = search(text="ängström")
+        assert {(v.project, v.id) for v in hits.items if v.id == second_beta} == {(str(a), ids["SECOND-01"]), (str(b), second_beta)}
+        assert [v.id for v in search(attention="blocked").items] == [ids["SECOND-01"]]
+        assert [v.id for v in search(flowState="running").items] == [ids["FIRST-01"]]
+        for invalid in ({"status": "invalid"}, {"view": "invalid"}, {"flowState": "invalid"}, {"limit": 257}):
+            error = rpc("TaskService/taskList", {"all": True, **invalid}, status=400)
+            assert error["code"] == "invalid_argument", error
+        cursor = search(limit=1).nextCursor
+        assert isinstance(cursor, str)
+        for changes in ({"view": "archived"}, {"text": "another"}, {"root": True}, {"status": "blocked"}, {"flowState": "running"}):
+            error = rpc("TaskService/taskList", {"all": True, **changes, "cursor": cursor}, status=409)
+            assert error["code"] == "cursor_stale", error
+        actual = []
+        cursor = None
         while True:
-            chunk=search(limit=1,**({"cursor":cursor} if cursor else {}))
-            actual.extend([(v["project"],v["id"]) for v in chunk["items"]])
-            cursor=chunk["next_cursor"]
-            if not cursor: break
-        assert actual==[(v["project"],v["id"]) for v in search()["items"]]
-        hydrated=json.loads(subprocess.check_output(cli+["mcp","call","task_list",json.dumps({"all":True,"text":"ängström"})],cwd=a))
-        assert hydrated["items"]==hits["items"]
+            chunk = search(limit=1, cursor=cursor)
+            actual.extend(chunk.items)
+            cursor = chunk.nextCursor
+            if not cursor:
+                break
+        assert actual == search().items
+        hydrated = json.loads(subprocess.check_output(cli + ["mcp", "call", "task_list",
+                                                             json.dumps({"all": True, "text": "ängström"})], cwd=a))
+        assert [(v.project, v.id, v.title, v.status, v.revision) for v in hits.items] == [
+            (v["project"], v["id"], v["title"], v["status"], v["revision"]) for v in hydrated["items"]]
         for number in range(12):
-            project=root/f"project-{number:02d}"
+            project = root / f"project-{number:02d}"
             project.mkdir()
-            request("call/project_add",{"project":str(project)})
-        last=add(project,"Cross the empty projects","Final ledger")
-        page=search(text="Final ledger",limit=1)
-        found=[]
+            projects.projectAdd_json(ProjectAdd(project=str(project), key=None))
+        last = add(project, "Cross the empty projects", "Final ledger")
+        page = search(text="Final ledger", limit=1)
+        found = []
         while True:
-            found.extend(v["id"] for v in page["items"])
-            if not page["next_cursor"]: break
-            page=search(text="Final ledger",limit=1,cursor=page["next_cursor"])
-        assert found==[last]
+            found.extend(v.id for v in page.items)
+            if not page.nextCursor:
+                break
+            page = search(text="Final ledger", limit=1, cursor=page.nextCursor)
+        assert found == [last]
         print("Portal assets and source rules, settings, live dashboard counts, searchable tasks, independent projects, cursor invalidation, write guards, uploads and downloads verified.")
 
 

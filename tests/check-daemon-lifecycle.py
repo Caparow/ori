@@ -128,7 +128,7 @@ class Lifecycle(unittest.TestCase):
                             client.sendall(b"POST /mcp HTTP/1.1\r\nHost: ")
                             time.sleep(.15)
                         elif mode != "idle":
-                            path = "/mcp" if mode == "mcp" else "/admin/api/call/project_add"
+                            path = "/mcp" if mode == "mcp" else "/api/ProjectService/projectAdd"
                             content = "application/json"
                             data = json.dumps({"project": str(unregistered)}).encode()
                             if mode == "mcp":
@@ -204,7 +204,7 @@ class Lifecycle(unittest.TestCase):
         with daemon(self.env) as (proc, port, _), socket.create_connection(("127.0.0.1", port), timeout=5) as client:
             def request(project):
                 data = json.dumps({"project": str(project)}).encode()
-                return (f"POST /admin/api/call/project_add HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                return (f"POST /api/ProjectService/projectAdd HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
                         f"Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n"
                         f"Content-Length: {len(data)}\r\n\r\n").encode() + data
             guard = os.open(first, os.O_RDONLY)

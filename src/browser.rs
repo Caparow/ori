@@ -7,7 +7,7 @@ use crate::{
 use anyhow::Result;
 use axum::{
     Extension, Json, Router,
-    extract::{Path as RoutePath, Query, Request, State},
+    extract::{Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -29,19 +29,6 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         (self.status(), Json(self)).into_response()
     }
-}
-async fn operation(
-    State(store): State<Store>,
-    RoutePath(name): RoutePath<String>,
-    Json(input): Json<Value>,
-) -> Api<Json<Value>> {
-    let Value::Object(args) = input else {
-        return Err(Error::new(
-            crate::error::ErrorCode::InvalidArgument,
-            "expected a JSON object",
-        ));
-    };
-    Ok(Json(store.call(&name, args).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -165,7 +152,12 @@ const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const STYLESHEET: &str = "text/css; charset=utf-8";
 
 /// Portal assets: served path, content type and body.
-static ASSETS: [(&str, &str, &str); 15] = [
+static ASSETS: [(&str, &str, &str); 16] = [
+    (
+        "/api/browser.mjs",
+        JAVASCRIPT,
+        include_str!("../api/browser.mjs"),
+    ),
     (
         "/favicon.svg",
         "image/svg+xml",
@@ -303,24 +295,26 @@ pub async fn serve(port: u16, search: crate::search::SearchOptions) -> Result<()
                 )
             }),
         )
-        .route(
-            "/admin/api/settings",
-            get(async move || {
-                Json(json!({
-                    "semantic_search": semantic,
-                    "semantic_fix": (!semantic).then_some(crate::search::SearchOptions::SEMANTIC_FIX),
-                }))
-            }),
-        )
         .route("/admin/api/events", get(events))
         .route("/cli/project/import", post(import_project))
         .route(
             "/admin/api/commands",
             get(async || Json(operations::catalog())),
         )
-        .route("/admin/api/call/{name}", post(operation))
         .route("/admin/api/artifacts/upload", post(transfer::upload))
         .route("/admin/api/artifacts/download", get(transfer::artifact))
+        .route(
+            "/api/{service}/{method}",
+            post(crate::transport::http::<crate::rpc::Services>),
+        )
+        .route(
+            "/api/ws",
+            get(crate::transport::websocket::<crate::rpc::Services>),
+        )
+        .layer(Extension(crate::rpc::Services::new(
+            store.clone(),
+            semantic,
+        )))
         .route_service("/mcp", mcp)
         .layer(middleware::from_fn(shutdown::admit))
         .layer(Extension(stopping))
@@ -328,6 +322,7 @@ pub async fn serve(port: u16, search: crate::search::SearchOptions) -> Result<()
         .layer(middleware::from_fn_with_state(port, local_access))
         .into_make_service_with_connect_info::<shutdown::Dispatched>();
     eprintln!("Ori listening on http://127.0.0.1:{port}/");
+    let drain = shutdown.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             tokio::select! {
@@ -337,6 +332,8 @@ pub async fn serve(port: u16, search: crate::search::SearchOptions) -> Result<()
             shutdown.send_replace(true);
         })
         .await?;
+    // Upgraded WebSockets outlive hyper and retain a receiver until admitted work finishes.
+    drain.closed().await;
     Ok(())
 }
 

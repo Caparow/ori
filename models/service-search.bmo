@@ -1,0 +1,69 @@
+root service SearchService {
+  def searchQuery (
+    data in {
+      activeOnly: opt[bit]
+      agent: opt[lst[str]]
+      all: opt[bit]
+      archived: opt[bit]
+      artifact: opt[lst[str]]
+      assignee: opt[lst[str]]
+      blocking: opt[bit]
+      context: opt[i64]
+      cursor: opt[str]
+      decisionState: opt[lst[str]]
+      field: opt[lst[str]]
+      findingStatus: opt[lst[str]]
+      flowState: opt[lst[str]]
+      history: opt[bit]
+      limit: opt[i64]
+      mode: opt[str]
+      ownerOnly: opt[bit]
+      project: opt[str]
+      session: opt[lst[str]]
+      severity: opt[lst[str]]
+      since: opt[str]
+      sourceKind: opt[lst[str]]
+      status: opt[lst[str]]
+      storage: opt[lst[str]]
+      task: opt[str]
+      text: str
+      type: opt[lst[str]]
+      until: opt[str]
+      verbose: opt[bit]
+    }
+    data out {
+      items: lst[SearchHit]
+      partial: bit
+      unavailableCount: i64
+      coverage: opt[lst[Coverage]]
+      lexicalMatches: opt[i64]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def searchRead (
+    data in {
+      hit: str
+      limit: opt[i64]
+      offset: opt[i64]
+      project: str
+    }
+    data out {
+      project: str
+      sourceId: i64
+      sourceFamily: str
+      sourceKind: str
+      taskId: opt[str]
+      label: str
+      location: str
+      revision: str
+      digest: str
+      offset: i64
+      nextOffset: opt[i64]
+      totalBytes: i64
+      text: str
+    }
+    data err { error: Failure }
+  )
+}

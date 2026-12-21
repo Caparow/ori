@@ -10,26 +10,28 @@
 
 ## Build and verify
 
+Run the [development actions](../.mdl/defs/main.md) from the repository root.
+Nix supplies Baboon, Mudyla, Bun and TypeScript. The Rust and browser builds
+use checked-in bindings. After editing the model, [regenerate](../api/README.md#generation)
+with `mdl :baboon` before building or testing.
+
 ```sh
 nix develop
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+mdl :build
+mdl :check
+mdl :coverage
 nix build .#ori
-python3 tests/coverage.py
 ```
 
-For a dirty checkout, Git-backed flakes can omit new source files. Copy the complete working inputs into a fresh directory and build that path. Include untracked modules, SQL and assets under `src/`. Run the tests from the corresponding checkout.
-
-```sh
-snapshot=$(mktemp -d)
-cp -R flake.nix flake.lock model.nix Cargo.toml Cargo.lock src notices "$snapshot/"
-nix build "path:$snapshot#ori"
-```
+`mdl :build` builds the debug executable. `mdl :check` runs formatting checks,
+Clippy and Rust tests. Run `mdl :baboon` before running individual Python
+service or TUI tests. `mdl :coverage` regenerates the bindings automatically.
 
 The coverage runner builds instrumented Rust binaries, then drives private daemons, a real terminal and Chrome or Chromium. Set `CHROME_BIN` for a nonstandard browser location and `TUI_TMUX` for a specific tmux executable. The daemon lifecycle test observes open files through `/proc` or `lsof`. The release gate requires at least 90% of distinct executable production Rust and first-party JavaScript lines. LLVM maps Rust lines across the test and application binaries. Chrome captures JavaScript across navigations and Node reports V8 line coverage. The report includes source and executable hashes and missed lines under `target/coverage/`.
 
 The [admin refresh check](../tests/check-admin-refresh.mjs) uses `node:test` for unit tests and takes no binary.
+
+## Portal and terminal checks
 
 The portal suites accept the absolute path to a built Ori binary. The [admin API suite](../tests/check-admin-api.py) checks packaged assets and HTTP behavior. The browser suites start an isolated daemon and cover the [shell](../tests/check-admin-browser.mjs), [project layout](../tests/check-admin-layout.mjs), [decisions](../tests/check-admin-decisions.mjs), [timeline](../tests/check-admin-timeline.mjs), [workspace views](../tests/check-admin-workspace.mjs), [search](../tests/check-admin-search.mjs), [task dialog](../tests/check-admin-dialog.mjs), and [rails and Timeline tab refresh](../tests/check-admin-rails.mjs).
 
@@ -39,7 +41,8 @@ The TUI suites take the absolute path to a built Ori binary and use isolated dae
 
 | Change | Source | Verification |
 | --- | --- | --- |
-| CLI, MCP and browser operations | [Registry](../src/operations/registry.rs), [field definitions](../src/operations/fields.rs) | [CLI and MCP capability tests](../tests/check-operation-registry.py) |
+| Baboon models and transports | [Model](../models/current.baboon), [generation](../.mdl/defs/main.md), [transport](../src/transport.rs), [service](../src/rpc.rs) | [Operation registry](../tests/check-operation-registry.py), [client parity](../tests/check-baboon-service.mjs) |
+| CLI and MCP operations | [Registry](../src/operations/registry.rs), [field definitions](../src/operations/fields.rs) | [CLI and MCP capability tests](../tests/check-operation-registry.py) |
 | Task identity, decisions and relations | [Task operations](../src/ledger/work/tasks.rs), [decision operations](../src/ledger/work/decisions.rs), [links](../src/ledger/work/links.rs) | Task models, decision histories and cross-project move checks |
 | Static snapshots | [Importer](../src/ledger/import.rs), [schema](../src/ledger/import/schema.rs), [validation](../src/ledger/work/snapshot.rs) | [CLI and storage example tests](../tests/check-project-import.py), isolated SQLite preparation, one generation per import. Every record that writes an event requires `author`. |
 | Daemon lifecycle | [State directory](../src/ledger.rs), [connection shutdown](../src/browser/shutdown.rs) | [State paths, signals, stalled requests and writer drain](../tests/check-daemon-lifecycle.py) |
@@ -47,7 +50,9 @@ The TUI suites take the absolute path to a built Ori binary and use isolated dae
 | Dashboard, timeline, recap and client updates | [Dashboard](../src/ledger/dashboard.rs), [timeline](../src/ledger/timeline.rs), [event stream](../src/browser.rs) | Nested attention, notifications, reconnect and cursor tests |
 | Search | [Engine](../src/search.rs), [factory](../src/search/factory.rs), [source](../src/search/source.rs) | [Configuration](../tests/check-search-config.py), [client behavior](../tests/check-unified-search.py), [recovery](../tests/check-search-recovery.py) |
 
-[Operations](../src/operations.rs) define the input schema shared by clients and the destructive flag used by MCP. `GET /admin/api/commands` uses `operations::catalog()` to return names, descriptions and input schemas in registry order. Only [the project import test](../tests/check-project-import.py) calls this route. Only [MCP](../src/mcp.rs) builds tools with titles, annotations and output schemas for `tools/list`.
+The [portal](../src/admin/api.js) and [terminal](../src/tui/service/http.rs) use generated Baboon clients over HTTP JSON. The [transport](../src/transport.rs) handles HTTP and WebSocket framing. The [dispatcher](../src/rpc.rs) routes each [service and method](../api/README.md#ori-service-bindings), validates typed messages and adapts them to the public Store operations. It retains the same cursor, replay and revision checks as MCP. The transport supports calls in either direction on a socket through `Invoke::connected`. Ori sends live changes over SSE.
+
+[Operations](../src/operations.rs) define the input schema used by the CLI and MCP and the destructive flag used by MCP. `GET /admin/api/commands` uses `operations::catalog()` to return names, descriptions and input schemas in registry order. Only [the project import test](../tests/check-project-import.py) calls this route. Only [MCP](../src/mcp.rs) builds tools with titles, annotations and output schemas for `tools/list`.
 
 ## Follow an operation
 

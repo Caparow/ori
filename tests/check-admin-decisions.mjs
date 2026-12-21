@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stopProcess } from "./support/browser.mjs";
-import { adminApi, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const PAGE_SIZE = 12;
@@ -128,17 +128,17 @@ async function screen(known) {
 
 async function progressPages(base, api, fixture) {
   const args = { all: true, root: true, status: "in-progress" };
-  const page = await api("task_list", args);
+  const page = await api.wire("task_list", args);
   const root = page.items.find((item) => item.project === fixture.projects.BCN && item.id === fixture.ids.BCN.root);
   assert(root);
   const cursor = "next-progress-page";
-  const pages = await interceptRequests("*/admin/api/call/task_list*", ({ postData }) => {
-    const request = JSON.parse(postData);
+  const pages = await interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
+    const request = readRequest(postData);
     if (!request.all || !request.root || request.status !== args.status) return;
     const next = request.cursor === cursor;
     const items = next ? [root] : page.items.filter((item) => item !== root);
     return { fulfill: { status: 200, headers: { "content-type": "application/json" },
-      body: js({ ...page, items, next_cursor: next ? null : cursor }) } };
+      body: js({ ...page, items, nextCursor: next ? null : cursor }) } };
   });
   try {
     await navigate(base);
@@ -210,10 +210,23 @@ async function draftUnderDialogs(base, api, fixture) {
   await click(option(selector, 1));
   await type(reason(selector), REASON);
   const prompts = session.prompts();
-  await click("#top .search-trigger");
-  await type(MODAL + ' input[aria-label="Search"]', "l");
-  await click(CLOSE);
-  await gone(MODAL);
+  const settings = "/api/StatusService/settings";
+  let pending = false;
+  const hold = await interceptRequests("*" + settings, () => {
+    pending = true;
+    return "hold";
+  });
+  try {
+    await click("#top .search-trigger");
+    await type(MODAL + ' input[aria-label="Search"]', "l");
+    await wait(() => pending, "Search settings pending");
+    await click(CLOSE);
+    await gone(MODAL);
+    // History restores the dashboard scroll after the pending refresh completes.
+    await session.releaseResponse(hold, "text", settings);
+  } finally {
+    await hold.remove();
+  }
   await click(row(project, fixture.ids.BCN.defect));
   await click("#task-tab-files");
   await ready(MODAL + " [data-tab=files][data-dialog=task]");
@@ -546,8 +559,8 @@ async function cardScopes(base, api, fixture, round) {
     await ready(option(dialog, 25));
     assert.equal(await evaluate(`document.querySelectorAll(${js(dialog + " [data-option]:not([data-option='0'])")}).length`), 25);
   });
-  assert.equal(requests.filter(({ url }) => url.endsWith("/task_show")).length, 2);
-  assert.equal(requests.filter(({ url }) => url.endsWith("/task_read")).length, 1);
+  assert.equal(requests.filter(({ url }) => url.endsWith("/taskShow")).length, 2);
+  assert.equal(requests.filter(({ url }) => url.endsWith("/taskRead")).length, 1);
   await click(option(dialog, 1));
   await type(reason(dialog), REASON);
   const before = await text(dialog + " h3");
@@ -826,8 +839,8 @@ async function layerLosesTop(base, api, fixture, round) {
   const original = await text(MODAL_TITLE);
   let armed = false;
   let held = 0;
-  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
-    if (!armed || JSON.parse(postData).task !== root) return "continue";
+  const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
+    if (!armed || readRequest(postData).task !== root) return "continue";
     held += 1;
     return "hold";
   });
@@ -851,7 +864,7 @@ async function layerLosesTop(base, api, fixture, round) {
     assert.equal(await text(SECONDARY + " .dcard h3"), before, "The decision dialog is unchanged");
     const requests = await captureRequests(() => click(CLOSE));
     await gone(SECONDARY);
-    assert(requests.some(({ url, postData }) => url.endsWith("/task_show") && JSON.parse(postData).task === root),
+    assert(requests.some(({ url, postData }) => url.endsWith("/taskShow") && readRequest(postData).task === root),
       "Closing the decision dialog refreshes the task dialog below it (discardTop)");
     await contains(MODAL_TITLE, title);
     await click(CLOSE);
@@ -881,7 +894,7 @@ async function lostReply(base, api, fixture) {
   await allScope(base, selector);
   await click(option(selector, 2));
   await ready(selector + " .confirm");
-  const lost = await interceptRequests("*/admin/api/call/task_answer*", () => ({
+  const lost = await interceptRequests("*/api/DecisionService/taskAnswer*", () => ({
     fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } }));
   try {
     await record(selector);
@@ -914,10 +927,10 @@ async function readFailsAfterAnswer(base, api, fixture) {
   await click(option(selector, 1));
   await ready(selector + " .confirm");
   let answered = false;
-  const failing = await interceptRequests("*/admin/api/call/task_*", ({ url, postData }) => {
-    if (JSON.parse(postData).task !== id) return "continue";
-    if (url.endsWith("/task_answer")) answered = true;
-    if (!answered || !url.endsWith("/task_show")) return "continue";
+  const failing = await interceptRequests("*/api/*Service/task*", ({ url, postData }) => {
+    if (readRequest(postData).task !== id) return "continue";
+    if (url.endsWith("/taskAnswer")) answered = true;
+    if (!answered || !url.endsWith("/taskShow")) return "continue";
     return {
       fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" },
     };
@@ -947,12 +960,12 @@ async function refreshDuringSubmit(base, api, fixture) {
   await ready(selector + " .confirm");
   let armed = false;
   let heldPage = 0;
-  const page = await interceptRequests("*/admin/api/call/task_decisions*", ({ postData }) => {
-    if (!armed || "cursor" in JSON.parse(postData)) return "continue";
+  const page = await interceptRequests("*/api/DecisionService/taskDecisions*", ({ postData }) => {
+    if (!armed || "cursor" in readRequest(postData)) return "continue";
     heldPage += 1;
     return "hold";
   });
-  const reply = await interceptRequests("*/admin/api/call/task_answer*", () => "hold");
+  const reply = await interceptRequests("*/api/DecisionService/taskAnswer*", () => "hold");
   try {
     armed = true;
     const title = "Choose the reserve supplier";
@@ -1187,7 +1200,7 @@ async function rejectChangedOptions(selector) {
     await record(selector);
     await contains(notice, REASON);
   });
-  assert(!requests.some(request => request.url.endsWith("/task_answer")));
+  assert(!requests.some(request => request.url.endsWith("/taskAnswer")));
   await focusIn(notice);
   assert(!await exists(selector + " .confirm"));
 }
@@ -1207,11 +1220,11 @@ async function editDuringAnswer(base, api, fixture) {
     const before = await api("task_show", scope);
     const revisions = [];
     let held = false;
-    const hold = await interceptRequests("*/admin/api/call/task_*", ({ url, postData }) => {
-      const args = JSON.parse(postData);
+    const hold = await interceptRequests("*/api/*Service/task*", ({ url, postData }) => {
+      const args = readRequest(postData);
       if (args.task !== id) return "continue";
-      if (url.endsWith("/task_answer")) revisions.push(args.if_revision);
-      if (held || !url.endsWith("/task_show")) return "continue";
+      if (url.endsWith("/taskAnswer")) revisions.push(args.if_revision);
+      if (held || !url.endsWith("/taskShow")) return "continue";
       held = true;
       return "hold";
     });
@@ -1309,7 +1322,7 @@ async function decisionLifecycle(base, api, fixture) {
       await record(selector);
       await settled();
     });
-    return requests.filter(r => r.url.endsWith("/task_update")).map(r => JSON.parse(r.postData));
+    return requests.filter(r => r.url.endsWith("/taskUpdate")).map(r => readRequest(r.postData));
   };
   await api("task_answer", { ...scope, answer: 2, author: OWNER });
   const initial = await read();
@@ -1331,7 +1344,7 @@ async function decisionLifecycle(base, api, fixture) {
     await click(BAR + " > button:not(.close-x)");
     await ready(option(card, 2));
   });
-  const request = JSON.parse(calls.find(r => r.url.endsWith("/task_reopen")).postData);
+  const request = readRequest(calls.find(r => r.url.endsWith("/taskReopen")).postData);
   assert.equal(request.if_revision, initial.revision);
   assert.deepEqual(request.author, OWNER);
   assert.match(request.request_key, /^[0-9a-f-]{36}$/);
@@ -1414,7 +1427,7 @@ async function decisionLifecycle(base, api, fixture) {
         await click(conflict + " .primary");
         await gone(EDIT);
       });
-      const overwrite = JSON.parse(calls.find(r => r.url.endsWith("/task_update")).postData);
+      const overwrite = readRequest(calls.find(r => r.url.endsWith("/taskUpdate")).postData);
       assert.deepEqual(overwrite.options, [...options.slice(1), "reload"]);
       assert(!Object.hasOwn(overwrite, "status"));
     }
@@ -1474,8 +1487,8 @@ async function taskDecisionRedirect(base, fixture) {
   await gone(MODAL);
 
   let held = false;
-  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
-    if (JSON.parse(postData).task !== id) return "continue";
+  const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
+    if (readRequest(postData).task !== id) return "continue";
     held = true;
     return "hold";
   });
@@ -1488,11 +1501,11 @@ async function taskDecisionRedirect(base, fixture) {
     await click('#top .views a[href="/?view=timeline"]');
     await ready("#view [data-view=timeline]");
     await evaluate(`(()=>{
-      const json=Response.prototype.json;
-      Response.prototype.json=async function(){
+      const json=Response.prototype.text;
+      Response.prototype.text=async function(){
         const data=await json.call(this);
-        if(this.url.endsWith('/task_show') && data.id===${js(id)}){
-          Response.prototype.json=json;
+        if(this.url.endsWith('/taskShow') && JSON.parse(data).task.id===${js(id)}){
+          Response.prototype.text=json;
           // The next task runs after the API and dialog promise continuations.
           setTimeout(()=>{window.taskShowConsumed=true;},0);
         }

@@ -1,3 +1,5 @@
+import { binding } from "./baboon.mjs";
+import { createApi } from "../../src/admin/api.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -71,19 +73,50 @@ export async function startFixture(binary, directory, options) {
   };
 }
 
-/** Call daemon operations as the portal does; a non-2xx reply throws with its error envelope. */
+function camel(key) {
+  return key.replace(/_(.)/g, (_, c) => c.toUpperCase());
+}
+
+export function methodPath(operation) {
+  const method = camel(operation);
+  return "/api/" + binding(method).service + "/" + method;
+}
+
+// Inspect only the supplied arguments. The generated codec emits null for absent fields.
+export function readRequest(body) {
+  const args = {};
+  for (const [key, value] of Object.entries(JSON.parse(body))) {
+    if (value === null) continue;
+    const name = key.replace(/[A-Z]/g, c => "_" + c.toLowerCase());
+    if (["ifRevision", "limit", "offset", "length", "revision"].includes(key)) {
+      args[name] = Number(value);
+      assert(Number.isSafeInteger(args[name]));
+    } else if (key === "author") {
+      args.author = Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null));
+    } else if (typeof value === "object" && Object.hasOwn(value, "value")) {
+      args[name] = value.value;
+    } else if (key === "answer" && typeof value === "object") {
+      args.answer = value.Choice ? Number(value.Choice.option) : value.Literal.text;
+    } else args[name] = value;
+  }
+  return args;
+}
+
+/** Seed and inspect records with the same generated client as the portal. */
 export function adminApi(port) {
-  const origin = "http://127.0.0.1:" + port;
-  return async (name, args) => {
-    const response = await fetch(origin + "/admin/api/call/" + name, {
+  const origin = new URL("http://127.0.0.1:" + port);
+  const { call } = createApi((path, init) => fetch(new URL(path, origin), init), origin);
+  // Replaying a page through interception requires the original wire payload.
+  call.wire = async (name, args) => {
+    const response = await fetch(new URL(methodPath(name), origin), {
       method: "POST",
-      headers: { Origin: origin, "Content-Type": "application/json" },
-      body: JSON.stringify(args),
+      headers: { Origin: origin.origin, "Content-Type": "application/json" },
+      body: JSON.stringify(Object.fromEntries(Object.entries(args).map(([key, value]) => [camel(key), value]))),
     });
-    const value = await response.json();
-    assert(response.ok, name + " " + response.status + " " + JSON.stringify(value));
-    return value;
+    assert(response.ok, name + " " + response.status);
+    return response.json();
   };
+  return call;
 }
 
 /** Assert that every event recorded in project at or after since is owner-authored, and that there is one. */

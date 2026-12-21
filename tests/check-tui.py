@@ -18,7 +18,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.request import urlopen
+
+from ori_api.ori.api.StatusService_Client import StatusServiceClient
+from ori_api.ori.api.statusservice.settings.In import In as Settings
+from support.rpc import client
 
 SUPPORT = Path(__file__).parent / "support"
 portal = runpy.run_path(str(SUPPORT / "portal_fixture.py"))
@@ -113,7 +116,7 @@ def seed(binary, directory, stack):
     cli = start_daemon(stack, binary, directory / "registry", os.environ, "--search-vectors", "usearch")
     port = int(cli[2])
     assert port not in RESERVED_PORTS, port
-    admin = portal["Admin"](port)
+    admin = portal["Admin"](cli)
     rows = portal["seed"](admin, cli, directory, datetime.now(timezone.utc))
     return cli, admin, rows
 
@@ -630,16 +633,15 @@ def check_search_settings(terminal, fixture, cli, directory, server, stack):
     terminal.wait("Ori daemon is not reachable.")
     disabled = stack.enter_context(ExitStack())
     restart_same_port(cli[0], cli[2], directory / "registry", disabled, vectors=False)
-    with urlopen(f"http://127.0.0.1:{cli[2]}/admin/api/settings", timeout=10) as response:
-        settings = json.load(response)
-    assert settings["semantic_search"] is False
-    terminal.wait(settings["semantic_fix"])
+    settings = client(f"http://127.0.0.1:{cli[2]}", StatusServiceClient).settings_json(Settings())
+    assert settings.semanticSearch is False
+    terminal.wait(settings.semanticFix)
     terminal.keys("Right")
     terminal.wait_row("Best match", "closed hidden")
-    terminal.gone(settings["semantic_fix"])
+    terminal.gone(settings.semanticFix)
     terminal.keys("Left")
     terminal.wait_row("Similar meaning", "closed hidden")
-    terminal.wait(settings["semantic_fix"])
+    terminal.wait(settings.semanticFix)
     disabled.close()
     terminal.wait("Ori daemon is not reachable.")
     enabled = stack.enter_context(ExitStack())
@@ -647,7 +649,7 @@ def check_search_settings(terminal, fixture, cli, directory, server, stack):
 
     def reconnected():
         screen = terminal.screen()
-        return ("Ori daemon is not reachable." not in screen and settings["semantic_fix"] not in screen
+        return ("Ori daemon is not reachable." not in screen and settings.semanticFix not in screen
                 and any("Similar meaning" in line and "closed hidden" in line for line in screen.splitlines()))
 
     poll(reconnected, terminal.screen)
@@ -766,10 +768,10 @@ def check_offline_retry(terminal):
         try:
             terminal.launch(port=server.server_port)
             terminal.wait("Ori daemon is not reachable.")
-            assert requests.get(timeout=12) == "/admin/api/call/project_status"
+            assert requests.get(timeout=12) == "/api/ProjectService/projectStatus"
             assert requests.empty()
             terminal.keys("r")
-            assert requests.get(timeout=12) == "/admin/api/call/project_status"
+            assert requests.get(timeout=12) == "/api/ProjectService/projectStatus"
         finally:
             server.shutdown()
             worker.join()
@@ -887,7 +889,7 @@ def check_needs(terminal, fixture, binary, directory, stack):
     terminal.wait("“Waiting for the replacement motor.”")
 
     calm = start_daemon(stack, binary, directory / "calm-registry", os.environ)
-    portal["Admin"](int(calm[2])).call("project_add", project=fixture["projects"]["HRB"], key="HRB")
+    portal["Admin"](calm).call("project_add", project=fixture["projects"]["HRB"], key="HRB")
     terminal.launch(port=calm[2])
     terminal.ready("Nothing needs you right now")
     screen = terminal.wait("Agents ask here when they need you.")

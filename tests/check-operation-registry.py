@@ -11,7 +11,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from urllib.request import Request, urlopen
+
+from ori_api.ori.api.TaskService_Client import TaskServiceClient
+from ori_api.ori.api.taskservice.taskshow.In import In as TaskShow
+from support.rpc import client
 
 HERE = Path(__file__).resolve().parent
 support = runpy.run_path(str(HERE / "check-decisions.py"))
@@ -403,10 +406,15 @@ def verify(binary,root):
             selectors={"task":rid} if tool=="task_show" else {"name":"unknown"} if tool=="artifact_show" else {}
             reply=invalid(tool,"unregistered_project",project=str(unregistered),**selectors)
             assert "project add" in reply["fix"]
-        base=m.url[:-4]
-        args={"project":p,"task":rid}
-        req=Request(base+"/admin/api/call/task_show",data=json.dumps(args).encode(),headers={"Origin":base,"Content-Type":"application/json"})
-        with urlopen(req) as response: assert json.load(response)==call("task_show",**args)
+        tasks = client(m.url[:-4], TaskServiceClient)
+        task = tasks.taskShow_json(TaskShow(project=p, task=rid)).task
+        expected = call("task_show", project=p, task=rid)
+        assert task.project == expected["project"] and task.id == expected["id"]
+        assert task.title == expected["title"] and task.status == expected["status"]
+        assert task.revision == expected["revision"]
+        assert task.needsInput == expected["needs_input"]
+        assert task.counts.model_dump() == expected["counts"]
+        assert task.branchCounts.openDecisions == expected["branch_counts"]["open_decisions"]
         assert call("project_status",all=True,priorities=True)["priority_items"]
         scoped = note("project_status", priorities=True)
         assert scoped["last_activity_at"] and scoped["flow_states"]["closed"]

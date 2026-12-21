@@ -1,8 +1,11 @@
+mod http;
 use super::form::TaskWrite;
 use crate::error::ErrorCode;
 use crate::native_client::{FileTransfer, OperationClient, transfer_file};
 use crate::operations::into_arguments;
+pub(super) use crate::rpc_client::Unreachable;
 use anyhow::{Context, Result, ensure};
+use http::Http;
 use serde_json::{Map, Value, json};
 use tokio::{
     sync::mpsc,
@@ -141,14 +144,7 @@ pub(super) async fn worker(
     mut requests: mpsc::Receiver<(u64, Query)>,
     replies: mpsc::Sender<(u64, Result<Reply>)>,
 ) {
-    let client = Http {
-        origin: format!("http://127.0.0.1:{port}"),
-        client: reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("local HTTP client"),
-    };
+    let client = Http::new(port);
     while let Some((id, request)) = requests.recv().await {
         let client = client.clone();
         let replies = replies.clone();
@@ -227,7 +223,7 @@ pub(super) async fn worker(
                         Ok(Reply::Data(record["desc"].take()))
                     }
                     Query::Settings => Ok(Reply::Settings(Settings::parse(
-                        client.get("settings").await?,
+                        client.operation("settings", Map::new()).await?,
                     )?)),
                     Query::Operation {
                         name,
@@ -854,16 +850,6 @@ async fn overview_rows(
     }
 }
 
-#[derive(Debug)]
-pub(super) struct Unreachable;
-
-impl std::fmt::Display for Unreachable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Ori daemon is not reachable. Start it with ori serve.")
-    }
-}
-impl std::error::Error for Unreachable {}
-
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct ServiceError {
     #[serde(deserialize_with = "service_code")]
@@ -885,68 +871,15 @@ impl std::fmt::Display for ServiceError {
     }
 }
 impl std::error::Error for ServiceError {}
-#[derive(Clone)]
-struct Http {
-    origin: String,
-    client: reqwest::Client,
-}
-
-impl Http {
-    fn url(&self, route: &str) -> String {
-        format!("{}/admin/api/{route}", self.origin)
-    }
-
-    async fn get(&self, route: &str) -> Result<Value> {
-        self.response(self.client.get(self.url(route))).await
-    }
-
-    async fn response(&self, request: reqwest::RequestBuilder) -> Result<Value> {
-        let response = request
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_connect() {
-                    Unreachable.into()
-                } else {
-                    anyhow::anyhow!("Ori could not complete the request. Retry the operation.")
-                }
-            })?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(response_error(
-                status,
-                response
-                    .json()
-                    .await
-                    .context("Invalid daemon error envelope"),
-            ));
-        }
-        Ok(response.json().await?)
-    }
-}
-
-fn response_error(status: reqwest::StatusCode, envelope: Result<ServiceError>) -> anyhow::Error {
+fn response_error(
+    status: reqwest::StatusCode,
+    envelope: Result<ServiceError>,
+) -> Box<dyn std::error::Error + Send + Sync> {
     match envelope {
         Ok(error) if error.code == Some(ErrorCode::DaemonUnreachable) => Unreachable.into(),
         Ok(error) => error.into(),
         Err(_) if status == reqwest::StatusCode::SERVICE_UNAVAILABLE => Unreachable.into(),
-        Err(error) => error,
-    }
-}
-
-impl OperationClient for Http {
-    async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
-        let data = self
-            .response(
-                self.client
-                    .post(self.url(&format!("call/{name}")))
-                    .header("Origin", &self.origin)
-                    .json(&args),
-            )
-            .await?;
-        validate_operation(name, &data)?;
-        Ok(data)
+        Err(error) => error.into(),
     }
 }
 

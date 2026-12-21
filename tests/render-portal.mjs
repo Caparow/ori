@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stopProcess } from "./support/browser.mjs";
-import { adminApi, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const [, , binary, output] = process.argv;
 assert(binary && output, "usage: node tests/render-portal.mjs ORI OUTPUT");
@@ -332,8 +332,8 @@ async function desktop(fixture, width, scheme) {
   }
 
   let held = false;
-  const hold = await interceptRequests("*/admin/api/call/task_show*", ({ postData }) => {
-    if (JSON.parse(postData).task !== ids.root) return "continue";
+  const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
+    if (readRequest(postData).task !== ids.root) return "continue";
     held = true;
     return "hold";
   });
@@ -487,12 +487,12 @@ async function desktop(fixture, width, scheme) {
   });
   await shot("search-partial", second("search-partial"), async () => {
     const args = { all: true, mode: "exact", text: "Release the harbour beacon", active_only: true, verbose: true, limit: 20 };
-    const page = await api("search_query", args);
+    const page = await api.wire("search_query", args);
     const coverage = page.coverage.map((row) => row.project === project
-      ? { ...row, partial: true, pending_files: 1 } : row);
+      ? { ...row, partial: true, pendingFiles: "1" } : row);
     assert(coverage.some((row) => row.project === project && row.partial));
-    const partial = await interceptRequests("*/admin/api/call/search_query", ({ postData }) => {
-      assert.deepEqual(JSON.parse(postData), args);
+    const partial = await interceptRequests("*/api/SearchService/searchQuery", ({ postData }) => {
+      assert.deepEqual(readRequest(postData), args);
       return { fulfill: { status: 200, headers: { "Content-Type": "application/json" }, body: js({ ...page, coverage }) } };
     });
     try {
@@ -517,7 +517,7 @@ async function desktop(fixture, width, scheme) {
     "#notice:not([hidden])"));
   await shot("offline", second("offline"), async () => {
     await view("needs", NEEDS);
-    const unavailable = await interceptRequests("*/admin/api/call/project_status", () =>
+    const unavailable = await interceptRequests("*/api/ProjectService/projectStatus", () =>
       ({ fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } }));
     try {
       await add("Observe a connection loss");

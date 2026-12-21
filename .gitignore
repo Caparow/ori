@@ -1,5 +1,8 @@
 /target/
+/tests/ori_api/
 /.direnv/
+/.mdl/runs/
+/.codegraph/
 /result
 /agents/
 __pycache__/

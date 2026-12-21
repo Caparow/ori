@@ -1,0 +1,49 @@
+root service ProjectService {
+  def projectAdd (
+    data in {
+      key: opt[str]
+      project: str
+    }
+    data out {
+      project: str
+      key: str
+    }
+    data err { error: Failure }
+  )
+
+  def projectList (
+    data in {}
+    data out { projects: lst[str] }
+    data err { error: Failure }
+  )
+
+  def projectStatus (
+    data in {
+      all: opt[bit]
+      cursor: opt[str]
+      limit: opt[i64]
+      priorities: opt[bit]
+      project: opt[str]
+    }
+    data out {
+      project: opt[str]
+      key: opt[str]
+      generation: opt[i64]
+      flowStates: opt[map[str,i64]]
+      counts: DashboardCounts
+      countsComplete: bit
+      more: MoreAttention
+      decisionsOpen: lst[DecisionSummary]
+      blocked: lst[AttentionItem]
+      inProgress: lst[AttentionItem]
+      needsInput: lst[AttentionItem]
+      recent: lst[Event]
+      lastActivityAt: opt[str]
+      items: lst[TaskSummary]
+      projects: lst[ProjectSummary]
+      priorityItems: lst[TaskSummary]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+}

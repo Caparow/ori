@@ -1,0 +1,289 @@
+root service TaskService {
+  def taskAdd (
+    data in {
+      acceptance: opt[str]
+      affected: opt[str]
+      artifact: opt[str]
+      artifactOwner: opt[str]
+      artifactRevision: opt[i64]
+      assignee: opt[TextChange]
+      author: Author
+      blocking: opt[bit]
+      desc: opt[str]
+      disposition: opt[str]
+      evidence: opt[str]
+      findingStatus: opt[str]
+      next: opt[TextChange]
+      options: opt[lst[str]]
+      parent: opt[str]
+      position: opt[TextChange]
+      prUrl: opt[TextChange]
+      project: str
+      requestKey: opt[str]
+      severity: opt[str]
+      status: opt[str]
+      title: str
+      type: str
+      workingRevision: opt[str]
+    }
+    data out {
+      task: TaskReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def taskShow (
+    data in {
+      project: str
+      task: str
+    }
+    data out {
+      task: TaskDetail
+    }
+    data err { error: Failure }
+  )
+
+  def taskList (
+    data in {
+      active: opt[bit]
+      all: opt[bit]
+      attention: opt[str]
+      blocking: opt[bit]
+      children: opt[bit]
+      cursor: opt[str]
+      desc: opt[str]
+      excludeDecisions: opt[bit]
+      flowState: opt[str]
+      limit: opt[i64]
+      parent: opt[str]
+      project: opt[str]
+      root: opt[bit]
+      status: opt[str]
+      task: opt[str]
+      text: opt[str]
+      title: opt[str]
+      treeContext: opt[bit]
+      type: opt[str]
+      unassigned: opt[bit]
+      view: opt[str]
+    }
+    data out {
+      project: opt[str]
+      generation: opt[i64]
+      items: lst[TaskSummary]
+      unavailable: opt[lst[UnavailableProject]]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def taskUpdate (
+    data in {
+      acceptance: opt[str]
+      affected: opt[str]
+      artifact: opt[str]
+      artifactOwner: opt[str]
+      artifactRevision: opt[i64]
+      assignee: opt[TextChange]
+      author: Author
+      blocking: opt[bit]
+      desc: opt[str]
+      disposition: opt[str]
+      evidence: opt[str]
+      findingStatus: opt[str]
+      ifRevision: opt[i64]
+      next: opt[TextChange]
+      options: opt[lst[str]]
+      position: opt[TextChange]
+      prUrl: opt[TextChange]
+      project: str
+      reason: opt[str]
+      requestKey: opt[str]
+      severity: opt[str]
+      status: opt[str]
+      task: str
+      title: opt[str]
+      workingRevision: opt[str]
+    }
+    data out {
+      task: TaskReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def taskNote (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      project: str
+      requestKey: opt[str]
+      task: str
+      text: str
+    }
+    data out {
+      task: TaskReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def taskLog (
+    data in {
+      artifact: opt[str]
+      artifactOwner: opt[str]
+      artifactRevision: opt[i64]
+      author: Author
+      evidence: opt[str]
+      ifRevision: opt[i64]
+      project: str
+      requestKey: opt[str]
+      task: str
+      text: str
+      workingRevision: opt[str]
+    }
+    data out {
+      project: str
+      taskId: str
+      eventId: str
+      revision: i64
+      event: Event
+    }
+    data err { error: Failure }
+  )
+
+  def taskHistory (
+    data in {
+      cursor: opt[str]
+      limit: opt[i64]
+      project: str
+      status: opt[lst[str]]
+      task: str
+    }
+    data out {
+      project: str
+      taskId: str
+      events: lst[Event]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def taskMove (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      parent: opt[str]
+      project: str
+      requestKey: opt[str]
+      root: opt[bit]
+      task: str
+      toProject: opt[str]
+    }
+    data out {
+      task: TaskReceipt
+      mapping: opt[lst[Move]]
+    }
+    data err { error: Failure }
+  )
+
+  def taskArchive (
+    data in {
+      archiveDisposition: opt[str]
+      author: Author
+      ifRevision: opt[i64]
+      project: str
+      reason: opt[str]
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      task: TaskReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def taskReopen (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      next: opt[TextChange]
+      project: str
+      reason: opt[str]
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      task: TaskReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def taskLink (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      project: str
+      relation: str
+      requestKey: opt[str]
+      targets: lst[str]
+      task: str
+    }
+    data out {
+      project: str
+      items: lst[TaskLink]
+    }
+    data err { error: Failure }
+  )
+
+  def taskUnlink (
+    data in {
+      author: Author
+      ifRevision: opt[i64]
+      project: str
+      relation: str
+      requestKey: opt[str]
+      targets: lst[str]
+      task: str
+    }
+    data out {
+      project: str
+      items: lst[TaskLink]
+    }
+    data err { error: Failure }
+  )
+
+  def taskLinks (
+    data in {
+      cursor: opt[str]
+      limit: opt[i64]
+      project: str
+      task: str
+    }
+    data out {
+      project: str
+      generation: i64
+      items: lst[TaskLink]
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def taskRead (
+    data in {
+      cursor: str
+      limit: opt[i64]
+      offset: opt[i64]
+      project: str
+      task: opt[str]
+    }
+    data out {
+      project: opt[str]
+      taskId: opt[str]
+      text: str
+      eof: bit
+      nextCursor: opt[str]
+      offset: opt[i64]
+      total: opt[i64]
+    }
+    data err { error: Failure }
+  )
+}

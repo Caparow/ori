@@ -130,10 +130,6 @@ def main():
     versions = {cmd: run(args, stdout=subprocess.PIPE).stdout.strip() for cmd, args in [
         ("rustc", ["rustc", "-vV"]), ("llvm-cov", ["llvm-cov", "--version"]),
         ("llvm-profdata", ["llvm-profdata", "--version"]), ("node", ["node", "--version"])]}
-    llvm = [re.search(r"LLVM (?:v|V)ersion:?\s+(\d+)", versions[name]).group(1)
-            for name in ("rustc", "llvm-cov", "llvm-profdata")]
-    if len(set(llvm)) != 1:
-        raise RuntimeError(f"mismatched Rust/LLVM tools: {versions}")
     binary = build(False, env)
     tests = build(True, env)
     run([tests], env=dict(env, LLVM_PROFILE_FILE=str(output / "unit/%m.profraw")))

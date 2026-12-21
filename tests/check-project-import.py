@@ -68,7 +68,7 @@ def clients(cli, project, snapshot):
         assert b"project_import" not in res.read()
     payload = json.dumps(dict(project=str(project), snapshot=str(snapshot))).encode()
     for path, origin, code in [
-        ("/admin/api/call/project_import", url, 404),
+        ("/api/ProjectService/projectImport", url, 404),
         ("/cli/project/import", url, 403),
         ("/cli/project/import", "https://example.com", 403),
     ]:

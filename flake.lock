@@ -1,5 +1,74 @@
 {
   "nodes": {
+    "baboon": {
+      "inputs": {
+        "flake-utils": [
+          "mudyla",
+          "flake-utils"
+        ],
+        "mudyla": [
+          "mudyla"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "squish-find-the-brains": "squish-find-the-brains"
+      },
+      "locked": {
+        "lastModified": 1794399432,
+        "narHash": "sha256-1NEScZ62wAQ3Ht1m6ZwsGfSjDZZCtpwyvmYZXjHB+uY=",
+        "owner": "7mind",
+        "repo": "baboon",
+        "rev": "290a2f388c05f25d558caa311871813c32172f54",
+        "type": "github"
+      },
+      "original": {
+        "owner": "7mind",
+        "ref": "v0.0.200",
+        "repo": "baboon",
+        "type": "github"
+      }
+    },
+    "flake-utils": {
+      "inputs": {
+        "systems": "systems"
+      },
+      "locked": {
+        "lastModified": 1731533236,
+        "narHash": "sha256-l0KFg5HjrsfsO/JpG+r7fRrqm12kzFHyUHqHCVpMMbI=",
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "rev": "11707dc2f618dd54ca8739b309ec4fc024de578b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "type": "github"
+      }
+    },
+    "mudyla": {
+      "inputs": {
+        "flake-utils": "flake-utils",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1792589548,
+        "narHash": "sha256-Y7c//8ULvf61wyIZqXjVhGjRNGDuWO18PIG9AhziJI0=",
+        "owner": "7mind",
+        "repo": "mudyla",
+        "rev": "ba6c822613eb7946f5a62d552e179cfab5915ae5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "7mind",
+        "ref": "v0.6.1",
+        "repo": "mudyla",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1796087880,
@@ -34,8 +103,50 @@
     },
     "root": {
       "inputs": {
+        "baboon": "baboon",
+        "mudyla": "mudyla",
         "nixpkgs": "nixpkgs",
         "nixpkgs-intel": "nixpkgs-intel"
+      }
+    },
+    "squish-find-the-brains": {
+      "inputs": {
+        "flake-utils": [
+          "baboon",
+          "flake-utils"
+        ],
+        "nixpkgs": [
+          "baboon",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1763722937,
+        "narHash": "sha256-kd4a05c6wPOqT89+G01EEVSQpXEqLur52U+rioBPy3M=",
+        "owner": "7mind",
+        "repo": "squish-find-the-brains",
+        "rev": "af1943c259bfe6a132c25ceb6dbe3648a6856b42",
+        "type": "github"
+      },
+      "original": {
+        "owner": "7mind",
+        "repo": "squish-find-the-brains",
+        "type": "github"
+      }
+    },
+    "systems": {
+      "locked": {
+        "lastModified": 1681028828,
+        "narHash": "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",
+        "owner": "nix-systems",
+        "repo": "default",
+        "rev": "da67096a3b9bf56a91d16901293e51ba5b49a27e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-systems",
+        "repo": "default",
+        "type": "github"
       }
     }
   },
