@@ -18,7 +18,7 @@
       model = pkgs: import ./model.nix { inherit pkgs; };
       package = pkgs: pkgs.rustPlatform.buildRustPackage {
         pname = "ori";
-        version = "0.1.3";
+        version = "0.2.0";
         src = pkgs.lib.fileset.toSource {
           root = ./.;
           fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./api/Cargo.toml ./api/lib.rs ./api/openapi ./api/rust ./api/browser.mjs ./models ./notices ];
