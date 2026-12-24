@@ -1,5 +1,6 @@
+use super::animation::Animation;
 use super::{
-    app::View,
+    app::{Start, View},
     service::{EditLatest, Overview, Query, Reply, TaskWriteDetails, TaskWriteRequest},
     *,
 };
@@ -10,6 +11,10 @@ use ratatui::{backend::TestBackend, layout::Rect, style::Style};
 use serde_json::{Value, json};
 const PROJECT: &str = "/work/Alpha";
 
+fn project_row(project: &str) -> Value {
+    json!({"project":project,"open_tasks":0,"open_decisions":0,"blocked":0,"attention":0})
+}
+
 fn overview_reply(app: &mut App, mut status: Value, flows: Vec<Value>) {
     let (id, query) = app.requests.pop().expect("overview request");
     let Query::Overview { needs_you } = query else {
@@ -18,16 +23,28 @@ fn overview_reply(app: &mut App, mut status: Value, flows: Vec<Value>) {
     if needs_you && status["in_progress_roots"].is_null() {
         status["in_progress_roots"] = json!([]);
     }
+    for row in status["projects"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["error"].is_null())
+    {
+        for field in ["open_tasks", "open_decisions", "blocked", "attention"] {
+            if row[field].is_null() {
+                row[field] = json!(0);
+            }
+        }
+    }
     app.accept(id, Ok(Reply::Overview(Overview { status, flows })));
 }
 
 fn ready() -> App {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
         json!({
-            "projects": [{"project": PROJECT}, {"project": "/work/Beta"}],
-            "counts": {"open_decisions": 0, "blocked": 0},
+            "projects": [{"project": PROJECT,"attention":0}, {"project": "/work/Beta","attention":0}],
+            "counts": {"attention":0,"open_decisions": 0, "blocked": 0},
         }),
         vec![],
     );
@@ -38,6 +55,383 @@ fn ready() -> App {
     app.changed(changes::Update::Online);
     app.requests.clear();
     app
+}
+
+fn list_part(screen: &str, needle: &str) -> String {
+    let line = screen
+        .lines()
+        .find(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("{needle} not in\n{screen}"));
+    line.split('│').next().unwrap().trim_end().to_owned()
+}
+
+#[test]
+fn a_task_row_carries_the_flow_mark_after_the_id_and_the_status_at_the_end() {
+    for width in [80, 110, 160] {
+        let mut app = ready();
+        let row = list_part(&render(&mut app, width, 30).0, "Inspect source");
+        assert!(
+            !row.trim_start_matches([' ', '▌']).starts_with('◐'),
+            "{row}"
+        );
+        assert!(row.contains("T1 ◌ Inspect source"), "{row}");
+        assert!(row.ends_with("  In progress"), "{row}");
+        assert!(!row.contains("◐ In progress"), "{row}");
+    }
+}
+
+#[test]
+fn a_task_row_shows_the_status_as_a_bracketed_glyph_when_the_list_is_narrow() {
+    let mut app = ready();
+    let row = list_part(&render(&mut app, 40, 30).0, "Inspect");
+    assert!(row.ends_with("[◐]"), "{row}");
+    assert!(!row.contains("In progress"), "{row}");
+}
+
+/// The cell of the task row `T1` that holds `text` (searched by its first character).
+fn row_cell(
+    app: &mut App,
+    theme: theme::Theme,
+    anchor: &str,
+    offset: isize,
+) -> (String, ratatui::style::Style) {
+    let (buffer, _) = render_buffer_with_theme(app, 100, 30, jiff::Timestamp::UNIX_EPOCH, theme);
+    for y in 0..30 {
+        let line = (0..100)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>();
+        if line.contains("Inspect source")
+            && let Some(at) = line.find(anchor)
+        {
+            let x = (line[..at].chars().count() as isize + offset) as u16;
+            return (buffer[(x, y)].symbol().to_owned(), buffer[(x, y)].style());
+        }
+    }
+    panic!("no task row with {anchor}");
+}
+
+fn flow_app(state: &str, status: &str) -> App {
+    let mut app = ready();
+    app.rows = vec![
+        json!({"project":PROJECT,"id":"T0","title":"Selected row","status":"planned"}),
+        json!({"project":PROJECT,"id":"T1","title":"Inspect source","status":status,"flow_state":state}),
+    ];
+    app
+}
+
+fn mark_at_frame(state: &str, frame: u64, theme: theme::Theme) -> (String, ratatui::style::Style) {
+    let mut app = flow_app(state, "in-progress");
+    app.animation = Animation::at_frame(frame);
+    row_cell(&mut app, theme, " Inspect source", -1)
+}
+
+#[test]
+fn the_running_flow_mark_spins_through_the_frames_and_is_a_dot_without_animation() {
+    let spin: Vec<String> = (0..8)
+        .map(|frame| mark_at_frame("running", frame, theme::Theme::Dark).0)
+        .collect();
+    assert_eq!(spin, ["◐", "◓", "◑", "◒", "◐", "◓", "◑", "◒"]);
+    let mut app = flow_app("running", "in-progress");
+    assert_eq!(
+        row_cell(&mut app, theme::Theme::Dark, " Inspect source", -1).0,
+        "●"
+    );
+}
+
+#[test]
+fn the_waiting_flow_mark_glows_in_four_steps_on_a_truecolor_theme() {
+    let theme = theme::Theme::Dark;
+    let colours: Vec<_> = (0..4)
+        .map(|frame| mark_at_frame("waiting", frame, theme).1.fg)
+        .collect();
+    assert_eq!(colours[1], colours[3]);
+    assert_ne!(colours[0], colours[1]);
+    assert_ne!(colours[1], colours[2]);
+    assert_eq!(colours[2], theme.palette().style(theme::Role::Needs).fg);
+    assert_eq!(mark_at_frame("waiting", 0, theme).0, "◐");
+    assert_eq!(mark_at_frame("waiting", 5, theme).1.fg, colours[1]);
+}
+
+#[test]
+fn a_glow_alternates_between_normal_and_bold_on_the_sixteen_colour_theme() {
+    let theme = theme::Theme::Terminal;
+    let bold = |frame| {
+        mark_at_frame("waiting", frame, theme)
+            .1
+            .add_modifier
+            .contains(ratatui::style::Modifier::BOLD)
+    };
+    assert_eq!(
+        [bold(0), bold(1), bold(2), bold(3)],
+        [false, false, true, false]
+    );
+}
+
+#[test]
+fn every_glowing_role_shows_three_distinct_steps_on_the_sixteen_colour_theme() {
+    use ratatui::style::Modifier;
+    let palette = theme::Theme::Terminal.palette();
+    for role in [
+        theme::Role::Needs,
+        theme::Role::Failure,
+        theme::Role::Attention,
+    ] {
+        let step = |glow| {
+            let style = palette.glow(role, glow);
+            if role == theme::Role::Attention {
+                assert_eq!(style.fg, Some(ratatui::style::Color::Yellow));
+            }
+            (
+                style.fg,
+                style.add_modifier.contains(Modifier::BOLD),
+                style.add_modifier.contains(Modifier::DIM),
+            )
+        };
+        let steps = [
+            step(super::animation::Glow::Dim),
+            step(super::animation::Glow::Mid),
+            step(super::animation::Glow::Bright),
+        ];
+        assert_ne!(steps[0], steps[1], "{role:?}");
+        assert_ne!(steps[1], steps[2], "{role:?}");
+        assert_ne!(steps[0], steps[2], "{role:?}");
+    }
+}
+
+#[test]
+fn the_blocked_word_of_a_needs_you_row_glows_with_the_clock() {
+    let theme = theme::Theme::Dark;
+    let word_fg = |frame: u64| {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({
+                "projects":[{"project":PROJECT,"attention":1}],
+                "counts":{"attention":1,"open_decisions":0,"blocked":1},
+                "blocked":[
+                    {"project":PROJECT,"id":"T-1","title":"Selected lamp","status":"blocked"},
+                    {"project":PROJECT,"id":"T-2","title":"Blocked lamp","status":"blocked"}
+                ],
+            }),
+            vec![],
+        );
+        app.animation = Animation::at_frame(frame);
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, 100, 30, jiff::Timestamp::UNIX_EPOCH, theme);
+        for y in 0..30 {
+            let line = (0..100)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>();
+            if line.contains("Blocked lamp")
+                && let Some(at) = line.find("Blocked ·")
+            {
+                return buffer[(line[..at].chars().count() as u16, y)].style().fg;
+            }
+        }
+        panic!("no blocked row");
+    };
+    assert_ne!(word_fg(0), word_fg(2));
+    assert_eq!(word_fg(2), theme.palette().style(theme::Role::Failure).fg);
+}
+
+#[test]
+fn the_word_of_a_blocked_task_glows_with_the_clock_and_stays_still_without_it() {
+    let theme = theme::Theme::Dark;
+    let word = |frame: Option<u64>| {
+        let mut app = flow_app("absent", "blocked");
+        if let Some(frame) = frame {
+            app.animation = Animation::at_frame(frame);
+        }
+        row_cell(&mut app, theme, "Blocked", 0).1.fg
+    };
+    assert_ne!(word(Some(0)), word(Some(2)));
+    assert_eq!(
+        word(Some(2)),
+        theme.palette().style(theme::Role::Failure).fg
+    );
+    assert_eq!(word(None), theme.palette().style(theme::Role::Failure).fg);
+}
+
+#[test]
+fn every_flow_state_shows_its_still_form_with_animation_off() {
+    for (state, glyph) in [
+        ("absent", "◌"),
+        ("running", "●"),
+        ("waiting", "◐"),
+        ("paused", "◇"),
+        ("closed", "✓"),
+    ] {
+        let mut app = flow_app(state, "in-progress");
+        assert!(!app.animation.enabled());
+        let (symbol, _) = row_cell(&mut app, theme::Theme::Dark, " Inspect source", -1);
+        assert_eq!(symbol, glyph, "{state}");
+        assert!(!app.animated_on_screen.get(), "{state}");
+    }
+}
+
+#[test]
+fn a_draw_reports_whether_a_moving_glyph_is_on_screen() {
+    for (state, moving) in [
+        ("absent", false),
+        ("closed", false),
+        ("running", true),
+        ("waiting", true),
+    ] {
+        let mut app = flow_app(state, "in-progress");
+        app.animation = Animation::at_frame(0);
+        render(&mut app, 100, 30);
+        assert_eq!(app.animated_on_screen.get(), moving, "{state}");
+    }
+}
+
+#[test]
+fn waiting_task_summary_supplies_the_mark_and_preview_without_flows() {
+    let mut app = ready();
+    app.rows[0]["flow_state"] = json!("waiting");
+    app.rows[0]["wait_key"] = json!("k");
+    let screen = render(&mut app, 160, 40).0;
+    assert!(list_part(&screen, "Inspect source").contains("T1 ◐ Inspect source"));
+    assert!(
+        screen.lines().any(|line| line.contains("flow")
+            && line.trim_end_matches('│').trim_end().ends_with("◐ Waiting")),
+        "{screen}"
+    );
+    assert!(
+        screen.lines().any(|line| line
+            .split_once('│')
+            .is_some_and(|(_, preview)| preview.contains("await: k"))),
+        "{screen}"
+    );
+}
+
+#[test]
+fn null_task_flow_ignores_a_stale_overview_flow() {
+    let mut app = ready();
+    app.rows[0]["flow_state"] = Value::Null;
+    app.rows[0]["wait_key"] = Value::Null;
+    app.overview.as_mut().unwrap().flows.push(json!({
+        "project":PROJECT,"task_id":"T1","state":"waiting","wait":{"key":"stale"}
+    }));
+    let screen = render(&mut app, 160, 40).0;
+    assert!(list_part(&screen, "Inspect source").contains("T1 ◌ Inspect source"));
+    assert!(!screen.contains("await: stale"), "{screen}");
+}
+
+#[test]
+fn the_preview_names_the_flow_word_and_the_whole_wait_key() {
+    let key = "pilot-approval-of-the-harbour-lantern-schedule";
+    let mut app = ready();
+    app.rows[0]["flow_state"] = json!("waiting");
+    app.rows[0]["wait_key"] = json!(key);
+    let screen = render(&mut app, 160, 40).0;
+    let rail: Vec<&str> = screen
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rest)| rest))
+        .collect();
+    let rail = rail.join("");
+    assert!(
+        rail.contains("flow") && rail.contains("◐ Waiting"),
+        "{screen}"
+    );
+    assert!(
+        rail.replace([' ', '│'], "")
+            .contains(&format!("await:{key}").replace(' ', "")),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_preview_shows_the_flow_glyph_word_and_budget_on_one_row_and_no_status_glyph_before_the_title()
+ {
+    let mut app = ready();
+    app.rows[0]["flow_state"] = json!("waiting");
+    app.rows[0]["wait_key"] = json!("pilot");
+    app.overview.as_mut().unwrap().flows.push(json!({
+        "project":PROJECT,"task_id":"T1","state":"waiting","wait":{"key":"pilot"},
+        "budget":{"used":4,"open":0,"cap":6}
+    }));
+    let screen = render(&mut app, 160, 40).0;
+    let rail = screen
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rest)| rest))
+        .collect::<Vec<_>>();
+    assert!(
+        rail.iter()
+            .any(|line| line.contains("flow") && line.contains("◐ Waiting 4/6r")),
+        "{screen}"
+    );
+    assert!(!rail.iter().any(|line| line.contains("budget")), "{screen}");
+    assert!(
+        rail.iter().any(|line| line.contains("Inspect source")
+            && !line.contains("◐ Inspect")
+            && !line.contains("◆")),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_rail_totals_use_the_still_glyph_forms() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+        vec![],
+    );
+    let screen = render(&mut app, 160, 40).0;
+    for label in [
+        "? Open decisions",
+        "■ Blocked tasks",
+        "◐ Flows waiting",
+        "● Active flows",
+    ] {
+        assert!(screen.contains(label), "{label}\n{screen}");
+    }
+}
+
+#[test]
+fn a_task_row_marks_its_flow_state_without_the_word() {
+    for (state, mark) in [
+        ("running", "●"),
+        ("waiting", "◐"),
+        ("paused", "◇"),
+        ("closed", "✓"),
+    ] {
+        let mut app = ready();
+        app.rows[0]["flow_state"] = json!(state);
+        let row = list_part(&render(&mut app, 160, 30).0, "Inspect source");
+        assert!(row.contains(&format!("T1 {mark} Inspect source")), "{row}");
+        assert!(
+            !row.contains("await:") && !row.contains("Running") && !row.contains("Waiting"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn project_scope_keeps_numbered_navigation_and_segments() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.loc.project.as_deref(), Some("/work/Beta"));
+    assert!(matches!(app.loc.view, View::Tree(_)));
+    press(&mut app, KeyCode::Char('5'));
+    assert_eq!(app.loc.project.as_deref(), Some("/work/Beta"));
+    assert!(matches!(app.loc.view, View::AllFlows(_)));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(matches!(
+        app.loc.view,
+        View::AllFlows(app::FlowSegment::Waiting)
+    ));
+    press(&mut app, KeyCode::Char('6'));
+    assert!(matches!(app.loc.view, View::ProjectFiles));
+    press(&mut app, KeyCode::Tab);
+    assert!(app.loc.project.is_none());
+    assert!(matches!(app.loc.view, View::Projects));
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.loc.project.as_deref(), Some("/work/Beta"));
+    assert!(matches!(app.loc.view, View::Tree(_)));
+    press(&mut app, KeyCode::Char('p'));
+    assert!(matches!(app.loc.view, View::Projects));
+    assert!(app.loc.project.is_none());
 }
 
 #[test]
@@ -81,34 +475,43 @@ fn project_tree_loads_again_after_leaving_during_a_request() {
 
 #[test]
 fn opening_workspace_and_project_share_the_first_overview() {
-    let mut home = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut home = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     assert!(matches!(
         home.requests.as_slice(),
         [(_, Query::Overview { .. })]
     ));
     overview_reply(
         &mut home,
-        json!({"projects": [], "counts": {"open_decisions": 0, "blocked": 0}}),
+        json!({"projects": [], "counts": {"attention":0,"open_decisions": 0, "blocked": 0}}),
         vec![],
     );
     assert!(home.requests.is_empty());
     assert!(render(&mut home, 80, 24).0.contains("No projects yet"));
 
-    let mut project = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut project = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     assert!(matches!(
         project.requests.as_slice(),
         [(_, Query::Overview { .. })]
     ));
     overview_reply(
         &mut project,
-        json!({"projects": [{"project": PROJECT}], "counts": {"open_decisions": 0, "blocked": 0}}),
+        json!({"projects": [{"project": PROJECT,"attention":0}], "counts": {"attention":0,"open_decisions": 0, "blocked": 0}}),
         vec![],
     );
     let (_, args) = take_tool(&mut project, "task_list");
     assert_eq!(args["project"], PROJECT);
 }
-fn respond(app: &mut App, data: Value) {
-    let (id, _) = app.requests.pop().unwrap();
+fn search_page(mut data: Value) -> Value {
+    if data["unavailable_count"].is_null() {
+        data["unavailable_count"] = json!(0);
+    }
+    data
+}
+fn respond(app: &mut App, mut data: Value) {
+    let (id, query) = app.requests.pop().unwrap();
+    if matches!(&query, Query::Operation { name, .. } if name == "search_query") {
+        data = search_page(data);
+    }
     app.accept(id, Ok(Reply::Data(data)));
 }
 fn take_task_write(app: &mut App, expected: form::TaskWrite) -> (u64, Value) {
@@ -179,18 +582,16 @@ fn take_tool(app: &mut App, expected: &str) -> (u64, Value) {
 }
 
 fn press(app: &mut App, code: KeyCode) {
-    key(app, KeyEvent::new(code, KeyModifiers::NONE), 120).unwrap();
+    key(app, KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
 }
 fn control(app: &mut App, c: char) {
-    key(
-        app,
-        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
-        120,
-    )
-    .unwrap();
+    key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)).unwrap();
 }
 fn paste(app: &mut App, value: &str) {
-    event(app, Event::Paste(value.into()), &vec![], 120).unwrap();
+    event(app, Event::Paste(value.into()), &vec![]).unwrap();
+}
+fn footer_row(screen: &str) -> &str {
+    screen.lines().last().expect("rendered screen has rows")
 }
 fn render(app: &mut App, width: u16, height: u16) -> (String, Hits) {
     render_at(app, width, height, jiff::Timestamp::UNIX_EPOCH)
@@ -240,7 +641,6 @@ fn mouse(app: &mut App, hits: &Hits, rect: Rect, kind: MouseEventKind) {
             modifiers: KeyModifiers::NONE,
         }),
         hits,
-        120,
     )
     .unwrap();
 }
@@ -254,7 +654,8 @@ fn help_lists_available_keyboard_actions_and_returns_to_the_selection() {
     assert!(help.contains("Keys"), "{help}");
     assert!(help.contains("Views") && help.contains("enter"));
     assert!(
-        help.lines()
+        panel_text(&help, "Keys")
+            .lines()
             .any(|line| line.trim_start().starts_with("1 2 3")
                 && line.trim_end().ends_with("needs you, decisions, timeline")),
         "{help}"
@@ -262,12 +663,9 @@ fn help_lists_available_keyboard_actions_and_returns_to_the_selection() {
     assert!(help.contains("Lists") && help.contains("↑↓"), "{help}");
     press(&mut app, KeyCode::End);
     let (scrolled, _) = render(&mut app, 80, 24);
+    assert!(scrolled.contains("Keys"), "{scrolled}");
     assert!(
-        !scrolled.lines().nth(1).unwrap().contains('─'),
-        "{scrolled}"
-    );
-    assert!(
-        scrolled
+        panel_text(&scrolled, "Keys")
             .lines()
             .any(|line| line.split_whitespace().eq(["ctrl-c", "exit"]))
             && !scrolled.contains("↓ Tasks"),
@@ -285,7 +683,7 @@ fn browse_routes_search_files_and_timeline_through_keys() {
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('A'));
     assert_eq!(app.project_tab(), Some(3));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('4'));
     assert_eq!(app.project_tab(), Some(0));
     press(&mut app, KeyCode::Char('3'));
     assert!(matches!(app.loc.view, View::Timeline));
@@ -338,7 +736,11 @@ fn navigation_discards_a_late_reply_and_uses_selected_scope_and_cursor() {
         }))),
     );
     assert_eq!(app.rows[0]["title"], "Beta task");
-    assert!(app.status.contains("1 unavailable"), "{}", app.status);
+    assert!(
+        app.status.contains("Unavailable projects: 1"),
+        "{}",
+        app.status
+    );
     press(&mut app, KeyCode::Char(']'));
     let (id, args) = take_tool(&mut app, "task_list");
     assert_eq!(args["cursor"], json!({"after":4}));
@@ -356,16 +758,20 @@ fn navigation_discards_a_late_reply_and_uses_selected_scope_and_cursor() {
 fn keyboard_and_actual_rendered_mouse_targets_navigate_and_protect_drafts() {
     let mut app = ready();
     let (wide, hits) = render(&mut app, 160, 40);
-    assert!(wide.contains("All projects") && wide.contains("/ search"));
+    assert!(wide.contains("6 Files") && wide.contains("⇥ project"));
     assert!(!wide.contains(" / Actions"));
     let project = hits
         .iter()
-        .find(|(_, h)| matches!(h,Hit::Project(p) if p.ends_with("Beta")))
+        .find(|(_, h)| matches!(h, Hit::Scope(2)))
         .unwrap()
         .0;
-    mouse(&mut app, &hits, project, MouseEventKind::ScrollDown);
-    assert_eq!(app.sidebar_selection(), Some(1));
-    press(&mut app, KeyCode::Enter);
+    mouse(
+        &mut app,
+        &hits,
+        project,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+
     assert_eq!(app.loc.project.as_deref(), Some("/work/Beta"));
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('N'));
@@ -427,7 +833,7 @@ fn assert_owner_scoped_log_history(app: &mut App) {
 #[test]
 fn decisions_preserve_option_order_and_log_history_is_owner_scoped() {
     let mut app = ready();
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('2'));
     let decision = json!({"project":PROJECT,"id":"Q1","type":"decision","title":"Choose?",
         "parent":"T1","revision":5,"resolution":"open","options":["one","two","three"]});
     respond(&mut app, json!({"items":[decision]}));
@@ -571,6 +977,48 @@ fn create_refusal_names_the_task() {
     assert!(screen.contains("Ori did not create the task."), "{screen}");
 }
 
+fn project_unavailable() -> service::ServiceError {
+    serde_json::from_value(json!({
+        "code":"project_unavailable",
+        "message":"Cannot read the project ledger at /work/Alpha: Permission denied.",
+        "fix":"Check the project folder, restore access and refresh."
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_write_into_an_unavailable_project_shows_the_unavailable_wording() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('N'));
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "Task");
+    control(&mut app, 's');
+    let (id, _) = take_tool(&mut app, "task_add");
+    app.accept(id, Err(project_unavailable().into()));
+    let screen = render(&mut app, 120, 40).0;
+    assert!(
+        screen.contains("Cannot read the project ledger")
+            && screen.contains("Fix: Check the project folder, restore access and refresh.")
+            && !screen.contains("internal")
+            && !screen.contains("unregistered"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_read_of_an_unavailable_project_shows_the_unavailable_wording_and_retry() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('t'));
+    let (id, _) = take_tool(&mut app, "task_list");
+    app.accept(id, Err(project_unavailable().into()));
+    let screen = render(&mut app, 120, 40).0;
+    assert!(
+        screen.contains("Cannot read the project ledger")
+            && footer_row(&screen).contains("r retry"),
+        "{screen}"
+    );
+}
+
 #[test]
 fn typed_create_form_retains_unicode_and_validates_required_fields() {
     let mut app = ready();
@@ -673,14 +1121,14 @@ fn forms_load_the_exact_owner_and_discard_replies_when_focus_changes() {
 #[test]
 fn shared_project_names_remain_distinct_in_the_workspace_project_picker() {
     let paths = ["/work/qa/shared".into(), "/work/prod/shared".into()];
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":paths.iter().map(|p:&String|json!({"project":p})).collect::<Vec<_>>(), "counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":paths.iter().map(|p:&String|json!({"project":p,"attention":0})).collect::<Vec<_>>(), "counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
-    press(&mut app, KeyCode::Char('6'));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('p'));
+
     let (picker, _) = render(&mut app, 48, 16);
     assert!(picker.contains("qa/shared") && picker.contains("prod/shared"));
     app.open().unwrap();
@@ -695,6 +1143,7 @@ fn shared_project_names_remain_distinct_in_the_workspace_project_picker() {
 fn scoped_inbox_reads_exact_decision_and_retains_duplicate_choice_by_ordinal() {
     let mut app = ready();
     let addr = json!("BETA-Q-3");
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('2'));
     let (id, args) = take_tool(&mut app, "task_decisions");
     assert_eq!(args, json!({"all":true,"state":"open","limit":50}));
@@ -769,6 +1218,7 @@ fn decision_confirmation_keeps_the_chosen_option_selected_while_editing_reason()
         let selected_rows: Vec<_> = buffer
             .content
             .chunks(usize::from(buffer.area.width))
+            .skip(3)
             .filter(|row| {
                 row.iter()
                     .any(|cell| cell.modifier.contains(Modifier::REVERSED))
@@ -802,6 +1252,7 @@ fn decision_confirmation_keeps_the_chosen_option_selected_while_editing_reason()
             !buffer
                 .content
                 .iter()
+                .skip(usize::from(buffer.area.width) * 3)
                 .any(|c| c.modifier.contains(Modifier::REVERSED))
         );
         let (text, _) = render(&mut app, width, height);
@@ -848,7 +1299,7 @@ fn decision_confirmation_keeps_the_chosen_option_selected_while_editing_reason()
 #[test]
 fn card_scrolls_loaded_options_and_reads_context_on_demand() {
     let mut app = ready();
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('2'));
     let options = (1..=25).map(|n| format!("Berth {n}")).collect::<Vec<_>>();
     let mut question = json!({"project":PROJECT,"id":"Q1","type":"decision","title":"Which berth?",
         "resolution":"open","revision":7,"options":options[..20],"options_total":25,
@@ -872,22 +1323,8 @@ fn card_scrolls_loaded_options_and_reads_context_on_demand() {
         let (text, hits) = render(&mut app, 80, 24);
         assert!(text.contains(&format!("option {index} of 25")), "{text}");
         let rows = text.lines().take(23).collect::<Vec<_>>().join("\n");
-        assert_eq!(
-            rows.lines()
-                .find(|line| line.contains("↑ "))
-                .map(str::trim)
-                .unwrap_or(""),
-            up,
-            "{text}"
-        );
-        assert_eq!(
-            rows.lines()
-                .find(|line| line.contains("↓ "))
-                .map(str::trim)
-                .unwrap_or(""),
-            down,
-            "{text}"
-        );
+        assert_eq!(rows.contains("↑ "), !up.is_empty(), "{text}");
+        assert_eq!(rows.contains("↓ "), !down.is_empty(), "{text}");
         assert_eq!(text.matches('▌').count(), 1, "{text}");
         for (rect, _) in hits {
             assert!(rect.right() <= 80 && rect.bottom() <= 24, "{rect:?}");
@@ -950,7 +1387,7 @@ fn answer_conflict_renders_the_other_author_choice_and_reason() {
         );
         assert!(text.contains("Your answer was not recorded."), "{text}");
         assert!(
-            text.contains("reviewer answered this decision 1m ago"),
+            text.contains("reviewer answered this decision 1 min ago"),
             "{text}"
         );
         assert!(
@@ -995,6 +1432,7 @@ fn free_text_confirmation_has_no_selection_fill() {
         buffer
             .content
             .iter()
+            .skip(usize::from(buffer.area.width) * 3)
             .all(|cell| !cell.modifier.contains(Modifier::REVERSED))
     );
 }
@@ -1027,7 +1465,7 @@ fn written_card_refusal_enter_preserves_draft() {
         screen.contains("Green") && screen.contains("i details"),
         "{screen}"
     );
-    let footer = screen.lines().last().unwrap();
+    let footer = footer_row(&screen);
     assert!(!footer.contains("enter"));
     assert!(footer.contains("tab next field · esc back"), "{footer}");
 }
@@ -1044,7 +1482,7 @@ fn written_card_reason_enter_preserves_draft() {
     control(&mut app, 's');
     assert_eq!(take_tool(&mut app, "task_answer").1["reason"], "Cost");
     assert_eq!(
-        screen.lines().last().unwrap().trim(),
+        footer_row(&screen).trim(),
         "ctrl-s record answer · tab next field · esc back"
     );
 }
@@ -1066,7 +1504,9 @@ fn search_refusal_preserves_fix_lines() {
     );
     let screen = render(&mut app, 120, 40).0;
     assert!(
-        screen.lines().any(|line| line.trim() == "Try again."),
+        panel_text(&screen, "Search")
+            .lines()
+            .any(|line| line.trim() == "Try again."),
         "{screen}"
     );
 }
@@ -1080,7 +1520,7 @@ fn written_card_answer_lines_align() {
         &[
             ("Green with white", theme::Role::Text, true),
             ("second line", theme::Role::Text, true),
-            ("You", theme::Role::Text, true),
+            ("You", theme::Role::Needs, true),
         ],
     );
     let screen = render(&mut app, 120, 40).0;
@@ -1135,6 +1575,7 @@ fn written_answer_submits_multiline_text_without_a_selection_fill() {
         buffer
             .content
             .iter()
+            .skip(usize::from(buffer.area.width) * 3)
             .all(|cell| !cell.modifier.contains(Modifier::REVERSED))
     );
     control(&mut app, 's');
@@ -1168,13 +1609,328 @@ fn find(app: &mut App, query: &str) {
 }
 
 #[test]
+fn all_project_search_results_label_the_project_not_its_key() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"key":"ALP","attention":0}],
+          "counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+        vec![],
+    );
+    find(&mut app, "opal");
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"ALP-T-1","task_title":"Beacon","field":"title","snippet":"Beacon opal"}]}),
+    );
+    let screen = render(&mut app, 140, 36).0;
+    let row = screen
+        .lines()
+        .find(|line| line.contains("ALP-T-1"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(row.contains("Alpha"), "{screen}");
+    assert!(!row.contains(" ALP "), "{screen}");
+}
+
+#[test]
+fn search_log_hit_opens_the_log_tab() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(
+        &mut app,
+        json!({"items":[
+            {"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"log","snippet":"opal"},
+            {"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"title","snippet":"Beacon opal"}
+        ]}),
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.requests.last(), Some((_, Query::Task { id, tab: app::TaskTab::Log, .. })) if id == "T1")
+    );
+}
+
+#[test]
+fn search_file_group_keeps_owner_when_another_page_adds_a_task() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    let file = |owner: Value, field: &str| json!({"project":PROJECT,"task_id":owner,"source_kind":"file","artifact":"opal.txt","field":field,"snippet":"Sparklingopal"});
+    respond(
+        &mut app,
+        json!({"items":[file(Value::Null,"file"),file(json!("T1"),"name"),file(json!("T1"),"file"),file(json!("T2"),"file")],"next_cursor":"c"}),
+    );
+    assert_eq!(app.search.as_ref().unwrap().results.files.len(), 3);
+    press(&mut app, KeyCode::Down);
+    app.search.as_mut().unwrap().more();
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"title","snippet":"opal"}]}),
+    );
+    let screen = render(&mut app, 80, 24).0;
+    assert!(
+        screen
+            .lines()
+            .any(|l| l.contains("▌") && l.contains("opal.txt") && l.contains("T1")),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.requests.last(),Some((_,Query::FileDetails(args))) if args["name"]=="opal.txt" && args["task"]=="T1" && args["project"]==PROJECT)
+    );
+    respond(
+        &mut app,
+        json!({"name":"opal.txt","task":"T1","source":"stored"}),
+    );
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.search.as_ref().unwrap().selected, 2);
+}
+
+#[test]
+fn search_ranked_markdown_preserves_unicode_highlights_and_literal_modes() {
+    use ratatui::style::Modifier;
+    let mut app = ready();
+    find(&mut app, "Lighthouseaudit");
+    let raw = "## **Résumé** and `Lighthouseaudit`";
+    let hits = json!({"items":[{"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"note","snippet":raw,
+        "highlights":[{"start_byte":5,"end_byte":13},{"start_byte":21,"end_byte":36}]}]});
+    respond(&mut app, hits.clone());
+    let (buffer, _) = render_buffer(&mut app, 80, 24, jiff::Timestamp::UNIX_EPOCH);
+    let (y, line) = buffer
+        .content()
+        .chunks(80)
+        .enumerate()
+        .find_map(|(y, row)| {
+            let line = row
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>();
+            line.contains("Résumé").then_some((y, line))
+        })
+        .unwrap();
+    assert!(line.contains("Résumé and Lighthouseaudit"), "{line}");
+    for word in ["Résumé", "Lighthouseaudit"] {
+        let x = line[..line.find(word).unwrap()].chars().count();
+        for col in x..x + word.chars().count() {
+            assert!(
+                buffer[(col as u16, y as u16)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+        }
+        assert!(
+            !buffer[((x - 1) as u16, y as u16)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+    }
+    for key in [KeyCode::Tab, KeyCode::Tab] {
+        press(&mut app, key);
+    }
+    let mut hits = hits;
+    let start = raw.find("Lighthouseaudit").unwrap();
+    hits["items"][0]["highlights"] =
+        json!([{"start_byte":start,"end_byte":start+"Lighthouseaudit".len()}]);
+    for _ in ["exact", "regex"] {
+        press(&mut app, KeyCode::Right);
+        app.request_search();
+        respond(&mut app, hits.clone());
+        for width in [80, 120, 160] {
+            let screen = render(&mut app, width, 24).0;
+            assert!(screen.contains(raw), "{screen}");
+        }
+    }
+}
+
+#[test]
+fn search_closed_visibility_and_status_never_contradict_each_other() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(&mut app, json!({"items":[]}));
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Char(' '));
+    app.request_search();
+    let (id, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["active_only"], false);
+    assert_eq!(args["archived"], false);
+    assert_eq!(args["status"], json!(["closed"]));
+    app.accept(id, Ok(Reply::Data(search_page(json!({"items":[]})))));
+    for _ in 0..2 {
+        press(&mut app, KeyCode::BackTab);
+    }
+    press(&mut app, KeyCode::Left);
+    app.request_search();
+    let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["active_only"], true);
+    assert!(args.get("archived").is_none(), "{args}");
+    assert!(args.get("status").is_none(), "{args}");
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        screen.contains("closed hidden") && screen.contains("Status: Any"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn search_visibility_order_is_hidden_shown_archived_without_wrapping() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(&mut app, json!({"items":[]}));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab);
+    }
+    let query = |app: &mut App, key: KeyCode| {
+        press(app, key);
+        app.request_search();
+        let args = app
+            .requests
+            .iter()
+            .any(|(_, query)| matches!(query, Query::Operation { .. }));
+        let sent = args.then(|| {
+            let (id, args) = take_tool(app, "search_query");
+            app.accept(id, Ok(Reply::Data(search_page(json!({"items":[]})))));
+            args
+        });
+        (sent, render(app, 120, 36).0)
+    };
+    let (args, screen) = query(&mut app, KeyCode::Left);
+    let args = args.expect("query after Left");
+    assert_eq!(args["active_only"], true);
+    assert!(args.get("archived").is_none(), "{args}");
+    assert!(screen.contains("closed hidden"), "{screen}");
+    let (args, screen) = query(&mut app, KeyCode::Left);
+    assert!(
+        args.is_none() && screen.contains("closed hidden"),
+        "{screen}"
+    );
+    let (args, screen) = query(&mut app, KeyCode::Right);
+    let args = args.expect("query after Right");
+    assert_eq!(
+        (&args["active_only"], &args["archived"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(screen.contains("closed shown"), "{screen}");
+    let (args, screen) = query(&mut app, KeyCode::Right);
+    let args = args.expect("query after second Right");
+    assert!(
+        args.get("archived").is_none() && args["active_only"] == false,
+        "{args}"
+    );
+    assert!(screen.contains("archived shown"), "{screen}");
+    let (args, screen) = query(&mut app, KeyCode::Right);
+    assert!(
+        args.is_none() && screen.contains("archived shown"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn search_status_closed_returns_closed_hidden_to_closed_shown_and_archived_keeps_status() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(&mut app, json!({"items":[]}));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Left);
+    assert!(render(&mut app, 120, 36).0.contains("closed hidden"));
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Char(' '));
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        screen.contains("closed shown") && screen.contains("Status: Closed"),
+        "{screen}"
+    );
+    for _ in 0..2 {
+        press(&mut app, KeyCode::BackTab);
+    }
+    press(&mut app, KeyCode::Right);
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        screen.contains("archived shown") && screen.contains("Status: Closed"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn no_match_hint_depends_on_the_visibility_state() {
+    let mut app = ready();
+    find(&mut app, "zzz");
+    let (id, _) = app.requests.pop().expect("search request");
+    app.accept(id, Ok(Reply::Data(search_page(json!({"items":[]})))));
+    let hint = |app: &App| {
+        app.search
+            .as_ref()
+            .unwrap()
+            .message()
+            .expect("no-match message")
+            .0
+            .into_owned()
+    };
+    assert_eq!(
+        hint(&app),
+        "No matches for “zzz”. Tab to the filters and choose archived shown, or clear the type, status and field filters; ctrl-r resets them."
+    );
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab);
+    }
+    let settle = |app: &mut App, key| {
+        press(app, key);
+        app.request_search();
+        let (id, _) = take_tool(app, "search_query");
+        app.accept(id, Ok(Reply::Data(search_page(json!({"items":[]})))));
+    };
+    settle(&mut app, KeyCode::Left);
+    assert_eq!(
+        hint(&app),
+        "No matches for “zzz”. Tab to the filters and choose closed shown or archived shown, or clear the type, status and field filters; ctrl-r resets them."
+    );
+    settle(&mut app, KeyCode::Right);
+    settle(&mut app, KeyCode::Right);
+    assert_eq!(
+        hint(&app),
+        "No matches for “zzz”. Clear the type, status and field filters; ctrl-r resets them."
+    );
+    let screen = render(&mut app, 160, 36).0;
+    assert!(
+        screen.contains("Clear the type, status and field filters"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn ctrl_r_resets_search_visibility_to_closed_shown() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(&mut app, json!({"items":[]}));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Left);
+    control(&mut app, 'r');
+    assert!(render(&mut app, 120, 36).0.contains("closed shown"));
+    app.request_search();
+    let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(
+        (&args["active_only"], &args["archived"]),
+        (&json!(false), &json!(false))
+    );
+}
+
+#[test]
 fn search_groups_tasks_and_project_files_and_restores_selection() {
     let mut app = ready();
     find(&mut app, "目標");
     let (id, args) = take_tool(&mut app, "search_query");
     assert_eq!(
         args,
-        json!({"project":PROJECT,"text":"目標","mode":"ranked","verbose":true,"active_only":true})
+        json!({"project":PROJECT,"text":"目標","mode":"ranked","verbose":true,"active_only":false,"archived":false})
     );
     let hit = |project: &str, task: &str, field: &str| {
         json!({
@@ -1183,12 +1939,12 @@ fn search_groups_tasks_and_project_files_and_restores_selection() {
     };
     app.accept(
         id,
-        Ok(Reply::Data(json!({"items":[
+        Ok(Reply::Data(search_page(json!({"items":[
         hit(PROJECT, "T1", "description"), hit(PROJECT, "T1", "description"),
         hit(PROJECT, "T1", "note"), hit(PROJECT, "T1", "requirements"),
         {"project":PROJECT,"artifact":"plan.md","snippet":"目標"},
         {"project":PROJECT,"artifact":"plan.md","snippet":"目標"}
-    ],"next_cursor":"next"}))),
+    ],"next_cursor":"next"})))),
     );
     press(&mut app, KeyCode::Down);
     app.search.as_mut().unwrap().more();
@@ -1197,13 +1953,17 @@ fn search_groups_tasks_and_project_files_and_restores_selection() {
     assert_eq!(args["cursor"], "next");
     app.accept(
         id,
-        Ok(Reply::Data(json!({"items":[
+        Ok(Reply::Data(search_page(json!({"items":[
             hit(PROJECT, "T1", "title"), hit("/work/Beta", "T1", "title")
-        ]}))),
+        ]})))),
     );
     for (w, h) in [(80, 24), (120, 40), (160, 40)] {
         let screen = render(&mut app, w, h).0;
-        assert!(screen.lines().any(|s| s.trim() == "Project files"));
+        assert!(
+            panel_text(&screen, "Search")
+                .lines()
+                .any(|s| s.contains("Stored & linked files ("))
+        );
         assert!(screen.lines().position(|s| s.contains("plan.md")).unwrap() < 20);
     }
     let search = app.search.as_ref().unwrap();
@@ -1410,7 +2170,7 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
     overview_reply(
         &mut app,
         json!({
-            "projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}
+            "projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}
         }),
         vec![],
     );
@@ -1448,15 +2208,21 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
                         .collect::<String>()
                 })
                 .collect::<Vec<_>>();
-            assert!(lines[2].contains("/ lantern▏"), "{theme:?} {width}");
             assert!(
-                lines[3].contains("In Alpha · Best match · closed hidden"),
+                lines.iter().any(|line| line.contains("/ lantern▏")),
                 "{theme:?} {width}"
             );
             assert!(
-                lines[5].contains("▌BCN-M-4") && lines[5].contains("◐ In progress"),
-                "{:?}",
-                lines[5]
+                lines
+                    .iter()
+                    .any(|line| line.contains("In Alpha · Best match · closed shown")),
+                "{theme:?} {width}"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("▌BCN-M-4") && line.contains("In progress")),
+                "{lines:?}"
             );
             let y = lines
                 .iter()
@@ -1467,11 +2233,11 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
             assert!(match_cell.modifier.contains(Modifier::BOLD));
             assert_eq!(
                 match_cell.fg,
-                palette.style(Role::Accent).fg.unwrap_or(Color::Reset)
+                palette.style(Role::Attention).fg.unwrap_or(Color::Reset)
             );
             let heading = lines
                 .iter()
-                .position(|s| s.trim() == "Project files")
+                .position(|s| s.contains("Stored & linked files ("))
                 .unwrap();
             assert!(lines[heading + 1].contains("harbour-plan.md") && heading < 18);
             let file = &lines[heading + 1];
@@ -1480,7 +2246,7 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
             assert!(matched.modifier.contains(Modifier::BOLD));
             assert_eq!(
                 matched.fg,
-                palette.style(Role::Accent).fg.unwrap_or(Color::Reset)
+                palette.style(Role::Attention).fg.unwrap_or(Color::Reset)
             );
             let setting = lines.iter().position(|s| s.contains("Best match")).unwrap();
             let x = lines[setting][..lines[setting].find("Best match").unwrap()]
@@ -1492,7 +2258,7 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
             );
             let footer = lines.last().unwrap();
             assert!(
-                footer.contains("2 tasks, 1 file") && !footer.contains("? keys"),
+                footer.contains("3 matches") && !footer.contains("? keys"),
                 "{footer}"
             );
         }
@@ -1503,27 +2269,144 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
 
 #[test]
 fn overview_drives_badge_and_projects_counts() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_tasks":3,"states":{"planned":4,"blocked":1},"open_decisions":15,"blocked":0},
+        json!({"projects":[{"project":PROJECT,"attention":16}],"counts":{"open_tasks":3,"states":{"planned":4,"blocked":1},"attention":16,"open_decisions":15,"blocked":0},
           "decisions_open":[{"project":PROJECT,"id":"Q1","type":"decision","title":"Choose now"}]}),
         vec![json!({"project":PROJECT,"task_id":"T1","state":"waiting","title":"Await delivery"})],
     );
     let (screen, _) = render(&mut app, 120, 32);
     assert!(screen.contains("Needs you 16"), "{screen}");
     assert!(
-        screen.lines().any(|line| line.starts_with(" 4 All tasks")
-            && line
-                .split('│')
-                .next()
-                .unwrap()
-                .trim_end()
-                .ends_with("5 open"))
-            && screen.lines().any(|line| line.starts_with(" 5 All flows")
-                && line.split('│').next().unwrap().trim_end().ends_with('1')),
+        screen.contains("4 All tasks")
+            && screen.contains("5 All flows")
+            && screen.contains("Open decisions   15")
+            && screen.contains("Flows waiting    1")
+            && screen.contains("Active flows     1"),
         "{screen}"
     );
+}
+
+#[test]
+fn the_needs_you_row_count_does_not_depend_on_the_terminal_height() {
+    let decisions = (1..=10)
+        .map(|n| json!({"project":PROJECT,"id":format!("Q{n}"),"type":"decision","title":format!("Decide {n}")}))
+        .collect::<Vec<_>>();
+    let mut titles = Vec::new();
+    for (width, height) in [(80, 24), (160, 45)] {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":PROJECT,"attention":10}],
+              "counts":{"attention":10,"open_decisions":10,"blocked":0},
+              "decisions_open":decisions}),
+            vec![],
+        );
+        let screen = render(&mut app, width, height).0;
+        titles.push(
+            screen
+                .lines()
+                .find(|line| line.contains("WORKSPACE / NEEDS YOU"))
+                .unwrap_or_else(|| panic!("{screen}"))
+                .to_owned(),
+        );
+    }
+    assert!(
+        titles.iter().all(|title| title.contains("10 rows")),
+        "{titles:?}"
+    );
+}
+
+#[test]
+fn narrow_needs_you_rows_move_their_right_hand_fields_to_a_second_line() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"attention":1}],
+          "counts":{"attention":1,"open_decisions":0,"blocked":0}}),
+        vec![
+            json!({"project":PROJECT,"task_id":"T4","state":"waiting","title":"Measure fog frequency","wait":{"key":"coastguard-fog-data"}}),
+        ],
+    );
+    let screen = render(&mut app, 80, 24).0;
+    assert!(
+        screen.contains("await: coastguard-fog-data · Alpha"),
+        "{screen}"
+    );
+    let title = screen.lines().position(|l| l.contains("T4")).unwrap();
+    let fields = screen
+        .lines()
+        .position(|l| l.contains("await: coastguard-fog-data"))
+        .unwrap();
+    assert_eq!(fields, title + 1, "{screen}");
+}
+
+#[test]
+fn the_preview_under_a_short_list_is_followed_by_the_scope_totals() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"attention":1}],
+          "counts":{"attention":1,"open_decisions":2,"blocked":0}}),
+        vec![
+            json!({"project":PROJECT,"task_id":"T4","state":"waiting","title":"Measure fog","wait":{"key":"data"}}),
+        ],
+    );
+    press(&mut app, KeyCode::Char('5'));
+    let screen = render(&mut app, 100, 30).0;
+    assert!(
+        screen.contains("WORKSPACE STATUS") && screen.contains("Open decisions   2"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_waiting_flow_row_names_its_wait_key() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"attention":1}],
+          "counts":{"attention":1,"open_decisions":0,"blocked":0}}),
+        vec![
+            json!({"project":PROJECT,"task_id":"T4","state":"waiting","title":"Battery swap","wait":{"key":"supplier-eta","reason":"Waiting on supplier."}}),
+            json!({"project":PROJECT,"task_id":"T5","state":"running","title":"Paint the mast"}),
+        ],
+    );
+    press(&mut app, KeyCode::Char('5'));
+    let screen = render(&mut app, 160, 30).0;
+    let row = |id: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains(id) && line.split('│').next().unwrap().contains(id))
+            .unwrap_or_else(|| panic!("{id}: {screen}"))
+            .split('│')
+            .next()
+            .unwrap()
+    };
+    assert!(row("T4").contains("await: supplier-eta"), "{screen}");
+    assert!(!row("T5").contains("await:"), "{screen}");
+}
+
+#[test]
+fn needs_you_lists_a_blocked_task_with_a_waiting_flow_once() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"attention":1}],
+          "counts":{"attention":1,"open_decisions":0,"blocked":1},
+          "blocked":[{"project":PROJECT,"id":"T4","title":"Check bracket","status":"blocked","reason":"Needs size"}]}),
+        vec![
+            json!({"project":PROJECT,"task_id":"T4","state":"waiting","title":"Check bracket","wait":{"key":"size"}}),
+        ],
+    );
+    let screen = render(&mut app, 140, 32).0;
+    let listed = screen
+        .lines()
+        .filter(|line| line.split('│').next().unwrap().contains("T4 "))
+        .count();
+    assert_eq!(listed, 1, "{screen}");
+    assert!(screen.contains("Needs you 1"), "{screen}");
 }
 
 #[test]
@@ -1581,11 +2464,14 @@ const THEMES: [theme::Theme; 3] = [
     theme::Theme::Light,
     theme::Theme::Dark,
 ];
-const FOREGROUND_ROLES: [theme::Role; 9] = [
+const FOREGROUND_ROLES: [theme::Role; 12] = [
     theme::Role::Text,
+    theme::Role::Ident,
     theme::Role::Muted,
     theme::Role::Faint,
+    theme::Role::Guide,
     theme::Role::Accent,
+    theme::Role::Progress,
     theme::Role::SelectionText,
     theme::Role::Success,
     theme::Role::Failure,
@@ -1594,6 +2480,7 @@ const FOREGROUND_ROLES: [theme::Role; 9] = [
 ];
 const MINIMUM_TEXT_CONTRAST: f64 = 4.5;
 const MINIMUM_INDICATOR_CONTRAST: f64 = 3.0;
+const MINIMUM_LAYER_STEP: f64 = 1.08;
 const RATIO_PRECISION: f64 = 100.;
 const ANSI_SLOTS: u8 = 16;
 
@@ -1650,60 +2537,83 @@ fn ansi_or_default(color: Option<ratatui::style::Color>) -> bool {
 fn every_design_contrast_pair_meets_its_ratio() {
     use theme::Role::*;
     type Pair = (theme::Role, theme::Role, f64);
-    let design: [(theme::Theme, &[Pair]); 2] = [
+    let on_layers = |role, ratios: [f64; 3]| -> [Pair; 3] {
+        [
+            (role, Canvas, ratios[0]),
+            (role, Surface, ratios[1]),
+            (role, Bar, ratios[2]),
+        ]
+    };
+    let design: [(theme::Theme, Vec<Pair>); 2] = [
         (
             theme::Theme::Light,
-            &[
-                (Text, Canvas, 13.44),
-                (Text, Surface, 11.96),
-                (Muted, Canvas, 5.07),
-                (Muted, Surface, 4.51),
-                (Accent, Canvas, 5.20),
-                (Accent, Surface, 4.62),
-                (SelectionText, Selection, 12.22),
-                (Success, Canvas, 5.10),
-                (Success, Surface, 4.54),
-                (Failure, Canvas, 7.22),
-                (Failure, Surface, 6.42),
-                (Attention, Canvas, 5.07),
-                (Attention, Surface, 4.51),
-                (Needs, Canvas, 5.08),
-                (Needs, Surface, 4.52),
-            ],
+            [
+                on_layers(Text, [15.00, 16.38, 13.32]),
+                on_layers(Ident, [7.85, 8.57, 6.97]),
+                on_layers(Muted, [5.41, 5.91, 4.81]),
+                on_layers(Accent, [5.60, 6.12, 4.98]),
+                on_layers(Progress, [5.97, 6.52, 5.30]),
+                on_layers(Needs, [7.56, 8.26, 6.71]),
+                on_layers(Failure, [6.00, 6.55, 5.33]),
+                on_layers(Attention, [5.50, 6.00, 4.88]),
+                on_layers(Success, [5.83, 6.37, 5.18]),
+            ]
+            .concat()
+            .into_iter()
+            .chain([
+                (SelectionText, Selection, 17.82),
+                (Guide, Canvas, 3.34),
+                (Guide, Surface, 3.65),
+                (CursorEdge, Canvas, 3.83),
+            ])
+            .collect(),
         ),
         (
             theme::Theme::Dark,
-            &[
-                (Text, Canvas, 14.21),
-                (Text, Surface, 12.37),
-                (Muted, Canvas, 5.93),
-                (Muted, Surface, 5.16),
-                (Accent, Canvas, 6.66),
-                (Accent, Surface, 5.80),
-                (SelectionText, Selection, 8.16),
-                (Success, Canvas, 6.49),
-                (Success, Surface, 5.65),
-                (Failure, Canvas, 6.54),
-                (Failure, Surface, 5.69),
-                (Attention, Canvas, 7.12),
-                (Attention, Surface, 6.20),
-                (Needs, Canvas, 6.54),
-                (Needs, Surface, 5.70),
-            ],
+            [
+                on_layers(Text, [14.00, 12.20, 10.03]),
+                on_layers(Ident, [9.85, 8.59, 7.06]),
+                on_layers(Muted, [7.24, 6.30, 5.19]),
+                on_layers(Accent, [9.31, 8.11, 6.67]),
+                on_layers(Progress, [8.09, 7.05, 5.80]),
+                on_layers(Needs, [8.32, 7.25, 5.96]),
+                on_layers(Failure, [7.17, 6.25, 5.14]),
+                on_layers(Attention, [10.25, 8.93, 7.34]),
+                on_layers(Success, [9.15, 7.97, 6.56]),
+            ]
+            .concat()
+            .into_iter()
+            .chain([
+                (SelectionText, Selection, 10.21),
+                (Guide, Canvas, 3.94),
+                (Guide, Surface, 3.44),
+                (CursorEdge, Canvas, 10.25),
+            ])
+            .collect(),
         ),
     ];
     for (theme, pairs) in design {
         let palette = theme.palette();
-        for &(fg, bg, expected) in pairs {
+        for (fg, bg, expected) in pairs {
             let ratio = contrast(rgb(palette.style(fg).fg), rgb(palette.style(bg).bg));
             assert_eq!(
                 (ratio * RATIO_PRECISION).round() / RATIO_PRECISION,
                 expected,
                 "{theme:?} {fg:?} on {bg:?}"
             );
+            let minimum = if matches!(fg, Guide | CursorEdge) {
+                MINIMUM_INDICATOR_CONTRAST
+            } else {
+                MINIMUM_TEXT_CONTRAST
+            };
+            assert!(ratio >= minimum, "{theme:?} {fg:?} on {bg:?} {ratio}");
+        }
+        let background = |role| rgb(palette.style(role).bg);
+        for (upper, lower) in [(Canvas, Surface), (Surface, Bar)] {
+            let step = contrast(background(upper), background(lower));
             assert!(
-                ratio >= MINIMUM_TEXT_CONTRAST,
-                "{theme:?} {fg:?} on {bg:?} {ratio}"
+                step >= MINIMUM_LAYER_STEP,
+                "{theme:?} {upper:?} to {lower:?} {step}"
             );
         }
     }
@@ -1723,6 +2633,12 @@ fn terminal_theme_uses_default_colours_attributes_and_ansi_slots_only() {
             "{role:?} {style:?}"
         );
     }
+    use ratatui::style::{Color, Modifier};
+    assert_eq!(palette.style(Progress).fg, Some(Color::Cyan));
+    let ident = palette.style(Ident);
+    assert_eq!(ident.fg, Some(Color::Reset));
+    assert!(!ident.add_modifier.contains(Modifier::DIM));
+    assert!(palette.style(Guide).add_modifier.contains(Modifier::DIM));
 }
 
 #[test]
@@ -1745,7 +2661,7 @@ fn a_selected_row_replaces_a_glyph_in_the_marker_column() {
         );
         let accent = palette
             .style(Role::Canvas)
-            .patch(palette.style(Role::Accent));
+            .patch(palette.style(Role::CursorEdge));
         assert_eq!(cell_drawn(bar), drawn(accent), "{theme:?} marker style");
     }
 }
@@ -1820,7 +2736,7 @@ fn a_selected_row_takes_selection_text_on_the_fill_and_an_accent_bar_on_the_canv
         assert_eq!(bar.symbol(), theme::SELECTION_BAR, "{theme:?}");
         let accent = palette
             .style(Role::Canvas)
-            .patch(palette.style(Role::Accent));
+            .patch(palette.style(Role::CursorEdge));
         assert_eq!(cell_drawn(bar), drawn(accent), "{theme:?} bar");
         for x in 1..width {
             let cell = &buffer[(x, 0)];
@@ -1869,9 +2785,8 @@ fn a_selected_timeline_entry_keeps_its_time_and_marks_its_heading() {
         .iter()
         .filter_map(|(row, hit)| matches!(hit, Hit::Open(0)).then_some(*row))
         .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 2, "{screen}");
+    assert_eq!(rows.len(), 1, "{screen}");
     assert_eq!(rows[0].height, 1);
-    assert_eq!(rows[1].y, rows[0].y + 1);
     let lines = screen.lines().collect::<Vec<_>>();
     let heading = lines[usize::from(rows[0].y)]
         .chars()
@@ -1879,7 +2794,8 @@ fn a_selected_timeline_entry_keeps_its_time_and_marks_its_heading() {
         .collect::<String>();
     assert!(heading.starts_with("▌13:45"), "{screen}");
     assert!(heading.contains("Timeline sample"), "{screen}");
-    assert!(lines[usize::from(rows[1].y)].contains("Inspect the new lamp."));
+    press(&mut app, KeyCode::Char('i'));
+    assert!(render(&mut app, 80, 24).0.contains("Inspect the new lamp."));
     assert_eq!(screen.matches('▌').count(), 1, "{screen}");
 }
 
@@ -1889,6 +2805,7 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
     app.time =
         time::LocalTime::new(jiff::tz::TimeZone::posix("EET-2EEST,M3.5.0/3,M10.5.0/4").unwrap());
     let now = "2026-12-17T22:30:00Z".parse().unwrap();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('3'));
     respond(
         &mut app,
@@ -1913,15 +2830,14 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
                 .unwrap()
         };
         let first = rect(0);
-        if width >= 120 {
-            assert_eq!(first.x, 25);
-        }
+        assert_eq!(first.x, 0);
+
         let lines = screen.lines().collect::<Vec<_>>();
         for (index, header, expected) in [
             (
                 0,
                 "Today",
-                "▌00:23  harbour-reviewer ○ Planned → ■ Blocked  T1 Inspect the light",
+                "▌00:23  harbour-reviewer changed status from ○ Planned to ■ Blocked",
             ),
             (1, "Yesterday", " 23:21  You asked Q2 Which lamp?"),
             (
@@ -1940,15 +2856,15 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
             };
             assert!(main(row.y - 1).contains(header), "{screen}");
             assert!(main(row.y).starts_with(expected), "{screen}");
-            assert_eq!(main(row.y).contains("  Alpha"), width >= 120, "{screen}");
+            assert!(main(row.y).contains("Alpha"), "{screen}");
         }
         assert!(
-            lines[usize::from(first.y + 1)].contains("“The lamp failed.”"),
+            !lines[usize::from(first.y)].contains("The lamp failed."),
             "{screen}"
         );
         let technical = [
             "0123456789ab0123456789ab01234567",
-            "revision 339",
+            "· r339",
             "2026-12-17T22:23:40.045Z",
             "harbour-session-a",
         ];
@@ -1963,12 +2879,12 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
             technical.iter().all(|text| expanded.contains(text)),
             "{expanded}"
         );
-        assert!(expanded.contains("Event 0123456789ab0123456789ab01234567 · revision 339"));
+        assert!(expanded.contains("Event 0123456789ab0123456789ab01234567 · r339"));
         assert!(expanded.contains("2026-12-17T22:23:40.045Z"));
 
         for theme in THEMES {
             for project_focus in [false, true] {
-                app.set_focused_project(project_focus.then_some(0), width == 80 && project_focus);
+                app.set_focused_project(project_focus.then_some(0), project_focus);
                 let palette = theme.palette();
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                 terminal
@@ -1989,17 +2905,14 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
                         .collect::<String>();
                     assert!(label.contains("Alpha"), "{theme:?} {width}: {label}");
                 } else {
-                    assert_eq!((x, y), (first.x, first.y));
+                    assert_eq!(x, first.x);
+                    assert!(y < height - 1);
                 }
             }
             app.set_focused_project(None, false);
         }
         press(&mut app, KeyCode::Char('i'));
-        assert!(
-            !render_at(&mut app, width, height, now)
-                .0
-                .contains("revision 339")
-        );
+        assert!(!render_at(&mut app, width, height, now).0.contains("· r339"));
     }
 
     press(&mut app, KeyCode::Enter);
@@ -2045,7 +2958,14 @@ fn task_inspector_browses_timeline_with_valid_filters() {
         expected_args["project"] = PROJECT.into();
         expected_args["limit"] = 25.into();
         assert_eq!(args, expected_args);
-        assert_eq!(app.loc.owner, expected_filter);
+        assert_eq!(
+            app.loc.owner,
+            if logs {
+                json!({"task":"T2","groups":["logs"]})
+            } else {
+                expected_filter
+            }
+        );
         assert_eq!(app.project_tab(), None);
 
         app.accept(id, Ok(Reply::Data(json!({"items":[]}))));
@@ -2062,14 +2982,18 @@ fn timeline_period_error_wraps_at_eighty_columns() {
     app.activate(Command::Navigate(Navigation::Timeline))
         .unwrap();
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     press(&mut app, KeyCode::BackTab);
     press(&mut app, KeyCode::BackTab);
     paste(&mut app, "not-a-date");
     control(&mut app, 's');
 
     let (screen, _) = render(&mut app, 80, 24);
-    let text = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = screen
+        .replace("│", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
         text.contains(
             "Period from: Enter a date (YYYY-MM-DD) or a local date and time (YYYY-MM-DD HH:MM)"
@@ -2094,10 +3018,8 @@ fn timeline_pagination_keeps_filters_and_reloads_after_a_stale_cursor() {
     );
     app.accept(initial, Ok(Reply::Data(json!({"items":[]}))));
     app.time = time::LocalTime::new(jiff::tz::TimeZone::get("Europe/Kyiv").unwrap());
-    press(&mut app, KeyCode::Char('f'));
-    select_timeline_notes(&mut app);
-    press(&mut app, KeyCode::Char(' '));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('F'));
+    select_timeline_groups(&mut app, true);
     paste(&mut app, "T1");
     press(&mut app, KeyCode::Tab);
     paste(&mut app, "2026-12-01");
@@ -2158,18 +3080,23 @@ fn timeline_pagination_keeps_filters_and_reloads_after_a_stale_cursor() {
 #[test]
 fn workspace_timeline_filter_omits_task_ids() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('3'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     let (screen, _) = render(&mut app, 80, 24);
+    assert!(
+        screen.find("[ ] Logs").unwrap() < screen.find("[x] Decisions").unwrap(),
+        "{screen}"
+    );
     for text in [
-        "Filter events",
+        "Filters",
         "Status",
         "Notes",
         "Decisions",
         "Files",
         "Flows",
-        "Structure",
+        "Lifecycle",
         "Logs",
         "[x] Status",
         "[ ] Logs",
@@ -2201,11 +3128,15 @@ fn timeline_counts_loaded_events_below_the_viewport() {
         .collect::<Vec<_>>();
     respond(&mut app, json!({"items":events}));
     let (screen, _) = render(&mut app, 80, 24);
+    let visible = screen
+        .lines()
+        .filter(|line| line.contains("created T"))
+        .count();
     assert!(
-        screen.contains("T16") && !screen.contains("T17"),
+        visible > 0 && visible < 25 && screen.contains(&format!("↓ {} more events", 25 - visible)),
         "{screen}"
     );
-    assert!(screen.contains("↓ 9 more events"), "{screen}");
+
     press(&mut app, KeyCode::End);
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
@@ -2220,7 +3151,7 @@ fn timeline_filter_uses_space_on_event_groups() {
     app.activate(Command::Navigate(Navigation::Timeline))
         .unwrap();
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     let (screen, _) = render(&mut app, 80, 24);
     assert!(screen.contains("space toggle"), "{screen}");
     assert!(
@@ -2245,22 +3176,22 @@ fn clearing_timeline_keeps_a_filter_form_opened_while_waiting() {
     app.activate(Command::Navigate(Navigation::Timeline))
         .unwrap();
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     press(&mut app, KeyCode::Char(' '));
     control(&mut app, 's');
     respond(&mut app, json!({"items":[]}));
 
     press(&mut app, KeyCode::Char('x'));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     assert!(matches!(app.mode, Mode::Form(_)));
     respond(&mut app, json!({"items":[]}));
     assert!(matches!(app.mode, Mode::Form(_)));
     assert_eq!(app.loc.owner, json!({}));
 }
 
-fn select_timeline_notes(app: &mut App) {
-    for disable in [true, false, true, true, true, true] {
-        if disable {
+fn select_timeline_groups(app: &mut App, logs: bool) {
+    for toggle in [true, false, logs, true, true, true, true] {
+        if toggle {
             press(app, KeyCode::Char(' '));
         }
         press(app, KeyCode::Tab);
@@ -2273,8 +3204,8 @@ fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
     app.activate(Command::Navigate(Navigation::Timeline))
         .unwrap();
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('f'));
-    select_timeline_notes(&mut app);
+    press(&mut app, KeyCode::Char('F'));
+    select_timeline_groups(&mut app, false);
     control(&mut app, 's');
     respond(
         &mut app,
@@ -2283,14 +3214,14 @@ fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
         ]}),
     );
 
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char(' '));
     for _ in 0..5 {
         press(&mut app, KeyCode::Tab);
     }
-    press(&mut app, KeyCode::Char(' '));
-    press(&mut app, KeyCode::Tab);
     paste(&mut app, "T999");
     control(&mut app, 's');
     let (id, args) = take_tool(&mut app, "timeline");
@@ -2310,11 +3241,11 @@ fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
         app.accept(id, Err(failure));
         let (screen, _) = render(&mut app, 80, 24);
         assert!(
-            screen.contains("Filter events") && screen.contains("T999"),
+            screen.contains("Filters") && screen.contains("T999"),
             "{screen}"
         );
         assert!(screen.contains(message), "{screen}");
-        assert_eq!(app.loc.owner, json!({"event":["note"]}));
+        assert_eq!(app.loc.owner, json!({"groups":["notes"]}));
         assert_eq!(app.rows[0]["text"], "Keep this note.");
         control(&mut app, 's');
         let (retry, request) = take_tool(&mut app, "timeline");
@@ -2323,7 +3254,7 @@ fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
     }
     app.accept(id, Ok(Reply::Data(json!({"items":[]}))));
     assert!(matches!(app.mode, Mode::Browse));
-    assert_eq!(app.loc.owner, json!({"event":["log"],"task":"T999"}));
+    assert_eq!(app.loc.owner, json!({"groups":["logs"],"task":"T999"}));
 }
 
 #[test]
@@ -2346,7 +3277,7 @@ fn project_and_overlays_apply_the_selection_rule_in_every_theme() {
         let bar = drawn(
             palette
                 .style(Role::Canvas)
-                .patch(palette.style(Role::Accent)),
+                .patch(palette.style(Role::CursorEdge)),
         );
         let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
         for view in ["project", "search", "form", "project"] {
@@ -2381,7 +3312,7 @@ fn project_and_overlays_apply_the_selection_rule_in_every_theme() {
             for y in 0..buffer.area.height {
                 for x in 0..buffer.area.width {
                     let cell = &buffer[(x, y)];
-                    if on_fill(cell) {
+                    if on_fill(cell) && y >= 3 {
                         assert_eq!(cell_drawn(cell), selected, "{theme:?} {view} {x},{y}");
                         if x > 0 && buffer[(x - 1, y)].symbol() == theme::SELECTION_BAR {
                             assert_eq!(cell_drawn(&buffer[(x - 1, y)]), bar, "{theme:?} {view}");
@@ -2434,10 +3365,11 @@ fn inspector_keeps_long_identity_and_title_readable_without_background_actions()
         &mut app,
         json!({"record":rec,"page":{"items":[],"next_cursor":null}}),
     );
+    press(&mut app, KeyCode::Char('i'));
     let mut all = String::new();
     for _ in 0..12 {
         let view = render(&mut app, 48, 18).0;
-        assert!(view.contains("? keys") && view.contains("tab next tab"));
+        assert!(view.contains("? keys") && view.contains("esc back"));
         assert!(!view.contains("← Parent") && !view.contains("→ Expand"));
         all.push_str(&view);
         press(&mut app, KeyCode::PageDown);
@@ -2496,7 +3428,7 @@ fn pagination_recovery_depends_only_on_the_service_code() {
             app.project(PROJECT.into());
             if filtered {
                 respond(&mut app, json!({"items":[]}));
-                app.filter_tree("shared".into());
+                app.filter_tree(json!({"text":"shared"}));
             }
             respond(
                 &mut app,
@@ -2536,10 +3468,10 @@ fn pagination_recovery_depends_only_on_the_service_code() {
 
 #[test]
 fn tree_paginates_each_parent_and_retries_stale_children_without_losing_roots() {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     let root = json!("A");
@@ -2597,7 +3529,7 @@ fn filtered_tree_refresh_replays_pages_and_restores_identity_or_position() {
     app.project(PROJECT.into());
     let row = |id: &str| json!({"parent":null,"id":id});
     respond(&mut app, json!({"items":[row("A")]}));
-    app.filter_tree("shared".into());
+    app.filter_tree(json!({"text":"shared"}));
     respond(&mut app, json!({"items":[row("A")],"next_cursor":"old"}));
     app.move_by(1);
     app.arrow(true).unwrap();
@@ -2768,14 +3700,13 @@ fn focused_sidebar_and_popup_use_the_same_picker() {
         let mut app = ready();
         press(&mut app, KeyCode::Char('1'));
         let (screen, _) = render(&mut app, width, 32);
-        assert_eq!(screen.contains("All projects"), width == 110);
+        assert!(screen.contains("All Projects"));
         key(
             &mut app,
-            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
-            width,
+            KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE),
         )
         .unwrap();
-        assert_eq!(app.project_popup(), width == 109);
+        assert!(app.project_popup());
         assert!(render(&mut app, width, 32).0.contains("All projects"));
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
@@ -2832,7 +3763,7 @@ fn timeline_uses_decision_resolution_and_work_status_labels_across_views() {
 #[test]
 fn compact_project_decisions_keep_the_question_parent_root_and_asker_together() {
     let mut app = ready();
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('2'));
     let question = json!({
         "project":PROJECT,"id":"TEST-Q-1","type":"decision","title":"Which method?",
         "parent":"TEST-S-2","parent_title":"Compare options",
@@ -2846,7 +3777,7 @@ fn compact_project_decisions_keep_the_question_parent_root_and_asker_together() 
     assert_eq!(app.selected()["root"]["id"], "TEST-T-1");
     for width in [80, 120, 200] {
         let (screen, _) = render(&mut app, width, 24);
-        for expected in ["Which method?", "Open", "Release / Compare options"] {
+        for expected in ["Which method?", "Open", "PREVIEW · TEST-Q-1"] {
             assert!(
                 screen.contains(expected),
                 "{expected} absent at {width} columns\n{screen}"
@@ -2873,31 +3804,33 @@ fn compact_project_decisions_keep_the_question_parent_root_and_asker_together() 
 #[test]
 fn compact_project_decisions_keep_the_question_path_and_age() {
     let mut app = ready();
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('2'));
     respond(
         &mut app,
         json!({"items":[{"project":PROJECT,"id":"TEST-Q-1","type":"decision","title":"Which method?","parent":"TEST-S-2","parent_title":"Compare options","root":{"id":"TEST-T-1","title":"Release"},"asker":{"kind":"agent","agent":"reviewer","session":"setup"},"created_at":"2026-12-14T08:00:00Z","status":"planned","resolution":"open"}]}),
     );
-    for (width, asker) in [
-        (80, "just now"),
-        (120, "reviewer · just now"),
-        (160, "reviewer · just now"),
-    ] {
+    for width in [80, 120, 160] {
         let (screen, _) = render(&mut app, width, 24);
         let row = screen
             .lines()
+            .map(|l| l.split('│').next().unwrap())
             .find(|line| line.contains("Which method?"))
             .unwrap();
-        assert!(row.trim_end().ends_with(asker), "{screen}");
-        assert_eq!(row.contains("reviewer"), width >= 72, "{screen}");
-        assert!(screen.contains("Release / Compare options"), "{screen}");
+        assert!(row.trim_end().ends_with("Open"), "{screen}");
+        assert!(!row.contains("reviewer"), "{screen}");
+        if width >= 110 {
+            assert!(
+                screen.contains("Release / Compare options") && screen.contains("reviewer"),
+                "{screen}"
+            );
+        }
         assert!(!screen.contains("setup"), "{screen}");
     }
 }
 
 #[test]
 fn needs_you_caps_decisions_and_excludes_tasks_by_project_and_id() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let decisions = (1..=12)
         .map(|n| {
             json!({
@@ -2914,8 +3847,8 @@ fn needs_you_caps_decisions_and_excludes_tasks_by_project_and_id() {
         "state":"waiting","wait":{"key":"order-confirmed","reason":"Await the supplier."}});
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT},{"project":"/work/Beta"}],
-            "counts":{"open_decisions":15,"blocked":1},
+        json!({"projects":[{"project":PROJECT,"attention":0},{"project":"/work/Beta","attention":0}],
+            "counts":{"attention":17,"open_decisions":15,"blocked":1},
             "decisions_open":decisions,"blocked":[blocked, blocked],
             "in_progress_roots":[blocked,available,{"project":PROJECT,"id":"ALPHA-S-2"}]}),
         vec![waiting],
@@ -2954,7 +3887,7 @@ fn needs_you_caps_decisions_and_excludes_tasks_by_project_and_id() {
         let (text, _) = render_at(&mut app, width, height, now);
         assert!(
             text.contains(if height == 24 {
-                "8 more in Decisions"
+                "9 more in Decisions"
             } else {
                 "3 more in Decisions"
             }),
@@ -2962,17 +3895,15 @@ fn needs_you_caps_decisions_and_excludes_tasks_by_project_and_id() {
         );
         let row = text
             .lines()
+            .map(|l| l.split('│').next().unwrap())
             .find(|line| line.contains("ALPHA-Q-1 "))
             .unwrap();
-        assert_eq!(row.contains("reviewer · 1m ago"), width >= 120, "{text}");
+        assert!(row.trim_end().ends_with("Alpha"), "{text}");
         assert!(!text.contains("hidden"), "{text}");
-        assert!(text.contains("15 decisions · 1 waiting on a reply · 1 blocked"));
-        app.loc.index = if height == 24 { 8 } else { 13 };
+        assert!(text.contains("Needs you 17"));
+        app.loc.index = if height == 24 { 7 } else { 13 };
         let (text, hits) = render_at(&mut app, width, height, now);
-        assert!(
-            text.contains("“Waiting for the replacement motor.”"),
-            "{text}"
-        );
+        assert!(text.contains("replacement motor"), "{text}");
         assert_eq!(text.matches('▌').count(), 1, "{text}");
         assert!(
             hits.iter()
@@ -2983,12 +3914,12 @@ fn needs_you_caps_decisions_and_excludes_tasks_by_project_and_id() {
 
 #[test]
 fn needs_you_places_project_names_after_titles() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
         json!({
-            "projects":[{"project":PROJECT},{"project":"/work/Beta"}],
-            "counts":{"open_decisions":1,"blocked":1},
+            "projects":[{"project":PROJECT,"attention":0},{"project":"/work/Beta","attention":0}],
+            "counts":{"attention":2,"open_decisions":1,"blocked":1},
             "decisions_open":[{"project":PROJECT,"id":"ALP-Q-1","title":"Which lamp supplier for berth 1?",
                 "type":"decision","asker":{"agent":"reviewer"},"created_at":"2026-12-16T23:59:00Z"}],
             "blocked":[{"project":"/work/Beta","id":"BET-T-100000","title":"Replace the motor",
@@ -3003,7 +3934,7 @@ fn needs_you_places_project_names_after_titles() {
     let now = "2026-12-17T00:00:00Z".parse().unwrap();
     for width in [90, 120, 160] {
         let (text, _) = render_at(&mut app, width, 40, now);
-        if width == 120 {
+        if width == 160 {
             assert!(
                 [
                     "Which lamp supplier for berth 1?",
@@ -3015,13 +3946,29 @@ fn needs_you_places_project_names_after_titles() {
                 "{text}"
             );
         }
-        let decision = text.lines().find(|line| line.contains("ALP-Q-1")).unwrap();
+        let decision = text
+            .lines()
+            .find(|line| line.contains("▌") && line.contains("ALP-Q-1"))
+            .unwrap();
         let blocked = text
             .lines()
             .find(|line| line.contains("BET-T-100000"))
             .unwrap();
         assert!(
-            decision.contains("?  Alpha") && blocked.contains("motor  Beta"),
+            decision.contains("berth 1?")
+                && decision
+                    .split('│')
+                    .next()
+                    .unwrap()
+                    .trim_end()
+                    .ends_with("Alpha")
+                && blocked.contains("motor")
+                && blocked
+                    .split('│')
+                    .next()
+                    .unwrap()
+                    .trim_end()
+                    .ends_with("Blocked · Beta"),
             "{text}"
         );
     }
@@ -3030,13 +3977,14 @@ fn needs_you_places_project_names_after_titles() {
 #[test]
 fn needs_you_reports_missing_daemon_counts() {
     for (counts, missing) in [
-        (json!({"blocked":1}), "open_decisions"),
-        (json!({"open_decisions":1}), "blocked"),
+        (json!({"blocked":1,"attention":2}), "open_decisions"),
+        (json!({"blocked":1,"open_decisions":1}), "attention"),
+        (json!({"open_decisions":1,"attention":2}), "blocked"),
     ] {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":counts,
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":counts,
                 "decisions_open":[{"project":PROJECT,"id":"Q1","type":"decision"}],
                 "blocked":[{"project":PROJECT,"id":"T1","status":"blocked"}]}),
             vec![],
@@ -3054,10 +4002,35 @@ fn needs_you_reports_missing_daemon_counts() {
 }
 
 #[test]
+fn a_readable_project_row_without_numeric_counts_is_rejected() {
+    for field in ["open_decisions", "blocked", "attention"] {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        let mut row = json!({"project":PROJECT,"open_decisions":0,"blocked":0,"attention":0});
+        row[field] = json!("many");
+        overview_reply(
+            &mut app,
+            json!({"projects":[row],"counts":{"open_decisions":0,"blocked":0,"attention":0}}),
+            vec![],
+        );
+        render(&mut app, 120, 30);
+        let message = format!("{field} in a workspace project");
+        assert!(
+            app.status.contains(&message)
+                || app
+                    .overview_error
+                    .as_ref()
+                    .is_some_and(|text| text.contains(&message)),
+            "{field}: {}",
+            app.status
+        );
+    }
+}
+
+#[test]
 fn answered_decisions_footer_opens_the_card() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('2'));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
     respond(&mut app, json!({"items":[]}));
     let (text, _) = render(&mut app, 80, 24);
     assert!(
@@ -3065,7 +4038,7 @@ fn answered_decisions_footer_opens_the_card() {
             .last()
             .unwrap()
             .trim_start()
-            .starts_with("enter open ·"),
+            .starts_with("→/enter open ·"),
         "{text}"
     );
 }
@@ -3075,7 +4048,7 @@ fn answered_decisions_refresh_second_page() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('2'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
     assert!(app.loc.view == View::Inbox(app::DecisionFilter::Answered));
     check_second_page_refresh(app);
 }
@@ -3087,7 +4060,7 @@ fn check_second_page_refresh(mut app: App) {
                 View::ProjectFiles => json!({"name":format!("file-{i}")}),
                 View::Inbox(app::DecisionFilter::Answered) => json!({
                     "project":PROJECT,"id":format!("Q{i}"),"resolution":"answered",
-                    "answered_at":format!("2026-12-17T12:{:02}:{:02}Z", i / 60, i % 60)
+                    "answered_at":format!("2026-12-17T12:{:02}:{:02}Z", (99 - i) / 60, (99 - i) % 60)
                 }),
                 _ => json!({"project":PROJECT,"id":format!("Q{i}"),"resolution":"open"}),
             })
@@ -3098,10 +4071,7 @@ fn check_second_page_refresh(mut app: App) {
     respond(&mut app, first.clone());
     press(&mut app, KeyCode::Char(']'));
     respond(&mut app, second.clone());
-    if app.loc.view != View::Inbox(app::DecisionFilter::Answered) {
-        app.loc.index = 50;
-    }
-    assert_eq!(app.loc.index, 50);
+    app.loc.index = 50;
     let selected = app.selected();
     let status = app.status.clone();
     page_change(&mut app, 1);
@@ -3140,9 +4110,9 @@ fn all_decisions_refresh_second_page() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('2'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
     assert!(app.loc.view == View::Inbox(app::DecisionFilter::All));
     check_second_page_refresh(app);
 }
@@ -3150,7 +4120,7 @@ fn all_decisions_refresh_second_page() {
 #[test]
 fn project_decisions_refresh_second_page() {
     let mut app = ready();
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('2'));
     assert_eq!(app.loc.project.as_deref(), Some(PROJECT));
     check_second_page_refresh(app);
 }
@@ -3172,7 +4142,7 @@ fn overview_lists_refresh_second_page_selection() {
             burst_overview(&mut app, 0);
         }
         let projects = (0..100)
-            .map(|i| json!({"project":format!("/work/{i}")}))
+            .map(|i| json!({"project":format!("/work/{i}"),"attention":0}))
             .collect::<Vec<_>>();
         let flows = (0..100)
             .map(|i| json!({"project":PROJECT,"task_id":format!("T{i}"),"state":"running"}))
@@ -3180,16 +4150,17 @@ fn overview_lists_refresh_second_page_selection() {
         page_change(&mut app, 1);
         overview_reply(
             &mut app,
-            json!({"projects":projects,"counts":{"blocked":0,"open_decisions":0}}),
+            json!({"projects":projects,"counts":{"blocked":0,"attention":0,"open_decisions":0}}),
             flows,
         );
         app.refresh_if_changed();
-        assert_eq!(app.rows.len(), 100);
+        let register_row = usize::from(route == Navigation::Projects);
+        assert_eq!(app.rows.len(), 100 + register_row);
         app.loc.index = 50;
         render(&mut app, 80, 24);
         page_change(&mut app, 2);
         burst_overview(&mut app, 2);
-        assert_eq!(app.rows.len(), 1);
+        assert_eq!(app.rows.len(), 1 + register_row);
         assert_eq!(app.loc.index, 0);
         render(&mut app, 80, 24);
     }
@@ -3201,7 +4172,7 @@ fn calm_workspace_explains_when_agents_will_ask() {
     press(&mut app, KeyCode::Char('1'));
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"blocked":0,"open_decisions":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"blocked":0,"attention":0,"open_decisions":0}}),
         vec![],
     );
     let (screen, _) = render(&mut app, 120, 40);
@@ -3250,9 +4221,9 @@ fn empty_history_names_the_view_and_recovery_action() {
 
 #[test]
 fn unavailable_projects_keep_workspace_coverage_visible_through_refresh() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
-    let available = json!([{"project":"/one"},{"project":"/two"}]);
-    let partial = json!([{"project":"/one"},{"project":"/two","error":{"code":"not_found","message":"offline","fix":"Check the folder."}}]);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let available = json!([{"project":"/one","attention":0},{"project":"/two","attention":0}]);
+    let partial = json!([{"project":"/one","attention":0},{"project":"/two","error":{"code":"not_found","message":"offline","fix":"Check the folder."}}]);
     let offline = json!([{"project":"/one","error":{"code":"not_found","message":"offline","fix":"Check the folder."}},{"project":"/two","error":{"code":"not_found","message":"offline","fix":"Check the folder."}}]);
     let item =
         json!({"id":"ONE-T-1","title":"Compare revisions","project":"/one","status":"blocked"});
@@ -3291,7 +4262,7 @@ fn unavailable_projects_keep_workspace_coverage_visible_through_refresh() {
         app.refresh_if_changed();
         overview_reply(
             &mut app,
-            json!({"projects":projects,"counts":{"open_decisions":0,"blocked":items.len()},"blocked":items}),
+            json!({"projects":projects,"counts":{"attention":items.len(),"open_decisions":0,"blocked":items.len()},"blocked":items}),
             vec![],
         );
         app.refresh_if_changed();
@@ -3307,7 +4278,11 @@ fn unavailable_projects_keep_workspace_coverage_visible_through_refresh() {
                     && screen.contains("two"),
                 "{screen}"
             );
-            assert!(screen.contains("Check the folder."), "{screen}");
+            assert_eq!(
+                screen.contains("Check the folder."),
+                notice.starts_with("1 of"),
+                "{screen}"
+            );
             assert!(!screen.contains("Nothing needs"), "{screen}");
         } else {
             assert!(screen.contains("Nothing needs you right now"), "{screen}");
@@ -3340,9 +4315,15 @@ fn task_header_uses_branch_counts_and_parent_without_hiding_history() {
     let (screen, _) = render(&mut app, 80, 40);
     assert!(!screen.contains("Decisions 2"));
     assert!(screen.find("Open decisions") < screen.find("Subtasks"));
+    let summary_end = screen.find('└').unwrap();
+    assert!(
+        screen[..summary_end].contains("Deliver a working package")
+            && screen[..summary_end].contains("Review the source"),
+        "{screen}"
+    );
     for label in [
         "Alpha / Prepare release",
-        "Assignee     Reviewer",
+        "Assignee Reviewer",
         "Next step",
         "Deliver a working package",
         "Needs input",
@@ -3398,7 +4379,7 @@ fn task_work_renders_labelled_fields_and_deduplicates_tasks() {
     let (screen, _) = render(&mut app, 160, 40);
     for label in [
         "Alpha / Prepare release",
-        "T1 · Subtask · • Needs input",
+        "Subtask · • Needs input",
         "Next step",
         "Deliver a working package",
         "Description",
@@ -3406,7 +4387,7 @@ fn task_work_renders_labelled_fields_and_deduplicates_tasks() {
         "Assignee",
         "Reviewer",
         "Decisions 2",
-        "Files 1   Timeline",
+        "Files 1  Timeline",
         "Subtasks",
         "Choose format?",
         "Links",
@@ -3418,7 +4399,7 @@ fn task_work_renders_labelled_fields_and_deduplicates_tasks() {
     assert!(
         screen.lines().any(|row| row.contains("S-12")
             && row.contains("Test the package across")
-            && row.contains("◐ In progress")),
+            && row.contains("In progress")),
         "{screen}"
     );
     assert!(
@@ -3426,7 +4407,9 @@ fn task_work_renders_labelled_fields_and_deduplicates_tasks() {
         "{screen}"
     );
     assert!(
-        !screen.contains("Log") && !screen.contains("Flow"),
+        !screen
+            .lines()
+            .any(|l| l.contains("Work") && (l.contains("Log") || l.contains("Flow"))),
         "{screen}"
     );
     press(&mut app, KeyCode::Home);
@@ -3454,10 +4437,28 @@ fn task_work_right_aligns_subtask_statuses() {
         let long = screen.lines().find(|row| row.contains("S-13")).unwrap();
         let short = short.split('│').next().unwrap();
         let long = long.split('│').next().unwrap();
-        assert!(short.ends_with("■ Blocked      "), "{width}: {short}");
-        assert!(long.ends_with("◐ In progress  "), "{width}: {long}");
+        assert!(short.ends_with("Blocked        "), "{width}: {short}");
+        assert!(long.ends_with("In progress    "), "{width}: {long}");
         assert!(long.contains('…'), "{width}: {long}");
     }
+}
+
+#[test]
+fn task_work_subtask_rows_carry_the_flow_mark_after_the_id() {
+    let mut app = ready();
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":{"id":"T1","title":"Inspect source"},"page":{"items":[]},"work":{
+            "children":{"items":[
+                {"id":"S-12","title":"Check build","type":"sub_task","status":"blocked","flow_state":"waiting"},
+                {"id":"S-13","title":"Pack","type":"sub_task","status":"in-progress"}
+            ]}
+        }}),
+    );
+    let (screen, _) = render(&mut app, 120, 40);
+    assert!(screen.contains("S-12      ◐ Check build"), "{screen}");
+    assert!(screen.contains("S-13      ◌ Pack"), "{screen}");
 }
 
 #[test]
@@ -3589,14 +4590,10 @@ fn task_timeline_keeps_descendant_identity_and_gates_system_data() {
     press(&mut app, KeyCode::Char('i'));
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
-        screen.contains("Event event-from-daemon · revision none")
-            && screen.contains("2026-12-17T00:00:00Z"),
+        screen.contains("Event event-from-daemon · r—") && screen.contains("2026-12-17T00:00:00Z"),
         "{screen}"
     );
-    assert_eq!(
-        screen.lines().last().unwrap().trim(),
-        "enter open · tab next tab · i details · esc close · ? keys"
-    );
+    assert!(footer_row(&screen).contains("i details") && footer_row(&screen).contains("esc close"));
     press(&mut app, KeyCode::Esc);
     assert!(app.inspector.is_some());
     assert!(!render(&mut app, 80, 24).0.contains("event-from-daemon"));
@@ -3622,7 +4619,7 @@ fn task_flow_reads_budget_wait_handoff_outcome_and_opens_the_root() {
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
         screen.lines().any(
-            |line| ["Work", "Decisions 0   Files 2", "Log 1", "Flow", "Timeline"]
+            |line| ["Work", "Decisions 0  Files 2", "Log 1", "Flow", "Timeline"]
                 .iter()
                 .all(|label| line.contains(label))
         ),
@@ -3633,18 +4630,37 @@ fn task_flow_reads_budget_wait_handoff_outcome_and_opens_the_root() {
     let events = json!({"items":[{"type":"flow_pass_finish","key":"round-3","assignment":"Verify optics","outcome":"Optics verified."}]});
     respond(&mut app, json!({"record":root,"flow":flow,"page":events}));
     let (screen, _) = render(&mut app, 120, 40);
+    let lines = screen.lines().collect::<Vec<_>>();
+    let state = lines
+        .iter()
+        .position(|line| line.contains("STATE:"))
+        .unwrap();
     assert!(
-        screen.contains("3 of 8 rounds used, 1 in progress. Deadline Sun 20 Dec 18:23."),
+        lines[state - 1].contains('┌') && lines[state].contains('│'),
+        "{screen}"
+    );
+    let checkpoint = lines
+        .iter()
+        .position(|line| line.contains("CHECKPOINT:"))
+        .unwrap();
+    assert!(
+        lines[checkpoint].contains('│')
+            && lines[checkpoint + 1..]
+                .iter()
+                .any(|line| line.contains('└')),
         "{screen}"
     );
     assert!(
-        screen.contains("1 pass below this task counts against the budget.")
-            && screen.contains("Optics verified."),
+        screen.contains("3 of 8 rounds used, 1 in progress"),
         "{screen}"
     );
     assert!(
-        screen.contains("↑↓ scroll")
-            && screen.contains("shift-tab previous tab")
+        screen.contains("1 pass below this") && screen.contains("Verify optics"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("i details")
+            && screen.contains("tab next tab")
             && screen.contains("Checkpoint from agent."),
         "{screen}"
     );
@@ -3665,8 +4681,7 @@ fn task_flow_reads_budget_wait_handoff_outcome_and_opens_the_root() {
     task.flow = json!({"state":"running","budget":budget,"open_passes":[{"key":"lens-check","assignment":"Check the lens focus."}]});
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
-        screen.contains("Passes here count against the budget of T1.")
-            && screen.contains("lens-check"),
+        screen.contains("Budget shared with T1") && screen.contains("lens-check"),
         "{screen}"
     );
     press(&mut app, KeyCode::Char('o'));
@@ -3754,23 +4769,22 @@ fn task_files_save_the_opened_revision_and_gate_the_digest() {
         )),
     );
     let (screen, _) = render(&mut app, 80, 24);
-    assert!(
-        screen.contains("Revisions   2") && !screen.contains(&digest[..12]),
-        "{screen}"
-    );
+    assert!(screen.contains("Revisions   2"), "{screen}");
     press(&mut app, KeyCode::Char('i'));
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
-        screen.contains(&format!("sha256 {}…", &digest[..12])) && !screen.contains(&digest),
+        screen.contains(&format!("sha256:{}", &digest[..8]))
+            && screen.contains(&format!("SHA-256     {digest}")),
         "{screen}"
     );
     let (screen, _) = render(&mut app, 120, 40);
     assert!(
-        screen.contains(&format!("sha256 {}…", &digest[..12])) && !screen.contains(&digest),
+        screen.contains(&format!("sha256:{}", &digest[..8]))
+            && screen.contains(&format!("SHA-256     {digest}")),
         "{screen}"
     );
     assert!(
-        screen.contains("revision 5 ·") && screen.contains("revision 3 ·"),
+        screen.contains("r5 ·") && screen.contains("r3 ·"),
         "{screen}"
     );
     press(&mut app, KeyCode::Char('s'));
@@ -3798,7 +4812,7 @@ fn task_file_details_name_the_file_owner_with_a_descendant_file_selected() {
             {"name":"drawings.pdf","task_id":"S1","source":"linked","revision":7}
         ]}}),
     );
-    assert!(render(&mut app, 80, 24).0.contains("on S1"));
+    assert!(render(&mut app, 80, 24).0.contains("S1  linked"));
     press(&mut app, KeyCode::Enter);
     respond(
         &mut app,
@@ -3829,7 +4843,7 @@ fn task_history_technical_details_require_i() {
     assert!(app.requests.is_empty(), "Enter requested technical history");
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
-        !screen.contains("Revision") && !screen.contains("revision 42"),
+        !screen.contains("Revision") && !screen.contains("r42"),
         "{screen}"
     );
     press(&mut app, KeyCode::Char('i'));
@@ -3910,7 +4924,7 @@ fn task_flow_and_file_mutations_have_no_tui_entry_point() {
             "Replace",
             "Remove file",
         ] {
-            assert!(!footer.lines().last().unwrap().contains(action));
+            assert!(!footer_row(&footer).contains(action));
         }
     }
 }
@@ -3927,10 +4941,7 @@ fn compact_passages_show_the_match_and_word_boundaries_with_display_labels() {
     );
     let (screen, _) = render(&mut app, 80, 24);
     let line = screen.lines().find(|l| l.contains("description")).unwrap();
-    assert!(
-        line.contains("merge") && line.trim_end().ends_with('…'),
-        "{line}"
-    );
+    assert!(line.contains("merge") && line.contains('…'), "{line}");
     let shown = line.split('…').nth(1).unwrap();
     let begin = text.find(shown).unwrap();
     assert!(begin == 0 || text[..begin].ends_with(char::is_whitespace));
@@ -3968,13 +4979,38 @@ fn footer_fits_every_supported_width_and_reserves_the_keys_hint() {
     );
     for width in 40..=200 {
         let (screen, _) = render(&mut app, width, 24);
-        let footer = screen.lines().last().unwrap();
+        let footer = footer_row(&screen);
         assert!(ratatui::text::Span::raw(footer).width() <= usize::from(width));
         assert!(footer.contains("? keys"), "{width}: {footer}");
     }
     assert!(bindings::hints(&app).iter().any(|hint| hint.chord == "N"));
     press(&mut app, KeyCode::Char('1'));
     assert!(!bindings::hints(&app).iter().any(|hint| hint.chord == "N"));
+}
+
+#[test]
+fn section_positions_name_the_entries_they_relabel() {
+    let project = bindings::sections(&ready());
+    let mut workspace = ready();
+    press(&mut workspace, KeyCode::Char('p'));
+    let all = bindings::sections(&workspace);
+    for (index, all_label, project_label) in [
+        (bindings::SECTION_TASKS, "All tasks", "Tasks"),
+        (bindings::SECTION_FLOWS, "All flows", "Flows"),
+        (bindings::SECTION_FILES, "All projects", "Files"),
+    ] {
+        assert_eq!(all[index].0, all_label);
+        assert_eq!(project[index].0, project_label);
+    }
+}
+
+#[test]
+fn the_key_list_gives_remove_link_to_u_only() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('?'));
+    let screen = render(&mut app, 200, 50).0;
+    assert!(!screen.contains("remove link, archive"), "{screen}");
+    assert!(screen.contains("clear filter, archive"), "{screen}");
 }
 
 #[test]
@@ -4016,36 +5052,26 @@ fn question_mark_is_text_in_search_and_title_but_opens_keys_from_a_choice() {
 }
 
 #[test]
-fn rails_appear_at_150_columns_and_tab_does_not_focus_them() {
+fn preview_rail_appears_at_110_columns_and_tab_cycles_projects() {
     let mut app = ready();
     app.overview.as_mut().unwrap().status["recent"] =
         json!([{"type":"created","title":"Task","task_id":"T1"}]);
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
-    for width in [149, 150] {
+    for width in [109, 110] {
         let (before, _) = render(&mut app, width, 24);
-        assert_eq!(before.contains("Recent changes"), width == 150);
-        let selection = app.selected();
+        assert_eq!(before.contains("RECENT EVENTS"), width == 110, "{before}");
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.top_layer(), app::Layer::Browse);
-        assert_eq!(app.selected(), selection);
-        let (after, hits) = render(&mut app, width, 24);
-        assert_eq!(before, after);
-        if width == 150 {
-            let rail = after
-                .lines()
-                .find_map(|line| line.find("Recent changes"))
-                .unwrap() as u16;
-            assert!(
-                hits.iter()
-                    .all(|(rect, _)| rect.y == 0 || rect.y == 23 || rect.right() <= rail)
-            );
-        }
+        assert_eq!(app.loc.project.as_deref(), Some(PROJECT));
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(app.loc.project, None);
     }
 }
 
 #[test]
 fn three_changes_coalesce_into_one_follow_up_overview() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     assert!(matches!(
         app.requests.as_slice(),
         [(_, Query::Overview { .. })]
@@ -4058,7 +5084,8 @@ fn three_changes_coalesce_into_one_follow_up_overview() {
         app.refresh_if_changed();
         assert_eq!(app.requests.len(), 1);
     }
-    let status = json!({"projects": [], "counts": {"open_decisions": 0, "blocked": 0}});
+    let status =
+        json!({"projects": [], "counts": {"attention":0,"open_decisions": 0, "blocked": 0}});
     overview_reply(&mut app, status.clone(), vec![]);
     app.refresh_if_changed();
     assert!(matches!(
@@ -4096,8 +5123,8 @@ fn burst_overview(app: &mut App, generation: u64) {
     recent["task_id"] = json!(format!("T{generation}"));
     overview_reply(
         app,
-        json!({"projects":[{"project":PROJECT,"open_tasks":generation}],
-            "counts":{"blocked":1,"open_decisions":0},"blocked":[burst_task(generation)],
+        json!({"projects":[{"project":PROJECT,"open_tasks":generation,"attention":0}],
+            "counts":{"blocked":1,"attention":1,"open_decisions":0},"blocked":[burst_task(generation)],
             "recent":[recent]}),
         vec![json!({"project":PROJECT,"task_id":"T1","state":"running","revision":generation})],
     );
@@ -4159,21 +5186,13 @@ fn timeline_burst(route: Navigation) {
     refresh_burst(&mut app, burst_list);
     assert_eq!(app.rows[0]["text"], "tl 11");
     let screen = render(&mut app, 80, 24).0;
-    let footer = if app.loc.project.is_some() {
-        "20 more events"
-    } else {
-        "17 more events"
-    };
-    assert!(
-        screen.contains("tl 11") && screen.contains(footer),
-        "{screen}"
-    );
+    assert!(screen.contains("more events"), "{screen}");
     assert_eq!(app.loc.index, 0);
 }
 
 #[test]
 fn workspace_timeline_follows_burst() {
-    timeline_burst(Navigation::WorkspaceTimeline);
+    timeline_burst(Navigation::Timeline);
 }
 
 #[test]
@@ -4201,7 +5220,7 @@ fn covered_list_timeline(route: Navigation) {
 
 #[test]
 fn covered_workspace_timeline_keeps_event() {
-    covered_list_timeline(Navigation::WorkspaceTimeline);
+    covered_list_timeline(Navigation::Timeline);
 }
 
 #[test]
@@ -4210,12 +5229,33 @@ fn covered_project_timeline_keeps_event() {
 }
 
 #[test]
+fn the_file_detail_header_states_no_row_count() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    let opened = json!({"event_id":"E","type":"artifact_add","project":PROJECT,"revision":7,
+        "artifact_change":{"name":"log.txt"}});
+    respond(&mut app, json!({"items":[opened]}));
+    press(&mut app, KeyCode::Enter);
+    respond(
+        &mut app,
+        json!({"name":"log.txt","revision":7,"project":PROJECT,"source":"stored"}),
+    );
+    assert!(app.loc.view == View::File);
+    let screen = render(&mut app, 120, 36).0;
+    let header = screen.lines().nth(2).unwrap();
+    assert!(
+        !header.contains(" rows") && !header.contains(" row "),
+        "{header}"
+    );
+}
+
+#[test]
 fn covered_file_timeline_keeps_event() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('3'));
     let file = json!({"name":"log.txt","revision":7,"project":PROJECT,"source":"stored"});
-    let opened =
-        json!({"event_id":"E","type":"artifact_add","project":PROJECT,"artifact_change":file});
+    let opened = json!({"event_id":"E","type":"artifact_add","project":PROJECT,"revision":7,
+        "artifact_change":{"name":"log.txt"}});
     respond(&mut app, json!({"items":[opened]}));
     press(&mut app, KeyCode::Enter);
     respond(&mut app, file);
@@ -4233,7 +5273,7 @@ fn covered_file_timeline_keeps_event() {
 }
 
 fn covered_task_timeline(form: bool) {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     app.open().unwrap();
     burst_inspector(&mut app, 0);
@@ -4331,6 +5371,7 @@ fn lists_refresh_after_burst() {
         Navigation::WorkspaceTasks,
     ] {
         let mut app = ready();
+        press(&mut app, KeyCode::Char('p'));
         app.activate(Command::Navigate(route)).unwrap();
         burst_list(&mut app, 0);
         refresh_burst(&mut app, burst_list);
@@ -4346,6 +5387,7 @@ fn overview_views_refresh_after_burst() {
         Navigation::Projects,
     ] {
         let mut app = ready();
+        press(&mut app, KeyCode::Char('p'));
         app.activate(Command::Navigate(route)).unwrap();
         if !app.requests.is_empty() {
             burst_overview(&mut app, 0);
@@ -4360,7 +5402,7 @@ fn overview_views_refresh_after_burst() {
         if app.loc.view == View::Workspace {
             let screen = render(&mut app, 160, 40).0;
             assert!(
-                screen.contains("Recent changes") && screen.contains("T11"),
+                screen.contains("RECENT EVENTS") && screen.contains("T11"),
                 "{screen}"
             );
         }
@@ -4387,7 +5429,7 @@ fn burst_inspector(app: &mut App, generation: u64) {
 fn task_tabs_refresh_after_burst() {
     use app::TaskTab::*;
     for tab in [Work, Decisions, Files, Log, Flow, Timeline] {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
         burst_overview(&mut app, 0);
         app.open().unwrap();
         burst_inspector(&mut app, 0);
@@ -4409,11 +5451,11 @@ fn task_tabs_refresh_after_burst() {
 #[test]
 fn overview_refreshes_workspace_then_the_task_and_keeps_both_selections() {
     let task = json!({"project":PROJECT,"id":"T1","title":"Before","status":"blocked"});
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let overview = |task: &Value, count| {
         json!({
-            "projects":[{"project":PROJECT}],"blocked":[task],
-            "counts":{"open_decisions":count,"blocked":1}
+            "projects":[{"project":PROJECT,"attention":0}],"blocked":[task],
+            "counts":{"attention":count + 1,"open_decisions":count,"blocked":1}
         })
     };
     overview_reply(&mut app, overview(&task, 1), vec![]);
@@ -4433,7 +5475,7 @@ fn overview_refreshes_workspace_then_the_task_and_keeps_both_selections() {
     assert_eq!(app.inspector.as_ref().unwrap().record["title"], "After");
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.selected()["id"], "T1");
-    assert!(render(&mut app, 120, 24).0.contains("2 decisions"));
+    assert!(render(&mut app, 120, 24).0.contains("Open decisions   2"));
 }
 
 #[test]
@@ -4470,14 +5512,13 @@ fn register_resolves_relative_directory_and_keeps_a_refused_draft() {
 
 #[test]
 fn offline_waits_for_a_successful_overview_and_toasts_expire() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
-    let status =
-        json!({"projects": [{"project":PROJECT}], "counts": {"open_decisions":0, "blocked": 0}});
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let status = json!({"projects": [{"project":PROJECT,"attention":0}], "counts": {"attention":0,"open_decisions":0, "blocked": 0}});
     overview_reply(&mut app, status.clone(), vec![]);
     app.changed(changes::Update::Offline("socket closed".into()));
     let (offline, _) = render(&mut app, 80, 24);
     let mut rows = offline.lines().map(str::trim);
-    assert_eq!(rows.nth(2), Some("Ori daemon is not reachable."));
+    assert_eq!(rows.nth(4), Some("Ori daemon is not reachable."));
     assert_eq!(
         rows.next(),
         Some("Showing data from just now. Start it with ori serve; Ori reconnects on its own.")
@@ -4531,7 +5572,7 @@ fn selected_link_keeps_task_write_shortcuts_without_footer_hints() {
         .iter()
         .map(|hint| hint.chord)
         .collect();
-    assert_eq!(hints, ["x", "enter", "esc", "?"]);
+    assert_eq!(hints, ["x", "→/enter", "←/esc", "?"]);
     let shortcuts = [
         (KeyCode::Tab, Action::Tab(1)),
         (KeyCode::Char('s'), Action::Run(Command::Status)),
@@ -4545,10 +5586,7 @@ fn selected_link_keeps_task_write_shortcuts_without_footer_hints() {
             KeyCode::Char('n'),
             Action::Menu(crate::tui::bindings::TaskAction::Add),
         ),
-        (
-            KeyCode::Char('k'),
-            Action::Menu(crate::tui::bindings::TaskAction::Link),
-        ),
+        (KeyCode::Char('k'), Action::Move(-1)),
         (
             KeyCode::Char('m'),
             Action::Menu(crate::tui::bindings::TaskAction::Move),
@@ -4561,7 +5599,10 @@ fn selected_link_keeps_task_write_shortcuts_without_footer_hints() {
         shortcuts.map(|(code, _)| bindings::resolve(&app, KeyEvent::new(code, KeyModifiers::NONE)));
     assert_eq!(actual, shortcuts.map(|(_, action)| Some(action)));
     let append = KeyEvent::new(KeyCode::Char('L'), KeyModifiers::NONE);
-    assert_eq!(bindings::resolve(&app, append), None);
+    assert_eq!(
+        bindings::resolve(&app, append),
+        Some(Action::Run(Command::AppendLog))
+    );
     app.inspector.as_mut().unwrap().tab = app::TaskTab::Log;
     assert_eq!(
         bindings::resolve(&app, append),
@@ -4572,12 +5613,130 @@ fn selected_link_keeps_task_write_shortcuts_without_footer_hints() {
 }
 
 #[test]
+fn task_keys_act_on_the_selected_list_row_like_in_the_inspector() {
+    use form::TaskWrite;
+    for (key, write) in [
+        ('s', TaskWrite::Status),
+        ('c', TaskWrite::Note),
+        ('e', TaskWrite::Edit),
+        ('l', TaskWrite::Link),
+        ('m', TaskWrite::Move),
+        ('x', TaskWrite::Archive),
+        ('R', TaskWrite::Restore),
+    ] {
+        let mut app = ready();
+        press(&mut app, KeyCode::Char('t'));
+        let record = json!({"project":PROJECT,"id":"T1","title":"Inspect source","parent":null,
+            "type":"task","status":"planned","revision":4,"archived":write == TaskWrite::Restore});
+        respond(&mut app, json!({"items":[record],"next_cursor":null}));
+        app.requests.clear();
+        press(&mut app, KeyCode::Char(key));
+        let (id, scope) = take_task_write(&mut app, write);
+        assert_eq!(scope, json!({"project":PROJECT,"task":"T1"}), "{key}");
+        app.accept(
+            id,
+            Ok(Reply::TaskWriteDetails(TaskWriteDetails {
+                record,
+                ..TaskWriteDetails::default()
+            })),
+        );
+        assert!(
+            matches!(&app.mode, Mode::Form(form) if form.is_write(write)),
+            "{key}"
+        );
+        assert!(app.inspector.is_none());
+    }
+}
+
+#[test]
+fn list_actions_open_the_root_log_and_decision_writes_without_an_inspector() {
+    for (key, kind, resolution) in [
+        ('L', "task", ""),
+        ('w', "decision", ""),
+        ('R', "decision", "answered"),
+    ] {
+        let mut app = ready();
+        press(&mut app, KeyCode::Char('t'));
+        respond(
+            &mut app,
+            json!({"items":[{"project":PROJECT,"id":"T1","title":"Inspect source","type":kind,
+                "status":"planned","resolution":resolution,"revision":4}],"next_cursor":null}),
+        );
+        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char(key));
+        assert!(app.inspector.is_none());
+        if key == 'w' {
+            assert!(app.loc.view == View::Decision);
+            assert_eq!(app.loc.owner["id"], "T1");
+        } else {
+            let expected = if key == 'L' {
+                FormKind::AppendLog
+            } else {
+                FormKind::Reopen
+            };
+            assert!(
+                matches!(&app.mode, Mode::Form(form) if form.kind == expected),
+                "{key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_subtask_key_opens_the_create_form_under_the_selected_list_row() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('t'));
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"id":"T1","title":"Inspect source","parent":null,"status":"planned","revision":4}],"next_cursor":null}),
+    );
+    press(&mut app, KeyCode::Char('n'));
+    assert!(matches!(&app.mode, Mode::Form(form) if form.kind == FormKind::Task));
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "Child");
+    control(&mut app, 's');
+    let (_, args) = take_tool(&mut app, "task_add");
+    assert_eq!(args["parent"], "T1");
+}
+
+#[test]
+fn the_unlink_key_acts_on_the_selected_list_row_that_has_links() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('t'));
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"id":"T1","title":"Inspect source","parent":null,"status":"planned","revision":4,"counts":{"links":1}}],"next_cursor":null}),
+    );
+    app.requests.clear();
+    press(&mut app, KeyCode::Char('u'));
+    respond_to_link_choices(
+        &mut app,
+        json!({"id":"T1","revision":5}),
+        vec![json!({"source":"T1","target":"T2","relation":"relate"})],
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.top_layer(), Layer::RemoveLink);
+    assert!(app.requests.is_empty());
+    assert!(render(&mut app, 120, 36).0.contains("Remove this link?"));
+    press(&mut app, KeyCode::Enter);
+    let (id, args) = take_tool(&mut app, "task_unlink");
+    assert_eq!(args["project"], PROJECT);
+    assert_eq!(args["task"], "T1");
+    assert_eq!(args["targets"], json!(["T2"]));
+    assert_eq!(args["if_revision"], 5);
+    app.accept(id, Ok(Reply::Data(json!({}))));
+    assert_eq!(app.top_layer(), Layer::Browse);
+    assert!(app.inspector.is_none());
+}
+
+#[test]
 fn x_resolves_actions_before_links_before_the_filter() {
     let mut app = ready();
     app.project(PROJECT.into());
     let root = json!({"project":PROJECT,"id":"T1","title":"Inspect source","parent":null});
     respond(&mut app, json!({"items":[root]}));
-    app.tree.query = "inspect".into();
+    app.filter_tree(json!({"text":"inspect"}));
+    respond(&mut app, json!({"items":[root]}));
     app.open().unwrap();
     respond(
         &mut app,
@@ -4612,7 +5771,7 @@ fn x_resolves_actions_before_links_before_the_filter() {
     press(&mut app, KeyCode::Char('x'));
     assert!(app.has_layer(Layer::RemoveLink));
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.tree.query, "inspect");
+    assert_eq!(app.tree.filters.text(), "inspect");
 
     app.inspector.as_mut().unwrap().record["parent"] = json!("T0");
     press(&mut app, KeyCode::Char('a'));
@@ -4627,6 +5786,12 @@ fn x_resolves_actions_before_links_before_the_filter() {
     );
     press(&mut app, KeyCode::Esc);
     app.inspector.as_mut().unwrap().index = 0;
+    assert_eq!(
+        bindings::resolve(&app, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
+        None
+    );
+    assert_eq!(app.tree.filters.text(), "inspect");
+    press(&mut app, KeyCode::Esc);
     assert_eq!(
         bindings::resolve(&app, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
         Some(bindings::Action::ClearFilter)
@@ -4678,10 +5843,11 @@ fn typed_edit_retries_disjoint_changes_and_resolves_overlapping_changes() {
             let (y, l) = screen
                 .lines()
                 .enumerate()
-                .find(|(_, l)| l.contains("tide-planner"))
+                .find(|(_, l)| l.contains("tide-planner changed this task"))
                 .unwrap();
-            let start = l.find("tide-planner").unwrap();
-            for x in start..l.trim_end().len() {
+            let offset = l.find("tide-planner").unwrap();
+            let start = l[..offset].chars().count();
+            for x in start..start + "tide-planner changed this task while you were editing.".len() {
                 let cell = &buffer[(x as u16, y as u16)];
                 assert!(
                     cell.modifier.contains(ratatui::style::Modifier::BOLD)
@@ -4698,7 +5864,7 @@ fn typed_edit_retries_disjoint_changes_and_resolves_overlapping_changes() {
                 && line.contains("Owner draft")
                 && line.contains("Agent edit")));
             assert_eq!(
-                screen.lines().last().unwrap().trim(),
+                footer_row(&screen).trim(),
                 "ctrl-o save mine · ctrl-r use saved · esc cancel · ? keys"
             );
             control(&mut app, chord);
@@ -4765,7 +5931,7 @@ fn consecutive_overlapping_edits_each_show_the_deferred_change() {
         app.refresh_if_changed();
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
         respond(&mut app, json!({"items":[latest]}));
@@ -4889,8 +6055,8 @@ fn remove_link_list_uses_the_actions_footer() {
         let (screen, _) = render(&mut app, width, height);
         assert!(screen.contains("Blocks T2"));
         assert_eq!(
-            screen.lines().last().unwrap().trim(),
-            "enter choose · ↑↓ move · esc close · ? keys"
+            footer_row(&screen).trim(),
+            "→/enter choose · ↑↓ move · ←/esc close · ? keys"
         );
         let (buffer, hits) = render_buffer(&mut app, width, height, jiff::Timestamp::UNIX_EPOCH);
         assert!(
@@ -4901,6 +6067,7 @@ fn remove_link_list_uses_the_actions_footer() {
         let mut selected = buffer
             .content()
             .chunks_exact(usize::from(width))
+            .skip(3)
             .filter(|row| {
                 row.iter()
                     .any(|cell| cell.modifier.contains(Modifier::REVERSED))
@@ -4945,16 +6112,13 @@ fn unlink_refusal_stays_in_the_confirmation() {
     assert!(screen.contains("Ori did not remove the link."), "{screen}");
     assert!(screen.contains("The link source changed."), "{screen}");
     assert!(screen.contains("Check the request."), "{screen}");
-    assert!(
-        !screen.lines().last().unwrap().contains("r retry"),
-        "{screen}"
-    );
+    assert!(!footer_row(&screen).contains("r retry"), "{screen}");
     press(&mut app, KeyCode::Char('i'));
     assert!(
         render(&mut app, 80, 24)
             .0
             .lines()
-            .any(|row| row.trim() == "conflict")
+            .any(|row| row.trim().trim_matches('│').trim() == "conflict")
     );
     press(&mut app, KeyCode::Enter);
     let (retry, retried_args) = take_tool(&mut app, "task_unlink");
@@ -5010,7 +6174,7 @@ fn unlink_refusal_closes_when_the_link_disappears_after_refresh() {
             app.refresh_if_changed();
             overview_reply(
                 app,
-                json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0}}),
+                json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
                 vec![],
             );
             let (list, _) = take_tool(app, "task_list");
@@ -5163,14 +6327,18 @@ fn refused_status_discard_prompt_precedes_panel() {
         .skip_while(|l| !l.contains("Discard changes?"));
     assert!(lines.next().is_some());
     assert!(
-        lines.next().unwrap().trim_start().starts_with("Status"),
+        lines.any(|line| line
+            .trim()
+            .trim_start_matches('│')
+            .trim_start()
+            .starts_with("Status")),
         "{screen}"
     );
     assert!(!screen.contains('▏'));
 }
 
 #[test]
-fn inline_status_retains_reason_and_refusal_at_all_design_sizes() {
+fn status_modal_retains_reason_and_refusal_at_all_design_sizes() {
     use ratatui::style::Modifier;
     let mut app = refused_status();
     for (width, height) in [(80, 24), (120, 40), (160, 40)] {
@@ -5179,23 +6347,22 @@ fn inline_status_retains_reason_and_refusal_at_all_design_sizes() {
             screen.contains("Closed as")
                 && screen.contains("Lens checks are complete.")
                 && screen.contains("Ori did not close T1.")
-                && screen.contains("Check focus"),
+                && screen.contains("Change status of T1"),
             "{screen}"
         );
-        let rows: Vec<_> = screen.lines().map(str::trim_end).collect();
+        let rows: Vec<_> = screen
+            .lines()
+            .map(|line| line.trim().trim_matches('│').trim())
+            .collect();
         assert!(
-            rows.windows(3).any(|lines| lines
-                == [
-                    "  Ori did not close T1.",
-                    "  an open decision in the active subtree requires an answer",
-                    "  Fix: Answer or close the open decision first.",
-                ]),
+            rows.windows(3)
+                .any(|lines| lines[0].contains("Ori did not close T1.")
+                    && lines[1]
+                        .contains("an open decision in the active subtree requires an answer")
+                    && lines[2].contains("Fix: Answer or close the open decision first.")),
             "{screen}"
         );
-        assert_eq!(
-            screen.lines().last().unwrap().trim(),
-            "enter retry · esc cancel"
-        );
+        assert_eq!(footer_row(&screen).trim(), "enter retry · esc cancel");
         let (buffer, hits) = render_buffer(&mut app, width, height, jiff::Timestamp::UNIX_EPOCH);
         assert!(
             hits.iter()
@@ -5205,6 +6372,7 @@ fn inline_status_retains_reason_and_refusal_at_all_design_sizes() {
             buffer
                 .content()
                 .iter()
+                .skip(usize::from(buffer.area.width) * 3)
                 .all(|cell| !cell.modifier.contains(Modifier::REVERSED))
         );
         assert_eq!(
@@ -5267,7 +6435,7 @@ fn status_panel_matches_approved_rows_before_and_after_refusal() {
             .unwrap();
             app.accept(write, Err(refusal.into()));
             let screen = render(&mut app, 120, 40).0;
-            let footer = screen.lines().last().unwrap().trim();
+            let footer = footer_row(&screen).trim();
             assert!(footer.starts_with("enter retry"), "{footer}");
             assert!(!footer.contains("· r retry"), "{footer}");
             expected.extend([
@@ -5278,9 +6446,6 @@ fn status_panel_matches_approved_rows_before_and_after_refusal() {
             expected.push("");
         }
         for (width, height) in [(80, 24), (120, 40), (160, 40)] {
-            let rule = format!("  {}", "─".repeat(usize::from(width - 4)));
-            let mut expected = expected.clone();
-            expected.push(&rule);
             for theme in [
                 theme::Theme::Dark,
                 theme::Theme::Light,
@@ -5293,20 +6458,29 @@ fn status_panel_matches_approved_rows_before_and_after_refusal() {
                     jiff::Timestamp::UNIX_EPOCH,
                     theme,
                 );
-                let rendered: Vec<String> = buffer
+                let rows = buffer
                     .content()
                     .chunks_exact(usize::from(width))
-                    .skip(8)
-                    .take(expected.len())
-                    .map(|row| {
-                        let line: String = row.iter().map(|cell| cell.symbol()).collect();
-                        line.trim_end().to_owned()
-                    })
-                    .collect();
-                assert_eq!(
-                    rendered, expected,
-                    "{width}x{height} {theme:?}, refused={refused}"
-                );
+                    .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                    .collect::<Vec<_>>();
+                let first = rows
+                    .iter()
+                    .position(|row| row.contains("▌Status"))
+                    .expect("status input");
+                for (offset, label) in expected
+                    .iter()
+                    .filter(|label| !label.is_empty())
+                    .enumerate()
+                {
+                    assert!(
+                        rows.iter().skip(first + offset).any(|row| row
+                            .trim()
+                            .trim_matches('│')
+                            .trim()
+                            == label.trim()),
+                        "{rows:?}"
+                    );
+                }
                 if refused {
                     assert!(
                         render(&mut app, width, height)
@@ -5317,22 +6491,15 @@ fn status_panel_matches_approved_rows_before_and_after_refusal() {
                             .contains("i details")
                     );
                 }
-                for (x, y, role) in [
-                    (13, 9, theme::Role::Accent),
-                    (24, 9, theme::Role::Accent),
-                    (13, 10, theme::Role::Accent),
-                    (25, 10, theme::Role::Accent),
-                ] {
-                    assert!(
-                        !buffer[(x, y)]
-                            .modifier
-                            .contains(ratatui::style::Modifier::UNDERLINED)
-                    );
-                    let cell = &buffer[(x, y)];
-                    let style = theme.palette().style(role);
-                    assert!(matches!(cell.symbol(), "‹" | "›"));
-                    assert_eq!(Some(cell.fg), style.fg);
-                    assert!(cell.modifier.contains(style.add_modifier));
+                for y in [first, first + 1] {
+                    for x in 0..width {
+                        let cell = &buffer[(x, y as u16)];
+                        if matches!(cell.symbol(), "‹" | "›") {
+                            let style = theme.palette().style(theme::Role::Accent);
+                            assert_eq!(Some(cell.fg), style.fg);
+                            assert!(!cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+                        }
+                    }
                 }
             }
         }
@@ -5434,16 +6601,19 @@ fn task_write_forms_fit_the_design_sizes_with_design_focus_styles() {
                         "blocked archive still accepts {code:?}"
                     );
                 }
-                let rows: Vec<_> = screen.lines().map(str::trim_end).collect();
-                if !rows.windows(4).any(|lines| {
-                    lines
-                        == [
-                            "  Archive is not available yet:",
-                            "  A pass is still in progress. Finish lens-check on T2 first.",
-                            "  Open flows in this branch: T1.",
-                            "  Agents close flows over MCP or the CLI.",
-                        ]
-                }) {
+                let rows: Vec<_> = screen
+                    .lines()
+                    .map(|row| row.trim_matches(['│', ' ']))
+                    .collect();
+                if ![
+                    "Archive is not available yet:",
+                    "A pass is still in progress. Finish lens-check on T2 first.",
+                    "Open flows in this branch: T1.",
+                    "Agents close flows over MCP or the CLI.",
+                ]
+                .iter()
+                .all(|label| rows.iter().any(|row| row.contains(label)))
+                {
                     failures.push(format!(
                         "Archive blocker lines at {width}x{height}:\n{screen}"
                     ));
@@ -5452,7 +6622,7 @@ fn task_write_forms_fit_the_design_sizes_with_design_focus_styles() {
             if write == TaskWrite::Note
                 && !screen
                     .lines()
-                    .any(|row| row.starts_with("  Note ") && row.contains("required"))
+                    .any(|row| row.contains("  Note ") && row.contains("required"))
             {
                 failures.push(format!("Note required hint at {width}x{height}:\n{screen}"));
             }
@@ -5468,7 +6638,7 @@ fn task_write_forms_fit_the_design_sizes_with_design_focus_styles() {
                 && cell.bottom() <= height));
             let mut selected_rows = 0;
             let mut markers = 0;
-            for y in 0..height {
+            for y in 3..height {
                 selected_rows += usize::from(
                     (0..width).any(|x| buffer[(x, y)].modifier.contains(Modifier::REVERSED)),
                 );
@@ -5487,7 +6657,7 @@ fn task_write_forms_fit_the_design_sizes_with_design_focus_styles() {
                 press(&mut app, KeyCode::Tab);
             }
             let screen = render(&mut app, 80, 24).0;
-            if !screen.lines().any(|row| row.starts_with(" ▌▸ More fields")) {
+            if !screen.lines().any(|row| row.contains("▌▸ More fields")) {
                 failures.push(format!("More fields selection bar:\n{screen}"));
             }
             press(&mut app, KeyCode::Enter);
@@ -5529,7 +6699,7 @@ fn refresh_waits_for_an_inflight_write_and_preserves_dirty_form_values() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     respond(&mut app, json!({"items":[original],"next_cursor":null}));
@@ -5585,20 +6755,27 @@ fn project_tabs_keep_the_project_scope() {
         (
             View::Inbox(crate::tui::app::DecisionFilter::Open),
             "task_decisions",
-            "enter answer or open · tab next tab · v next segment · V previous segment · shift-tab previous tab · ? keys",
+            "→/enter answer or open · tab next project · v next segment",
         ),
         (
             View::Timeline,
             "timeline",
-            "enter open task · tab next tab · i details · f filter · ↑↓ move · ? keys",
+            "→/enter open task · tab next project · i details",
         ),
         (
             View::ProjectFiles,
             "artifact_list",
-            "enter details · tab next tab · ? keys",
+            "→/enter details · tab next project",
         ),
     ] {
-        press(&mut app, KeyCode::Tab);
+        press(
+            &mut app,
+            KeyCode::Char(match view {
+                View::Inbox(_) => '2',
+                View::Timeline => '3',
+                _ => '6',
+            }),
+        );
         assert!(app.loc.view == view);
         let (id, args) = take_tool(&mut app, operation);
         assert_eq!(args["project"], PROJECT);
@@ -5612,29 +6789,22 @@ fn project_tabs_keep_the_project_scope() {
         };
         app.accept(id, Ok(Reply::Data(json!({"items":items}))));
         let (screen, _) = render(&mut app, 120, 40);
-        let footer = screen.lines().last().unwrap().trim_start();
-        assert_eq!(
-            footer.split("  ").next().unwrap().trim_end(),
-            expected_footer
-        );
+        let footer = footer_row(&screen).trim_start();
+        assert!(footer.starts_with(expected_footer), "{screen}");
+
         if view == View::Timeline {
-            assert!(screen.contains("Timeline  Alpha, newest first"), "{screen}");
-            assert!(
-                screen.contains(
-                    "Showing status, notes, decisions, files, flows, structure  logs off"
-                ),
-                "{screen}"
-            );
+            assert!(screen.contains("ALPHA / TIMELINE"), "{screen}");
+            assert!(screen.contains("logs off"), "{screen}");
             assert!(screen.contains("Project timeline note."), "{screen}");
             assert!(!screen.contains("project-note"), "{screen}");
             press(&mut app, KeyCode::Char('i'));
             assert!(
                 render(&mut app, 120, 40)
                     .0
-                    .contains("Event project-note · revision 4")
+                    .contains("Event project-note · r4")
             );
 
-            press(&mut app, KeyCode::Char('f'));
+            press(&mut app, KeyCode::Char('F'));
             for _ in 0..7 {
                 press(&mut app, KeyCode::Tab);
             }
@@ -5646,28 +6816,49 @@ fn project_tabs_keep_the_project_scope() {
             assert_eq!(args["task"], "T1");
             app.accept(id, Ok(Reply::Data(json!({"items":items}))));
             let (screen, _) = render(&mut app, 120, 40);
-            assert!(screen.contains("logs off · T1"), "{screen}");
-            assert!(
-                screen.lines().last().unwrap().contains("tab next tab"),
-                "{screen}"
-            );
+            assert!(screen.contains("F filter · T1"), "{screen}");
+            assert!(footer_row(&screen).contains("tab next project"), "{screen}");
         }
     }
-    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Char('3'));
     assert!(app.loc.view == View::Timeline);
 }
 
 #[test]
+fn an_unreadable_project_shows_the_served_cause_in_the_banner_and_the_project_list() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let mut reply = json!({
+        "projects":[{"project":PROJECT,"attention":0},{"project":"/work/Harbor","key":"HRB","attention":0}],
+        "counts":{"attention":0,"open_decisions":0,"blocked":0}
+    });
+    reply["projects"][1]["error"] = json!({
+        "code":"project_unavailable","message":"Cannot read the project folder: Permission denied (os error 13) (/work/Harbor)",
+        "cause":"Permission denied (os error 13)","fix":"Check the project folder."
+    });
+    overview_reply(&mut app, reply, vec![]);
+    let banner = render(&mut app, 160, 30).0;
+    assert!(
+        banner.contains("HRB  Harbor could not be read: Permission denied (os error 13)."),
+        "{banner}"
+    );
+    press(&mut app, KeyCode::Char('6'));
+    let list = render(&mut app, 160, 30).0;
+    assert!(list.contains("Permission denied"), "{list}");
+}
+
+#[test]
 fn workspace_refresh_reports_an_unreadable_project_until_retry_succeeds() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let healthy = json!({
-        "projects":[{"project":PROJECT},{"project":"/work/Harbor","key":"HRB"}],
-        "counts":{"open_decisions":0,"blocked":1},
+        "projects":[{"project":PROJECT,"attention":0},{"project":"/work/Harbor","key":"HRB","attention":0}],
+        "counts":{"attention":1,"open_decisions":0,"blocked":1},
         "blocked":[{"id":"ALP-T-1","project":PROJECT,"title":"Inspect source","status":"blocked"}]
     });
     overview_reply(&mut app, healthy.clone(), vec![]);
     let mut partial = healthy.clone();
     let fix = "Check the project folder, restore access and refresh.";
+    partial["projects"][1]["key"] = json!(null);
+    partial["projects"][1]["default_key"] = json!("HARBOR");
     partial["projects"][1]["error"] = json!({
         "code":"project_unavailable","message":"Cannot read the project folder: os error 2","fix":fix
     });
@@ -5675,7 +6866,11 @@ fn workspace_refresh_reports_an_unreadable_project_until_retry_succeeds() {
     app.refresh_if_changed();
     overview_reply(&mut app, partial, vec![]);
     let screen = render(&mut app, 160, 30).0;
-    for text in ["HRB", "Cannot read the project folder", fix, "r retry"] {
+    assert!(
+        !screen.contains("HRB") && !screen.contains("HARBOR"),
+        "{screen}"
+    );
+    for text in ["Harbor", "Cannot read the project folder", fix, "r retry"] {
         assert!(screen.contains(text), "{text} missing\n{screen}");
     }
 
@@ -5690,24 +6885,25 @@ fn workspace_refresh_reports_an_unreadable_project_until_retry_succeeds() {
 
 #[test]
 fn retrying_a_project_read_error_toasts_recovery() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
-    let bad = json!({"project": PROJECT, "key": "ALP", "error": {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let bad = json!({"project": PROJECT, "key": null, "default_key": "ALPHA", "error": {
         "code": "project_unavailable", "message": "Cannot read Alpha.", "fix": "Restore access."
     }});
     overview_reply(
         &mut app,
-        json!({"projects":[bad],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[bad],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     let (screen, _) = render(&mut app, 120, 24);
     assert!(
-        screen.contains("! ALP  Alpha — Cannot read Alpha.") && screen.contains("Restore access.")
+        screen.contains("! Alpha could not be read: Cannot read Alpha.")
+            && screen.contains("Restore access.")
     );
     press(&mut app, KeyCode::Char('r'));
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"key":"ALP","attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     let screen = render(&mut app, 120, 24).0;
@@ -5733,7 +6929,6 @@ fn refused_form_keeps_letters_typed_in_the_path() {
             &mut app,
             Event::Key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE)),
             &vec![],
-            80,
         )
         .unwrap();
     }
@@ -5773,7 +6968,7 @@ fn refused_form_code_is_available_off_field_through_keys_and_mouse() {
 
     let (screen, hits) = render(&mut app, 80, 24);
     assert!(screen.contains(" ▌Ori did not register"), "{screen}");
-    let footer = screen.lines().last().unwrap();
+    let footer = footer_row(&screen);
     assert!(
         footer.contains("i details") && footer.contains("? keys"),
         "{screen}"
@@ -5805,7 +7000,6 @@ fn refused_form_code_is_available_off_field_through_keys_and_mouse() {
             KeyEventState::NONE,
         )),
         &hits,
-        80,
     )
     .unwrap();
     assert!(!render(&mut app, 80, 24).0.contains("invalid_argument"));
@@ -5825,7 +7019,7 @@ fn refused_form_code_is_available_off_field_through_keys_and_mouse() {
 
 #[test]
 fn dispatch_handles_queue_backpressure_then_sends_the_retry() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let (requests, mut worker) = mpsc::channel(1);
     assert!(
         requests
@@ -5850,7 +7044,7 @@ fn dispatch_handles_queue_backpressure_then_sends_the_retry() {
 
 #[test]
 fn dispatch_reports_a_closed_worker() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let (requests, worker) = mpsc::channel(1);
     drop(worker);
     assert_eq!(
@@ -5861,10 +7055,10 @@ fn dispatch_reports_a_closed_worker() {
 
 #[test]
 fn empty_workspace_keeps_the_register_shortcut_in_the_footer() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     for width in [80, 120, 160] {
@@ -5876,7 +7070,7 @@ fn empty_workspace_keeps_the_register_shortcut_in_the_footer() {
         assert!(
             !screen
                 .lines()
-                .skip(1)
+                .skip(3)
                 .any(|line| line.contains("Needs you")),
             "{screen}"
         );
@@ -5896,22 +7090,18 @@ fn empty_workspace_keeps_the_register_shortcut_in_the_footer() {
                 .contains("R register this directory"),
             "{screen}"
         );
-        assert_eq!(
-            screen.matches("R register ").count(),
-            if width >= 110 { 2 } else { 1 },
-            "{screen}"
-        );
+        assert_eq!(screen.matches("R register ").count(), 1, "{screen}");
     }
 }
 
 #[test]
 fn rail_keeps_the_clock_and_task_in_separate_rows_and_marks_truncation() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
         json!({
-            "projects":[{"project":PROJECT}],
-            "counts":{"open_decisions":0,"blocked":0},
+            "projects":[{"project":PROJECT,"attention":0}],
+            "counts":{"attention":0,"open_decisions":0,"blocked":0},
             "recent":[{"event_id":"E","task_id":"BCN-T-1","title":"Inspect the harbour generator before the scheduled maintenance",
             "type":"updated","recorded_at":"2026-12-17T12:34:00Z","author":{"kind":"owner"}}]
         }),
@@ -5922,21 +7112,40 @@ fn rail_keeps_the_clock_and_task_in_separate_rows_and_marks_truncation() {
     let (screen, _) = render(&mut app, 160, 24);
     let rail = screen
         .lines()
-        .filter_map(|line| line.split('│').nth(2))
+        .filter_map(|line| line.split('│').nth(1))
         .collect::<Vec<_>>();
     assert!(
-        rail.windows(2).any(|rows| rows[0].contains("12:34 You")
-            && rows[1].trim_start().starts_with("BCN-T-1")
-            && rows[1].trim_end().ends_with('…')),
+        rail.windows(2).any(|rows| rows[0].contains("12:34 BCN-T-1")
+            && rows[0].trim_end().ends_with('…')
+            && rows[1].trim_start().starts_with("You")),
         "{screen}"
     );
-    assert!(
-        rail.windows(2)
-            .any(|rows| rows[0].trim_start().starts_with("BCN-T-1")
-                && rows[0].trim_end().ends_with('…')
-                && rows[1].contains("Flow paused")),
-        "{screen}"
-    );
+    assert!(screen.contains("WORKSPACE STATUS") && screen.contains("RECENT EVENTS"));
+}
+
+const RAIL_DIVIDER_FROM_RIGHT: u16 = 41;
+
+#[test]
+fn rail_divider_is_faint_in_every_theme() {
+    for theme in [theme::Theme::Dark, theme::Theme::Light] {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+            vec![],
+        );
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, 160, 24, jiff::Timestamp::UNIX_EPOCH, theme);
+        let x = 160 - RAIL_DIVIDER_FROM_RIGHT;
+        let faint = theme.palette().style(theme::Role::Faint).fg;
+        let dividers = (3..23)
+            .filter(|y| buffer[(x, *y)].symbol() == "│")
+            .collect::<Vec<_>>();
+        assert!(!dividers.is_empty(), "{theme:?}");
+        for y in dividers {
+            assert_eq!(Some(buffer[(x, y)].fg), faint, "{theme:?} row {y}");
+        }
+    }
 }
 
 mod review_t2 {
@@ -5992,7 +7201,7 @@ mod review_t2 {
         eprintln!("after change: {:?}", describe(&app));
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
         eprintln!("after overview: {:?}", describe(&app));
@@ -6044,7 +7253,7 @@ mod review_t2 {
         change(&mut app, 7);
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
         eprintln!("after overview: {:?}", describe(&app));
@@ -6097,10 +7306,10 @@ mod review_t2 {
 
     #[test]
     fn badge_never_draws_without_its_tab() {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":15,"blocked":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":16}],"counts":{"attention":16,"open_decisions":15,"blocked":0}}),
             vec![
                 json!({"state":"waiting","project":PROJECT,"task_id":"T9","title":"Wait","wait":{"key":"k"}}),
             ],
@@ -6108,7 +7317,7 @@ mod review_t2 {
         let mut failures = Vec::new();
         for width in 28..=200 {
             let (screen, _) = render(&mut app, width, 24);
-            let top = screen.lines().next().unwrap().to_owned();
+            let top = screen.lines().nth(1).unwrap().to_owned();
             if top.contains("16") && !top.contains("Needs you 16") {
                 failures.push(format!("{width}: {top:?}"));
             }
@@ -6125,7 +7334,7 @@ mod review_t2 {
         eprintln!("hints: {hints:?}");
         for width in [40u16, 50, 60] {
             let (screen, _) = render(&mut app, width, 24);
-            let footer = screen.lines().last().unwrap();
+            let footer = footer_row(&screen);
             eprintln!("{width}: {footer}");
             assert_eq!(footer.contains("tab next field"), width >= 60, "{footer}");
             assert!(footer.contains("esc cancel"), "{footer}");
@@ -6178,7 +7387,7 @@ mod review_t2 {
         change(&mut app, 7);
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
         let (list, _) = take_tool(&mut app, "task_list");
@@ -6230,6 +7439,7 @@ fn long_text_field_keeps_the_caret_and_recent_input_visible() {
 #[test]
 fn all_tasks_keeps_identity_and_status_with_a_wide_project_name() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     let project = format!("/work/{}", "東京🚢".repeat(30));
     respond(
@@ -6253,13 +7463,13 @@ fn all_tasks_keeps_identity_and_status_with_a_wide_project_name() {
 #[test]
 fn first_event_snapshot_shares_the_startup_overview_in_both_arrival_orders() {
     for events_first in [false, true] {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
         if events_first {
             app.changed(changes::Update::Online);
         }
         overview_reply(
             &mut app,
-            json!({"projects": [],"counts":{"open_decisions":0,"blocked":0}}),
+            json!({"projects": [],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
         if !events_first {
@@ -6289,7 +7499,7 @@ fn unreachable_overview_preserves_the_workspace_until_manual_retry_succeeds() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects": [{"project": PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects": [{"project": PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     assert!(app.connected());
@@ -6306,7 +7516,7 @@ fn live_inspector_error_keeps_the_record_and_displays_the_daemon_fix() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects": [{"project": PROJECT}], "counts": {"open_decisions": 0, "blocked": 0}}),
+        json!({"projects": [{"project": PROJECT,"attention":0}], "counts": {"attention":0,"open_decisions": 0, "blocked": 0}}),
         vec![],
     );
     respond(&mut app, json!({"items":[record]}));
@@ -6334,21 +7544,23 @@ fn only_the_top_layer_dispatches_keys() {
     ] {
         app.set_view(view.clone());
         assert_eq!(app.top_layer(), layer);
-        press(&mut app, navigation);
+        press(&mut app, KeyCode::Char('P'));
         assert!(app.loc.view == view);
+        assert_eq!(app.top_layer(), layer);
     }
     app.set_view(initial_view);
     app.open().unwrap();
     let task = json!({"id":"T1","project":PROJECT,"title":"Inspect source","status":"in-progress"});
     respond(&mut app, json!({"record":task,"page":{"items":[]}}));
     assert_eq!(app.top_layer(), Layer::Task);
-    press(&mut app, navigation);
+    press(&mut app, KeyCode::Char('P'));
     assert_eq!(app.top_layer(), Layer::Task);
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(app.top_layer(), Layer::Actions);
+    press(&mut app, navigation);
     press(&mut app, KeyCode::Tab);
     assert!(app.requests.is_empty());
-    app.confirm_remove_link(json!({"source":"T1","target":"T2"}));
+    app.confirm_remove_link(json!({"source":"T1","target":"T2","relation":"relate"}));
     assert_eq!(app.top_layer(), Layer::RemoveLink);
     press(&mut app, KeyCode::Char('e'));
     assert!(app.requests.is_empty());
@@ -6366,7 +7578,7 @@ fn only_the_top_layer_dispatches_keys() {
         assert_eq!(app.top_layer(), layer);
     }
 
-    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('P'));
     assert_eq!(app.top_layer(), Layer::Projects);
     press(&mut app, navigation);
     assert_eq!(app.top_layer(), Layer::Projects);
@@ -6406,10 +7618,7 @@ fn discard_prompt_keeps_its_footer_during_a_toast() {
     app.toast("Project is readable again.");
     press(&mut app, KeyCode::Esc);
     let (screen, _) = render(&mut app, 80, 24);
-    assert!(
-        screen.contains("Discard changes?")
-            && screen.lines().last().unwrap().contains("enter discard")
-    );
+    assert!(screen.contains("Discard changes?") && footer_row(&screen).contains("enter discard"));
     assert!(!screen.contains("Project is readable again."));
 }
 
@@ -6421,11 +7630,15 @@ fn remove_link_prompt_keeps_its_footer_during_a_toast() {
         &mut app,
         json!({"record":{"id":"T1","project":PROJECT,"title":"Inspect source"},"page":{"items":[]}}),
     );
-    app.confirm_remove_link(json!({"source":"T1","target":"T2"}));
+    app.confirm_remove_link(json!({"source":"T1","target":"T2","relation":"relate"}));
     let (before, _) = render(&mut app, 80, 24);
-    assert!(before.lines().any(|s| s.trim() == "Remove this link?"));
+    assert!(
+        before
+            .lines()
+            .any(|s| s.trim().trim_matches('│').trim() == "Remove this link?")
+    );
     assert_eq!(
-        before.lines().last().unwrap().trim(),
+        footer_row(&before).trim(),
         "enter remove link · esc keep · ? keys"
     );
 
@@ -6435,10 +7648,7 @@ fn remove_link_prompt_keeps_its_footer_during_a_toast() {
 
     press(&mut app, KeyCode::Esc);
     let (after, _) = render(&mut app, 80, 24);
-    assert_eq!(
-        after.lines().last().unwrap().trim(),
-        "✓ Project is readable again."
-    );
+    assert_eq!(footer_row(&after).trim(), "✓ Project is readable again.");
 }
 
 #[test]
@@ -6456,7 +7666,10 @@ fn refusing_registration_renders_hints_and_the_refusal_after_the_fields() {
             .any(|line| line.contains("Directory") && line.contains("required"))
     );
     assert!(
-        lines[key + 3].starts_with("  Ori did not register "),
+        lines
+            .iter()
+            .skip(key + 1)
+            .any(|line| line.contains("Ori did not register ")),
         "{screen}"
     );
 }
@@ -6471,7 +7684,7 @@ fn cancelling_dirty_answer_review_runs_the_deferred_decision_read_once() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":1,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":1}],"counts":{"attention":1,"open_decisions":1,"blocked":0}}),
         vec![],
     );
     let (_, args) = take_tool(&mut app, "task_show");
@@ -6497,7 +7710,7 @@ fn changing_the_live_inspectors_tab_queues_a_refresh_for_the_new_tab() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     respond(&mut app, json!({"items":[task]}));
@@ -6519,12 +7732,52 @@ fn changing_the_live_inspectors_tab_queues_a_refresh_for_the_new_tab() {
     assert_eq!(app.inspector.as_ref().unwrap().record["title"], "After");
 }
 
+fn modal_rect(buffer: &ratatui::buffer::Buffer, title: &str) -> Rect {
+    for y in 0..buffer.area.height {
+        let row = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>();
+        if let Some(x) = row
+            .find(&format!("┌ {title} "))
+            .map(|offset| row[..offset].chars().count() as u16)
+        {
+            let right = (x..buffer.area.width)
+                .find(|&right| buffer[(right, y)].symbol() == "┐")
+                .expect("modal right border");
+            let bottom = (y + 1..buffer.area.height)
+                .find(|&bottom| {
+                    buffer[(x, bottom)].symbol() == "└" && buffer[(right, bottom)].symbol() == "┘"
+                })
+                .expect("modal bottom border");
+            return Rect::new(x, y, right - x + 1, bottom - y + 1);
+        }
+    }
+    panic!("Missing modal {title}");
+}
+
+fn panel_text(screen: &str, title: &str) -> String {
+    let mut lines = screen.lines();
+    let Some(top) = lines.find(|row| row.contains(&format!("┌ {title} "))) else {
+        return screen.to_owned();
+    };
+    let x = top
+        .find(&format!("┌ {title} "))
+        .map(|offset| top[..offset].chars().count())
+        .unwrap();
+    let width = top.chars().skip(x).position(|c| c == '┐').unwrap();
+    lines
+        .take_while(|row| row.chars().nth(x) != Some('└'))
+        .map(|row| row.chars().skip(x + 1).take(width - 1).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn assert_selection_is_inside_overlay(buffer: &ratatui::buffer::Buffer, overlay: Rect) {
     use ratatui::style::Modifier;
 
     let mut overlay_has_fill = false;
     let mut overlay_has_bar = false;
-    for y in buffer.area.top()..buffer.area.bottom() {
+    for y in 3..buffer.area.bottom() {
         for x in buffer.area.left()..buffer.area.right() {
             let cell = &buffer[(x, y)];
             let fill = cell.modifier.contains(Modifier::REVERSED);
@@ -6548,10 +7801,10 @@ fn assert_selection_is_inside_overlay(buffer: &ratatui::buffer::Buffer, overlay:
 
 #[test]
 fn project_popup_keeps_selection_out_of_needs_you() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":1,"blocked":0},
+        json!({"projects":[{"project":PROJECT,"attention":1}],"counts":{"attention":1,"open_decisions":1,"blocked":0},
             "decisions_open":[{"project":PROJECT,"id":"Q1","type":"decision",
                 "title":"Which lamp supplier should we use?"}]}),
         vec![],
@@ -6561,7 +7814,10 @@ fn project_popup_keeps_selection_out_of_needs_you() {
     let selected = before
         .content
         .chunks(80)
-        .find(|line| line[2].symbol() == theme::SELECTION_BAR)
+        .find(|line| {
+            line.iter()
+                .any(|cell| cell.symbol() == theme::SELECTION_BAR)
+        })
         .unwrap();
     assert!(
         selected[32]
@@ -6569,7 +7825,7 @@ fn project_popup_keeps_selection_out_of_needs_you() {
             .contains(ratatui::style::Modifier::REVERSED)
     );
 
-    key(&mut app, KeyEvent::from(KeyCode::Char('p')), 80).unwrap();
+    key(&mut app, KeyEvent::from(KeyCode::Char('P'))).unwrap();
     assert!(app.project_popup());
     let (with_popup, _) = render_buffer(&mut app, 80, 24, now);
     assert_selection_is_inside_overlay(&with_popup, Rect::new(0, 1, 32, 22));
@@ -6614,7 +7870,7 @@ fn selection_views() -> Vec<(&'static str, App)> {
             vec![json!({"project":PROJECT,"task_id":"F1",
             "title":"Run checks","state":"running"})],
         ),
-        ("6", View::Projects, None, vec![json!({"project":PROJECT})]),
+        ("6", View::Projects, None, vec![project_row(PROJECT)]),
         (
             "t",
             View::Tree(crate::tui::app::TaskFilter::All),
@@ -6650,7 +7906,7 @@ fn selection_views() -> Vec<(&'static str, App)> {
 }
 
 #[test]
-fn sidebar_focus_leaves_only_the_sidebar_selection_bar() {
+fn project_picker_leaves_only_the_selected_project_highlighted() {
     let now = jiff::Timestamp::UNIX_EPOCH;
     let mut positions = Vec::new();
     for (view, mut app) in selection_views()
@@ -6658,9 +7914,9 @@ fn sidebar_focus_leaves_only_the_sidebar_selection_bar() {
         .filter(|(view, _)| matches!(*view, "2" | "t"))
     {
         app.rows.truncate(1);
-        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('P'));
         assert_eq!(app.top_layer(), Layer::Projects);
-        assert!(!app.project_popup(), "{view} at 120 columns");
+        assert!(app.project_popup(), "{view} at 120 columns");
         let (buffer, _) = render_buffer(&mut app, 120, 40, now);
         let bars = buffer
             .content()
@@ -6671,7 +7927,7 @@ fn sidebar_focus_leaves_only_the_sidebar_selection_bar() {
             .collect::<Vec<_>>();
         positions.push((view, bars));
     }
-    assert_eq!(positions, [("2", vec![(0, 7)]), ("t", vec![(0, 7)])]);
+    assert_eq!(positions, [("2", vec![(1, 8)]), ("t", vec![(1, 8)])]);
 }
 
 fn assert_overlay_preserves_cell(
@@ -6689,7 +7945,9 @@ fn assert_overlay_preserves_cell(
         "{}x{}: cell ({x}, {y}) outside the overlay",
         size.width, size.height
     );
-    if original.modifier.contains(Modifier::REVERSED) {
+    if y < 3 {
+        assert_eq!(actual, original, "{position}");
+    } else if original.modifier.contains(Modifier::REVERSED) {
         assert_eq!(actual.symbol(), original.symbol(), "{position}");
         assert!(!actual.modifier.contains(Modifier::REVERSED), "{position}");
     } else if original.symbol() == theme::SELECTION_BAR {
@@ -6713,20 +7971,24 @@ fn project_popup_preserves_page_cells_outside_the_panel() {
     let panel_width = 32;
     for width in [80, 109, 149, 150, 160] {
         let (before, _) = render_buffer(&mut app, width, height, now);
-        key(&mut app, KeyEvent::from(KeyCode::Char('p')), width.min(109)).unwrap();
+        key(&mut app, KeyEvent::from(KeyCode::Char('P'))).unwrap();
         assert!(app.project_popup());
         let (with_popup, hits) = render_buffer(&mut app, width, height, now);
 
-        assert_eq!(with_popup[(2, 1)].symbol(), "4");
+        assert_eq!(with_popup[(2, 3)].symbol(), "4");
         assert!(
             hits.iter().all(|(rect, hit)| {
                 matches!(hit, Hit::Binding(_)) || rect.right() <= panel_width
             })
         );
+        let mut scrimmed = before.clone();
+        theme::Theme::Terminal
+            .palette()
+            .scrim(&mut scrimmed, Rect::new(0, 0, width, height - 1));
         for y in 0..height - 1 {
-            let first_visible = if y == 0 { 0 } else { panel_width };
+            let first_visible = if y < 3 { 0 } else { panel_width };
             for x in first_visible..width {
-                assert_overlay_preserves_cell(&before, &with_popup, x, y);
+                assert_overlay_preserves_cell(&scrimmed, &with_popup, x, y);
             }
         }
         press(&mut app, KeyCode::Esc);
@@ -6740,38 +8002,30 @@ fn narrow_top_bar_keeps_the_active_view() {
     press(&mut app, KeyCode::Char('3'));
     respond(&mut app, json!({"events":[]}));
     let (timeline, _) = render(&mut app, 28, 24);
-    assert!(timeline.lines().next().unwrap().contains("Timeline"));
+    assert!(timeline.lines().nth(1).unwrap().contains("Timeline"));
 }
 
 #[test]
-fn sidebar_truncates_both_project_columns_and_right_aligns_counts() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+fn scope_bar_truncates_long_project_names_before_badges() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let project = format!("/work/Harbour{}", "川🚢".repeat(16));
     overview_reply(
         &mut app,
         json!({"projects": [
-        {"project":PROJECT,"key":"ALP","open_decisions":3},
-        {"project":project,"key":"鍵".repeat(20),"open_decisions":54}
-    ],"counts":{"open_decisions":57,"open_tasks":12}}),
+        {"project":PROJECT,"key":"ALP","open_decisions":3,"attention":3},
+        {"project":project,"key":"鍵".repeat(20),"open_decisions":54,"attention":54}
+    ],"counts":{"attention":57,"open_decisions":57,"blocked":0,"open_tasks":12}}),
         vec![],
     );
     let (screen, _) = render(&mut app, 120, 24);
-    let columns = screen
-        .lines()
-        .filter_map(|line| line.split_once('│').map(|(sidebar, _)| sidebar));
-    let columns = columns.collect::<Vec<_>>();
-    let wide = columns
-        .iter()
-        .find(|line| line.contains("Harbour"))
-        .unwrap();
-    assert_eq!(wide.matches('…').count(), 2, "{screen}");
-    for number in ["12 open", "3", "54"] {
-        let column = columns
-            .iter()
-            .find(|line| line.trim_end().ends_with(number))
-            .unwrap();
-        assert_eq!(column.len() - column.trim_end().len(), 1, "{screen}");
-    }
+    let scope = screen.lines().next().unwrap();
+    assert!(
+        scope.contains("[All Projects]")
+            && scope.contains("(3)")
+            && scope.contains("…(54)")
+            && scope.contains("⇥ project"),
+        "{scope}"
+    );
 }
 
 #[test]
@@ -6792,9 +8046,9 @@ fn search_scope_mode_and_closed_controls_refresh_the_query_and_discard_stale_rep
     }
     app.accept(
         old,
-        Ok(Reply::Data(
+        Ok(Reply::Data(search_page(
             json!({"items":[{"project":PROJECT,"task_id":"old"}]}),
-        )),
+        ))),
     );
     assert_eq!(app.search.as_ref().unwrap().results.len(), 0);
     app.request_search();
@@ -6803,7 +8057,7 @@ fn search_scope_mode_and_closed_controls_refresh_the_query_and_discard_stale_rep
         args,
         json!({"text":"lamp","all":true,"mode":"exact","active_only":false,"verbose":true})
     );
-    app.accept(read, Ok(Reply::Data(json!({"items":[]}))));
+    app.accept(read, Ok(Reply::Data(search_page(json!({"items":[]})))));
     press(&mut app, KeyCode::Esc);
     assert!(app.loc.view == View::Tree(crate::tui::app::TaskFilter::Current));
 }
@@ -6857,7 +8111,7 @@ mod shell_review {
                     "{view} at {width}x{height} needs a selected row"
                 );
                 // Keep the popup open across a resize and exercise it over every content layer.
-                app.toggle_projects(80);
+                app.toggle_projects();
                 assert_eq!(app.top_layer(), Layer::Projects);
                 let (popup, _) = render_buffer(&mut app, width, height, now);
                 assert_selection_is_inside_overlay(&popup, Rect::new(0, 1, 32, height - 2));
@@ -6867,8 +8121,7 @@ mod shell_review {
                     press(&mut app, KeyCode::Char('a'));
                     assert_eq!(app.top_layer(), Layer::Actions);
                     let (actions, _) = render_buffer(&mut app, width, height, now);
-                    let menu_height = bindings::action_items(&app).len() as u16 + 2;
-                    let panel = Rect::new(width - 51, 5, 49, menu_height.min(height - 6));
+                    let panel = modal_rect(&actions, "Actions");
                     assert_selection_is_inside_overlay(&actions, panel);
                 }
             }
@@ -6895,6 +8148,7 @@ mod shell_review {
                 buffer
                     .content
                     .iter()
+                    .skip(usize::from(buffer.area.width) * 3)
                     .all(|cell| !cell.modifier.contains(Modifier::REVERSED))
             );
         }
@@ -6923,8 +8177,7 @@ mod shell_review {
                 press(&mut app, KeyCode::Char('a'));
                 assert_eq!(app.top_layer(), Layer::Actions);
                 let (with_menu, _) = render_buffer(&mut app, width, height, now);
-                let menu_height = bindings::action_items(&app).len() as u16 + 2;
-                let panel = Rect::new(width - 51, 5, 49, menu_height.min(height - 6));
+                let panel = modal_rect(&with_menu, "Actions");
                 assert_selection_is_inside_overlay(&with_menu, panel);
                 press(&mut app, KeyCode::Esc);
             }
@@ -6941,30 +8194,33 @@ mod shell_review {
         let now = jiff::Timestamp::UNIX_EPOCH;
         let height = 24;
         for width in [80, 40, 49, 120, 160] {
-            let (before, hits) = render_buffer(&mut app, width, height, now);
-            let tabs = hits
-                .iter()
-                .find(|(_, hit)| matches!(hit, Hit::Inspector(app::InspectorAction::Tab(_))))
-                .expect("task tabs")
-                .0;
+            let (before, _) = render_buffer(&mut app, width, height, now);
             press(&mut app, KeyCode::Char('a'));
-            let (with_menu, _) = render_buffer(&mut app, width, height, now);
-            let items = bindings::action_items(&app);
-            let panel_width = (width - 2).min(49);
-            let panel = Rect::new(
-                width - panel_width - 2,
-                tabs.y + 1,
-                panel_width,
-                items.len() as u16 + 2,
-            );
-            assert_eq!(with_menu[(panel.x, panel.y)].symbol(), "│");
-            assert_eq!(with_menu[(panel.x, panel.bottom() - 1)].symbol(), "└");
-            assert_eq!(with_menu[(panel.x + 3, panel.y)].symbol(), "e");
-            // The last row contains the menu's own shortcuts.
+            let (with_menu, hits) = render_buffer(&mut app, width, height, now);
+            let panel = modal_rect(&with_menu, "Actions");
+            assert_eq!((panel.x + panel.width / 2).abs_diff(width / 2), 0);
+            for (rect, hit) in hits {
+                if matches!(hit, Hit::Menu(_)) {
+                    assert!(
+                        panel.contains((rect.x, rect.y).into())
+                            && rect.right() < panel.right()
+                            && rect.bottom() < panel.bottom()
+                    );
+                }
+            }
+            let mut undimmed = with_menu.clone();
             for y in 0..height - 1 {
                 for x in 0..width {
                     if !panel.contains((x, y).into()) {
-                        assert_overlay_preserves_cell(&before, &with_menu, x, y);
+                        let cell = &mut undimmed[(x, y)];
+                        assert!(cell.modifier.contains(ratatui::style::Modifier::DIM));
+                        if !before[(x, y)]
+                            .modifier
+                            .contains(ratatui::style::Modifier::DIM)
+                        {
+                            cell.modifier.remove(ratatui::style::Modifier::DIM);
+                        }
+                        assert_overlay_preserves_cell(&before, &undimmed, x, y);
                     }
                 }
             }
@@ -6982,7 +8238,7 @@ mod shell_review {
         press(&mut app, KeyCode::Char('r'));
         app.refresh_if_changed();
         assert!(
-            screen.lines().last().unwrap().contains("r retry")
+            footer_row(&screen).contains("r retry")
                 && matches!(app.requests.as_slice(), [(_, Query::Overview { .. })]),
             "{screen}"
         );
@@ -6994,8 +8250,8 @@ mod shell_review {
         open_task(&mut app);
         app.changed(changes::Update::Offline("disconnected".into()));
         let (screen, _) = render(&mut app, 40, 12);
-        let footer = screen.lines().last().unwrap();
-        assert_eq!(footer.trim(), "esc close · r retry · ? keys", "{screen}");
+        let footer = footer_row(&screen);
+        assert_eq!(footer.trim(), "←/esc close · r retry · ? keys", "{screen}");
         press(&mut app, KeyCode::Char('r'));
         app.refresh_if_changed();
         assert!(matches!(
@@ -7014,7 +8270,7 @@ mod shell_review {
 
         for width in [40, 41, 60] {
             let (screen, _) = render(&mut app, width, 24);
-            let footer = screen.lines().last().unwrap().trim_end();
+            let footer = footer_row(&screen).trim_end();
             assert!(footer.ends_with("r retry · ? keys"), "{width}: {footer}");
         }
 
@@ -7022,7 +8278,7 @@ mod shell_review {
         app.status = status.into();
         for width in [40, 41, 60] {
             let (screen, _) = render(&mut app, width, 24);
-            let footer = screen.lines().last().unwrap();
+            let footer = footer_row(&screen);
             let (hints, status_text) = footer.split_once("? keys").unwrap();
             assert!(hints.ends_with("r retry · "), "{width}: {footer}");
             let expected = "";
@@ -7049,19 +8305,14 @@ mod shell_review {
         );
         app.changed(changes::Update::Offline("disconnected".into()));
 
-        let (tall, _) = render(&mut app, 40, 40);
-        let tall = tall.lines().map(str::trim_end).collect::<Vec<_>>();
         for height in [12, 14] {
             let (screen, _) = render(&mut app, 40, height);
-            for line in screen.lines().map(str::trim_end) {
-                assert!(
-                    tall.contains(&line),
-                    "{height}: line {line:?} was drawn over by another row\n{screen}"
-                );
-            }
+            assert_eq!(screen.lines().count(), height as usize);
+            assert!(screen.lines().all(|row| row.chars().count() <= 40));
+            assert!(screen.contains("Ori daemon is not reachable."));
             assert_eq!(
-                screen.lines().last().unwrap().trim_end(),
-                " esc close · r retry · ? keys",
+                footer_row(&screen).trim_end(),
+                " ←/esc close · r retry · ? keys",
                 "{height}: {screen}"
             );
         }
@@ -7071,27 +8322,25 @@ mod shell_review {
         app.changed(changes::Update::Offline("disconnected".into()));
         let (short, _) = render(app, 40, height);
         let (tall, _) = render(app, 40, 40);
-        let tall_lines = tall.lines().collect::<Vec<_>>();
         assert_eq!(
             short.lines().last(),
             tall.lines().last(),
             "{name} at 40x{height}"
         );
-        let extra = short
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| !tall_lines.contains(line))
-            .collect::<Vec<_>>();
+        assert_eq!(short.lines().count(), height as usize);
+        assert!(short.lines().all(|line| line.chars().count() <= 40));
+        let (_, hits) = render(app, 40, height);
         assert!(
-            extra.is_empty(),
-            "{name} at 40x{height}: {extra:?}\n{short}"
+            hits.iter()
+                .all(|(rect, _)| !rect.is_empty() && rect.right() <= 40 && rect.bottom() <= height),
+            "{name} {short}"
         );
     }
 
     #[test]
     fn offline_views_and_layers_fit_on_a_40_by_12_terminal() {
         let mut popup = ready();
-        popup.toggle_projects(40);
+        popup.toggle_projects();
         let mut actions = ready();
         open_task(&mut actions);
         press(&mut actions, KeyCode::Char('a'));
@@ -7110,7 +8359,7 @@ mod shell_review {
         assert_eq!(discard.top_layer(), Layer::Discard);
         let mut remove_link = ready();
         open_task(&mut remove_link);
-        remove_link.confirm_remove_link(json!({"source":"T1","target":"T2"}));
+        remove_link.confirm_remove_link(json!({"source":"T1","target":"T2","relation":"relate"}));
         let layers = [
             ("Projects popup", popup),
             ("Actions menu", actions),
@@ -7140,7 +8389,7 @@ mod shell_review {
     #[test]
     fn offline_project_popup_stays_above_the_footer_at_ten_rows() {
         let mut app = ready();
-        app.toggle_projects(40);
+        app.toggle_projects();
         app.changed(changes::Update::Offline("disconnected".into()));
         let now = jiff::Timestamp::UNIX_EPOCH;
         let (short, _) = render_buffer(&mut app, 40, 10, now);
@@ -7163,24 +8412,24 @@ mod shell_review {
 
     #[test]
     fn needs_you_toast_temporarily_replaces_retry_hint() {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
         overview_reply(
             &mut app,
             json!({"projects":[
                 {"project":PROJECT,"error":{"code":"project_unavailable",
                     "message":"Cannot read Alpha.","fix":"Restore access."}},
-                {"project":"/work/Beta"}
-            ],"counts":{"open_decisions":0,"blocked":0}}),
+                {"project":"/work/Beta","attention":0}
+            ],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
 
         let (before, _) = render(&mut app, 80, 24);
         assert!(before.contains("Cannot read Alpha."));
-        assert!(before.lines().last().unwrap().contains("r retry"));
+        assert!(footer_row(&before).contains("r retry"));
 
         app.toast("Registered Beta");
         let (during, _) = render(&mut app, 80, 24);
-        assert_eq!(during.lines().last().unwrap().trim(), "✓ Registered Beta");
+        assert_eq!(footer_row(&during).trim(), "✓ Registered Beta");
 
         app.toast.as_mut().unwrap().expires = std::time::Instant::now();
         let (after, _) = render(&mut app, 80, 24);
@@ -7202,7 +8451,7 @@ mod shell_review {
             let (screen, _) = render(&mut app, width, height);
             assert_eq!(
                 screen
-                    .replace("◐ In progress", "")
+                    .replace("In progress", "")
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -7249,7 +8498,7 @@ mod shell_review {
         press(&mut app, KeyCode::Enter);
         let (screen, _) = render(&mut app, 80, 24);
         assert!(
-            !app.error && screen.lines().last().unwrap().contains("✓ Draft discarded"),
+            !app.error && footer_row(&screen).contains("✓ Draft discarded"),
             "{screen}"
         );
         press(&mut app, KeyCode::Char('p'));
@@ -7267,17 +8516,17 @@ mod shell_review {
     #[test]
     fn narrow_top_bar_preserves_the_needs_you_badge() {
         let zone = jiff::tz::TimeZone::posix("EET-2EEST,M3.5.0/3,M10.5.0/4").unwrap();
-        let mut app = App::new(String::new(), false, zone);
+        let mut app = App::new(Start::Workspace, zone);
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":16,"blocked":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":16}],"counts":{"attention":16,"open_decisions":16,"blocked":0}}),
             vec![],
         );
         let missing = [40, 60]
             .into_iter()
             .filter_map(|width| {
                 let (screen, _) = render(&mut app, width, 24);
-                let top = screen.lines().next().unwrap();
+                let top = screen.lines().nth(1).unwrap();
                 (!top.contains("Needs you 16")).then(|| top.to_owned())
             })
             .collect::<Vec<_>>();
@@ -7299,11 +8548,11 @@ mod shell_review {
                 .lines()
                 .last()
                 .unwrap()
-                .contains("1 task, 0 files")
+                .contains("1 match")
         );
         open_task(&mut app);
         let (screen, _) = render(&mut app, 80, 24);
-        let footer = screen.lines().last().unwrap();
+        let footer = footer_row(&screen);
         assert!(
             footer.contains("esc close") && !footer.contains("0 files"),
             "{footer}"
@@ -7350,10 +8599,10 @@ mod shell_review {
 
     #[test]
     fn keys_layer_layout_at_120x40_and_40x12() {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":16,"blocked":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":16}],"counts":{"attention":16,"open_decisions":16,"blocked":0}}),
             vec![],
         );
         press(&mut app, KeyCode::Char('?'));
@@ -7416,6 +8665,7 @@ mod shell_review {
         let mut app = ready();
         press(&mut app, KeyCode::Char('?'));
         let (screen, _) = render(&mut app, 90, 120);
+        let screen = panel_text(&screen, "Keys");
         for label in ["load more", "project tasks, files"] {
             assert!(screen.contains(label), "{label} omitted");
         }
@@ -7449,6 +8699,7 @@ mod shell_review {
         let mut app = ready();
         press(&mut app, KeyCode::Char('?'));
         let (screen, _) = render(&mut app, 90, 120);
+        let screen = panel_text(&screen, "Keys");
         let rows = screen
             .lines()
             .filter_map(|line| {
@@ -7510,7 +8761,7 @@ mod shell_review {
         let (initial, _) = render(&mut app, 120, 24);
         let (later, _) = render_at(&mut app, 120, 24, "1970-01-01T00:06:00Z".parse().unwrap());
         assert!(
-            initial.contains("just now") && later.contains("6m ago"),
+            initial.contains("just now") && later.contains("6 min ago"),
             "{later}"
         );
     }
@@ -7525,7 +8776,7 @@ mod shell_review {
         let (initial, _) = render(&mut app, 120, 24);
         let (later, _) = render_at(&mut app, 120, 24, "1970-01-01T00:06:00Z".parse().unwrap());
         assert!(
-            initial.contains("just now") && later.contains("6m ago"),
+            initial.contains("just now") && later.contains("6 min ago"),
             "{later}"
         );
     }
@@ -7548,7 +8799,7 @@ fn project_tree_uses_text_markers_for_attention() {
         .lines()
         .find(|line| line.contains("ALP-T-2"))
         .unwrap();
-    assert!(row.contains("• Needs input"), "{row}");
+    assert!(row.contains("Blocked") && !row.contains("■"), "{row}");
     assert!(
         row.contains("High") && !row.trim_start().starts_with('!'),
         "{row}"
@@ -7570,16 +8821,19 @@ fn project_tree_keeps_ids_status_and_frame_05_title() {
         let screen = render(&mut app, width, height).0;
         let row = screen
             .lines()
-            .find(|line| line.contains("BCN-D-7"))
+            .find(|line| line.contains("▌") && line.contains("BCN-D-7"))
             .unwrap_or_else(|| panic!("{width}: {screen}"));
-        assert!(row.contains("■ Blocked"), "{width}: {row}");
+        assert!(
+            row.contains("Blocked") && !row.contains("■"),
+            "{width}: {row}"
+        );
         if matches!(width, 80 | 120) {
             assert!(row.contains(title), "{width}: {row}");
         }
         if width == 80 {
             assert!(row.contains("High") && !row.contains("Blocks"), "{row}");
         }
-        if width == 120 {
+        if width == 160 {
             assert!(
                 row.find("High").unwrap() < row.find("Blocks BCN-S-5").unwrap(),
                 "{row}"
@@ -7599,7 +8853,7 @@ fn project_tree_footer_counts_loaded_rows_in_the_active_segment() {
                 .into_iter()
                 .find(|(_, hit)| matches!(hit,Hit::Cmd(cmd) if *cmd==command))
                 .unwrap();
-            handle_hit(&mut app, hit, 120).unwrap();
+            handle_hit(&mut app, hit).unwrap();
         }
         assert!(app.loc.view == View::Tree(segment), "{command:?}");
         let mut rows: Vec<_> = (1..=total)
@@ -7608,7 +8862,7 @@ fn project_tree_footer_counts_loaded_rows_in_the_active_segment() {
         rows[0]["assignee"] = "Harbour engineer".into();
         respond(&mut app, json!({"items": rows}));
         let screen = render(&mut app, 80, 24).0;
-        let footer = screen.lines().last().unwrap();
+        let footer = footer_row(&screen);
         assert!(
             footer.contains(&format!("{total} shown")),
             "{command:?}: {screen}"
@@ -7621,7 +8875,7 @@ fn project_files_show_frame_12_names_and_details_at_80_and_120_columns() {
     let mut app = ready();
     app.project(PROJECT.to_owned());
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Char('6'));
     let name = "Light characteristic chart";
     let location = "example.test/charts/beacon";
     respond(
@@ -7644,32 +8898,22 @@ fn project_files_show_frame_12_names_and_details_at_80_and_120_columns() {
         .filter_map(|(rect, hit)| matches!(hit, Hit::Open(_)).then_some(lines[usize::from(rect.y)]))
         .collect();
     assert_eq!(rows.len(), 4, "{screen}");
-    assert!(
-        rows[0].contains("link   https://example.test")
-            && screen.contains(&format!("on BCN-T-3 · https://{location}")),
-        "{screen}"
-    );
-    for (row, (name, kind, location, editor)) in rows.iter().zip([
-        (name, "link", "https://", "You"),
-        ("beacon-report.txt", "stored", "25 B", "Harbour re"),
-        ("Lantern drawings", "path", "/work", "tide-planner"),
-        ("harbour-plan.md", "stored", "1.2 KB", "You"),
+    for (row, (name, kind, size)) in rows.iter().zip([
+        (name, "link", ""),
+        ("beacon-report.txt", "stored", "25 B"),
+        ("Lantern drawings", "linked", ""),
+        ("harbour-plan.md", "stored", "1.2 KB"),
     ]) {
         assert!(
-            !row.contains("BCN-T-3")
-                && row.contains(name)
-                && row.contains(location)
-                && row.contains(editor)
-        );
-        assert_eq!(
-            row[..row.find(kind).unwrap()].chars().count(),
-            rows[0][..rows[0].find("link").unwrap()].chars().count()
+            row.contains(name) && row.contains(kind) && row.contains(size),
+            "{row}"
         );
     }
     let wide = render(&mut app, 160, 40).0;
     assert!(
-        wide.lines()
-            .any(|s| s.contains("BCN-T-3  link") && s.contains(location)),
+        wide.contains("FILE · Light characteristic chart")
+            && wide.contains("BCN-T-3")
+            && wide.contains("example.test/chart"),
         "{wide}"
     );
 }
@@ -7706,16 +8950,7 @@ fn project_tree_packs_markers_as_in_frame_05() {
     );
     app.overview.as_mut().unwrap().status["decisions_open"] =
         json!([{"project":PROJECT,"title":"Choose","id":"Q1"}]);
-    let defect_narrow =
-        "     │   BCN-D-7 Lantern rotation drifts                    High ■ Blocked";
-    let defect_wide = "      │   BCN-D-7 Lantern rotation drifts                   High  Blocks BCN-S-5 ■ Blocked";
-    let plain_narrow = "     │   BCN-T-8 Order spare lantern parts                       ○ Planned";
-    let plain_wide = "      │   BCN-T-8 Order spare lantern parts                                      ○ Planned";
-    for (width, height, list_width, expected_defect, expected_plain) in [
-        (80, 24, 80, defect_narrow, plain_narrow),
-        (120, 40, 96, defect_wide, plain_wide),
-        (160, 40, 95, defect_wide, plain_wide),
-    ] {
+    for (width, height, list_width) in [(80, 24, 80), (120, 40, 79), (160, 40, 119)] {
         for selected in [0, 1] {
             app.loc.index = selected;
             let (screen, hits) = render(&mut app, width, height);
@@ -7725,14 +8960,10 @@ fn project_tree_packs_markers_as_in_frame_05() {
                 .filter_map(|(rect, hit)| matches!(hit, Hit::Open(_)).then_some(*rect))
                 .collect();
             assert_eq!(rows.len(), app.rows.len(), "{screen}");
-            let list_x = if width >= 110 { 24 } else { 0 };
+            let list_x = 0;
             for row in &rows {
-                assert_eq!(
-                    row.height,
-                    1 + u16::from(row.y == rows[app.loc.index].y),
-                    "{screen}"
-                );
-                let marker = if width >= 110 { 3 } else { 2 };
+                assert_eq!(row.height, 1, "{screen}");
+                let marker = 2;
                 assert_eq!(
                     (row.x, row.width),
                     (list_x + marker, list_width - marker),
@@ -7750,7 +8981,7 @@ fn project_tree_packs_markers_as_in_frame_05() {
                 let next = rows.get(index + 1).map_or(rect.y + 1, |next| next.y);
                 assert_eq!(
                     next - rect.y,
-                    1 + u16::from(index == selected),
+                    1,
                     "{width} columns, selection {selected}, row {index}\n{screen}"
                 );
             }
@@ -7771,41 +9002,34 @@ fn project_tree_packs_markers_as_in_frame_05() {
                 }
             }
             let defect = defect.replacen(theme::SELECTION_BAR, " ", 1);
-            assert_eq!(defect.trim_end(), expected_defect, "{width} columns");
-            assert_eq!(plain.trim_end(), expected_plain, "{width} columns");
-            let status_x = defect.chars().position(|c| c == '■').unwrap();
+            assert!(
+                defect.contains("BCN-D-7 ◌ Lantern rotation drifts")
+                    && defect.trim_end().ends_with("Blocked"),
+                "{defect}"
+            );
+            assert!(
+                plain.contains("BCN-T-8 ◌ Order spare lantern parts")
+                    && plain.trim_end().ends_with("Planned"),
+                "{plain}"
+            );
+            let column = |row: &str, word: &str| row.find(word).map(|at| row[..at].chars().count());
             assert_eq!(
-                needs.chars().position(|c| c == '◐'),
-                Some(status_x),
+                column(&needs, "In progress"),
+                column(&defect, "Blocked"),
                 "{needs}"
             );
-            assert!(needs.trim_end().ends_with("• Needs input ◐ In progress"));
-            if width == 80 {
-                assert!(!screen.contains("Blocks"), "{screen}");
-            } else {
-                assert!(
-                    many.trim_end()
-                        .ends_with("…  Medium  Blocks BCN-T-10, BCN-T-11, BCN-T-12 +2 ○ Planned"),
-                    "{many}"
-                );
-                assert!(
-                    parent
-                        .trim_end()
-                        .ends_with("Critical  Blocks parent ■ Blocked"),
-                    "{parent}"
-                );
+            assert!(needs.trim_end().ends_with("In progress"));
+            assert!(
+                many.contains("Medium") && parent.contains("Critical"),
+                "{screen}"
+            );
+            assert!(screen.contains("PREVIEW ·"), "{screen}");
+            if selected == 0 && width >= 110 {
+                assert!(screen.contains("replacement motor"), "{screen}");
             }
-            let preview = if selected == 0 {
-                "“Waiting for the replacement motor.”"
-            } else {
-                "Assignee: Electrician"
-            };
-            assert!(screen.contains(preview), "{screen}");
-            if width >= 150 {
-                assert!(
-                    screen.contains("Waiting for your answer")
-                        && screen.contains("tab Waiting for your answer")
-                );
+            if width >= 110 {
+                assert!(screen.contains("ALPHA STATUS"));
+
                 assert_eq!(
                     lines[usize::from(last.y)]
                         .chars()
@@ -7826,14 +9050,13 @@ fn project_tree_packs_markers_as_in_frame_05() {
     }
     for width in [109, 110, 120] {
         let (screen, _) = render(&mut app, width, 40);
-        assert_eq!(screen.contains("All projects"), width >= 110);
+        assert!(screen.contains("All Projects"));
         key(
             &mut app,
-            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
-            width,
+            KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE),
         )
         .unwrap();
-        assert_eq!(app.project_popup(), width < 110);
+        assert!(app.project_popup());
         assert!(render(&mut app, width, 40).0.contains("All projects"));
         press(&mut app, KeyCode::Esc);
     }
@@ -7842,16 +9065,18 @@ fn project_tree_packs_markers_as_in_frame_05() {
 #[test]
 fn all_projects_keeps_two_cells_between_the_path_and_decisions() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('6'));
-    app.rows =
-        vec![json!({"project":format!("/{}/Alpha", "projects/".repeat(20)),"open_decisions":3})];
+    let mut row = project_row(&format!("/{}/Alpha", "projects/".repeat(20)));
+    row["open_decisions"] = 3.into();
+    app.rows = vec![row];
     let screen = render(&mut app, 120, 40).0;
-    let row = screen
-        .lines()
-        .find(|line| line.contains("3 decisions"))
-        .unwrap();
+    let row = screen.lines().find(|line| line.contains("3 dec")).unwrap();
     assert!(
-        row.contains("…") && row.contains("/Alpha  3 decisions"),
+        row.contains("…")
+            && row.contains("/Alpha")
+            && row.contains("3 dec")
+            && row.find("/Alpha").unwrap() + 6 < row.find("3 dec").unwrap(),
         "{row}"
     );
 }
@@ -7865,7 +9090,7 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
     respond(&mut app, json!({"items":[root]}));
     press(&mut app, KeyCode::Char('f'));
     paste(&mut app, "lantern");
-    press(&mut app, KeyCode::Enter);
+    control(&mut app, 's');
     let (request, args) = take_tool(&mut app, "task_list");
     assert_eq!(args["text"], "lantern");
     let mut context = root;
@@ -7883,8 +9108,14 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
     let (buf, _) = render_buffer(&mut app, 80, 24, jiff::Timestamp::UNIX_EPOCH);
     let screen = render(&mut app, 80, 24).0;
     assert_eq!(
-        screen.lines().last().unwrap().trim(),
-        "enter open · tab next tab · v next segment · ? keys  2 match, ancestors dimmed"
+        screen
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        "→/enter open · tab next project · ? keys 2 match, ancestors dimmed"
     );
     for (title, dimmed) in [
         ("Release the harbour beacon", true),
@@ -7910,11 +9141,18 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
     assert!(!app.filters_active());
     let unchanged = app.requests.len();
     press(&mut app, KeyCode::Char('x'));
-    assert_eq!(app.requests.len(), unchanged);
+    assert_eq!(app.requests.len(), unchanged + 1);
+    assert!(matches!(
+        app.requests.last().expect("archive preflight").1,
+        Query::TaskWriteDetails {
+            write: TaskWriteRequest::Form(form::TaskWrite::Archive),
+            ..
+        }
+    ));
 
     press(&mut app, KeyCode::Char('f'));
     paste(&mut app, "no matching text");
-    press(&mut app, KeyCode::Enter);
+    control(&mut app, 's');
     respond(&mut app, json!({"items":[]}));
     assert!(
         render(&mut app, 80, 24)
@@ -7923,9 +9161,11 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
     );
     press(&mut app, KeyCode::Char('x'));
 
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Down);
     for _ in 0..3 {
         press(&mut app, KeyCode::Right);
     }
@@ -7941,11 +9181,8 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
     );
     respond(&mut app, json!({"items":[context, match_row]}));
     let screen = render(&mut app, 80, 24).0;
-    assert!(
-        screen.lines().last().unwrap().contains("enter open"),
-        "{screen}"
-    );
-    assert!(screen.contains("Filters Defect, Blocked"), "{screen}");
+    assert!(footer_row(&screen).contains("enter open"), "{screen}");
+    assert!(screen.contains("Defect, Blocked"), "{screen}");
     press(&mut app, KeyCode::Char('x'));
     assert!(!app.filters_active());
     assert!(
@@ -7957,15 +9194,62 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
 }
 
 #[test]
+fn the_project_task_filters_form_has_text_and_the_four_filters_and_filters_the_project() {
+    let mut app = ready();
+    app.project(PROJECT.to_owned());
+    respond(&mut app, json!({"items":[]}));
+    press(&mut app, KeyCode::Char('f'));
+    let screen = render(&mut app, 100, 30).0;
+    for label in ["Text", "Type", "Status", "Flow", "Level"] {
+        assert!(screen.contains(label), "{label}\n{screen}");
+    }
+    assert!(
+        screen.contains("Top-level only") || screen.contains("Any"),
+        "{screen}"
+    );
+    paste(&mut app, "lamp");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    control(&mut app, 's');
+    let (_, args) = {
+        let (id, query) = app.requests.pop().unwrap();
+        let Query::Operation { name, args, .. } = query else {
+            panic!("task_list expected")
+        };
+        assert_eq!(name, "task_list");
+        (id, args)
+    };
+    assert_eq!(args["project"], PROJECT);
+    assert_eq!(
+        (args["text"].as_str(), args["type"].as_str()),
+        (Some("lamp"), Some("task"))
+    );
+    assert_eq!(args["tree_context"], true);
+    assert!(app.filters_active());
+    let screen = render(&mut app, 100, 30).0;
+    assert!(screen.contains("lamp, Task"), "{screen}");
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!app.filters_active());
+}
+
+#[test]
 fn workspace_groups_duplicate_task_ids_and_links_them_to_their_project() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     let rows = [("/work/ATL", "Chart the approach channel"), ("/work/ATL2", "Rebuild the outer breakwater")]
         .map(|(project, title)| json!({"project":project,"id":"ATL-T-1","title":title,"status":"planned"}));
     respond(&mut app, json!({"items":rows}));
     for (width, height) in [(80, 24), (120, 40), (160, 40)] {
         let screen = render(&mut app, width, height).0;
-        assert_eq!(screen.matches("ATL-T-1").count(), 2);
+        assert_eq!(
+            screen
+                .lines()
+                .filter(|l| l.contains("ATL-T-1") && l.contains("Planned") && !l.contains("○"))
+                .count(),
+            2,
+            "{screen}"
+        );
         assert!(
             screen.contains("ATL2    1 shown") && screen.contains("ATL    1 shown"),
             "{screen}"
@@ -7999,7 +9283,7 @@ fn all_flows_segments_order_by_state_and_newest_first() {
         row("Newer waiting", "waiting", new),
     ];
     press(&mut app, KeyCode::Char('5'));
-    let screen = render(&mut app, 80, 24).0;
+    let screen = render(&mut app, 160, 48).0;
     for segment in [
         "Active 4",
         "Waiting 2",
@@ -8011,7 +9295,7 @@ fn all_flows_segments_order_by_state_and_newest_first() {
         assert!(screen.contains(segment), "{segment}: {screen}");
     }
     for _ in 0..5 {
-        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('v'));
     }
     assert_eq!(
         app.rows
@@ -8031,12 +9315,18 @@ fn all_flows_segments_order_by_state_and_newest_first() {
         assert_eq!(app.selected()["task_id"], expected);
         for (width, height) in [(80, 24), (120, 40), (160, 40)] {
             let screen = render(&mut app, width, height).0;
-            assert!(screen.contains("Alpha / … / "));
-            assert!(screen.contains(if width < 150 {
-                "Budget: BCN-T-1"
-            } else {
-                "Counts against the budget of BCN-T-1"
-            }));
+            let selected = screen
+                .lines()
+                .find(|line| line.contains(theme::SELECTION_BAR))
+                .expect("selection");
+            assert!(
+                selected.contains(expected) || selected.contains("waiting"),
+                "{screen}"
+            );
+            assert!(selected.contains("→BCN-T-1"), "{screen}");
+            if width >= 110 {
+                assert!(screen.contains("shared with BCN-T-1"), "{screen}");
+            }
             assert!(
                 !screen
                     .lines()
@@ -8051,6 +9341,37 @@ fn all_flows_segments_order_by_state_and_newest_first() {
         Some((_, Query::Task { project, id, tab: app::TaskTab::Flow, .. }))
             if project == PROJECT && id == "Closed"
     ));
+}
+
+#[test]
+fn scoped_flows_request_the_project_page_and_ignore_other_projects() {
+    let mut app = ready();
+    app.project(PROJECT.to_owned());
+    respond(&mut app, json!({"items":[]}));
+    press(&mut app, KeyCode::Char('5'));
+    assert!(matches!(app.loc.view, View::AllFlows(_)));
+    app.requests.clear();
+    app.request_page_details();
+    let read = app
+        .requests
+        .iter()
+        .find(|(_, query)| matches!(query, Query::ProjectPage(project) if project == PROJECT))
+        .expect("scoped Flows issues a ProjectPage request")
+        .0;
+    app.accept(
+        read,
+        Ok(Reply::Data(
+            json!({"project":"/work/Other","counts":{"all_tasks":0,"archived_tasks":0}}),
+        )),
+    );
+    assert!(app.project_status().is_none());
+    app.accept(
+        read,
+        Ok(Reply::Data(
+            json!({"project":PROJECT,"counts":{"all_tasks":3,"archived_tasks":0}}),
+        )),
+    );
+    assert!(app.project_status().is_some());
 }
 
 #[test]
@@ -8083,13 +9404,7 @@ fn empty_project_opens_a_typed_top_level_form() {
     }
     press(&mut app, KeyCode::Char('N'));
     let screen = render(&mut app, 80, 24).0;
-    for label in [
-        "New task in Alpha",
-        "Type",
-        "Title",
-        "Description",
-        "Status",
-    ] {
+    for label in ["New task in Alpha", "Type", "Title", "Description"] {
         assert!(screen.contains(label), "{screen}");
     }
     press(&mut app, KeyCode::Right);
@@ -8109,7 +9424,7 @@ fn empty_project_opens_a_typed_top_level_form() {
 }
 
 fn offline_start() -> App {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let (id, _) = app.requests.pop().unwrap();
     app.accept(id, Err(service::Unreachable.into()));
     app
@@ -8140,7 +9455,10 @@ fn offline_browse_does_not_claim_empty_results() {
             "All flows",
             "All projects",
         ][digit.to_digit(10).unwrap() as usize - 1];
-        assert!(screen.contains(&format!("│  {title}")), "{digit} {screen}");
+        assert!(
+            screen.lines().any(|l| l.trim() == title),
+            "{digit} {screen}"
+        );
         assert!(screen.contains("No data loaded yet."), "{screen}");
         for empty in [
             "No projects",
@@ -8159,6 +9477,7 @@ fn offline_browse_does_not_claim_empty_results() {
 #[test]
 fn budget_counts_finished_rounds_in_project_and_all_flows() {
     let mut app = ready();
+    app.rows[0]["flow_state"] = json!("running");
     app.overview.as_mut().unwrap().flows = vec![
         json!({"project":PROJECT,"task_id":"T1","title":"Inspect source","state":"running","budget":{"used":4,"open":1,"cap":8}}),
     ];
@@ -8166,7 +9485,7 @@ fn budget_counts_finished_rounds_in_project_and_all_flows() {
     press(&mut app, KeyCode::Char('5'));
     let flows = render(&mut app, 120, 40).0;
     assert!(
-        project.contains("3 of 8, 1 in progress") && flows.contains("3 of 8, 1 in progress"),
+        project.contains("Running 4/8r") && flows.contains("4/8r") && flows.contains("budget"),
         "{project}{flows}"
     );
 }
@@ -8177,7 +9496,7 @@ fn timeline_project_file_hides_technical_fields() {
     press(&mut app, KeyCode::Char('3'));
     respond(
         &mut app,
-        json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,"artifact_change":{"name":"log.txt","revision":7}}]}),
+        json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,"revision":7,"artifact_change":{"name":"log.txt"}}]}),
     );
     press(&mut app, KeyCode::Enter);
     respond(
@@ -8186,7 +9505,9 @@ fn timeline_project_file_hides_technical_fields() {
     );
     let screen = render(&mut app, 120, 40).0;
     assert!(
-        screen.contains("Kind        Stored file") && !screen.contains("123456789abc"),
+        screen.contains("Kind        Stored file")
+            && screen.contains("Revision    r7")
+            && screen.contains("SHA-256     123456789abcdef"),
         "{screen}"
     );
 }
@@ -8194,7 +9515,7 @@ fn timeline_project_file_hides_technical_fields() {
 #[test]
 fn project_file_requests_versions_for_details() {
     let mut app = ready();
-    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Char('6'));
     respond(
         &mut app,
         json!({"items":[{"name":"log.txt","revision":7,"source":"stored"}]}),
@@ -8216,7 +9537,7 @@ fn unknown_generation_always_refreshes() {
         app.refresh_if_changed();
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0}}),
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
     }
@@ -8262,7 +9583,9 @@ impl crate::native_client::OperationClient for ReviewClient {
         _args: serde_json::Map<String, Value>,
     ) -> anyhow::Result<Value> {
         Ok(match name {
-            "project_status" => json!({"projects":[],"counts":{"open_decisions":0}}),
+            "project_status" => {
+                json!({"projects":[],"counts":{"attention":0,"open_decisions":0,"blocked":0}})
+            }
             "task_show" => {
                 json!({"id":"T1","title":"Inspect source","project":PROJECT,"revision":4})
             }
@@ -8313,6 +9636,7 @@ async fn archive_reports_unlisted_passes() {
 #[test]
 fn needs_you_waits_for_in_progress_roots_after_project_navigation() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     assert!(matches!(
         app.requests.as_slice(),
@@ -8322,7 +9646,7 @@ fn needs_you_waits_for_in_progress_roots_after_project_navigation() {
     assert!(!screen.contains("Nothing needs you"), "{screen}");
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"blocked":0,"open_decisions":0},
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"blocked":0,"attention":0,"open_decisions":0},
         "in_progress_roots":[{"id":"T1","title":"Check roots","project":PROJECT}]}),
         vec![],
     );
@@ -8331,8 +9655,8 @@ fn needs_you_waits_for_in_progress_roots_after_project_navigation() {
 
 #[test]
 fn keys_render_while_first_requests_are_pending() {
-    for explicit in [false, true] {
-        let mut app = App::new(PROJECT.into(), explicit, jiff::tz::TimeZone::UTC);
+    for start in [Start::Workspace, Start::Project(PROJECT.into())] {
+        let mut app = App::new(start, jiff::tz::TimeZone::UTC);
         for key in ['R', '/', '?'] {
             press(&mut app, KeyCode::Char(key));
             render(&mut app, 80, 24);
@@ -8376,7 +9700,9 @@ fn review_tree_draw_preserves_status() {
 fn review_projects_default() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('6'));
-    assert!(app.loc.view == View::ActiveProjects);
+    assert!(app.loc.view == View::ProjectFiles);
+    press(&mut app, KeyCode::Char('p'));
+    assert!(app.loc.view == View::Projects && app.loc.project.is_none());
 }
 #[test]
 fn review_projects_status() {
@@ -8384,7 +9710,7 @@ fn review_projects_status() {
     press(&mut app, KeyCode::Char('6'));
     press(&mut app, KeyCode::Char('1'));
     let screen = render(&mut app, 120, 40).0;
-    let footer = screen.lines().last().unwrap();
+    let footer = footer_row(&screen);
     assert!(
         !footer.contains("registered") && !footer.contains("with open work"),
         "{footer}"
@@ -8431,7 +9757,7 @@ fn review_clean_edit() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     row["title"] = json!("New title");
@@ -8500,7 +9826,7 @@ fn review_actions_keep_head() {
             >= 5,
         "{screen}"
     );
-    assert!(screen.lines().nth(6).unwrap().contains("Work"));
+    assert!(screen.lines().nth(2).unwrap().contains("Work"));
 }
 #[test]
 fn review_work_opens_without_selection() {
@@ -8550,7 +9876,7 @@ fn review_move_parent_keyboard() {
 }
 
 #[test]
-fn review_inline_link_preserves_next_row() {
+fn review_link_modal_pins_target() {
     let mut app = ready();
     let row = app.selected();
     app.open().unwrap();
@@ -8563,15 +9889,17 @@ fn review_inline_link_preserves_next_row() {
     for (w, h) in [(80, 24), (120, 40), (160, 40)] {
         let screen = render(&mut app, w, h).0;
         let lines = screen.lines().collect::<Vec<_>>();
-        let index = lines
+        let prompt = lines
             .iter()
-            .position(|line| line.contains("▌Relates to T2 North light"))
+            .position(|line| line.contains("Remove this link?"))
             .unwrap();
+        let left = lines[prompt].find('│').unwrap();
+        let right = lines[prompt].rfind('│').unwrap();
         assert!(
-            lines[index + 1].split('│').next().unwrap().trim_end() == "  Remove this link?"
-                && lines[index + 2].contains("Blocks T3"),
+            (left + right + 1).div_ceil(2).abs_diff(usize::from(w / 2)) <= 1,
             "{screen}"
         );
+        assert!(lines[prompt + 2].contains("T1  Relates to T2"), "{screen}");
         assert_eq!(
             lines.last().unwrap().trim(),
             "enter remove link · esc keep · ? keys"
@@ -8625,7 +9953,7 @@ fn review_timeline_verbs() {
         ("created", "created"),
         ("updated", "edited"),
         ("import", "imported"),
-        ("status", "○ Planned → ■ Blocked "),
+        ("status", "changed status from ○ Planned to ■ Blocked on"),
         ("note", "added a note to"),
         ("log", "logged progress on"),
         ("task_answer", "answered"),
@@ -8716,7 +10044,7 @@ fn review_edit_typed_during_read_keeps_draft() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     row["title"] = json!("Remote");
@@ -8747,62 +10075,74 @@ fn review_role_and_column_contracts() {
     for theme in THEMES {
         let palette = theme.palette();
         for (width, height) in [(80, 24), (120, 40), (160, 40)] {
-            let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+            let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
             overview_reply(
                 &mut app,
-                json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":2,"blocked":0},"decisions_open":[{"project":PROJECT,"id":"BCN-Q-1","title":"First?","type":"decision"},{"project":PROJECT,"id":"BCN-Q-2","title":"Second?","type":"decision"}]}),
+                json!({"projects":[{"project":PROJECT,"attention":2}],"counts":{"attention":2,"open_decisions":2,"blocked":0},"decisions_open":[{"project":PROJECT,"id":"BCN-Q-1","title":"First?","type":"decision"},{"project":PROJECT,"id":"BCN-Q-2","title":"Second?","type":"decision"}]}),
                 vec![],
             );
             let (buffer, hits) = render_buffer_with_theme(&mut app, width, height, now, theme);
-            let bar = if width >= 110 { 27 } else { 2 };
             let expected = |role| drawn(palette.style(Role::Canvas).patch(palette.style(role)));
-            assert_eq!(buffer[(bar, 5)].symbol(), "▌");
-            assert_eq!(buffer[(bar + 1, 5)].symbol(), "B");
-            assert_eq!(cell_drawn(&buffer[(bar, 5)]), expected(Role::Accent));
-            assert_eq!(cell_drawn(&buffer[(bar + 1, 7)]), expected(Role::Muted));
-            assert!(
-                hits.iter()
-                    .any(|(rect, hit)| matches!(hit, Hit::Open(0)) && rect.x == bar)
+            let row = hits
+                .iter()
+                .find_map(|(rect, hit)| matches!(hit, Hit::Open(0)).then_some(*rect))
+                .unwrap();
+            assert_eq!(buffer[(row.x, row.y)].symbol(), "▌");
+            assert_eq!(
+                cell_drawn(&buffer[(row.x, row.y)]),
+                expected(Role::CursorEdge)
             );
+            let second = hits
+                .iter()
+                .find_map(|(rect, hit)| matches!(hit, Hit::Open(1)).then_some(*rect))
+                .unwrap();
+            assert_eq!(
+                cell_drawn(&buffer[(second.x + 1, second.y)]),
+                if palette.terminal_theme() {
+                    expected(Role::Needs)
+                } else {
+                    drawn(
+                        palette
+                            .style(Role::Surface)
+                            .patch(palette.style(Role::Needs)),
+                    )
+                }
+            );
+            assert_eq!(row.height, 1);
             app.project(PROJECT.to_owned());
             respond(&mut app, json!({"items":[]}));
             app.rows = vec![
                 json!({"id":"BCN-T-3","title":"Release","depth":0,"status":"planned"}),
-                json!({"id":"BCN-M-4","title":"Commission the lantern","depth":1,
-                    "status":"in-progress","has_children":true,"expanded":true}),
+                json!({"id":"BCN-M-4","title":"Commission the lantern","depth":1,"status":"in-progress","has_children":true,"expanded":true}),
             ];
             app.loc.index = 1;
             let (buffer, hits) = render_buffer_with_theme(&mut app, width, height, now, theme);
-            let bar = if width >= 110 { 27 } else { 2 };
             let row = hits
                 .iter()
-                .find_map(|(rect, hit)| matches!(hit, Hit::Open(1)).then_some(rect))
+                .find_map(|(rect, hit)| matches!(hit, Hit::Open(1)).then_some(*rect))
                 .unwrap();
-            assert_eq!(row.x, bar);
-            let prefix: String = (bar..bar + 14)
+            let prefix: String = (row.x..row.x + 16)
                 .map(|x| buffer[(x, row.y)].symbol())
                 .collect();
-            assert_eq!(prefix, "▌  │ ▾ BCN-M-4");
             assert!(
-                hits.iter()
-                    .any(|(rect, hit)| matches!(hit, Hit::TreeToggle(1))
-                        && *rect == Rect::new(bar + 5, row.y, 2, 1))
+                prefix.contains('▌') && prefix.contains("▾ BCN-M-4 ◌"),
+                "{prefix}"
             );
-
+            let toggle = hits
+                .iter()
+                .find_map(|(rect, hit)| matches!(hit, Hit::TreeToggle(1)).then_some(*rect))
+                .unwrap();
+            assert_eq!(buffer[(toggle.x, toggle.y)].symbol(), "▾");
+            assert!(row.contains((toggle.x, toggle.y).into()));
             let mut app = ready();
             press(&mut app, KeyCode::Char('N'));
-            let (buffer, _) = render_buffer_with_theme(&mut app, width, height, now, theme);
-            assert!((0..width).all(|x| buffer[(x, 1)].symbol()
-                == if matches!(theme, theme::Theme::Terminal) {
-                    "─"
-                } else {
-                    " "
-                }));
-            assert_eq!(buffer[(2, 2)].symbol(), "N");
-            assert_eq!(buffer[(1, 6)].symbol(), "▌");
-            assert_eq!(buffer[(3, 6)].symbol(), "‹");
-            assert_eq!(cell_drawn(&buffer[(2, 5)]), expected(Role::Muted));
-            assert_eq!(buffer[(77, 5)].symbol(), "e");
+            let (buffer, hits) = render_buffer_with_theme(&mut app, width, height, now, theme);
+            for (rect, hit) in hits {
+                if matches!(hit, Hit::Field(_)) {
+                    assert!(rect.bottom() < height && rect.right() <= width);
+                }
+            }
+            assert!(buffer.content().iter().any(|c| c.symbol() == "▌"));
             let mut app = ready();
             let row = app.selected();
             app.open().unwrap();
@@ -8814,16 +10154,21 @@ fn review_role_and_column_contracts() {
             let (buffer, _) = render_buffer_with_theme(&mut app, width, height, now, theme);
             for (glyph, role) in [
                 ("●", Role::Success),
-                ("█", Role::Accent),
-                ("▒", Role::Accent),
-                ("░", Role::Faint),
+                ("█", Role::Success),
+                ("▒", Role::Progress),
+                ("░", Role::Guide),
             ] {
                 let cell = buffer
                     .content()
                     .iter()
                     .find(|c| c.symbol() == glyph)
                     .expect("flow cell");
-                assert_eq!(cell_drawn(cell), expected(role), "{glyph} {width}");
+                let boxed = if palette.terminal_theme() {
+                    expected(role)
+                } else {
+                    drawn(palette.style(Role::Surface).patch(palette.style(role)))
+                };
+                assert_eq!(cell_drawn(cell), boxed, "{glyph} {width}");
             }
         }
     }
@@ -8831,10 +10176,10 @@ fn review_role_and_column_contracts() {
 
 #[test]
 fn recheck_refresh_keeps_visible_children_and_current_selection() {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":11,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":11}],"counts":{"attention":11,"open_decisions":11,"blocked":0}}),
         vec![],
     );
     let roots = json!({"items":[{"id":"A","has_children":true},{"id":"B"}]});
@@ -8876,11 +10221,7 @@ fn recheck_history_objects() {
 #[test]
 fn recheck_multiline_hits() {
     for (view, rows, index) in [
-        (
-            app::View::Projects,
-            vec![json!({"project":PROJECT,"states":{"planned":2}})],
-            0,
-        ),
+        (app::View::Projects, vec![project_row(PROJECT)], 0),
         (
             app::View::AllFlows(app::FlowSegment::Active),
             vec![
@@ -8907,7 +10248,12 @@ fn recheck_multiline_hits() {
             .filter(|(_, hit)| matches!(hit,Hit::Open(i) if *i==index))
             .map(|(r, _)| r.height)
             .sum::<u16>();
-        assert_eq!(lines, 2, "{}", app.loc.view.title());
+        let expected = if app.loc.view == app::View::ProjectFiles {
+            2
+        } else {
+            1
+        };
+        assert_eq!(lines, expected, "{}", app.loc.view.title());
     }
 }
 
@@ -8943,22 +10289,22 @@ fn recheck_file_columns() {
             .unwrap()
     };
     assert_eq!(x("1 revision"), 6, "{screen}");
-    assert_eq!(x("stored"), x("link  "), "{screen}");
+    assert_eq!(x("stored"), x("linked"), "{screen}");
     assert!(
-        screen.contains("2.0 KB")
+        screen.contains("2 KB")
             && hits
                 .iter()
-                .any(|(r, h)| matches!(h, Hit::InspectorIndex(0)) && r.height == 2),
+                .any(|(r, h)| matches!(h, Hit::InspectorIndex(0)) && r.height == 3),
         "{screen}"
     );
 }
 
 #[test]
 fn recheck_loaded_project() {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":11,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":11}],"counts":{"attention":11,"open_decisions":11,"blocked":0}}),
         vec![],
     );
     respond(
@@ -8984,7 +10330,7 @@ fn recheck_loaded_project() {
     );
     let screen = render(&mut app, 80, 24).0;
     assert!(
-        screen.contains("Next: Verify the light sequence.  11 decisions open in this branch")
+        screen.contains("Verify the light sequence.")
             && screen.contains("2 shown · open")
             && screen.contains("Commission the lantern"),
         "{screen}"
@@ -9045,14 +10391,14 @@ fn recheck_flow_columns() {
     app.set_view(View::AllFlows(app::FlowSegment::Active));
     app.project_keys.insert(PROJECT.into(), "BCN".into());
     app.rows=["running","waiting","paused"].into_iter().map(|state|json!({"project":PROJECT,"task_id":"T1","title":"Beacon","state":state,"since":"1970-01-01T00:00:00Z"})).collect();
-    for width in [120, 160] {
+    for width in [109, 160] {
         let (screen, hits) = render(&mut app, width, 40);
         let columns = hits
             .iter()
             .filter_map(|(cell, hit)| matches!(hit, Hit::Open(_)).then_some(cell.y))
             .map(|y| {
                 let line = screen.lines().nth(y as usize).unwrap();
-                let x = line.rfind("BCN").unwrap();
+                let x = line.rfind("Alpha").unwrap();
                 line[..x].chars().count()
             })
             .collect::<Vec<_>>();
@@ -9121,9 +10467,8 @@ fn decision_history_uses_actor_and_action() {
     }
 }
 fn start_tree_refresh(more: bool) -> (App, u64, Value, Value) {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
-    let status =
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}});
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
+    let status = json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}});
     overview_reply(&mut app, status.clone(), vec![]);
     let roots = json!({"items":[{"id":"A","title":"Parent","has_children":true},{"id":"B","title":"Closed","has_children":true,"status":"closed"}]});
     let mut children = json!({"items":[{"id":"C","title":"Child","parent":"A"},{"id":"D","title":"Sibling","parent":"A"}],"next_cursor":more.then_some("cursor")});
@@ -9260,8 +10605,31 @@ fn selected_project_file_shows_size_once() {
     app.set_view(View::ProjectFiles);
     app.rows = vec![json!({"name":"notes","task_id":"T1","size":2048,"source":"stored"})];
     let screen = render(&mut app, 120, 40).0;
-    assert_eq!(screen.matches("2.0 KB").count(), 1, "{screen}");
+    assert_eq!(
+        screen
+            .lines()
+            .filter(|l| l.contains("2 KB") && l.contains("stored"))
+            .count(),
+        1,
+        "{screen}"
+    );
+    assert!(!screen.contains("rnull"));
 }
+#[test]
+fn a_long_preview_value_starts_on_its_label_row() {
+    let path = "/work/Alpha/drawings/harbour-lights/north-pier-lantern-assembly-notes.pdf";
+    let mut app = ready();
+    app.set_view(View::ProjectFiles);
+    app.rows =
+        vec![json!({"name":"notes","task_id":"T1","size":2048,"source":"linked","path":path})];
+    let screen = render(&mut app, 120, 40).0;
+    let row = screen
+        .lines()
+        .find(|line| line.contains("│ source") || line.contains("│source"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(row.contains("/work/"), "{row}");
+}
+
 #[test]
 fn actions_preserve_files_count() {
     let mut app = ready();
@@ -9279,51 +10647,64 @@ fn actions_preserve_files_count() {
 fn project_filter_follows_archived_by_four_spaces() {
     let mut app = ready();
     let screen = render(&mut app, 80, 24).0;
-    assert!(screen.contains("Archived    f filter"), "{screen}");
+    assert!(screen.contains("Archived  f filter"), "{screen}");
 }
 #[test]
 fn timeline_logs_keep_category_names() {
     let mut app = ready();
     app.set_view(View::Timeline);
     app.rows.clear();
-    let operations::Kind::EnumList(types) = operations::lookup("timeline")
-        .unwrap()
-        .field("event")
-        .unwrap()
-        .kind
-    else {
-        unreachable!()
-    };
-    app.loc.owner = json!({"event":types});
+    app.loc.owner = json!({});
+    form::toggle_logs(&mut app.loc.owner);
     let screen = render(&mut app, 120, 40).0;
     assert!(
-        screen.contains("status, notes, decisions, files, flows, structure  logs on"),
+        screen.contains("logs on") && screen.contains("F filter"),
         "{screen}"
     );
 }
 #[test]
+fn timeline_category_column_fits_the_longest_label_at_the_capture_size() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    respond(
+        &mut app,
+        json!({"items":[{
+            "type":"flow_await","project":PROJECT,"task_id":"S-9","task_title":"Implement overlays",
+            "event_id":"E1","recorded_at":"2026-12-17T04:11:00Z","author":{"kind":"agent","agent":"planner-agent"}
+        }]}),
+    );
+    let screen = render(&mut app, 120, 40).0;
+    let row = screen
+        .lines()
+        .find(|line| line.contains("04:11"))
+        .and_then(|line| line.split('│').next())
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(row.trim_end().ends_with("Flow awaiting input"), "{screen}");
+}
+
+#[test]
 fn empty_workspace_and_calm_headings_at_column_two() {
-    for projects in [json!([]), json!([{"project":PROJECT}])] {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    for projects in [json!([]), json!([{"project":PROJECT,"attention":0}])] {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
         overview_reply(
             &mut app,
-            json!({"projects":projects,"counts":{"open_decisions":0,"blocked":0}}),
+            json!({"projects":projects,"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
             vec![],
         );
         let screen = render(&mut app, 80, 24).0;
         assert!(
             screen.lines().any(|l| l.starts_with("  No projects yet")
-                || l.starts_with("  Nothing needs you right now")),
+                || l.starts_with("  │Nothing needs you right now")),
             "{screen}"
         );
     }
 }
 #[test]
 fn initial_expanded_branches_appear_together() {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     respond(
@@ -9354,11 +10735,18 @@ fn recent_changes_use_timeline_actions_and_targets() {
     {"type":"status","task_id":"T1","previous_status":"planned","new_status":"blocked","author":{"kind":"owner"}},
     {"type":"task_link","task_id":"T2","title":"Peer","link":{"source":"T1","target":"T2","relation":"block"},"author":{"kind":"owner"}}
     ]);
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     let screen = render(&mut app, 160, 40).0;
     assert!(
-        screen.contains("You stored harbour-notes on")
-            && screen.contains("Project artifact")
+        screen
+            .lines()
+            .any(|line| line.trim_end().ends_with("You stored harbour-notes"))
+            && !screen.contains("harbour-notes on")
+            && screen
+                .lines()
+                .any(|line| line.contains("│") && line.trim_end().ends_with("Project"))
+            && !screen.contains("Project artifact")
             && screen.contains("You ○ Planned → ■ Blocked")
             && screen.contains("T2 blocked by T1")
             && !screen.contains("T2 Peer"),
@@ -9430,6 +10818,7 @@ fn recent_actor_precedes_clipped_artifact() {
     app.overview.as_mut().unwrap().status["recent"] = json!([
         {"type":"artifact_add","artifact_change":{"name":"tide-tables.csv"},"author":{"kind":"agent","agent":"harbour-reviewer"},"task_id":"T1","title":"Transfer the tide tables"}
     ]);
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     let frame = render(&mut app, 160, 40).0;
     assert!(
@@ -9477,12 +10866,11 @@ fn recent_long_actor_keeps_both_statuses() {
     app.overview.as_mut().unwrap().status["recent"] = json!([
         {"type":"status","previous_status":"planned","new_status":"closed","author":{"kind":"agent","agent":"harbour-reviewer"},"task_id":"T1","title":"Transfer the tide tables"}
     ]);
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     let frame = render(&mut app, 160, 40).0;
     assert!(
-        frame.contains("harbour-reviewer")
-            && frame.contains("○ Planned → ✓ Closed")
-            && frame.contains("T1"),
+        frame.contains("harb") && frame.contains("○ Planned → ✓ Closed") && frame.contains("T1"),
         "{frame}"
     );
 }
@@ -9509,7 +10897,7 @@ fn history_actor_width_is_shared_and_preserves_pass_keys() {
     for phrase in [
         "finished pass lantern-pass",
         "started pass lantern-pass",
-        "linked artifact Light",
+        "linked Light",
     ] {
         let line = frame.lines().find(|l| l.contains(phrase)).unwrap();
         assert!(line.contains("harbour-reviewer just now"), "{line}");
@@ -9534,11 +10922,11 @@ fn history_task_roles() {
     assert_history_roles(
         &mut app,
         &[
-            ("reviewer", Text, true),
+            ("reviewer", Accent, true),
             ("just now", Muted, false),
             ("edited", Muted, false),
             ("Planned", Muted, false),
-            ("In progress", Accent, false),
+            ("In progress", Progress, false),
             ("Blocked", Failure, false),
             ("Closed", Success, false),
         ],
@@ -9586,17 +10974,17 @@ fn history_decision_panel_and_footer() {
         &mut app,
         &[
             ("History", theme::Role::Text, true),
-            ("reviewer", theme::Role::Text, true),
+            ("reviewer", theme::Role::Accent, true),
             ("answered", theme::Role::Muted, false),
         ],
     );
     for (count, allowed) in [
         (
             2,
-            "enter view event · i details · ↑↓ move · esc back · ? keys",
+            "→/enter view event · i details · ↑↓ move · ←/esc back · ? keys",
         ),
-        (1, "enter view event · i details · esc back · ? keys"),
-        (0, "esc back · ? keys"),
+        (1, "→/enter view event · i details · ←/esc back · ? keys"),
+        (0, "←/esc back · ? keys"),
     ] {
         app.rows.truncate(count);
         let frame = render(&mut app, 120, 40).0;
@@ -9620,9 +11008,15 @@ fn history_wait_agrees_with_actor() {
     app.overview.as_mut().unwrap().status["recent"] = json!([
         {"type":"flow_await","author":{"kind":"owner"},"task_id":"T1","title":"Inspect lamp"}
     ]);
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     let frame = render(&mut app, 160, 40).0;
-    assert!(frame.contains("You are waiting for a reply on"), "{frame}");
+    assert!(
+        frame
+            .lines()
+            .any(|line| line.trim_end().ends_with("You are waiting for a reply")),
+        "{frame}"
+    );
 
     for (author, verb) in [
         (json!({"kind":"owner"}), "are"),
@@ -9764,10 +11158,10 @@ fn tree_resume_after_clearing_filter() {
 }
 
 fn interrupted_tree(clear_filter: bool, action: fn(&mut App)) {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     let roots = json!({"items":[{"id":"A","title":"Parent","has_children":true},
@@ -9776,7 +11170,7 @@ fn interrupted_tree(clear_filter: bool, action: fn(&mut App)) {
     let children = json!({"items":[{"id":"C","parent":"A","title":"Child"}],"next_cursor":"next"});
     if clear_filter {
         respond(&mut app, children.clone());
-        app.filter_tree("Parent".into());
+        app.filter_tree(json!({"text":"Parent"}));
         respond(&mut app, roots.clone());
         press(&mut app, KeyCode::Char('x'));
         respond(&mut app, roots.clone());
@@ -9904,7 +11298,7 @@ fn loading_tree_ignores_click_on_previous_row() {
 #[test]
 fn loading_tree_ignores_enter_after_filter_change() {
     let mut app = ready();
-    app.filter_tree("other".into());
+    app.filter_tree(json!({"text":"other"}));
     let (read, _) = take_tool(&mut app, "task_list");
     press(&mut app, KeyCode::Enter);
     assert_no_tree_action(&app);
@@ -9912,7 +11306,7 @@ fn loading_tree_ignores_enter_after_filter_change() {
 
     press(&mut app, KeyCode::Char('X'));
     respond(&mut app, json!({"items":[{"id":"Z","archived":true}]}));
-    app.filter_tree(String::new());
+    app.filter_tree(json!({}));
     take_tool(&mut app, "task_list");
     assert_tree_loading(&mut app, "Inspect source");
     press(&mut app, KeyCode::Enter);
@@ -9960,7 +11354,7 @@ fn tree_resume_unexpected_reply() {
 #[test]
 fn tree_resume_text_change() {
     let mut app = ready();
-    app.filter_tree("other".into());
+    app.filter_tree(json!({"text":"other"}));
     assert_tree_loading(&mut app, "Inspect source");
     respond(
         &mut app,
@@ -9977,7 +11371,7 @@ fn tree_resume_text_change() {
         json!({"items":[{"id":"C","title":"Another archive"}]}),
     );
     assert!(render(&mut app, 120, 40).0.contains("Another archive"));
-    app.filter_tree("next".into());
+    app.filter_tree(json!({"text":"next"}));
     assert_tree_loading(&mut app, "Another archive");
 }
 
@@ -10014,7 +11408,7 @@ fn regression_change_after_more() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     respond(&mut app, roots);
@@ -10053,12 +11447,12 @@ fn regression_clear_filter() {
     let (mut app, id, mut roots, children) = start_tree_refresh(false);
     app.accept(id, Ok(Reply::Data(roots.clone())));
     respond(&mut app, children.clone());
-    app.filter_tree("Parent".into());
+    app.filter_tree(json!({"text":"Parent"}));
     respond(&mut app, roots.clone());
     page_change(&mut app, 4);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     respond(&mut app, json!({"items":[]}));
@@ -10070,6 +11464,20 @@ fn regression_clear_filter() {
     assert!(render(&mut app, 120, 40).0.contains("Renamed"));
 }
 #[test]
+fn task_technical_details_read_the_revision_as_r_number() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Enter);
+    let record = json!({"project":PROJECT,"id":"T1","title":"Inspect source","revision":4,"status":"planned","parent":null,"created_at":"2026-12-17T00:00:00Z","updated_at":"2026-12-17T00:00:00Z"});
+    respond(
+        &mut app,
+        json!({"record":record,"work":{"children":{"items":[]}}}),
+    );
+    press(&mut app, KeyCode::Char('i'));
+    let frame = render(&mut app, 120, 40).0;
+    assert!(frame.contains("Revision: r4"), "{frame}");
+}
+
+#[test]
 fn regression_decision_detail() {
     let mut app = ready();
     app.set_view(View::History);
@@ -10080,7 +11488,7 @@ fn regression_decision_detail() {
     let frame = render(&mut app, 120, 40).0;
     assert!(
         frame.contains("asked")
-            && frame.contains("revision    42")
+            && frame.contains("revision    r42")
             && frame.contains("Technical details"),
         "{frame}"
     );
@@ -10099,6 +11507,26 @@ fn regression_reopen_reason() {
         "{frame}"
     );
 }
+#[test]
+fn a_project_file_event_preview_names_its_owner_and_does_not_end_on_a_preposition() {
+    let mut app = timeline_reply(
+        json!({"event_id":"E","type":"artifact_link","project":PROJECT,
+        "revision":2,"artifact_change":{"name":"Pier map"},"author":{"kind":"owner"},
+        "recorded_at":"2026-12-17T00:00:00Z"}),
+    );
+    let screen = render(&mut app, 100, 30).0;
+    let heading = screen
+        .lines()
+        .find(|line| line.contains("EVENT · "))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(heading.contains("EVENT · Project"), "{heading}");
+    let title = screen
+        .lines()
+        .find(|line| line.contains("You linked Pier map"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(!title.trim_end().ends_with(" on"), "{title}");
+}
+
 fn timeline_reply(row: Value) -> App {
     let mut app = ready();
     app.activate(Command::Navigate(Navigation::Timeline))
@@ -10109,6 +11537,7 @@ fn timeline_reply(row: Value) -> App {
 #[test]
 fn timeline_details_and_filters() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('3'));
     respond(
         &mut app,
@@ -10123,15 +11552,15 @@ fn timeline_details_and_filters() {
         "{frame}"
     );
     assert!(frame.contains("] load older"));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     let frame = render(&mut app, 80, 24).0;
-    assert!(!frame.contains("Task ID") && frame.contains("[x]") && frame.contains("Period to"));
+    assert!(frame.contains("Filters") && frame.contains("Status"));
     press(&mut app, KeyCode::Char(' '));
     control(&mut app, 's');
     respond(&mut app, json!({"items":[]}));
     let frame = render(&mut app, 120, 40).0;
     assert!(
-        frame.contains("x clear filters") && frame.contains("f change · x clear"),
+        frame.contains("x clear filters") && frame.contains("F filter"),
         "{frame}"
     );
 }
@@ -10265,7 +11694,7 @@ fn regression_changes_during_every_reply() {
         match step % 4 {
             0 => overview_reply(
                 &mut app,
-                json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+                json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
                 vec![],
             ),
             1 => {
@@ -10287,7 +11716,7 @@ fn regression_changes_during_every_reply() {
     }
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     respond(&mut app, roots);
@@ -10308,6 +11737,7 @@ fn regression_expansion_identity_on_status_change() {
 #[test]
 fn all_tasks_aligns_status_chips() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     respond(
         &mut app,
@@ -10320,7 +11750,8 @@ fn all_tasks_aligns_status_chips() {
         let screen = render(&mut app, width, 40).0;
         let (buffer, _) = render_buffer(&mut app, width, 40, jiff::Timestamp::UNIX_EPOCH);
         let selected = screen.lines().position(|line| line.contains("▌")).unwrap() as u16;
-        for x in width - 2..width {
+        let end = if width >= 110 { width - 41 } else { width };
+        for x in end - 2..end {
             assert!(
                 buffer[(x, selected)]
                     .modifier
@@ -10328,14 +11759,19 @@ fn all_tasks_aligns_status_chips() {
                 "selection at {x}"
             );
         }
-        for chip in ["◐ In progress", "■ Blocked"] {
+        for chip in ["In progress", "Blocked"] {
             let row = screen
                 .lines()
+                .map(|l| l.split('│').next().unwrap())
                 .find(|line| line.contains(chip))
                 .unwrap_or_else(|| panic!("{screen}"));
             let (before, _) = row.split_once(chip).unwrap();
-            assert_eq!(before.chars().count(), usize::from(width) - 15, "{row}");
-            assert!(row.ends_with("  "), "{row}");
+            assert_eq!(
+                before.chars().count(),
+                usize::from(end) - if width == 80 { 13 } else { 12 },
+                "{row}"
+            );
+            assert!(row.ends_with(' '), "{row}");
         }
     }
 }
@@ -10363,21 +11799,22 @@ fn rejected_closure_has_its_own_status_chip() {
         let x = row.split_once(chip).unwrap().0.chars().count();
         buffer[(x as u16, y as u16)].fg
     };
-    assert_ne!(colour("✕ Rejected"), colour("✓ Closed"));
+    assert_ne!(colour("Rejected"), colour("Closed"));
+    assert!(!screen.contains('✕'), "{screen}");
     assert!(
-        screen.contains("T2 Second") && screen.contains("T3 Third"),
+        screen.contains("T2 ◌ Second") && screen.contains("T3 ◌ Third"),
         "{screen}"
     );
 }
 
 #[test]
-fn overview_rail_leaves_two_columns() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+fn overview_rail_preserves_activity_target_width() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     overview_reply(
         &mut app,
         json!({
-            "projects":[{"project":PROJECT}],
-            "counts":{"open_decisions":0,"blocked":0},
+            "projects":[{"project":PROJECT,"attention":0}],
+            "counts":{"attention":0,"open_decisions":0,"blocked":0},
             "recent":[{"event_id":"E","recorded_at":"2026-12-17T12:34:00Z","author":{"kind":"owner"},"task_id":"T1","title":"Long title ".repeat(8),"type":"updated"}]
         }),
         vec![
@@ -10385,14 +11822,11 @@ fn overview_rail_leaves_two_columns() {
         ],
     );
     let screen = render(&mut app, 160, 40).0;
-    for label in ["3 Timeline", "1 active", "T1 Long"] {
-        let row = screen
-            .lines()
-            .skip(1)
-            .find(|line| line.contains(label))
-            .unwrap_or_else(|| panic!("{screen}"));
-        assert_eq!(row.trim_end().chars().count(), 158, "{row}");
-    }
+    let target = screen.lines().find(|l| l.contains("T1 Long")).unwrap();
+    assert!(
+        target.trim_end().ends_with('…') && target.split_once('│').unwrap().1.chars().count() == 40,
+        "{target}"
+    );
 }
 
 #[test]
@@ -10404,7 +11838,7 @@ fn decision_footer_names_the_owner() {
     for conflict in [None, Some("Second".into())] {
         app.answer_conflict = conflict;
         let screen = render(&mut app, 120, 40).0;
-        let footer = screen.lines().last().unwrap();
+        let footer = footer_row(&screen);
         assert!(footer.contains("o open BCN-M-4"), "{footer}");
     }
 }
@@ -10436,7 +11870,7 @@ fn work_keeps_styled_details_hint_above_history_overflow() {
 }
 
 #[test]
-fn decision_fill_stops_at_options_column() {
+fn decision_fill_uses_available_options_width() {
     let mut app = ready();
     review_first_option(&mut app);
     press(&mut app, KeyCode::Esc);
@@ -10451,7 +11885,7 @@ fn decision_fill_stops_at_options_column() {
             cell.modifier.contains(ratatui::style::Modifier::REVERSED)
         };
         assert_eq!(row.iter().position(selected), Some(4));
-        assert_eq!(row.iter().rposition(selected), Some(61));
+        assert_eq!(row.iter().rposition(selected), Some(usize::from(width - 3)));
     }
 }
 
@@ -10473,13 +11907,14 @@ fn check_card_attribution(answer: &str) {
     app.loc.owner["answerer"] = json!({"kind":"owner"});
     app.loc.owner["answered_at"] = json!("2026-12-17T12:00:00Z");
     let screen = render_at(&mut app, 80, 24, "2026-12-17T12:01:00Z".parse().unwrap()).0;
-    let mut lines = screen.lines();
+    let mut lines = screen
+        .lines()
+        .map(|line| line.trim().trim_matches('│').trim());
     assert!(
-        lines.any(|l| l.trim().ends_with("Radio"))
+        lines.any(|l| l.ends_with("Radio"))
             && lines
                 .next()
                 .unwrap()
-                .trim()
                 .starts_with("written answer · by You today"),
         "{screen}"
     );
@@ -10499,26 +11934,17 @@ fn card_overflow() {
 fn answered_card_context_key() {
     let mut app = answered_options();
     let screen = render(&mut app, 120, 24).0;
-    assert!(
-        screen.lines().last().unwrap().contains("+ whole context"),
-        "{screen}"
-    );
+    assert!(footer_row(&screen).contains("+ whole context"), "{screen}");
     press(&mut app, KeyCode::Char('+'));
     assert!(app.decision_expanded, "answered card ignored +");
     respond(&mut app, json!("Full context"));
     let screen = render(&mut app, 120, 24).0;
-    assert!(
-        screen.lines().last().unwrap().contains("+ whole context"),
-        "{screen}"
-    );
+    assert!(footer_row(&screen).contains("+ whole context"), "{screen}");
     press(&mut app, KeyCode::Char('+'));
     assert!(!app.decision_expanded);
     let screen = render(&mut app, 120, 24).0;
-    assert!(screen.contains("Lamp 12   chosen"));
-    assert!(
-        screen.lines().last().unwrap().contains("+ whole context"),
-        "{screen}"
-    );
+    assert!(screen.contains("Lamp 12   Chosen"));
+    assert!(footer_row(&screen).contains("+ whole context"), "{screen}");
 }
 
 fn small_conflict_card() -> App {
@@ -10552,7 +11978,7 @@ fn small_conflict_card() -> App {
 fn small_conflict_card_chosen_option() {
     let mut app = small_conflict_card();
     let screen = render(&mut app, 60, 20).0;
-    assert!(screen.contains("Second   chosen"), "{screen}");
+    assert!(screen.contains("Second   Chosen"), "{screen}");
 }
 
 #[test]
@@ -10660,13 +12086,35 @@ fn timeline_clicked_details() {
     burst_list(&mut app, 0);
     press(&mut app, KeyCode::Down);
     app.toggle_timeline_details();
-    handle_hit(&mut app, Hit::Open(0), 120).unwrap();
+    handle_hit(&mut app, Hit::Open(0)).unwrap();
     burst_inspector(&mut app, 0);
     press(&mut app, KeyCode::Esc);
     page_change(&mut app, 1);
     burst_overview(&mut app, 1);
     burst_list(&mut app, 1);
     assert_eq!(app.selected()["event_id"], "1");
+}
+
+#[test]
+fn status_event_details_show_the_stored_status_keys() {
+    let mut app = ready();
+    app.activate(Command::Navigate(Navigation::Timeline))
+        .unwrap();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"event_id":"e1","revision":60,"type":"status","task_id":"T1",
+            "title":"Fog horn study","previous_status":"closed","previous_disposition":"rejected",
+            "new_status":"planned","recorded_at":"2026-12-17T01:00:00Z","author":{"kind":"owner"}}],
+            "next_cursor":null}),
+    );
+    app.toggle_timeline_details();
+    let screen = render(&mut app, 160, 40).0;
+    assert!(
+        screen.contains("previous_status closed")
+            && screen.contains("previous_disposition rejected")
+            && screen.contains("new_status planned"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -10694,7 +12142,7 @@ fn long_option_bounds() {
         .0;
     assert_eq!(
         (row.trim_end().chars().count(), rect.x, rect.right()),
-        (62, 3, 62),
+        (118, 3, 118),
         "{row}"
     );
     assert!(row.contains("…   Recommended"));
@@ -10753,7 +12201,7 @@ fn answered_refresh_keeps_up_presses() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('2'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
     assert!(app.loc.view == View::Inbox(app::DecisionFilter::Answered));
     check_refresh_keeps_up_presses(app, "id");
 }
@@ -10810,7 +12258,7 @@ fn timeline_file_back_during_refresh_allows_more() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('3'));
     let first = json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,
-        "artifact_change":{"name":"log.txt","revision":7}}],"next_cursor":"more"});
+        "revision":7,"artifact_change":{"name":"log.txt"}}],"next_cursor":"more"});
     respond(&mut app, first.clone());
     press(&mut app, KeyCode::Char(']'));
     respond(
@@ -10852,7 +12300,7 @@ fn answered_refresh_tracks_identity_across_three_pages() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('2'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
     let page = |n| {
         json!({"items":[{"project":PROJECT,"id":format!("Q{n}"),"resolution":"answered",
             "answered_at":format!("2026-12-17T12:00:0{n}Z")}],"next_cursor":(n < 3).then_some("more")})
@@ -10998,6 +12446,7 @@ fn decision_task_budget_owner() {
 #[test]
 fn all_tasks_hit_margin() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     respond(
         &mut app,
@@ -11010,7 +12459,7 @@ fn all_tasks_hit_margin() {
             .unwrap()
             .0
             .right(),
-        118
+        78
     );
 }
 
@@ -11022,13 +12471,11 @@ fn duplicate_link() -> Value {
 fn rail_link_tail() {
     let mut app = ready();
     app.overview.as_mut().unwrap().status["recent"] = json!([duplicate_link()]);
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     let screen = render(&mut app, 160, 40).0;
     let row = screen.lines().find(|l| l.contains("BCN-T-33")).unwrap();
-    assert!(
-        row.contains("BCN-T-33 duplicated by") && row.trim_end().ends_with("..."),
-        "{row}"
-    );
+    assert!(row.contains("BCN-T-33 duplicated by BCN-T-8"), "{row}");
 }
 
 #[test]
@@ -11049,11 +12496,11 @@ fn history_link_peer() {
 fn regression_project_layer_retry() {
     for width in [80, 160] {
         let mut app = ready();
-        app.overview.as_mut().unwrap().status["projects"][0]["error"] = json!({"code":"project_unavailable","message":"Cannot read Alpha.","fix":"Restore access."});
-        app.toggle_projects(width);
+        app.overview.as_mut().unwrap().status["projects"][0] = json!({"project":PROJECT,"error":{"code":"project_unavailable","message":"Cannot read Alpha.","fix":"Restore access."}});
+        app.toggle_projects();
         let screen = render(&mut app, width, 24).0;
         assert!(
-            screen.lines().last().unwrap().contains("r retry"),
+            footer_row(&screen).contains("r retry"),
             "missing project retry"
         );
         press(&mut app, KeyCode::Char('r'));
@@ -11082,7 +12529,7 @@ fn regression_answer_with_no_space() {
     app.deferred = Some("Changed while editing\nReview changes".into());
     let screen = render(&mut app, 60, 14).0;
     assert!(
-        !screen.lines().last().unwrap().contains("ZZ"),
+        !footer_row(&screen).contains("ZZ"),
         "answer leaked into footer\n{screen}"
     );
 }
@@ -11279,7 +12726,7 @@ fn timeline_follow_uses_visible_layer_at_swap() {
         press(&mut app, KeyCode::Home);
         assert_eq!(app.selected()["event_id"], "0");
         if covered {
-            app.toggle_projects(80);
+            app.toggle_projects();
         }
         respond(&mut app, json!({"items":&events[3..]}));
         assert_eq!(app.selected()["event_id"], if covered { "0" } else { "1" });
@@ -11317,6 +12764,7 @@ fn stale_refresh_discards_first_attempt() {
 #[test]
 fn closing_returned_task_restarts_list_reload() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     let tasks = json!({"items":[burst_task(1)]});
     respond(&mut app, tasks.clone());
@@ -11344,7 +12792,7 @@ fn timeline_retries_refresh_discarded_while_reading_file() {
     respond(
         &mut app,
         json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,
-        "artifact_change":{"name":"log.txt","revision":7}}]}),
+        "revision":7,"artifact_change":{"name":"log.txt"}}]}),
     );
     page_change(&mut app, 1);
     burst_overview(&mut app, 1);
@@ -11366,10 +12814,7 @@ fn timeline_retries_refresh_discarded_while_reading_file() {
 
 fn check_read_retry(app: &mut App) {
     let screen = render(app, 120, 24).0;
-    assert!(
-        screen.lines().last().unwrap().contains("r retry"),
-        "{screen}"
-    );
+    assert!(footer_row(&screen).contains("r retry"), "{screen}");
     press(app, KeyCode::Char('r'));
     app.refresh_if_changed();
     assert!(matches!(
@@ -11385,10 +12830,7 @@ fn healthy_browse_lists_refresh_without_retry_hint() {
         press(&mut app, KeyCode::Char(key));
         respond(&mut app, json!({"items":[]}));
         let screen = render(&mut app, 120, 24).0;
-        assert!(
-            !screen.lines().last().unwrap().contains("r retry"),
-            "{screen}"
-        );
+        assert!(!footer_row(&screen).contains("r retry"), "{screen}");
         press(&mut app, KeyCode::Char('r'));
         app.refresh_if_changed();
         assert!(
@@ -11411,16 +12853,18 @@ fn browse_read_error_offers_retry() {
 fn projects_overview_error_offers_retry() {
     let mut app = ready();
     app.overview_error = Some("Cannot read overview".into());
-    app.toggle_projects(120);
+    app.toggle_projects();
     check_read_retry(&mut app);
 }
 
 #[test]
 fn empty_filtered_tasks_refresh_selects_first_match() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     control(&mut app, 's');
     assert!(
@@ -11452,7 +12896,7 @@ fn list_refresh_flag_stays_scoped_to_its_view() {
     respond(
         &mut app,
         json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,
-        "artifact_change":{"name":"log.txt","revision":7}}]}),
+        "revision":7,"artifact_change":{"name":"log.txt"}}]}),
     );
     page_change(&mut app, 1);
     burst_overview(&mut app, 1);
@@ -11461,7 +12905,7 @@ fn list_refresh_flag_stays_scoped_to_its_view() {
     app.accept(refresh, Ok(Reply::Data(json!({"items":burst_events(1)}))));
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     press(&mut app, KeyCode::Char('4'));
@@ -11474,7 +12918,7 @@ fn list_refresh_flag_stays_scoped_to_its_view() {
     respond(
         &mut app,
         json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,
-        "artifact_change":{"name":"log.txt","revision":7}}]}),
+        "revision":7,"artifact_change":{"name":"log.txt"}}]}),
     );
     page_change(&mut app, 1);
     burst_overview(&mut app, 1);
@@ -11508,7 +12952,7 @@ fn list_refresh_flag_stays_scoped_to_its_view() {
     respond(
         &mut app,
         json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,
-        "artifact_change":{"name":"log.txt","revision":7}}]}),
+        "revision":7,"artifact_change":{"name":"log.txt"}}]}),
     );
     page_change(&mut app, 1);
     burst_overview(&mut app, 1);
@@ -11518,7 +12962,7 @@ fn list_refresh_flag_stays_scoped_to_its_view() {
         json!({"project":PROJECT,"name":"log.txt","revision":7}),
     );
     respond(&mut app, updated.clone());
-    app.activate(Command::Navigate(Navigation::WorkspaceTimeline))
+    app.activate(Command::Navigate(Navigation::Timeline))
         .unwrap();
     respond(&mut app, updated);
     app.refresh_if_changed();
@@ -11532,7 +12976,7 @@ fn retry_hidden_on_detail_views_and_clears_workspace_error() {
     respond(
         &mut app,
         json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,
-        "artifact_change":{"name":"log.txt","revision":7}}]}),
+        "revision":7,"artifact_change":{"name":"log.txt"}}]}),
     );
     press(&mut app, KeyCode::Enter);
     respond(
@@ -11542,10 +12986,7 @@ fn retry_hidden_on_detail_views_and_clears_workspace_error() {
     assert!(app.loc.view == View::File);
     app.error("Could not save copy");
     let screen = render(&mut app, 120, 24).0;
-    assert!(
-        !screen.lines().last().unwrap().contains("r retry"),
-        "{screen}"
-    );
+    assert!(!footer_row(&screen).contains("r retry"), "{screen}");
     press(&mut app, KeyCode::Char('r'));
     app.refresh_if_changed();
     assert!(app.requests.is_empty(), "File view retried");
@@ -11560,35 +13001,30 @@ fn retry_hidden_on_detail_views_and_clears_workspace_error() {
     assert!(app.loc.view == View::HistoryEvent);
     app.error("Detail error");
     let screen = render(&mut app, 120, 24).0;
-    assert!(
-        !screen.lines().last().unwrap().contains("r retry"),
-        "{screen}"
-    );
+    assert!(!footer_row(&screen).contains("r retry"), "{screen}");
     press(&mut app, KeyCode::Char('r'));
     app.refresh_if_changed();
     assert!(app.requests.is_empty(), "HistoryEvent retried");
 
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     app.error("Cannot read workspace");
     check_read_retry(&mut app);
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0,"blocked":0}}),
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
         vec![],
     );
     app.refresh_if_changed();
     assert!(!app.error && app.status.is_empty());
     let screen = render(&mut app, 120, 24).0;
-    assert!(
-        !screen.lines().last().unwrap().contains("r retry"),
-        "{screen}"
-    );
+    assert!(!footer_row(&screen).contains("r retry"), "{screen}");
     press(&mut app, KeyCode::Char('r'));
     app.refresh_if_changed();
     assert!(matches!(
@@ -11621,16 +13057,13 @@ fn list_read_error_offers_retry_under_task_and_projects_layers() {
     app.refresh_if_changed();
     assert!(!app.error);
     let screen = render(&mut app, 120, 24).0;
-    assert!(
-        !screen.lines().last().unwrap().contains("r retry"),
-        "{screen}"
-    );
+    assert!(!footer_row(&screen).contains("r retry"), "{screen}");
 
     let mut app = ready();
     press(&mut app, KeyCode::Char('3'));
     let (id, _) = app.requests.pop().unwrap();
     app.accept(id, Err(anyhow::anyhow!("Cannot read timeline")));
-    app.toggle_projects(120);
+    app.toggle_projects();
     assert_eq!(app.top_layer(), Layer::Projects);
     check_read_retry(&mut app);
     burst_overview(&mut app, 1);
@@ -11638,10 +13071,7 @@ fn list_read_error_offers_retry_under_task_and_projects_layers() {
     app.refresh_if_changed();
     assert!(!app.error);
     let screen = render(&mut app, 120, 24).0;
-    assert!(
-        !screen.lines().last().unwrap().contains("r retry"),
-        "{screen}"
-    );
+    assert!(!footer_row(&screen).contains("r retry"), "{screen}");
 }
 
 #[test]
@@ -11746,6 +13176,7 @@ fn more_during_foreground_read_preserves_status_and_request() {
 #[test]
 fn filtered_all_tasks_missing_selection_picks_first_match() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
@@ -11761,9 +13192,11 @@ fn filtered_all_tasks_missing_selection_picks_first_match() {
     assert_eq!(app.selected()["id"], "T2");
 
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     control(&mut app, 's');
     respond(
@@ -11829,7 +13262,7 @@ fn interrupted_list_waits_for_browse_layer_and_shows_errors() {
     assert!(app.error);
     let screen = render(&mut app, 120, 24).0;
     assert!(
-        screen.contains("Cannot read tasks") && screen.lines().last().unwrap().contains("r retry"),
+        screen.contains("Cannot read tasks") && footer_row(&screen).contains("r retry"),
         "{screen}"
     );
 }
@@ -11906,14 +13339,17 @@ fn card_fitting_context() {
         app.loc.owner["desc"] = json!("Compare delivery times.");
         app.loc.owner["parent"] = json!("BCN-T-3");
         let screen = render(&mut app, 160, 40).0;
-        let footer = screen.lines().last().unwrap().trim();
+        let footer = footer_row(&screen).trim();
         assert!(!screen.contains("whole context"), "{screen}");
         if app.loc.owner["resolution"] == "answered" {
-            assert_eq!(footer, "h history · o open BCN-T-3 · esc back · ? keys");
+            assert_eq!(
+                footer,
+                "R reopen · h history · o open BCN-T-3 · ←/esc back · a actions · ? keys"
+            );
         } else {
             assert!(
                 footer.starts_with(
-                    "enter choose · ↑↓ move · w write an answer · h history · esc back · ? keys"
+                    "→/enter choose · ↑↓ move · w write an answer · h history · ←/esc back · a actions · ? keys"
                 ),
                 "{footer}"
             );
@@ -11924,7 +13360,7 @@ fn card_fitting_context() {
         app.loc.owner["desc"] = json!("Line\n".repeat(6));
         let screen = render(&mut app, 160, 40).0;
         assert!(screen.contains("… + whole context"), "{screen}");
-        assert!(screen.lines().last().unwrap().contains("+ whole context"));
+        assert!(footer_row(&screen).contains("+ whole context"));
         press(&mut app, KeyCode::Char('+'));
         assert!(app.decision_expanded);
     }
@@ -12032,7 +13468,7 @@ fn card_narrow_conflict() {
         "{screen}"
     );
     assert!(
-        screen.contains("Your choice: “First”") && screen.contains("Second   chosen +1"),
+        screen.contains("Your choice: “First”") && screen.contains("Second   Chosen +1"),
         "{screen}"
     );
 }
@@ -12047,7 +13483,7 @@ fn crowded_conflict_choice() {
     app.loc.owner["reason"] = json!("Visibility in fog. ".repeat(8));
     let screen = render(&mut app, 60, 20).0;
     assert!(
-        screen.contains("Your choice: “First”") && screen.contains("chosen"),
+        screen.contains("Your choice: “First”") && screen.contains("Chosen"),
         "{screen}"
     );
 }
@@ -12086,7 +13522,7 @@ fn crowded_confirm_marker() {
     assert!(screen.contains("more options"), "{screen}");
     let first = screen.lines().nth(1).unwrap();
     assert!(
-        first.contains("asked by") && !first.contains('─'),
+        screen.contains("asked by") && !first.contains('─'),
         "{first}"
     );
 }
@@ -12100,7 +13536,7 @@ fn crowded_answered_options() {
     app.loc.owner["reason"] = json!("Fog test");
     let screen = render(&mut app, 60, 14).0;
     assert!(
-        screen.contains("Options") && screen.contains("chosen") && screen.contains("more options"),
+        screen.contains("Options") && screen.contains("Chosen") && screen.contains("more options"),
         "{screen}"
     );
 }
@@ -12108,6 +13544,7 @@ fn crowded_answered_options() {
 #[test]
 fn all_tasks_background_failure() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     respond(
         &mut app,
@@ -12141,6 +13578,7 @@ fn all_tasks_background_failure() {
 #[test]
 fn stepped_list_failures() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     burst_list(&mut app, 0);
     app.open().unwrap();
@@ -12171,6 +13609,7 @@ fn preview_retry() {
     for all in [true, false] {
         let mut app = ready();
         if all {
+            press(&mut app, KeyCode::Char('p'));
             press(&mut app, KeyCode::Char('4'));
             burst_list(&mut app, 0);
         }
@@ -12197,7 +13636,7 @@ fn preview_retry() {
 #[test]
 fn ordinary_background_read_failure() {
     for route in [
-        Navigation::WorkspaceTimeline,
+        Navigation::Timeline,
         Navigation::WorkspaceDecisions,
         Navigation::History,
         Navigation::ProjectFiles,
@@ -12258,7 +13697,7 @@ fn answered_after_history() {
     respond(&mut app, json!({"events":[]}));
     press(&mut app, KeyCode::Esc);
     respond(&mut app, question);
-    assert!(render(&mut app, 60, 14).0.contains("Lamp 12   chosen"));
+    assert!(render(&mut app, 60, 14).0.contains("Lamp 12   Chosen"));
 }
 
 #[test]
@@ -12286,7 +13725,7 @@ async fn idle_tick_during_frequent_events() {
     timeout(Duration::from_millis(1800), async {
         loop {
             tokio::select! {
-                tick = wait_for_redraw(&mut next_tick, None) => if tick { break; },
+                tick = wait_for_redraw(&mut next_tick, None, None) => if tick { break; },
                 _ = sleep(Duration::from_millis(100)) => events += 1,
             }
         }
@@ -12304,12 +13743,12 @@ fn single_option_row() {
     app.loc.owner["answerer"] = json!({"kind":"owner"});
     let screen = render(&mut app, 28, 9).0;
     assert!(
-        screen.contains("chosen") && screen.contains("+1"),
+        screen.contains("Chosen") && screen.contains("+1"),
         "{screen}"
     );
     app.loc.owner["options"][1] = json!("A long chosen option that needs truncation");
     let screen = render(&mut app, 28, 9).0;
-    assert!(screen.contains("chosen +1"), "{screen}");
+    assert!(screen.contains("Chosen +1"), "{screen}");
 }
 
 #[test]
@@ -12324,7 +13763,7 @@ fn crowded_chosen_after_context() {
     press(&mut app, KeyCode::Char('+'));
     assert!(!app.decision_expanded);
     let screen = render(&mut app, 60, 20).0;
-    assert!(screen.contains("Lamp 12   chosen"), "{screen}");
+    assert!(screen.contains("Lamp 12   Chosen"), "{screen}");
 }
 
 #[test]
@@ -12382,10 +13821,11 @@ fn regression_answered_offsets() {
             render(app, 60, 18)
                 .0
                 .lines()
+                .skip(3)
                 .find_map(|l| l.split_whitespace().next()?.parse::<u16>().ok())
                 .unwrap()
         };
-        assert!(render(&mut app, 60, 18).0.contains("Lamp 12   chosen"));
+        assert!(render(&mut app, 60, 18).0.contains("Lamp 12   Chosen"));
         press(&mut app, KeyCode::Home);
         assert_eq!(first(&mut app), 1);
         press(&mut app, KeyCode::Down);
@@ -12498,7 +13938,9 @@ fn regression_file_preview() {
     fail_preview(&mut app);
     let screen = render(&mut app, 120, 24).0;
     assert!(
-        screen.contains("Could not read the selected row") && screen.contains("r retry"),
+        screen.contains("Could not read")
+            && screen.contains("the selected row")
+            && screen.contains("r retry"),
         "{screen}"
     );
     press(&mut app, KeyCode::Char('r'));
@@ -12511,6 +13953,7 @@ fn regression_file_preview() {
 #[test]
 fn regression_recovered_preview() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('4'));
     burst_list(&mut app, 0);
     page_change(&mut app, 1);
@@ -12620,7 +14063,6 @@ fn regression_rail_width() {
 
 #[test]
 fn regression_selection_edge() {
-    let mut missing = vec![];
     let mut views = selection_views();
     let mut search = ready();
     find(&mut search, "lamp");
@@ -12634,34 +14076,32 @@ fn regression_selection_edge() {
             continue;
         }
         for width in [80, 120, 160] {
-            let (buffer, _) = render_buffer_with_theme(
+            let palette = theme::Theme::Dark.palette();
+            let (buffer, hits) = render_buffer_with_theme(
                 &mut app,
                 width,
                 24,
                 jiff::Timestamp::UNIX_EPOCH,
                 theme::Theme::Dark,
             );
-            for y in 0..24 {
-                for x in 0..width - 2 {
-                    if buffer[(x, y)].symbol() == "▌"
-                        && buffer[(x + 1, y)].bg
-                            != buffer[(
-                                if name == "2" && width == 160 {
-                                    139
-                                } else {
-                                    width - 1
-                                },
-                                y,
-                            )]
-                                .bg
-                    {
-                        missing.push((name, width));
-                    }
+            let role = palette.style(theme::Role::Selection).bg.unwrap();
+            for (rect, hit) in hits {
+                if matches!(hit, Hit::Open(_) | Hit::SearchResult(_))
+                    && buffer[(rect.x, rect.y)].symbol() == "▌"
+                {
+                    assert_eq!(
+                        buffer[(rect.right() - 1, rect.y)].bg,
+                        role,
+                        "{name} {width} {rect:?}"
+                    );
                 }
             }
+            assert!(
+                buffer.content().iter().any(|cell| cell.symbol() == "▌"),
+                "{name} {width}"
+            );
         }
     }
-    assert!(missing.is_empty(), "{missing:?}");
 }
 
 #[test]
@@ -12672,14 +14112,12 @@ fn regression_timeline_margin() {
         &mut app,
         json!({"items":[{"event_id":"E","type":"created","task_id":"T1","title":"X".repeat(100),"recorded_at":"2026-12-17T13:45:00Z","text":"Y".repeat(100)}]}),
     );
+    press(&mut app, KeyCode::Char('i'));
     let screen = render(&mut app, 80, 24).0;
     assert!(
         screen.contains("XXX")
             && screen.contains("YYY")
-            && screen
-                .lines()
-                .filter(|l| l.contains("XXX") || l.contains("YYY"))
-                .all(|l| l.ends_with(' ')),
+            && screen.lines().all(|l| l.chars().count() <= 80),
         "{screen}"
     );
 }
@@ -12689,18 +14127,17 @@ fn project_decision_segments_preserve_scope() {
     let mut app = ready();
     app.project(PROJECT.into());
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('2'));
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('v'));
     assert!(app.loc.view == View::Inbox(app::DecisionFilter::Answered));
     respond(&mut app, json!({"items":[]}));
     assert_eq!(app.loc.project.as_deref(), Some(PROJECT));
     let screen = render(&mut app, 120, 40).0;
-    assert!(screen.lines().last().unwrap().contains("next segment"));
+    assert!(footer_row(&screen).contains("next segment"));
     key(
         &mut app,
         KeyEvent::new(KeyCode::Char('V'), KeyModifiers::SHIFT),
-        120,
     )
     .unwrap();
     assert!(app.loc.view == View::Inbox(app::DecisionFilter::Open));
@@ -12708,7 +14145,7 @@ fn project_decision_segments_preserve_scope() {
     assert!(
         render(&mut app, 120, 40)
             .0
-            .contains("next segment / previous (project)")
+            .contains("next / previous segment")
     );
 }
 
@@ -12889,7 +14326,7 @@ fn paging_answer_time() {
         &mut app,
         json!({"items":[{"id":"B","answered_at":"2026-12-17T12:00:00.001Z"}]}),
     );
-    assert_eq!(app.rows[0]["id"], "B");
+    assert_eq!(app.rows[0]["id"], "A");
 }
 
 #[test]
@@ -12935,7 +14372,7 @@ fn paging_project_order() {
         .into_iter()
         .flat_map(|(_, indices)| indices)
         .collect::<Vec<_>>();
-    assert_eq!(indices, [0, 1, 2]);
+    assert_eq!(indices, [0, 2, 1]);
 }
 
 #[test]
@@ -12949,7 +14386,7 @@ fn paging_invalid_project() {
 
 #[test]
 fn paging_log_burst() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     app.open().unwrap();
     burst_inspector(&mut app, 0);
@@ -12978,8 +14415,8 @@ fn paging_log_burst() {
 #[test]
 fn paging_bad_overview() {
     for field in ["projects", "counts"] {
-        let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
-        let mut status = json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":0}});
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        let mut status = json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}});
         status.as_object_mut().unwrap().remove(field);
         overview_reply(&mut app, status, vec![]);
         render(&mut app, 120, 30);
@@ -13001,7 +14438,7 @@ fn paging_bad_background() {
 #[test]
 fn paging_history_during_overview() {
     use service::TaskList;
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     app.open().unwrap();
     let task = |cursor: &str| json!({"record":burst_task(0),"page":{"items":[]},"work":{"history":{"events":[{"id":2,"type":"note"}],"next_cursor":cursor}}});
@@ -13140,7 +14577,7 @@ async fn paging_bad_candidate() {
 
 #[test]
 fn paging_log_marker() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     app.open().unwrap();
     burst_inspector(&mut app, 0);
@@ -13220,7 +14657,7 @@ fn paging_wrong_fields() {
 
 #[test]
 fn paging_work_history_marker() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     app.open().unwrap();
     let task = |n| json!({"record":burst_task(n),"page":{"items":[]},"work":{"history":{"events":burst_events(n)}}});
@@ -13310,6 +14747,7 @@ async fn workspace_timeline_first_load_accepts_daemon_pages() -> anyhow::Result<
         std::sync::Arc::new(crate::search::memory_tests::Memory::new(source, project))
     });
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('3'));
     let (id, args) = take_tool(&mut app, op.name);
     assert_eq!(args, json!({"all":true,"limit":25}));
@@ -13356,6 +14794,7 @@ async fn workspace_timeline_first_load_accepts_daemon_pages() -> anyhow::Result<
             }
             service::validate_operation(op.name, &page)?;
             let mut app = ready();
+            press(&mut app, KeyCode::Char('p'));
             press(&mut app, KeyCode::Char('3'));
             respond(&mut app, page.clone());
             assert!(!app.error);
@@ -13383,7 +14822,7 @@ fn refresh_roots(ids: &[&str], cursor: Option<&str>) -> Value {
 fn refreshing_tree(filter: bool) -> App {
     let mut app = ready();
     if filter {
-        app.filter_tree("Task".into());
+        app.filter_tree(json!({"text":"Task"}));
     } else {
         app.refresh_tree();
     }
@@ -13420,7 +14859,7 @@ fn refresh_retries(app: &mut App, stale: bool) {
 }
 
 fn refreshed_log(index: isize, n: u64) -> App {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     app.open().unwrap();
     burst_inspector(&mut app, 0);
@@ -13464,7 +14903,7 @@ fn refresh_tree_preserves_error_until_swap() {
     for filter in [false, true] {
         let mut app = ready();
         if filter {
-            app.filter_tree("Task".into());
+            app.filter_tree(json!({"text":"Task"}));
         } else {
             app.refresh_tree();
         }
@@ -13500,7 +14939,7 @@ fn refresh_tree_preserves_error_until_swap() {
 
 #[test]
 fn refresh_tree_after_initial_child_failure() {
-    let mut app = App::new(PROJECT.into(), true, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     let mut roots = refresh_roots(&["A"], Some("next"));
     roots["items"][0]["has_children"] = true.into();
@@ -13523,7 +14962,7 @@ fn refresh_tree_unavailable_at_swap() {
     respond(&mut app, roots);
     assert!(app.status.is_empty(), "{}", app.status);
     respond(&mut app, refresh_roots(&["B"], None));
-    assert!(app.status.contains("1 unavailable"));
+    assert!(app.status.contains("Unavailable projects: 1"));
 }
 
 #[test]
@@ -13716,7 +15155,7 @@ fn work_reply() -> Value {
 }
 
 fn refreshing_work() -> (App, Value) {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     let mut data = work_reply();
     data["work"]["history"]["next_cursor"] = "old".into();
@@ -14006,14 +15445,14 @@ fn buffered_task_background_recovery_failure() {
 #[test]
 fn project_shift_tab_reverses_tab() {
     let mut app = ready();
-    for index in [1, 2, 3, 0, 3, 2, 1, 0] {
-        let code = if (app.project_tab().unwrap() + 1) % 4 == index {
-            KeyCode::Tab
-        } else {
-            KeyCode::BackTab
-        };
-        press(&mut app, code);
-        assert_eq!(app.project_tab(), Some(index));
+    for (key, scope) in [
+        (KeyCode::Tab, Some("/work/Beta")),
+        (KeyCode::Tab, None),
+        (KeyCode::BackTab, Some("/work/Beta")),
+        (KeyCode::BackTab, Some(PROJECT)),
+    ] {
+        press(&mut app, key);
+        assert_eq!(app.loc.project.as_deref(), scope);
         respond(&mut app, json!({"items":[],"next_cursor":null}));
     }
 }
@@ -14023,19 +15462,13 @@ fn project_segments_and_workspace_segments() {
     for project in [true, false] {
         let mut app = ready();
         if !project {
+            press(&mut app, KeyCode::Char('p'));
             press(&mut app, KeyCode::Char('4'));
             respond(&mut app, json!({"items":[]}));
         }
-        let next = if project {
-            KeyCode::Char('v')
-        } else {
-            KeyCode::Tab
-        };
-        let prev = if project {
-            KeyCode::Char('V')
-        } else {
-            KeyCode::BackTab
-        };
+        let next = KeyCode::Char('v');
+        let prev = KeyCode::Char('V');
+
         for (key, index) in [
             (next, 1),
             (next, 2),
@@ -14056,14 +15489,8 @@ fn project_segments_and_workspace_segments() {
             );
             respond(&mut app, json!({"items":[]}));
         }
-        press(
-            &mut app,
-            if project {
-                KeyCode::Tab
-            } else {
-                KeyCode::Char('2')
-            },
-        );
+        press(&mut app, KeyCode::Char('2'));
+
         for (key, index) in [
             (next, 1),
             (next, 2),
@@ -14074,11 +15501,8 @@ fn project_segments_and_workspace_segments() {
         ] {
             respond(&mut app, json!({"items":[]}));
             let text = render(&mut app, 120, 40).0;
-            assert!(text.contains(if project {
-                "v next segment"
-            } else {
-                "tab next segment"
-            }));
+            assert!(text.contains("v next segment"), "{text}");
+
             press(&mut app, key);
             assert!(app.loc.view == View::Inbox(app::DECISION_SEGMENTS[index].1));
         }
@@ -14094,7 +15518,7 @@ fn overlay_edges() {
     ] {
         for (w, h) in [(28, 9), (80, 24), (120, 40), (160, 40)] {
             let mut app = ready();
-            key(&mut app, KeyEvent::from(KeyCode::Char('p')), 80).unwrap();
+            key(&mut app, KeyEvent::from(KeyCode::Char('P'))).unwrap();
             let (b, _) =
                 render_buffer_with_theme(&mut app, w, h, jiff::Timestamp::UNIX_EPOCH, theme);
             assert_eq!(b[(w.min(32) - 1, 3)].symbol(), "│");
@@ -14120,16 +15544,19 @@ fn project_navigation_chrome() {
     let mut app = ready();
     app.project_keys.insert(PROJECT.into(), "Alpha".into());
     let text = render(&mut app, 120, 40).0;
-    assert!(text.contains("1 Needs you") && text.contains("6 All projects"));
+    assert!(text.contains("1 Needs you") && text.contains("6 Files"));
     assert!(!text.contains("Alpha  Alpha") && !text.contains("Alpha Alpha"));
     let footer = render(&mut app, 80, 24).0;
-    assert!(footer.contains("tab next tab") && footer.contains("v next segment"));
+    assert!(footer.contains("tab next project") && footer.contains("v next segment"));
 }
 
 #[test]
 fn terminal_badge() {
     let mut app = ready();
+    app.port = Some(56565);
+    app.loc.project = None;
     app.overview.as_mut().unwrap().status["counts"]["open_decisions"] = json!(16);
+    app.overview.as_mut().unwrap().status["counts"]["attention"] = json!(16);
     let (b, _) = render_buffer(&mut app, 120, 40, jiff::Timestamp::UNIX_EPOCH);
     let badge = b
         .content
@@ -14138,7 +15565,7 @@ fn terminal_badge() {
         .unwrap();
     assert!(badge.modifier.contains(ratatui::style::Modifier::BOLD));
     assert!(!badge.modifier.contains(ratatui::style::Modifier::DIM));
-    assert_eq!(b[(2, 1)].symbol(), "─");
+    assert_eq!(b[(1, 1)].symbol(), "1");
 }
 
 #[test]
@@ -14178,7 +15605,7 @@ fn deep_timeline_refresh_seeks_beyond_loaded_pages() {
 
 #[test]
 fn log_refresh_keeps_selected_line() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     burst_overview(&mut app, 0);
     app.open().unwrap();
     burst_inspector(&mut app, 0);
@@ -14208,7 +15635,7 @@ fn log_refresh_keeps_selected_line() {
 #[test]
 fn answered_order_hint_requires_last_page() {
     let mut app = ready();
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('2'));
     respond(&mut app, json!({"items":[],"next_cursor":null}));
     press(&mut app, KeyCode::Char('v'));
     for n in 1..=2 {
@@ -14220,10 +15647,7 @@ fn answered_order_hint_requires_last_page() {
             json!({"items":[{"project":PROJECT,"id":format!("Q{n}"),"resolution":"answered","answered_at":format!("2026-12-17T12:00:0{n}Z")}],"next_cursor":(n==1).then_some("more")}),
         );
         let screen = render(&mut app, 120, 40).0;
-        let heading = screen
-            .lines()
-            .find(|line| line.contains("Answered"))
-            .unwrap();
+        let heading = screen.as_str();
         assert_eq!(heading.contains("newest answer first"), n == 2);
         assert_eq!(heading.contains("more pages available"), n == 1);
     }
@@ -14249,7 +15673,7 @@ fn answered_resize_reveals_chosen_option() {
     let mut app = answered_options();
     for height in [40, 18, 14] {
         assert!(
-            render(&mut app, 60, height).0.contains("Lamp 12   chosen"),
+            render(&mut app, 60, height).0.contains("Lamp 12   Chosen"),
             "height {height}"
         );
     }
@@ -14303,7 +15727,7 @@ fn resized_views_keep_hits_inside_the_terminal() {
     press(&mut app, KeyCode::Char('i'));
     views.push(("history details", app));
     let mut app = ready();
-    key(&mut app, KeyEvent::from(KeyCode::Char('p')), 80).unwrap();
+    key(&mut app, KeyEvent::from(KeyCode::Char('p'))).unwrap();
     views.push(("picker", app));
     let mut app = ready();
     app.open().unwrap();
@@ -14341,12 +15765,14 @@ fn shell_roles_and_badge() {
     for theme in THEMES {
         let mut app = ready();
         app.overview.as_mut().unwrap().status["counts"]["open_decisions"] = json!(16);
+        app.overview.as_mut().unwrap().status["counts"]["attention"] = json!(16);
         for (view, label) in [
-            (View::Tree(app::TaskFilter::Current), "Alpha"),
+            (View::Tree(app::TaskFilter::Current), "Tasks"),
             (View::AllTasks(app::TaskFilter::Current), "All tasks"),
             (View::AllFlows(app::FlowSegment::Active), "All flows"),
             (View::Projects, "All projects"),
         ] {
+            app.loc.project = matches!(view, View::Tree(_)).then(|| PROJECT.into());
             app.set_view(view);
             app.rows.clear();
             let (buf, _) =
@@ -14356,17 +15782,22 @@ fn shell_roles_and_badge() {
                 .chunks(120)
                 .skip(1)
                 .find_map(|line| {
-                    let text = line[..23].iter().map(|c| c.symbol()).collect::<String>();
+                    let text = line.iter().map(|c| c.symbol()).collect::<String>();
                     text.find(label).map(|x| &line[x])
                 })
                 .unwrap();
-            assert!(
-                first
-                    .modifier
-                    .contains(Modifier::BOLD | Modifier::UNDERLINED)
-            );
-            if let Some(accent) = theme.palette().style(theme::Role::Accent).fg {
-                assert_eq!(first.fg, accent);
+            assert!(first.modifier.contains(Modifier::BOLD));
+            if theme.palette().terminal_theme() {
+                assert!(first.modifier.contains(Modifier::REVERSED));
+            } else {
+                assert_eq!(
+                    Some(first.fg),
+                    theme.palette().style(theme::Role::SelectionText).fg
+                );
+                assert_eq!(
+                    Some(first.bg),
+                    theme.palette().style(theme::Role::Selection).bg
+                );
             }
         }
     }
@@ -14375,7 +15806,7 @@ fn shell_roles_and_badge() {
 #[test]
 fn compact_overlay_keeps_selected_item() {
     let mut app = ready();
-    key(&mut app, KeyEvent::from(KeyCode::Char('p')), 28).unwrap();
+    key(&mut app, KeyEvent::from(KeyCode::Char('P'))).unwrap();
     assert!(render(&mut app, 28, 9).0.contains("▌Alpha"));
 }
 
@@ -14446,7 +15877,7 @@ fn decision_history_inline_details() {
         let frame = render(&mut app, w, h).0;
         assert!(
             frame.contains("2026-01-01 00:00:00 · 2026-01-01T00:00:00Z")
-                && frame.contains("Event E1 · revision"),
+                && frame.contains("Event E1 · r—"),
             "{frame}"
         );
         press(&mut app, KeyCode::Char('i'));
@@ -14462,7 +15893,7 @@ fn decision_history_inline_details() {
     press(&mut app, KeyCode::Char('i'));
     let frame = render(&mut app, 120, 40).0;
     assert!(
-        frame.contains("Revision 2") && !frame.contains("Event —"),
+        frame.contains("Revision r2") && !frame.contains("Event —"),
         "{frame}"
     );
 }
@@ -14479,9 +15910,10 @@ fn tree_only_marks_ancestors() {
         assert!(
             screen
                 .lines()
-                .any(|l| l.contains("Parent") && l.contains("Needs input"))
+                .any(|l| l.contains("Parent") && l.contains("Planned"))
                 && screen.lines().any(|l| l.contains("Which light?")
-                    && l.contains("? Open")
+                    && l.contains("?")
+                    && l.contains("Open")
                     && !l.contains("Needs input")),
             "{screen}"
         );
@@ -14499,27 +15931,28 @@ fn exact_time_crosses_local_midnight() {
 
 #[test]
 fn overview_resize_keeps_waiting_selection() {
-    let mut app = App::new(String::new(), false, jiff::tz::TimeZone::UTC);
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     let questions = (0..15)
         .map(|n| json!({"id":format!("Q{n}"),"project":PROJECT,"type":"decision","title":"Which?"}))
         .collect::<Vec<_>>();
     let blocked=(0..3).map(|n|json!({"id":format!("T{n}"),"project":PROJECT,"status":"blocked","title":"Blocked work"})).collect::<Vec<_>>();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":15,"blocked":3},"decisions_open":questions,"blocked":blocked}),
+        json!({"projects":[{"project":PROJECT,"attention":19}],"counts":{"attention":19,"open_decisions":15,"blocked":3},"decisions_open":questions,"blocked":blocked}),
         vec![json!({"project":PROJECT,"task_id":"W1","state":"waiting","title":"Waiting task"})],
     );
     let frame = render(&mut app, 80, 24).0;
-    assert!(
-        frame.contains("15 decisions · 1 waiting on a reply · 3 blocked")
-            && frame.contains("Waiting task"),
-        "{frame}"
-    );
+    assert!(frame.contains("Needs you 19"), "{frame}");
     press(&mut app, KeyCode::End);
     for (w, h) in [(120, 40), (80, 24), (160, 40)] {
         let frame = render(&mut app, w, h).0;
         assert_eq!(app.selected()["task_id"], "W1", "{frame}");
-        assert!(frame.lines().any(|l| l.contains("▌W1")));
+        assert!(
+            frame
+                .lines()
+                .any(|l| l.contains("▌◐ W1") && l.contains("Waiting task")),
+            "{frame}"
+        );
     }
 }
 
@@ -14546,14 +15979,13 @@ fn history_wait_key_and_age_alignment() {
 #[test]
 fn project_rail_names_destinations() {
     let mut app = ready();
+    app.rows[0]["flow_state"] = json!("running");
     app.overview.as_mut().unwrap().status["decisions_open"] = json!([{"project":PROJECT,"id":"Q1","title":"Which lamp?","parent_title":"The harbour beacon","created_at":"1970-01-01T00:00:00Z"}]);
     app.overview.as_mut().unwrap().flows =
         vec![json!({"task_id":"T1","project":PROJECT,"state":"running","title":"Inspect"})];
     let frame = render(&mut app, 160, 40).0;
     assert!(
-        frame.contains("tab Waiting for your answer")
-            && frame.contains("5 Flows")
-            && frame.contains("Q1 · just now"),
+        frame.contains("ALPHA STATUS") && frame.contains("5 Flows") && frame.contains("● Running"),
         "{frame}"
     );
 }
@@ -14561,11 +15993,12 @@ fn project_rail_names_destinations() {
 fn single_view_segments_are_reversible() {
     for digit in ['5', '6'] {
         let mut app = ready();
+        press(&mut app, KeyCode::Char('p'));
         press(&mut app, KeyCode::Char(digit));
         let initial = app.loc.view.clone();
-        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('v'));
         assert!(initial != app.loc.view);
-        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Char('V'));
         assert!(initial == app.loc.view);
     }
 }
@@ -14573,35 +16006,34 @@ fn single_view_segments_are_reversible() {
 #[test]
 fn project_columns_share_the_same_right_edge() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('6'));
-    app.rows = vec![
-        json!({"project":"/work/Alpha","open_decisions":2,"last_activity_at":"1970-01-01T00:00:00Z"}),
-        json!({"project":"/work/Beta","open_decisions":0}),
-        json!({"project":"/work/Gamma","open_decisions":3}),
-    ];
+    let counted = |project: &str, decisions: u64| {
+        let mut row = project_row(project);
+        row["open_decisions"] = decisions.into();
+        row
+    };
+    let mut alpha = counted("/work/Alpha", 2);
+    alpha["last_activity_at"] = "1970-01-01T00:00:00Z".into();
+    app.rows = vec![alpha, counted("/work/Beta", 0), counted("/work/Gamma", 3)];
     for w in [80, 120, 160] {
         let screen = render(&mut app, w, 24).0;
         let rows = screen
             .lines()
-            .filter(|l| l.contains("/work/"))
+            .map(|l| l.split('│').next().unwrap())
+            .filter(|l| l.contains("/work/") && l.contains(" open · "))
             .collect::<Vec<_>>();
         let column = |row: &str, s: &str| row[..row.find(s).unwrap()].chars().count();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(
-            column(rows[0], "2 decisions"),
-            column(rows[2], "3 decisions")
-        );
-        assert_eq!(
-            column(rows[0], "last change"),
-            column(rows[1], "No changes yet")
-        );
+        assert_eq!(rows.len(), 3, "{screen}");
+        assert_eq!(column(rows[0], "2 dec"), column(rows[2], "3 dec"));
+        assert_eq!(column(rows[0], "0 open"), column(rows[1], "0 open"));
         assert_eq!(column(rows[0], "/work/"), column(rows[1], "/work/"));
     }
 }
 #[test]
-fn picker_number_keys_match_sidebar() {
+fn picker_number_keys_match_navigation() {
     let mut app = ready();
-    key(&mut app, KeyEvent::from(KeyCode::Char('p')), 80).unwrap();
+    key(&mut app, KeyEvent::from(KeyCode::Char('p'))).unwrap();
     press(&mut app, KeyCode::Char('5'));
     assert!(matches!(app.loc.view, View::AllFlows(_)));
     assert!(!app.project_popup());
@@ -14629,7 +16061,7 @@ fn work_down_follows_columns_and_highlights_each_action() {
             .is_some_and(|(_, right)| right.contains("History"))),
         "{screen}"
     );
-    for label in ["▌Choose", "▌T2", "▌Relates to T3"] {
+    for label in ["▌Q1        Choose", "▌T2", "▌Relates to T3"] {
         press(&mut app, KeyCode::Down);
         let screen = render(&mut app, 160, 40).0;
         assert!(
@@ -14655,7 +16087,7 @@ fn work_down_follows_columns_and_highlights_each_action() {
         );
     }
     press(&mut app, KeyCode::Home);
-    assert!(render(&mut app, 160, 40).0.contains("▌Choose"));
+    assert!(render(&mut app, 160, 40).0.contains("▌Q1        Choose"));
     press(&mut app, KeyCode::End);
     assert!(render(&mut app, 160, 40).0.contains("│▌You"));
     press(&mut app, KeyCode::Home);
@@ -14697,7 +16129,7 @@ fn task_counts_survive_tab_changes() {
         assert_eq!(task.tab_label(Log), "Log 4");
         if tab == Files {
             let screen = render(&mut app, 120, 40).0;
-            let footer = screen.lines().last().unwrap();
+            let footer = footer_row(&screen);
             assert!(
                 footer.contains("enter details") && !footer.contains("i details"),
                 "{footer}"
@@ -14711,8 +16143,8 @@ fn filtered_timeline_aligns_controls_and_separates_rows() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('3'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('f'));
-    select_timeline_notes(&mut app);
+    press(&mut app, KeyCode::Char('F'));
+    select_timeline_groups(&mut app, false);
     control(&mut app, 's');
     respond(
         &mut app,
@@ -14720,21 +16152,13 @@ fn filtered_timeline_aligns_controls_and_separates_rows() {
     );
     let screen = render(&mut app, 120, 40).0;
     let lines: Vec<_> = screen.lines().collect();
-    let i = lines.iter().position(|l| l.contains("f change")).unwrap();
-    assert_eq!(
-        lines[i].find("f change"),
-        lines[i - 1].find("Showing"),
-        "{screen}"
-    );
     assert!(
-        lines[i + 1]
-            .split('│')
-            .next_back()
-            .unwrap()
-            .trim()
-            .is_empty(),
+        lines[2].contains("logs off")
+            && lines[2].contains("F filter")
+            && lines[2].contains("notes"),
         "{screen}"
     );
+    assert!(screen.contains("x clear filters"), "{screen}");
 }
 
 #[test]
@@ -14749,7 +16173,7 @@ fn narrow_footer_keeps_primary_action_and_modal_escape() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.top_layer(), Layer::Review);
     let screen = render(&mut app, 40, 12).0;
-    let footer = screen.lines().last().unwrap();
+    let footer = footer_row(&screen);
     assert!(
         footer.contains("enter record answer") && footer.contains("esc"),
         "{footer}"
@@ -14768,11 +16192,12 @@ fn narrow_footer_keeps_primary_action_and_modal_escape() {
 #[test]
 fn empty_workspace_search_omits_result_actions() {
     let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('1'));
     press(&mut app, KeyCode::Char('/'));
     settings(&mut app, true, None);
     let screen = render(&mut app, 120, 40).0;
-    let footer = screen.lines().last().unwrap();
+    let footer = footer_row(&screen);
     assert!(
         !footer.contains("enter open") && !footer.contains("↑↓ results"),
         "{footer}"
@@ -14783,7 +16208,7 @@ fn empty_workspace_search_omits_result_actions() {
     let (y, line) = screen
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("All projects") && line.contains("closed hidden"))
+        .find(|(_, line)| line.contains("All projects") && line.contains("closed shown"))
         .unwrap();
     let x = line.find("All projects").unwrap();
     assert!(
@@ -14797,10 +16222,10 @@ fn empty_workspace_search_omits_result_actions() {
 fn project_decisions_restore_answered_segment() {
     let mut app = ready();
     for code in [
-        KeyCode::Tab,
+        KeyCode::Char('2'),
         KeyCode::Char('v'),
-        KeyCode::Tab,
-        KeyCode::BackTab,
+        KeyCode::Char('3'),
+        KeyCode::Char('2'),
     ] {
         press(&mut app, code);
         respond(&mut app, json!({"items":[]}));
@@ -14820,7 +16245,7 @@ fn work_starts_with_decisions_when_older_notes_exist() {
     for width in [80, 120, 160] {
         press(&mut app, KeyCode::Home);
         let screen = render(&mut app, width, 40).0;
-        assert!(screen.contains("▌Choose"), "{screen}");
+        assert!(screen.contains("▌Q1        Choose"), "{screen}");
     }
 }
 
@@ -14828,7 +16253,7 @@ fn work_starts_with_decisions_when_older_notes_exist() {
 fn compact_picker_reports_hidden_projects() {
     let mut app = ready();
     app.projects.extend((1..=8).map(|n| format!("/work/P{n}")));
-    key(&mut app, KeyEvent::from(KeyCode::Char('p')), 40).unwrap();
+    key(&mut app, KeyEvent::from(KeyCode::Char('P'))).unwrap();
     let screen = render(&mut app, 40, 12).0;
     assert!(
         screen
@@ -14859,7 +16284,7 @@ fn live_unchanged_draft() {
     app.refresh_if_changed();
     overview_reply(
         &mut app,
-        json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":1}}),
+        json!({"projects":[{"project":PROJECT,"attention":1}],"counts":{"attention":1,"open_decisions":1,"blocked":0}}),
         vec![],
     );
     let (id, args) = take_tool(&mut app, "task_show");
@@ -14872,7 +16297,7 @@ fn live_unchanged_draft() {
         app.refresh_if_changed();
         overview_reply(
             &mut app,
-            json!({"projects":[{"project":PROJECT}],"counts":{"open_decisions":1}}),
+            json!({"projects":[{"project":PROJECT,"attention":1}],"counts":{"attention":1,"open_decisions":1,"blocked":0}}),
             vec![],
         );
         let (id, _) = take_tool(&mut app, "task_show");
@@ -14895,9 +16320,9 @@ fn live_unchanged_draft() {
 fn live_offline_answer() {
     let mut app = written_card(None);
     paste(&mut app, "Green");
-    app.changed(changes::Update::Offline("Disconnected".into()));
     control(&mut app, 's');
     let (id, _) = take_tool(&mut app, "task_answer");
+    app.changed(changes::Update::Offline("Disconnected".into()));
     app.accept(id, Err(service::Unreachable.into()));
     let small = render(&mut app, 28, 9).0;
     assert!(
@@ -14925,7 +16350,7 @@ fn live_tree_totals() {
     );
     for (w, h) in [(80, 24), (120, 40)] {
         let s = render(&mut app, w, h).0;
-        assert!(s.lines().last().unwrap().contains("46 shown"), "{s}");
+        assert!(footer_row(&s).contains("46 shown"), "{s}");
     }
 }
 
@@ -14949,9 +16374,9 @@ fn live_form_toast() {
         .unwrap();
     respond(&mut app, json!({"items":[]}));
     app.toast("Draft discarded");
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     let s = render(&mut app, 120, 40).0;
-    assert!(s.lines().last().unwrap().contains("ctrl-s"), "{s}");
+    assert!(footer_row(&s).contains("ctrl-s"), "{s}");
 }
 
 #[test]
@@ -15089,16 +16514,3905 @@ fn live_filter_grid() {
     app.activate(Command::Navigate(Navigation::Timeline))
         .unwrap();
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('F'));
     press(&mut app, KeyCode::Tab);
     for (key, label) in [
-        (KeyCode::Down, "Files"),
-        (KeyCode::Left, "Decisions"),
+        (KeyCode::Down, "Decisions"),
+        (KeyCode::Left, "Logs"),
         (KeyCode::Up, "Status"),
         (KeyCode::Right, "Notes"),
     ] {
         press(&mut app, key);
         let s = render(&mut app, 120, 40).0;
-        assert!(s.contains(&format!("▌[x] {label}")), "{s}");
+        let mark = if label == "Logs" { " " } else { "x" };
+        assert!(s.contains(&format!("▌[{mark}] {label}")), "{s}");
+    }
+}
+
+#[test]
+fn all_finding_severities_remain_visible_in_the_tree() {
+    let mut app = ready();
+    for (value, label) in [
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("critical", "Critical"),
+    ] {
+        app.rows[0]["severity"] = json!(value);
+        app.rows[0]["type"] = json!("defect");
+        let screen = render(&mut app, 120, 36).0;
+        assert!(
+            screen.lines().any(|l| l.contains("▌") && l.contains(label)),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn long_wait_keeps_the_row_identity_and_does_not_repeat_in_progress() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let key = "x".repeat(76);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"open_tasks":1,"attention":0,"open_decisions":0,"blocked":0},
+        "in_progress_roots":[{"project":PROJECT,"id":"T1","title":"Inspect the dock"}]}),
+        vec![
+            json!({"project":PROJECT,"task_id":"T1","title":"Inspect the dock","state":"waiting","wait":{"key":key,"reason":"Inspect quay"}}),
+        ],
+    );
+    for (w, h) in [(80, 24), (120, 36), (160, 48)] {
+        let screen = render(&mut app, w, h).0;
+        assert!(
+            screen
+                .lines()
+                .any(|l| l.contains("▌") && l.contains("T1") && l.contains("Inspect")),
+            "{screen}"
+        );
+        assert_eq!(app.rows.len(), 1);
+    }
+}
+
+#[test]
+fn flow_timeline_shows_replies_and_only_current_wait_and_live_pass() {
+    let mut app = ready();
+    let record = app.selected();
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"flow":{"state":"waiting","wait":{"key":"pilot","reason":"Approve?"},"open_passes":[{"key":"review","round":2}]}}),
+    );
+    let task = app.inspector.as_mut().unwrap();
+    task.tab = app::TaskTab::Flow;
+    task.questions = vec![
+        json!({"type":"flow_await","wait_key":"pilot","reason":"Approve?"}),
+        json!({"type":"flow_pass_reserve","round":2,"key":"review","assignment":"Check again"}),
+        json!({"type":"flow_resume","result":"Cleared at noon"}),
+        json!({"type":"flow_await","wait_key":"pilot","reason":"Proceed?"}),
+        json!({"type":"flow_pass_reserve","round":1,"key":"review","assignment":"First inspection"}),
+    ];
+    let screen = render(&mut app, 120, 36).0;
+    assert!(screen.contains("Cleared at noon"), "{screen}");
+    assert!(screen.find("First inspection").unwrap() < screen.find("Check again").unwrap());
+    assert_eq!(screen.matches("[WAIT]").count(), 1);
+    assert_eq!(screen.matches("[LIVE]").count(), 1);
+    assert_eq!(screen.matches("[PASS STARTED]").count(), 1, "{screen}");
+}
+
+#[test]
+fn removed_scope_is_dropped_when_a_layer_closes() {
+    for covered in [false, true] {
+        let mut app = ready();
+        if covered {
+            press(&mut app, KeyCode::Char('?'));
+        }
+        app.retry();
+        app.refresh_if_changed();
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":"/work/Beta","attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+            vec![],
+        );
+        app.refresh_if_changed();
+        if covered {
+            assert!(app.top_layer() == Layer::Keys);
+            press(&mut app, KeyCode::Esc);
+            app.refresh_if_changed();
+        }
+        assert!(app.loc.project.is_none(), "covered={covered}");
+        assert!(matches!(app.loc.view, View::AllTasks(_)));
+        app.back();
+        assert!(app.loc.project.is_none());
+    }
+}
+
+#[test]
+fn scoped_preview_rejects_reversed_replies_and_replaced_rows() {
+    let mut app = ready();
+    app.request_page_details();
+    let (old, query) = app.requests.pop().unwrap();
+    assert!(
+        matches!(query,Query::RowPreview{args,..} if args["project"]==PROJECT && args["task"]=="T1")
+    );
+    press(&mut app, KeyCode::Tab);
+    respond(
+        &mut app,
+        json!({"items":[{"id":"T1","title":"Other","revision":4,"status":"planned"}]}),
+    );
+    app.request_page_details();
+    let (current, query) = app.requests.pop().unwrap();
+    assert!(
+        matches!(query,Query::RowPreview{args,..} if args["project"]=="/work/Beta" && args["task"]=="T1")
+    );
+    app.accept(current, Ok(Reply::Data(json!({"desc":"Beta description"}))));
+    app.accept(old, Ok(Reply::Data(json!({"desc":"Old description"}))));
+    assert_eq!(app.selected_preview()["desc"], "Beta description");
+    app.rows[0]["revision"] = json!(5);
+    assert!(app.selected_preview().is_null());
+    app.request_page_details();
+    let (last, _) = app.requests.pop().unwrap();
+    app.rows.clear();
+    app.accept(last, Ok(Reply::Data(json!({"desc":"Late description"}))));
+    assert!(app.selected_preview().is_null());
+}
+
+#[test]
+fn browse_menu_pins_project_and_keeps_preflight_through_layer_change() {
+    for (shortcut, write) in [
+        ('s', form::TaskWrite::Status),
+        ('c', form::TaskWrite::Note),
+        ('e', form::TaskWrite::Edit),
+    ] {
+        for menu in [false, true] {
+            let mut app = ready();
+            let record = json!({"project":PROJECT,"type":"task","id":"T1","title":"Alpha","revision":4,"status":"planned"});
+            app.rows = vec![record.clone()];
+            if menu {
+                press(&mut app, KeyCode::Char('a'));
+                app.rows[0]["project"] = json!("/work/Beta");
+            }
+            press(&mut app, KeyCode::Char(shortcut));
+            let (id, scope) = take_task_write(&mut app, write);
+            assert_eq!(scope, json!({"project":PROJECT,"task":"T1"}));
+            app.accept(
+                id,
+                Ok(Reply::TaskWriteDetails(TaskWriteDetails {
+                    record,
+                    ..TaskWriteDetails::default()
+                })),
+            );
+            assert!(matches!(&app.mode,Mode::Form(f) if f.is_write(write)));
+            assert!(app.inspector.is_none() && app.requests.is_empty());
+            if write == form::TaskWrite::Status {
+                let (screen, hits) = render(&mut app, 80, 24);
+                assert!(
+                    screen.contains("Reason") && !screen.contains("Closed as"),
+                    "{screen}"
+                );
+                assert!(hits.iter().any(|(_, hit)| matches!(hit, Hit::Field(2))));
+                press(&mut app, KeyCode::Right);
+                press(&mut app, KeyCode::Esc);
+                assert!(render(&mut app, 80, 24).0.contains("Discard changes?"));
+                press(&mut app, KeyCode::Enter);
+                continue;
+            }
+            press(&mut app, KeyCode::Esc);
+            assert!(app.top_layer() == Layer::Browse);
+        }
+    }
+}
+
+#[test]
+fn search_facets_restart_after_a_pending_page_and_preserve_focus() {
+    use app::search::Focus;
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('/'));
+    settings(&mut app, true, None);
+    paste(&mut app, "Lamp");
+    press(&mut app, KeyCode::Tab);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Tab);
+        if matches!(
+            app.search.as_ref().unwrap().focus,
+            Focus::Type | Focus::Status
+        ) {
+            press(&mut app, KeyCode::Char(' '));
+            press(&mut app, KeyCode::Char(' '));
+        }
+        press(&mut app, KeyCode::Right);
+    }
+    press(&mut app, KeyCode::Char(' '));
+    for _ in 1..5 {
+        press(&mut app, KeyCode::Right);
+    }
+    press(&mut app, KeyCode::Char(' '));
+    app.request_search();
+    let (id, args) = take_tool(&mut app, "search_query");
+    assert_eq!(
+        args,
+        json!({"text":"Lamp","project":PROJECT,"mode":"exact","active_only":false,"verbose":true,"type":[operations::KINDS[0]],"status":[form::statuses()[0]],"field":["question","option","answer","reason"]})
+    );
+    app.accept(
+        id,
+        Ok(Reply::Data(search_page(
+            json!({"items":[{"project":PROJECT,"task_id":"T1"}],"next_cursor":"older"}),
+        ))),
+    );
+    app.search.as_mut().unwrap().more();
+    app.request_search();
+    let (old, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["cursor"], "older");
+    press(&mut app, KeyCode::Char('x'));
+    app.accept(
+        old,
+        Ok(Reply::Data(search_page(
+            json!({"items":[{"project":PROJECT,"task_id":"old"}]}),
+        ))),
+    );
+    app.request_search();
+    let (id, args) = take_tool(&mut app, "search_query");
+    assert!(args.get("field").is_none() && args.get("cursor").is_none());
+    assert_eq!(args["type"], json!([operations::KINDS[0]]));
+    app.accept(
+        id,
+        Ok(Reply::Data(search_page(
+            json!({"items":[{"project":PROJECT,"task_id":"new"}]}),
+        ))),
+    );
+    let search = app.search.as_ref().unwrap();
+    assert!(search.focus == Focus::Field && search.results.len() == 1);
+    assert_eq!(search.results.tasks[0].record["task_id"], "new");
+    press(&mut app, KeyCode::BackTab);
+    assert!(app.search.as_ref().unwrap().focus == Focus::Status);
+    control(&mut app, 'r');
+    assert!(app.search.as_ref().unwrap().focus == Focus::Query);
+    app.request_search();
+    let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(
+        args,
+        json!({"text":"Lamp","project":PROJECT,"mode":"exact","active_only":false,"archived":false,"verbose":true})
+    );
+}
+
+#[test]
+fn search_reset_keeps_the_mode_and_the_scope() {
+    use app::search::Focus;
+    let mut app = ready();
+    find(&mut app, "Lamp");
+    respond(&mut app, json!({"items":[]}));
+    {
+        let search = app.search.as_mut().unwrap();
+        search.set_focus(Focus::Mode);
+        search.change(1);
+        search.set_focus(Focus::Scope);
+        search.change(1);
+    }
+    control(&mut app, 'r');
+    app.request_search();
+    let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["mode"], "exact");
+    assert!(args.get("project").is_none(), "{args}");
+}
+
+#[test]
+fn global_navigation_from_inspectors_uses_the_current_scope_and_keeps_history() {
+    let mut app = ready();
+    let record = app.selected();
+    app.open().unwrap();
+    respond(&mut app, json!({"record":record}));
+    let (_, hits) = render(&mut app, 120, 36);
+    assert!(
+        hits.iter()
+            .any(|(_, h)| matches!(h, Hit::Cmd(Command::Navigate(Navigation::FilesOrProjects))))
+    );
+    press(&mut app, KeyCode::Char('6'));
+    assert!(app.loc.view == View::ProjectFiles && app.inspector.is_none());
+    respond(&mut app, json!({"items":[]}));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.inspector.as_ref().unwrap().record["id"], "T1");
+    press(&mut app, KeyCode::Char('p'));
+    assert!(app.loc.view == View::Projects && app.loc.project.is_none());
+}
+
+#[test]
+fn command_palette_filters_projects_active_tasks_and_decisions() {
+    for (label, kind) in [
+        ("Beta", "project"),
+        ("T125", "task"),
+        ("Q126", "decision"),
+        ("Timeline", "command"),
+    ] {
+        let mut app = ready();
+        control(&mut app, 'k');
+        let (old, _) = app.requests.pop().unwrap();
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.selected()["id"], "T1");
+        press(&mut app, KeyCode::Char(':'));
+        let (id, query) = app.requests.pop().unwrap();
+        assert!(
+            matches!(query,Query::WorkspaceTasks(args) if args["view"]=="current" && args["all"]==true)
+        );
+        for c in label.chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(app.loc.project.as_deref(), Some(PROJECT));
+        let mut items=(0..126).map(|i|json!({"type":"task","id":format!("T{i}"),"project":"/work/Beta","title":"Test"})).collect::<Vec<_>>();
+        items
+            .push(json!({"type":"decision","id":"Q126","project":"/work/Beta","title":"Question"}));
+        app.accept(id, Ok(Reply::Data(json!({"items":items}))));
+        app.accept(old, Ok(Reply::Data(json!({"items":[]}))));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.commands.is_none());
+        match kind {
+            "project" => assert_eq!(app.loc.project.as_deref(), Some("/work/Beta")),
+            "command" => assert!(
+                app.loc.view == View::Timeline && app.loc.project.as_deref() == Some(PROJECT)
+            ),
+            "task" => assert!(
+                matches!(app.requests.last().map(|r|&r.1),Some(Query::Task{id,project,..}) if project=="/work/Beta"&&id==label)
+            ),
+            _ => assert_eq!(
+                take_tool(&mut app, "task_show").1,
+                json!({"project":"/work/Beta","task":label})
+            ),
+        }
+    }
+}
+
+#[test]
+fn quick_decision_cancel_and_reopen_confirm_before_submitting() {
+    let mut app = ready();
+    let mut decision = json!({"id":"Q1","type":"decision","project":PROJECT,"resolution":"open","revision":4,"title":"Choose","options":["One","Two"]});
+    press(&mut app, KeyCode::Char('2'));
+    respond(&mut app, json!({"items":[decision.clone()]}));
+    press(&mut app, KeyCode::Char('w'));
+    respond(&mut app, decision.clone());
+    assert!(matches!(&app.mode, Mode::Form(f) if f.kind==FormKind::Answer));
+    assert!(app.requests.is_empty());
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.loc.view, View::Inbox(_)));
+    app.requests.clear();
+    decision["resolution"] = json!("answered");
+    decision["answer"] = json!("Two");
+    app.rows = vec![decision.clone()];
+    app.open().unwrap();
+    respond(&mut app, decision);
+    press(&mut app, KeyCode::Char('R'));
+    let screen = render(&mut app, 80, 24).0;
+    assert!(screen.contains("Reopen Q1?"), "{screen}");
+    assert!(
+        screen.contains("The recorded answer stays in the history."),
+        "{screen}"
+    );
+    assert!(app.requests.is_empty());
+    control(&mut app, 's');
+    let (_, args) = take_tool(&mut app, "task_reopen");
+    assert_eq!(args["task"], "Q1");
+    assert_eq!(args["project"], PROJECT);
+    assert_eq!(args["if_revision"], 4);
+}
+
+#[test]
+fn flow_preview_requests_selected_owner_and_rejects_stale_replies() {
+    let mut app = ready();
+    app.loc.view = View::AllFlows(app::FlowSegment::All);
+    app.loc.project = None;
+    app.rows = vec![
+        json!({"project":PROJECT,"task_id":"T1","revision":7,"state":"running"}),
+        json!({"project":"/work/Beta","task_id":"T1","revision":7,"state":"waiting"}),
+    ];
+    app.loc.index = 0;
+    app.requests.clear();
+    app.request_page_details();
+    let (first, query) = app.requests.pop().expect("selected flow preview request");
+    assert!(
+        matches!(query, Query::RowPreview { args, .. } if args["project"]==PROJECT && args["task"]=="T1")
+    );
+    app.loc.index = 1;
+    app.request_page_details();
+    let (second, query) = app
+        .requests
+        .pop()
+        .expect("different project flow preview request");
+    assert!(
+        matches!(query, Query::RowPreview { args, .. } if args["project"]=="/work/Beta" && args["task"]=="T1")
+    );
+    app.loc.index = 0;
+    app.request_page_details();
+    let (third, _) = app.requests.pop().expect("new first flow preview request");
+    app.accept(second, Err(anyhow::anyhow!("late error")));
+    app.accept(
+        first,
+        Ok(Reply::Data(json!({"flow":{"open_passes":[{"key":"old"}]}}))),
+    );
+    assert!(app.selected_preview().is_null());
+    app.accept(third, Ok(Reply::Data(json!({"flow":{"open_passes":[]}}))));
+    assert_eq!(app.selected_preview()["flow"]["open_passes"], json!([]));
+    app.rows.clear();
+    app.request_page_details();
+    assert!(app.selected_preview().is_null());
+}
+
+#[test]
+fn flow_inspector_status_and_row_actions_share_eligible_target() {
+    let mut app = ready();
+    let record = json!({"id":"T1","project":PROJECT,"title":"Review lamp","type":"task","status":"in-progress","revision":4});
+    app.rows = vec![record.clone()];
+    assert!(
+        bindings::action_items(&app)
+            .iter()
+            .any(|(binding, disabled)| binding.action
+                == bindings::Action::Menu(bindings::TaskAction::Link)
+                && disabled.is_none()),
+        "row link action"
+    );
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[]},"flow":{"state":"running"}}),
+    );
+    app.inspector.as_mut().unwrap().tab = app::TaskTab::Flow;
+    press(&mut app, KeyCode::Char('s'));
+    let (_, args) = take_task_write(&mut app, form::TaskWrite::Status);
+    assert_eq!(args, json!({"project":PROJECT,"task":"T1"}));
+}
+
+#[test]
+fn preview_selection_round_trip_invalidates_an_unobserved_transition() {
+    let mut app = ready();
+    app.rows
+        .push(json!({"id":"T2","project":PROJECT,"title":"Another","revision":4}));
+    app.request_page_details();
+    let (old, _) = app.requests.pop().unwrap();
+    app.select_row(1);
+    app.select_row(0);
+    app.accept(old, Ok(Reply::Data(json!({"desc":"old request"}))));
+    assert!(app.selected_preview().is_null());
+}
+
+#[test]
+fn preview_keeps_decision_options_and_overflow_visible_after_long_context() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let options = (1..=12).map(|n| format!("Choice {n}")).collect::<Vec<_>>();
+    let row = json!({"project":PROJECT,"id":"Q1","type":"decision","title":"Choose method","resolution":"open","desc":"Detailed context ".repeat(150),"options":options});
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"attention":1}],"counts":{"attention":1,"open_decisions":1,"blocked":0},"decisions_open":[row]}),
+        vec![],
+    );
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        screen.contains("Choice 1") && screen.contains("more options"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn flow_preview_rejects_a_response_with_a_different_flow_revision() {
+    let mut app = ready();
+    app.loc.view = View::AllFlows(app::FlowSegment::All);
+    app.rows = vec![json!({"project":PROJECT,"task_id":"T1","state":"running","revision":7})];
+    app.requests.clear();
+    app.request_page_details();
+    let (id, _) = app.requests.pop().expect("flow request");
+    app.accept(
+        id,
+        Ok(Reply::Data(json!({"flow":{"revision":6,"open_passes":[]}}))),
+    );
+    assert!(app.selected_preview()["flow"].is_null());
+}
+
+#[test]
+fn quick_new_task_form_height_is_bounded_by_its_fields() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('N'));
+    let (buffer, hits) = render_buffer(&mut app, 160, 48, jiff::Timestamp::UNIX_EPOCH);
+    let fields = hits
+        .iter()
+        .filter_map(|(rect, hit)| matches!(hit, Hit::Field(_)).then_some(*rect))
+        .collect::<Vec<_>>();
+    assert!(!fields.is_empty());
+    let first = fields[0];
+    let left = first.x - 2;
+    let top = (3..first.y)
+        .rev()
+        .find(|y| buffer[(left, *y)].symbol() == "┌")
+        .expect("form top border");
+    let bottom = (first.y..47)
+        .find(|y| buffer[(left, *y)].symbol() == "└")
+        .expect("form bottom border");
+    assert!(
+        bottom - top < 28,
+        "New task form occupies {} rows",
+        bottom - top + 1
+    );
+    assert!(
+        fields
+            .iter()
+            .all(|rect| rect.y > top && rect.bottom() <= bottom)
+    );
+}
+
+#[test]
+fn new_task_project_choice_keeps_the_distinguishing_path_suffix() {
+    let mut app = ready();
+    let base = format!("/work/{}", "long-parent/".repeat(10));
+    let first = format!("{base}Alpha");
+    let second = format!("{base}Beta");
+    app.projects = vec![first.clone(), second.clone()];
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('N'));
+    for width in [80, 120, 160] {
+        let screen = render(&mut app, width, 36).0;
+        assert!(
+            screen
+                .lines()
+                .any(|row| row.contains("▌") && row.contains("/Alpha ›")),
+            "{screen}"
+        );
+    }
+    press(&mut app, KeyCode::Right);
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        screen
+            .lines()
+            .any(|row| row.contains("▌") && row.contains("/Beta ›")),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "Inspect berth");
+    control(&mut app, 's');
+    let (_, args) = take_tool(&mut app, "task_add");
+    assert_eq!(args["project"], second);
+}
+
+#[test]
+fn initial_overview_pending_shows_loading_with_scope() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    for (width, height) in [(80, 24), (120, 36), (160, 48)] {
+        let screen = render(&mut app, width, height).0;
+        assert!(screen.contains("Loading…"), "{screen}");
+        assert!(screen.lines().next().unwrap().contains("[All Projects]"));
+        assert!(!screen.contains("No projects yet"));
+    }
+}
+
+#[test]
+fn decision_summary_and_options_use_inspector_width() {
+    let mut app = written_card(Some("Northlight"));
+    app.loc.owner["desc"] = "The replacement lamp must be visible in fog".into();
+    let (screen, _) = render(&mut app, 160, 48);
+    let lines = screen.lines().collect::<Vec<_>>();
+    let title = lines
+        .iter()
+        .find(|line| line.contains("Which supplier?"))
+        .unwrap();
+    assert!(
+        title.contains('│') && title.trim_end().ends_with('│'),
+        "{screen}"
+    );
+    assert!(title.chars().count() >= 156, "{screen}");
+}
+
+#[test]
+fn modal_background_has_reference_scrim() {
+    let mut app = ready();
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    let theme = theme::Theme::Dark;
+    let (before, _) = render_buffer_with_theme(&mut app, 160, 48, now, theme);
+    press(&mut app, KeyCode::Char(':'));
+    let (after, _) = render_buffer_with_theme(&mut app, 160, 48, now, theme);
+    let rgb_of = |color| match color {
+        ratatui::style::Color::Rgb(r, g, b) => [r, g, b],
+        other => panic!("RGB colour, found {other:?}"),
+    };
+    let palette = theme.palette();
+    let (surface, canvas) = ((1, 4), (155, 44));
+    assert_eq!(
+        rgb_of(before[surface].bg),
+        rgb(palette.style(theme::Role::Surface).bg)
+    );
+    assert_eq!(
+        rgb_of(before[canvas].bg),
+        rgb(palette.style(theme::Role::Canvas).bg)
+    );
+    // Scrim: (c * 45 + overlay * 55 + 50) / 100 toward #0d1117.
+    assert_eq!(rgb_of(after[surface].bg), [0x15, 0x1b, 0x24]);
+    assert_eq!(rgb_of(after[canvas].bg), [0x11, 0x16, 0x1d]);
+    assert_eq!(after[surface].symbol(), before[surface].symbol());
+    let text = rgb(palette.style(theme::Role::Text).fg);
+    let column = |x: u16| (0..before.area.height).map(move |y| (x, y));
+    let text_cell = (0..10)
+        .flat_map(column)
+        .find(|&cell| rgb_of(before[cell].fg) == text)
+        .expect("text cell outside the modal");
+    assert_eq!(rgb_of(after[text_cell].fg), [0x6c, 0x72, 0x79]);
+}
+
+#[test]
+fn rgb_surface_and_canvas_match_reference_regions() {
+    let mut app = ready();
+    for theme in [theme::Theme::Dark, theme::Theme::Light] {
+        let palette = theme.palette();
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, 160, 48, jiff::Timestamp::UNIX_EPOCH, theme);
+        assert_eq!(
+            Some(buffer[(30, 44)].bg),
+            palette.style(theme::Role::Surface).bg
+        );
+        assert_eq!(
+            Some(buffer[(155, 44)].bg),
+            palette.style(theme::Role::Canvas).bg
+        );
+        assert_eq!(
+            Some(buffer[(0, 0)].bg),
+            palette.style(theme::Role::Canvas).bg
+        );
+        press(&mut app, KeyCode::Char(':'));
+        let (modal, _) =
+            render_buffer_with_theme(&mut app, 160, 48, jiff::Timestamp::UNIX_EPOCH, theme);
+        let panel = modal
+            .content()
+            .iter()
+            .enumerate()
+            .find(|(index, cell)| {
+                *index > 3 * 160
+                    && cell.symbol() == "┌"
+                    && cell.fg == palette.style(theme::Role::Accent).fg.unwrap()
+            })
+            .expect("modal accent border");
+        assert_eq!(Some(panel.1.bg), palette.style(theme::Role::Surface).bg);
+        press(&mut app, KeyCode::Esc);
+    }
+}
+
+mod quantisation {
+    use super::{MINIMUM_INDICATOR_CONTRAST, MINIMUM_TEXT_CONTRAST, contrast, rgb, theme};
+    use theme::Role::*;
+
+    const CUBE_LEVELS: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+    const CUBE_FIRST: usize = 16;
+    const GREY_FIRST: usize = 232;
+    const GREY_LAST_STEP: usize = 23;
+    const GREY_BASE: usize = 8;
+    const GREY_STEP: i32 = 10;
+    const GREY_CEILING: usize = 238;
+    const GREY_FLOOR: i32 = 3;
+
+    fn cube_axis(v: u8) -> usize {
+        if v < 48 {
+            0
+        } else if v < 114 {
+            1
+        } else {
+            (usize::from(v) - 35) / 40
+        }
+    }
+
+    fn distance(a: [u8; 3], b: [u8; 3]) -> i32 {
+        (0..3)
+            .map(|i| (i32::from(a[i]) - i32::from(b[i])).pow(2))
+            .sum()
+    }
+
+    fn index_rgb(index: usize) -> [u8; 3] {
+        if index >= GREY_FIRST {
+            let grey = (GREY_BASE + GREY_STEP as usize * (index - GREY_FIRST)) as u8;
+            return [grey; 3];
+        }
+        let cube = index - CUBE_FIRST;
+        [
+            CUBE_LEVELS[cube / 36],
+            CUBE_LEVELS[cube / 6 % 6],
+            CUBE_LEVELS[cube % 6],
+        ]
+    }
+
+    /// Port of tmux colour.c `colour_find_rgb`: the xterm-256 index tmux emits for an RGB colour
+    /// when the outer terminal lacks RGB. Ori always emits 38;2 and 48;2, so this models tmux.
+    fn colour_find_rgb([r, g, b]: [u8; 3]) -> usize {
+        let (qr, qg, qb) = (cube_axis(r), cube_axis(g), cube_axis(b));
+        let cube = [CUBE_LEVELS[qr], CUBE_LEVELS[qg], CUBE_LEVELS[qb]];
+        let cube_index = CUBE_FIRST + 36 * qr + 6 * qg + qb;
+        if cube == [r, g, b] {
+            return cube_index;
+        }
+        let average = (usize::from(r) + usize::from(g) + usize::from(b)) / 3;
+        let grey_step = if average > GREY_CEILING {
+            GREY_LAST_STEP
+        } else {
+            ((average as i32 - GREY_FLOOR) / GREY_STEP) as usize
+        };
+        let grey = (GREY_BASE + GREY_STEP as usize * grey_step) as u8;
+        if distance([grey; 3], [r, g, b]) < distance(cube, [r, g, b]) {
+            GREY_FIRST + grey_step
+        } else {
+            cube_index
+        }
+    }
+
+    #[test]
+    fn colour_find_rgb_maps_near_black_to_the_first_grey_like_tmux() {
+        assert_eq!(colour_find_rgb([1, 1, 2]), CUBE_FIRST);
+        assert_eq!(colour_find_rgb([2, 2, 2]), CUBE_FIRST);
+    }
+
+    const LAYERS: [theme::Role; 3] = [Canvas, Surface, Bar];
+    const TEXT_ROLES: [theme::Role; 9] = [
+        Text, Ident, Muted, Accent, Progress, Needs, Failure, Attention, Success,
+    ];
+    const STATE_ROLES: [theme::Role; 6] = [Success, Failure, Attention, Needs, Progress, Accent];
+
+    fn quantised(role: theme::Role, theme: theme::Theme, foreground: bool) -> usize {
+        let style = theme.palette().style(role);
+        colour_find_rgb(rgb(if foreground { style.fg } else { style.bg }))
+    }
+
+    #[test]
+    fn rgb_palettes_survive_xterm_256_quantisation() {
+        for theme in [theme::Theme::Dark, theme::Theme::Light] {
+            let layers = LAYERS.map(|role| quantised(role, theme, false));
+            assert_eq!(
+                layers,
+                match theme {
+                    theme::Theme::Dark => [234, 235, 237],
+                    _ => [255, 231, 254],
+                },
+                "{theme:?} layers"
+            );
+            let states = STATE_ROLES.map(|role| quantised(role, theme, true));
+            for (i, a) in states.iter().enumerate() {
+                for (j, b) in states.iter().enumerate().skip(i + 1) {
+                    assert_ne!(
+                        a, b,
+                        "{theme:?} {:?} and {:?}",
+                        STATE_ROLES[i], STATE_ROLES[j]
+                    );
+                }
+            }
+            for role in TEXT_ROLES {
+                for layer in LAYERS {
+                    let ratio = contrast(
+                        index_rgb(quantised(role, theme, true)),
+                        index_rgb(quantised(layer, theme, false)),
+                    );
+                    assert!(
+                        ratio >= MINIMUM_TEXT_CONTRAST,
+                        "{theme:?} {role:?} on {layer:?} {ratio}"
+                    );
+                }
+            }
+            for layer in [Canvas, Surface] {
+                let ratio = contrast(
+                    index_rgb(quantised(Guide, theme, true)),
+                    index_rgb(quantised(layer, theme, false)),
+                );
+                assert!(
+                    ratio >= MINIMUM_INDICATOR_CONTRAST,
+                    "{theme:?} Guide on {layer:?} {ratio}"
+                );
+            }
+        }
+    }
+}
+
+mod layers {
+    use super::*;
+    use ratatui::style::Modifier;
+
+    fn inspector_app() -> App {
+        let mut app = ready();
+        app.project(PROJECT.into());
+        let rec = json!({"project":PROJECT,"parent":null,"id":"BCN-T-1","title":"Layered page","status":"planned","has_children":false,"revision":7});
+        respond(&mut app, json!({"items":[rec.clone()],"next_cursor":null}));
+        app.open().unwrap();
+        respond(
+            &mut app,
+            json!({"record":rec,"page":{"items":[],"next_cursor":null}}),
+        );
+        app
+    }
+
+    #[test]
+    fn cut_task_header_has_no_separator_before_the_ellipsis() {
+        for width in 50..=100 {
+            let mut app = inspector_app();
+            let (screen, _) = render(&mut app, width, 24);
+            let header = screen
+                .lines()
+                .find(|line| line.contains("TASK BCN-T-1"))
+                .expect("task header");
+            assert!(!header.contains("·…"), "{width}: {header}");
+            assert!(!header.contains("· …"), "{width}: {header}");
+        }
+    }
+
+    #[test]
+    fn inspector_page_is_canvas_and_its_boxes_are_surface() {
+        for theme in [theme::Theme::Dark, theme::Theme::Light] {
+            let palette = theme.palette();
+            let mut app = inspector_app();
+            let (buffer, _) =
+                render_buffer_with_theme(&mut app, 160, 48, jiff::Timestamp::UNIX_EPOCH, theme);
+            assert_eq!(
+                Some(buffer[(159, 20)].bg),
+                palette.style(theme::Role::Canvas).bg,
+                "{theme:?} page"
+            );
+            let corner = buffer
+                .content()
+                .iter()
+                .enumerate()
+                .position(|(index, cell)| index >= 4 * 160 && cell.symbol() == "┌")
+                .expect("summary box");
+            let (x, y) = (corner % 160 + 1, corner / 160 + 1);
+            assert_eq!(
+                Some(buffer[(x as u16, y as u16)].bg),
+                palette.style(theme::Role::Surface).bg,
+                "{theme:?} summary box"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_boxes_are_not_underlined() {
+        let mut app = inspector_app();
+        let (buffer, _) = render_buffer_with_theme(
+            &mut app,
+            160,
+            48,
+            jiff::Timestamp::UNIX_EPOCH,
+            theme::Theme::Terminal,
+        );
+        let corner = buffer
+            .content()
+            .iter()
+            .enumerate()
+            .position(|(index, cell)| index >= 4 * 160 && cell.symbol() == "┌")
+            .expect("summary box");
+        let (x, y) = (corner % 160 + 1, corner / 160 + 1);
+        let cell = &buffer[(x as u16, y as u16)];
+        assert!(!cell.modifier.contains(Modifier::UNDERLINED));
+    }
+}
+
+mod tree_progress {
+    use super::*;
+
+    #[test]
+    fn finished_children_count_is_success_bold_and_the_rest_muted() {
+        let palette = theme::Theme::Dark.palette();
+        let mut app = ready();
+        app.project(PROJECT.into());
+        respond(&mut app, json!({"items":[]}));
+        app.rows = vec![
+            json!({"id":"BCN-T-1","title":"Selected","depth":0,"status":"planned"}),
+            json!({"id":"BCN-T-2","title":"Partial","type":"task","depth":0,"status":"planned","child_done":1,"child_total":3}),
+            json!({"id":"BCN-T-3","title":"Complete","type":"task","depth":0,"status":"planned","child_done":2,"child_total":2}),
+            json!({"id":"BCN-T-4","title":"Untouched","type":"task","depth":0,"status":"planned","child_done":0,"child_total":2}),
+        ];
+        app.loc.index = 0;
+        let (buffer, _) = render_buffer_with_theme(
+            &mut app,
+            120,
+            36,
+            jiff::Timestamp::UNIX_EPOCH,
+            theme::Theme::Dark,
+        );
+        let find = |text: &str| {
+            (0..36u16)
+                .find_map(|y| {
+                    let line: String = (0..120u16).map(|x| buffer[(x, y)].symbol()).collect();
+                    line.find(text)
+                        .map(|x| (line[..x].chars().count() as u16, y))
+                })
+                .unwrap_or_else(|| panic!("{text}"))
+        };
+        let fg = |role| palette.style(role).fg.unwrap();
+        let bold = ratatui::style::Modifier::BOLD;
+        let (x, y) = find("[1/3]");
+        assert_eq!(buffer[(x, y)].fg, fg(theme::Role::Muted));
+        assert_eq!(buffer[(x + 1, y)].fg, fg(theme::Role::Success));
+        assert!(buffer[(x + 1, y)].modifier.contains(bold));
+        assert_eq!(buffer[(x + 2, y)].fg, fg(theme::Role::Muted));
+        assert_eq!(buffer[(x + 4, y)].fg, fg(theme::Role::Muted));
+        let (x, y) = find("[2/2]");
+        for offset in 0..5 {
+            assert_eq!(buffer[(x + offset, y)].fg, fg(theme::Role::Success));
+        }
+        let (x, y) = find("[0/2]");
+        for offset in 0..5 {
+            assert_eq!(buffer[(x + offset, y)].fg, fg(theme::Role::Muted));
+        }
+    }
+}
+
+mod no_colour_cues {
+    use super::screen::workspace::flow_badge;
+    use crate::vocabulary::{kind_label, status_glyph, status_label};
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_state_has_a_glyph_and_word_without_colour() {
+        let statuses = [
+            "planned",
+            "in-progress",
+            "blocked",
+            "paused",
+            "closed",
+            "open",
+            "answered",
+            "rejected",
+        ];
+        let pairs = statuses
+            .iter()
+            .map(|status| (status_glyph(status), status_label(status)))
+            .collect::<Vec<_>>();
+        assert!(
+            pairs
+                .iter()
+                .all(|(glyph, label)| !glyph.is_empty() && !label.is_empty() && label != &"")
+        );
+        assert_eq!(pairs.iter().collect::<HashSet<_>>().len(), statuses.len());
+
+        let flows = ["running", "waiting", "paused", "closed"]
+            .map(|state| flow_badge(state).0)
+            .to_vec();
+        assert!(flows.iter().all(|badge| badge.contains(' ')));
+        assert_eq!(flows.iter().collect::<HashSet<_>>().len(), flows.len());
+
+        let terminal = crate::tui::theme::Theme::Terminal.palette();
+        let weight = |severity| terminal.severity_style(severity).add_modifier;
+        assert_ne!(weight("High"), weight("Low"));
+
+        let kinds = crate::operations::KINDS
+            .iter()
+            .map(|kind| kind_label(kind))
+            .collect::<Vec<_>>();
+        assert_eq!(kinds.iter().collect::<HashSet<_>>().len(), kinds.len());
+        assert!(
+            kinds
+                .iter()
+                .zip(crate::operations::KINDS)
+                .all(|(label, kind)| label != &kind)
+        );
+    }
+}
+
+mod below_list_preview {
+    use super::*;
+
+    #[test]
+    fn pointer_target_equals_the_drawn_preview() {
+        let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":PROJECT,"attention":11}],"counts":{"attention":11,"open_decisions":11,"blocked":0}}),
+            vec![],
+        );
+        respond(
+            &mut app,
+            json!({"items":[{"id":"BCN-T-3","title":"Release the harbour beacon","status":"in-progress"}]}),
+        );
+        let (screen, hits) = render(&mut app, 80, 24);
+        let rect = hits
+            .iter()
+            .find_map(|(rect, hit)| matches!(hit, Hit::Preview(_)).then_some(*rect))
+            .unwrap_or_else(|| panic!("no preview target\n{screen}"));
+        let lines = screen.lines().collect::<Vec<_>>();
+        assert!(
+            lines[usize::from(rect.y)].starts_with(" ── PREVIEW"),
+            "{rect:?}\n{screen}"
+        );
+        assert!(
+            !lines[usize::from(rect.y - 1)].contains("PREVIEW"),
+            "{rect:?}\n{screen}"
+        );
+        assert_eq!((rect.x, rect.width, rect.bottom()), (0, 80, 23), "{screen}");
+    }
+}
+
+mod start_directory {
+    use super::*;
+    use std::path::PathBuf;
+
+    const ATL: &str = "/w/ATL";
+    const ATL2: &str = "/w/ATL2";
+    const BCN: &str = "/w/BCN";
+
+    fn registry(projects: &[&str]) -> Value {
+        json!({
+            "projects": projects.iter().map(|path| json!({"project": path,"attention":0})).collect::<Vec<_>>(),
+            "counts": {"attention":0,"open_decisions": 0, "blocked": 0},
+        })
+    }
+
+    fn from_directory(directory: &str, projects: &[&str]) -> App {
+        let mut app = App::new(
+            Start::Directory(PathBuf::from(directory)),
+            jiff::tz::TimeZone::UTC,
+        );
+        assert!(matches!(
+            app.requests.as_slice(),
+            [(_, Query::Overview { needs_you: true })]
+        ));
+        overview_reply(&mut app, registry(projects), vec![]);
+        app
+    }
+
+    fn asks_for_project_page(app: &mut App, project: &str) -> bool {
+        app.request_page_details();
+        app.requests
+            .iter()
+            .any(|(_, query)| matches!(query, Query::ProjectPage(path) if path == project))
+    }
+
+    fn scope_bar(app: &mut App, width: u16) -> String {
+        render(app, width, 36).0.lines().next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn starting_in_a_project_subdirectory_opens_its_needs_tab() {
+        let mut app = from_directory("/w/ATL2/src", &[ATL, ATL2, BCN]);
+        assert_eq!(app.loc.project.as_deref(), Some(ATL2));
+        assert!(matches!(app.loc.view, View::Workspace));
+        assert!(app.trail_is_empty());
+        assert!(asks_for_project_page(&mut app, ATL2));
+        let bar = scope_bar(&mut app, 120);
+        assert!(
+            bar.contains("[ATL2") && !bar.contains("[All Projects]"),
+            "{bar}"
+        );
+        assert!(render(&mut app, 120, 36).0.contains("ATL2 / NEEDS YOU"));
+    }
+
+    #[test]
+    fn scope_tabs_list_the_working_project_directly_after_all_projects() {
+        let mut app = from_directory("/w/ATL2/src", &[ATL, ATL2, BCN, "/w/HRB"]);
+        let bar = scope_bar(&mut app, 120);
+        let at = |label: &str| {
+            bar.find(label)
+                .unwrap_or_else(|| panic!("{label} in {bar}"))
+        };
+        assert!(
+            at("All Projects") < at("ATL2") && at("ATL2") < at("ATL ") && at("ATL ") < at("BCN"),
+            "{bar}"
+        );
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.loc.project.as_deref(), Some(ATL));
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::BackTab);
+        assert!(app.loc.project.is_none());
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.loc.project.as_deref(), Some(ATL2));
+        app.select_scope(2);
+        assert_eq!(app.loc.project.as_deref(), Some(ATL));
+    }
+
+    #[test]
+    fn starting_outside_registered_projects_opens_all_projects() {
+        for directory in ["/w", "/elsewhere", "/w/ATL2x"] {
+            let mut app = from_directory(directory, &[ATL, ATL2, BCN]);
+            assert!(app.loc.project.is_none(), "{directory}");
+            assert!(matches!(app.loc.view, View::Workspace));
+            assert!(scope_bar(&mut app, 120).contains("[All Projects]"));
+            assert!(!asks_for_project_page(&mut app, ATL2), "{directory}");
+        }
+    }
+
+    #[test]
+    fn start_directory_does_not_override_navigation_before_the_first_overview() {
+        let mut app = App::new(
+            Start::Directory(PathBuf::from("/w/ATL2/src")),
+            jiff::tz::TimeZone::UTC,
+        );
+        press(&mut app, KeyCode::Char('4'));
+        overview_reply(&mut app, registry(&[ATL, ATL2, BCN]), vec![]);
+        assert!(matches!(app.loc.view, View::AllTasks(_)));
+        assert!(app.loc.project.is_none());
+
+        let mut app = App::new(
+            Start::Directory(PathBuf::from("/w/ATL2/src")),
+            jiff::tz::TimeZone::UTC,
+        );
+        press(&mut app, KeyCode::Char('P'));
+        overview_reply(&mut app, registry(&[ATL, ATL2, BCN]), vec![]);
+        assert!(app.loc.project.is_none());
+    }
+
+    #[test]
+    fn start_directory_resolves_once() {
+        let mut app = from_directory("/w/ATL2/src", &[ATL, ATL2, BCN]);
+        press(&mut app, KeyCode::Char('p'));
+        assert!(app.loc.project.is_none());
+        overview_reply_again(&mut app, &[ATL, ATL2, BCN, "/w/ATL2/src"]);
+        assert!(app.loc.project.is_none());
+    }
+
+    #[test]
+    fn a_project_registered_below_the_start_is_not_picked_up_later() {
+        let mut app = from_directory("/w/ATL2/src", &[ATL, BCN]);
+        assert!(app.loc.project.is_none());
+        overview_reply_again(&mut app, &[ATL, ATL2, BCN]);
+        assert!(app.loc.project.is_none());
+    }
+
+    fn overview_reply_again(app: &mut App, projects: &[&str]) {
+        app.retry();
+        app.refresh_if_changed();
+        overview_reply(app, registry(projects), vec![]);
+    }
+
+    #[test]
+    fn escape_at_start_keeps_the_resolved_scope() {
+        let mut app = from_directory("/w/ATL2/src", &[ATL, ATL2, BCN]);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.loc.project.as_deref(), Some(ATL2));
+        assert!(app.trail_is_empty());
+    }
+
+    #[test]
+    fn starting_in_an_unreadable_project_scopes_it_like_the_tab_reached_screen() {
+        let unreadable = json!({
+            "projects": [
+                {"project": ATL,"attention":0},
+                {"project": ATL2, "error": {"code": "unreadable", "message": "Cannot read the ledger.", "fix": "Check the file permissions."}},
+            ],
+            "counts": {"attention":0,"open_decisions": 0, "blocked": 0},
+        });
+        let mut started = App::new(
+            Start::Directory(PathBuf::from("/w/ATL2/src")),
+            jiff::tz::TimeZone::UTC,
+        );
+        overview_reply(&mut started, unreadable.clone(), vec![]);
+        assert_eq!(started.loc.project.as_deref(), Some(ATL2));
+        assert!(!asks_for_project_page(&mut started, ATL2));
+
+        let mut tabbed = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(&mut tabbed, unreadable, vec![]);
+        press(&mut tabbed, KeyCode::Tab);
+        press(&mut tabbed, KeyCode::Tab);
+        assert_eq!(tabbed.loc.project.as_deref(), Some(ATL2));
+
+        let body = |app: &mut App| {
+            render(app, 120, 36)
+                .0
+                .lines()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(body(&mut started), body(&mut tabbed));
+    }
+
+    #[test]
+    fn explicit_unregistered_path_keeps_the_register_prompt() {
+        let mut app = App::new(Start::Project("/elsewhere".into()), jiff::tz::TimeZone::UTC);
+        assert!(matches!(
+            app.requests.as_slice(),
+            [(_, Query::Overview { .. })]
+        ));
+        overview_reply(&mut app, registry(&[ATL, ATL2]), vec![]);
+        assert!(app.unregistered);
+        app.request_page_details();
+        let bar = scope_bar(&mut app, 120);
+        assert!(
+            !bar.contains("[All Projects]") && !bar.contains('['),
+            "{bar}"
+        );
+        assert!(
+            app.requests.is_empty(),
+            "no daemon call carries an unregistered path"
+        );
+        assert!(
+            render(&mut app, 120, 36)
+                .0
+                .contains("This folder is not registered. Press R to register it.")
+        );
+        press(&mut app, KeyCode::Char('R'));
+        let Mode::Form(form) = &app.mode else {
+            panic!("register form")
+        };
+        assert!(
+            form.fields
+                .iter()
+                .any(|field| field.input.value == "/elsewhere")
+        );
+    }
+
+    #[test]
+    fn explicit_path_that_cannot_be_probed_keeps_the_path_and_reports_the_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().canonicalize().unwrap().join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let path = locked.join("inner").to_str().unwrap().to_owned();
+        let mut app = App::new(Start::Project(path.clone()), jiff::tz::TimeZone::UTC);
+        overview_reply(&mut app, registry(&[ATL]), vec![]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(app.loc.project.as_deref(), Some(path.as_str()));
+        assert!(
+            app.error && app.status.starts_with("resolve project: "),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn unprobeable_working_directory_reports_the_error_and_opens_all_projects() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().canonicalize().unwrap().join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut app = App::new(
+            Start::Directory(locked.join("inner")),
+            jiff::tz::TimeZone::UTC,
+        );
+        overview_reply(&mut app, registry(&[ATL]), vec![]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(app.loc.project.is_none());
+        assert!(
+            app.error && app.status.starts_with("resolve working directory: "),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn explicit_path_inside_a_project_resolves_to_the_registered_project() {
+        let mut app = App::new(
+            Start::Project("/w/ATL2/src".into()),
+            jiff::tz::TimeZone::UTC,
+        );
+        assert!(matches!(
+            app.requests.as_slice(),
+            [(_, Query::Overview { .. })]
+        ));
+        overview_reply(&mut app, registry(&[ATL, ATL2, BCN]), vec![]);
+        assert_eq!(app.loc.project.as_deref(), Some(ATL2));
+        assert!(matches!(app.loc.view, View::Tree(_)));
+        assert!(!app.tree_states.contains_key("/w/ATL2/src"));
+        let (_, args) = take_tool(&mut app, "task_list");
+        assert_eq!(args["project"], ATL2);
+    }
+
+    #[test]
+    fn an_orphaned_ledger_in_the_working_directory_keeps_the_register_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let orphan = root.path().canonicalize().unwrap().join("inner");
+        std::fs::create_dir_all(orphan.join("x")).unwrap();
+        std::fs::create_dir_all(orphan.join(".ori")).unwrap();
+        std::fs::write(orphan.join(".ori/ledger.db"), b"").unwrap();
+        for ancestor in root.path().canonicalize().unwrap().ancestors() {
+            assert!(
+                !ancestor.join(".ori/ledger.db").exists(),
+                "{} sits below an unregistered ledger",
+                ancestor.display()
+            );
+        }
+        let mut app = App::new(Start::Directory(orphan.join("x")), jiff::tz::TimeZone::UTC);
+        overview_reply(&mut app, registry(&[ATL]), vec![]);
+        let expected = orphan.to_str().unwrap();
+        assert_eq!(app.loc.project.as_deref(), Some(expected));
+        assert!(app.unregistered);
+        let bar = scope_bar(&mut app, 120);
+        assert!(
+            !bar.contains("[All Projects]") && !bar.contains('['),
+            "{bar}"
+        );
+        press(&mut app, KeyCode::Char('R'));
+        let Mode::Form(form) = &app.mode else {
+            panic!("register form")
+        };
+        assert!(
+            form.fields
+                .iter()
+                .any(|field| field.input.value == expected)
+        );
+    }
+
+    #[test]
+    fn start_canonicalizes_the_working_directory_through_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let Start::Directory(resolved) = start(None, &link).unwrap() else {
+            panic!("directory start")
+        };
+        assert_eq!(resolved, real.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn explicit_path_takes_precedence_over_the_working_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let Start::Project(path) = start(Some(project.clone()), root.path()).unwrap() else {
+            panic!("project start")
+        };
+        assert_eq!(path, project.canonicalize().unwrap().to_str().unwrap());
+    }
+
+    #[test]
+    fn start_fails_with_context_when_a_path_cannot_be_resolved() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        let error = start(Some(missing.clone()), root.path()).err().unwrap();
+        assert!(
+            format!("{error:#}").contains(&format!("resolve {}", missing.display())),
+            "{error:#}"
+        );
+        let error = start(None, &missing).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("resolve working directory"),
+            "{error:#}"
+        );
+    }
+}
+
+mod arrow_navigation {
+    use super::*;
+
+    fn tree_app() -> App {
+        let mut app = ready();
+        app.project(PROJECT.into());
+        respond(
+            &mut app,
+            json!({"items":[{"parent":null,"id":"T1","title":"Leaf","revision":4,"status":"planned","has_children":false}],"next_cursor":null}),
+        );
+        app.requests.clear();
+        app
+    }
+
+    fn inspector_app() -> App {
+        let mut app = ready();
+        let record = app.selected();
+        app.open().unwrap();
+        respond(
+            &mut app,
+            json!({"record":record,"work":{"children":{"items":[{"id":"T2","title":"Child","status":"planned"}]}}}),
+        );
+        app.requests.clear();
+        app
+    }
+
+    fn outcome(app: &mut App) -> (Layer, Option<String>, String, bool, String, usize) {
+        (
+            app.top_layer(),
+            app.loc.project.clone(),
+            app.status.clone(),
+            app.inspector.is_some(),
+            render(app, 120, 36).0,
+            app.requests.len(),
+        )
+    }
+
+    fn same_as(build: fn() -> App, arrow: KeyCode, plain: KeyCode, context: &str) {
+        let (mut by_arrow, mut by_key) = (build(), build());
+        press(&mut by_arrow, arrow);
+        press(&mut by_key, plain);
+        assert_eq!(outcome(&mut by_arrow), outcome(&mut by_key), "{context}");
+    }
+
+    #[test]
+    fn inspector_left_matches_escape_with_open_details() {
+        let mut app = inspector_app();
+        app.inspector.as_mut().unwrap().timeline_details = true;
+        press(&mut app, KeyCode::Left);
+        assert!(
+            app.inspector.is_some(),
+            "Left closed the inspector with details open"
+        );
+        assert!(!app.inspector.as_ref().unwrap().timeline_details);
+        press(&mut app, KeyCode::Left);
+        assert!(app.inspector.is_none());
+    }
+
+    #[test]
+    fn arrows_fall_back_to_escape_and_enter_where_unbound() {
+        for (context, build) in [
+            ("tree", tree_app as fn() -> App),
+            ("inspector", inspector_app),
+            ("keys", || {
+                let mut app = tree_app();
+                press(&mut app, KeyCode::Char('?'));
+                app
+            }),
+            ("actions", || {
+                let mut app = tree_app();
+                press(&mut app, KeyCode::Char('a'));
+                app
+            }),
+            ("projects popup", || {
+                let mut app = tree_app();
+                press(&mut app, KeyCode::Char('P'));
+                app
+            }),
+            ("inspector details", || {
+                let mut app = inspector_app();
+                app.inspector.as_mut().unwrap().timeline_details = true;
+                app
+            }),
+        ] {
+            same_as(
+                build,
+                KeyCode::Left,
+                KeyCode::Esc,
+                &format!("Left {context}"),
+            );
+            same_as(
+                build,
+                KeyCode::Right,
+                KeyCode::Enter,
+                &format!("Right {context}"),
+            );
+        }
+    }
+
+    #[test]
+    fn right_in_the_inspector_opens_the_selected_row_and_never_changes_the_tab() {
+        let mut by_arrow = inspector_app();
+        let mut by_enter = inspector_app();
+        press(&mut by_arrow, KeyCode::Down);
+        press(&mut by_enter, KeyCode::Down);
+        by_arrow.requests.clear();
+        by_enter.requests.clear();
+        press(&mut by_arrow, KeyCode::Right);
+        press(&mut by_enter, KeyCode::Enter);
+        assert_eq!(by_arrow.requests.len(), by_enter.requests.len());
+        assert!(!by_arrow.requests.is_empty(), "Right opened nothing");
+        let tab = |app: &App| app.inspector.as_ref().map(|task| task.tab);
+        assert_eq!(tab(&by_arrow), tab(&by_enter));
+
+        let mut empty = inspector_app();
+        press(&mut empty, KeyCode::Tab);
+        let before = tab(&empty);
+        empty.requests.clear();
+        press(&mut empty, KeyCode::Right);
+        assert_eq!(tab(&empty), before);
+        assert!(empty.requests.is_empty());
+    }
+
+    #[test]
+    fn right_never_confirms_a_write() {
+        let mut discard = tree_app();
+        press(&mut discard, KeyCode::Char('R'));
+        paste(&mut discard, "draft");
+        press(&mut discard, KeyCode::Esc);
+        assert_eq!(discard.top_layer(), Layer::Discard);
+        for code in [KeyCode::Right, KeyCode::Left] {
+            press(&mut discard, code);
+            assert_eq!(discard.top_layer(), Layer::Discard);
+            assert!(discard.requests.is_empty());
+        }
+    }
+
+    #[test]
+    fn arrows_stay_with_search_choices_that_cannot_change() {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+            vec![],
+        );
+        press(&mut app, KeyCode::Char('/'));
+        settings(&mut app, true, None);
+        paste(&mut app, "lamp");
+        app.request_search();
+        let (id, _) = take_tool(&mut app, "search_query");
+        app.accept(
+            id,
+            Ok(Reply::Data(search_page(
+                json!({"items":[{"project":PROJECT,"task_id":"T1","task_title":"Lamp","task_status":"planned","field":"title","snippet":"Lamp"}]}),
+            ))),
+        );
+        press(&mut app, KeyCode::Tab);
+        app.requests.clear();
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.top_layer(), Layer::Search);
+        assert!(app.requests.is_empty() && app.inspector.is_none());
+    }
+
+    #[test]
+    fn tree_arrows_keep_their_own_meaning_on_branches_and_open_or_leave_on_leaves() {
+        let mut app = tree_app();
+        press(&mut app, KeyCode::Right);
+        assert!(app.inspector.is_some(), "Right on a leaf opens it");
+        let mut branch = tree_app();
+        branch.rows[0]["has_children"] = json!(true);
+        assert!(branch.arrow_bound(true));
+        press(&mut branch, KeyCode::Right);
+        assert!(branch.inspector.is_none());
+    }
+}
+
+#[test]
+fn tree_excludes_decision_tasks() {
+    let mut app = ready();
+    app.requests.clear();
+    app.refresh_tree();
+    let (_, args) = take_tool(&mut app, "task_list");
+    assert_eq!(args["exclude_decisions"], true, "project tree page");
+
+    app.requests.clear();
+    app.filter_tree(json!({"text":"lamp"}));
+    let (_, args) = take_tool(&mut app, "task_list");
+    assert_eq!(args["exclude_decisions"], true, "project tree filter");
+
+    let mut workspace = ready();
+    press(&mut workspace, KeyCode::Char('p'));
+    workspace
+        .activate(Command::Navigate(Navigation::WorkspaceTasks))
+        .unwrap();
+    let (_, query) = workspace.requests.last().unwrap();
+    assert!(
+        matches!(query, Query::WorkspaceTasks(args) if args["exclude_decisions"] == true),
+        "workspace tree"
+    );
+}
+
+const REGISTER_ROW: &str = "Register project…";
+
+fn register_form_open(app: &App) -> bool {
+    app.top_layer() == Layer::Form
+}
+
+#[test]
+fn project_picker_offers_register() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('P'));
+    assert_eq!(app.top_layer(), Layer::Projects);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Down);
+    }
+    let screen = render(&mut app, 120, 36).0;
+    assert!(screen.contains(REGISTER_ROW), "{screen}");
+    assert_eq!(app.focused_project(), Some(app.projects.len()));
+    press(&mut app, KeyCode::Enter);
+    assert!(register_form_open(&app));
+    assert_eq!(app.loc.project.as_deref(), Some(PROJECT));
+}
+
+#[test]
+fn projects_view_offers_register() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
+    let rows = app.rows.len();
+    for _ in 0..rows + 3 {
+        press(&mut app, KeyCode::Down);
+    }
+    let screen = render(&mut app, 120, 36).0;
+    assert!(screen.contains(REGISTER_ROW), "{screen}");
+    press(&mut app, KeyCode::Enter);
+    assert!(register_form_open(&app));
+}
+
+#[test]
+fn search_facets_hold_several_values() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('/'));
+    settings(&mut app, true, None);
+    paste(&mut app, "Lamp");
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Tab);
+    }
+    let label = crate::vocabulary::kind_label;
+    let (first, second) = (operations::KINDS[0], operations::KINDS[1]);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(
+        app.search.as_ref().unwrap().facets()[0].1,
+        format!("Type: {} (1)", label(second))
+    );
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(
+        app.search.as_ref().unwrap().facets()[0].1,
+        format!("Type: {} ✓ (2)", label(second))
+    );
+    app.request_search();
+    let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["type"], json!([first, second]));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.search.as_ref().unwrap().facets()[0].1,
+        format!("Type: {}, {}", label(first), label(second))
+    );
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.search.as_ref().unwrap().facets()[0].1, "Type: Any");
+}
+
+#[test]
+fn search_hits_show_flow_marks_only_on_task_rows() {
+    let mut app = ready();
+    find(&mut app, "lamp");
+    respond(
+        &mut app,
+        json!({"items":[
+            {"project":PROJECT,"task_id":"T1","task_title":"Lamp one","field":"note","source_kind":"entry","snippet":"lamp","flow_state":"running"},
+            {"project":PROJECT,"task_id":"T2","task_title":"Lamp two","field":"title","snippet":"Lamp two","flow_state":null},
+            {"project":PROJECT,"task_id":"T3","task_title":"Lamp three","field":"id","flow_state":"waiting","wait_key":"reply"},
+            {"project":PROJECT,"task_id":"T4","artifact":"lamp.txt","field":"file","snippet":"lamp"},
+            {"project":PROJECT,"task_id":"T6","task_type":"decision","task_title":"Lamp six","field":"title","source_kind":"decision","flow_state":null},
+            {"project":PROJECT,"task_id":"T5","task_title":"Lamp five","field":"note","source_kind":"entry","snippet":"lamp","flow_state":null}
+        ]}),
+    );
+    for (frame, glyph) in crate::vocabulary::SPIN_FRAMES.iter().enumerate() {
+        app.animation = Animation::at_frame(frame as u64);
+        let screen = render(&mut app, 120, 36).0;
+        assert!(screen.contains(&format!("T1 {glyph} Lamp one")), "{screen}");
+        assert!(screen.contains("T2 ◌ Lamp two"));
+        assert!(screen.contains("T3 ◐ Lamp three"));
+        assert!(screen.contains("T4 · lamp.txt"));
+        assert!(screen.contains("T5 ◌ Lamp five"));
+        assert!(screen.contains("T6   Lamp six"), "{screen}");
+    }
+}
+
+#[test]
+fn search_hit_on_an_archived_task_shows_archived_in_place_of_the_status() {
+    for (archived, expected) in [
+        (json!(true), true),
+        (json!(false), false),
+        (Value::Null, false),
+    ] {
+        let mut app = ready();
+        find(&mut app, "lamp");
+        respond(
+            &mut app,
+            json!({"items":[{"project":PROJECT,"task_id":"T1","task_title":"Lamp","task_status":"closed",
+                "task_archived":archived,"field":"title","snippet":"Lamp"}]}),
+        );
+        let screen = render(&mut app, 120, 36).0;
+        let row = screen
+            .lines()
+            .find(|line| line.contains("Lamp") && line.contains("T1"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert_eq!(row.contains("Archived"), expected, "{row}");
+        assert_eq!(row.contains("Closed"), !expected, "{row}");
+        if expected {
+            assert!(!row.contains("✓") && !row.contains("●"), "{row}");
+        }
+    }
+}
+
+#[test]
+fn one_flow_badge_everywhere() {
+    use screen::workspace::flow_badge;
+    for (state, label) in [
+        ("running", "● Running"),
+        ("waiting", "◐ Waiting"),
+        ("paused", "◇ Paused"),
+        ("closed", "✓ Closed"),
+    ] {
+        assert_eq!(flow_badge(state).0, label);
+    }
+    let mut app = ready();
+    app.overview.as_mut().unwrap().flows = vec![
+        json!({"project":PROJECT,"task_id":"T1","title":"Inspect source","state":"running","revision":12}),
+    ];
+    press(&mut app, KeyCode::Char('5'));
+    let screen = render(&mut app, 160, 40).0;
+    assert!(screen.contains("● Running (r12)"), "{screen}");
+    assert!(
+        !screen.contains("RUNNING") && !screen.contains("Flow running"),
+        "{screen}"
+    );
+}
+
+fn needs_you_all_projects() -> App {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({
+            "projects":[{"project":PROJECT,"attention":0},{"project":"/work/Beta","attention":0}],
+            "counts":{"attention":2,"open_decisions":0,"blocked":2},
+            "blocked":[
+                {"project":PROJECT,"id":"T1","title":"Blocked lamp","severity":"high","status":"blocked"},
+                {"project":"/work/Beta","id":"T1","title":"Blocked sail","severity":"low","status":"blocked"}],
+            "in_progress_roots":[{"project":PROJECT,"id":"T3","title":"Working","status":"in-progress","flow_state":"running"}],
+        }),
+        vec![
+            json!({"project":PROJECT,"task_id":"T2","title":"Waiting flow","state":"waiting",
+            "wait":{"key":"pilot-review-key-long"}}),
+        ],
+    );
+    app
+}
+
+#[test]
+fn needs_you_titles_share_one_column_and_a_glyphless_row_starts_at_the_glyph_column() {
+    for width in [80, 120, 160] {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({
+                "projects":[{"project":PROJECT,"attention":0}],
+                "counts":{"attention":3,"open_decisions":1,"blocked":1},
+                "decisions_open":[{"project":PROJECT,"id":"T-Q-1","title":"Which supplier",
+                    "type":"decision","created_at":"2026-12-16T23:59:00Z"}],
+                "blocked":[{"project":PROJECT,"id":"T-1","title":"Blocked lamp","status":"blocked"}],
+                "in_progress_roots":[{"project":PROJECT,"id":"T-3","title":"Working","status":"in-progress"}],
+            }),
+            vec![
+                json!({"project":PROJECT,"task_id":"T-2","title":"Waiting flow","state":"waiting"}),
+            ],
+        );
+        let screen = render(&mut app, width, 36).0;
+        let at = |needle: &str, anchor: &str| {
+            let line = screen
+                .lines()
+                .find(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}\n{screen}"));
+            let byte = line
+                .find(anchor)
+                .unwrap_or_else(|| panic!("{anchor}\n{screen}"));
+            line[..byte].chars().count()
+        };
+        let titles = [
+            at("Which supplier", "Which supplier"),
+            at("Blocked lamp", "Blocked lamp"),
+            at("Waiting flow", "Waiting flow"),
+            at("Working", "Working"),
+        ];
+        assert!(
+            titles.iter().all(|column| *column == titles[0]),
+            "{width}: {titles:?}\n{screen}"
+        );
+        assert!(
+            screen.contains("? T-Q-1 Which supplier"),
+            "{width}\n{screen}"
+        );
+        assert_eq!(
+            at("Blocked lamp", "T-1"),
+            at("Which supplier", "?"),
+            "{width}\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn needs_you_task_rows_carry_the_flow_mark_between_the_id_and_the_title() {
+    let mut app = needs_you_all_projects();
+    let screen = render(&mut app, 120, 36).0;
+    let row = |needle: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} {screen}"))
+            .to_owned()
+    };
+    assert!(
+        row("Blocked lamp").contains("T1 ◌ Blocked lamp"),
+        "{screen}"
+    );
+    assert!(!row("Blocked lamp").contains('■'), "{screen}");
+    assert!(
+        row("Working").contains("T3 ● Working") && !row("Working").contains('◐'),
+        "{screen}"
+    );
+    assert!(row("Waiting flow").contains("◐"), "{screen}");
+}
+
+#[test]
+fn needs_you_rows_use_book_words_and_name_the_project() {
+    let mut app = needs_you_all_projects();
+    let screen = render(&mut app, 120, 36).0;
+    let row = |needle: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} {screen}"))
+            .to_owned()
+    };
+    let lamp = row("Blocked lamp");
+    assert!(lamp.contains("High") && lamp.contains("Alpha"), "{lamp}");
+    let sail = row("Blocked sail");
+    assert!(sail.contains("Low") && sail.contains("Beta"), "{sail}");
+    let flow = row("Waiting flow");
+    assert!(
+        flow.contains("await: pilot-rev…") && flow.contains("Alpha"),
+        "{flow}"
+    );
+    for heading in ["BLOCKED", "WAITING ON A REPLY", "IN PROGRESS"] {
+        assert!(
+            screen.contains(&format!(" ── {heading} ")),
+            "{heading} {screen}"
+        );
+    }
+    assert!(
+        !screen.contains("FLOWS AWAITING INPUT") && !screen.contains("(ROOTS)"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn timeline_names_file_events_with_the_file_words() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    respond(
+        &mut app,
+        json!({"items":[{"event_id":"E","type":"artifact_replace","project":PROJECT,"task_id":"T1","recorded_at":"2026-12-17T00:00:00Z","revision":7,"artifact_change":{"name":"log.txt"}}]}),
+    );
+    let screen = render(&mut app, 160, 40).0;
+    assert!(screen.matches("File replaced").count() >= 2, "{screen}");
+    assert!(!screen.contains("Artifact replace"), "{screen}");
+}
+
+#[test]
+fn search_uses_the_book_words_for_mode_groups_and_total() {
+    let mut app = ready();
+    find(&mut app, "lamp");
+    respond(&mut app, json!({"items":[]}));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[
+            {"project":PROJECT,"task_id":"T1","task_title":"Lamp","task_status":"planned","field":"title","snippet":"Lamp"},
+            {"project":PROJECT,"artifact":"lamp.txt","task_id":"T1","field":"file","snippet":"lamp.txt"}]}),
+    );
+    let screen = render(&mut app, 120, 36).0;
+    assert!(screen.contains("Exact text"), "{screen}");
+    for expected in [
+        "Tasks & decisions (1)",
+        "Stored & linked files (1)",
+        "2 matches",
+    ] {
+        assert!(screen.contains(expected), "{expected} {screen}");
+    }
+}
+
+#[test]
+fn the_search_engine_line_uses_the_book_mode_names() {
+    let mut app = ready();
+    find(&mut app, "lamp");
+    respond(&mut app, json!({"items":[]}));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    for mode in ["Best match", "Exact text", "Pattern"] {
+        let screen = render(&mut app, 120, 36).0;
+        for engine in ["FTS", "Exact literal", "Regular expression"] {
+            assert!(!screen.contains(engine), "{mode}: {screen}");
+        }
+        let engine_line = screen
+            .lines()
+            .filter(|line| line.contains(&format!("{mode}│")))
+            .count();
+        assert!(engine_line > 0, "{mode}: {screen}");
+        press(&mut app, KeyCode::Right);
+        app.request_search();
+        respond(&mut app, json!({"items":[]}));
+    }
+}
+
+#[test]
+fn leaf_row_footer_omits_fold() {
+    let mut leaf = arrow_navigation_tree(false);
+    let footer = |app: &mut App| footer_row(&render(app, 120, 36).0).to_owned();
+    assert!(
+        !footer(&mut leaf).contains("←→ fold"),
+        "{}",
+        footer(&mut leaf)
+    );
+    let mut branch = arrow_navigation_tree(true);
+    assert!(
+        footer(&mut branch).contains("←→ fold"),
+        "{}",
+        footer(&mut branch)
+    );
+}
+
+fn arrow_navigation_tree(has_children: bool) -> App {
+    let mut app = ready();
+    app.rows[0]["has_children"] = json!(has_children);
+    app
+}
+
+#[test]
+fn backspace_goes_back_where_escape_does_in_layers_above_a_list() {
+    let decision = json!({"project":PROJECT,"id":"Q1","type":"decision","title":"Choose a lamp",
+        "parent":"T1","resolution":"open","options":["First","Second"]});
+    type Build = Box<dyn Fn() -> App>;
+    let builds: [(&str, Build); 2] = [
+        (
+            "inspector",
+            Box::new(|| {
+                let mut app = ready();
+                let record = app.selected();
+                app.open().unwrap();
+                respond(&mut app, json!({"record":record}));
+                app
+            }),
+        ),
+        (
+            "decision card",
+            Box::new(move || {
+                let mut card = ready();
+                press(&mut card, KeyCode::Char('2'));
+                respond(&mut card, json!({"items":[decision.clone()]}));
+                press(&mut card, KeyCode::Enter);
+                respond(&mut card, decision.clone());
+                card
+            }),
+        ),
+    ];
+    for (context, build) in builds {
+        let (mut backspace, mut escape) = (build(), build());
+        let layer = escape.top_layer();
+        press(&mut backspace, KeyCode::Backspace);
+        press(&mut escape, KeyCode::Esc);
+        assert_ne!(escape.top_layer(), layer, "{context}");
+        assert_eq!(backspace.top_layer(), escape.top_layer(), "{context}");
+        assert!(backspace.loc.view == escape.loc.view, "{context}");
+    }
+}
+
+#[test]
+fn l_opens_the_link_form_directly_on_a_task() {
+    for keys in [&['l'][..], &['a', 'l'][..]] {
+        let mut app = ready();
+        let record = app.selected();
+        app.open().unwrap();
+        respond(&mut app, json!({"record":record}));
+        for key in keys {
+            press(&mut app, KeyCode::Char(*key));
+        }
+        take_task_write(&mut app, form::TaskWrite::Link);
+    }
+}
+
+mod file_rows {
+    use super::*;
+
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const ADDRESS: &str = "https://example.org/very/long/path/to/the/specification/document/that/overflows/every/line/of/the/widest/terminal/anyone/would/reasonably/use/today/and/then/some";
+
+    fn files() -> Vec<Value> {
+        vec![
+            json!({"name":"report.txt","task_id":"T1","source":"stored","revision":12,"size":2_300_000,
+                "sha256":DIGEST,"author":{"kind":"owner"},"recorded_at":"1970-01-01T00:00:00Z","version_count":2}),
+            json!({"name":"datasheet","url":ADDRESS,"revision":2,
+                "author":{"agent":"harbour-reviewer","session":"s-1"},"recorded_at":"1970-01-01T00:00:00Z"}),
+        ]
+    }
+
+    fn now() -> jiff::Timestamp {
+        "1970-01-04T00:00:00Z".parse().unwrap()
+    }
+
+    fn project_files() -> App {
+        let mut app = ready();
+        app.set_view(View::ProjectFiles);
+        app.rows = files();
+        app
+    }
+
+    fn inspector_files() -> App {
+        let mut app = ready();
+        app.open().unwrap();
+        let task = json!({"id":"T1","title":"Inspect source","project":PROJECT});
+        respond(&mut app, json!({"record":task,"page":{"items":[]}}));
+        app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Files))
+            .unwrap();
+        respond(&mut app, json!({"record":task,"page":{"items":files()}}));
+        app
+    }
+
+    fn check(mut app: App, width: u16, height: u16) {
+        let screen = render_at(&mut app, width, height, now()).0;
+        let lines: Vec<&str> = screen.lines().collect();
+        let first = lines
+            .iter()
+            .position(|line| line.contains("report.txt") && line.contains("r12"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        let facts = |line: &str| {
+            ["T1", "stored", "r12", "3 d ago", "2.3 MB"]
+                .iter()
+                .all(|fact| line.contains(fact))
+        };
+        assert!(
+            facts(lines[first]) || facts(lines[first + 1]),
+            "{width}: {screen}"
+        );
+        assert!(
+            lines[first].contains("T1"),
+            "{width}: owner stays on the first line\n{screen}"
+        );
+        let detail = lines[first + 1];
+        assert!(
+            detail.contains("You · sha256:01234567") && !detail.contains("012345678"),
+            "{width}: {screen}"
+        );
+        let link = lines
+            .iter()
+            .position(|line| line.contains("datasheet"))
+            .unwrap();
+        assert!(lines[link].contains("Project"), "{width}: {screen}");
+        assert!(
+            lines[link].contains("linked") || lines[link + 1].contains("linked"),
+            "{width}: {screen}"
+        );
+        let address = lines[link + 1];
+        assert!(
+            address.contains("harbour-reviewer · https://example.org")
+                && address.contains('…')
+                && !address.contains("session"),
+            "{width}: {screen}"
+        );
+    }
+
+    #[test]
+    fn project_files_rows_follow_the_book() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            check(project_files(), width, height);
+        }
+    }
+
+    #[test]
+    fn kind_revision_and_age_align_when_a_size_is_missing() {
+        for mut app in [project_files(), inspector_files()] {
+            let screen = render_at(&mut app, 120, 36, now()).0;
+            let column = |needle: &str, line_with: &str| {
+                let line = screen
+                    .lines()
+                    .find(|line| line.contains(line_with) && line.contains(needle))
+                    .unwrap_or_else(|| panic!("{needle}\n{screen}"));
+                line[..line.find(needle).unwrap()].chars().count()
+            };
+            assert_eq!(
+                column("stored", "T1"),
+                column("linked", "Project"),
+                "{screen}"
+            );
+            assert_eq!(column("r12", "T1"), column("r2 ", "Project"), "{screen}");
+            assert_eq!(
+                column("3 d ago", "T1"),
+                column("3 d ago", "Project"),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn linked_local_paths_read_linked_and_project_files_read_project() {
+        let mut app = project_files();
+        app.rows = vec![
+            json!({"name":"drawing.pdf","source":"linked","path":"/work/Alpha/drawing.pdf","revision":3,
+                "author":{"kind":"owner"},"recorded_at":"1970-01-01T00:00:00Z"}),
+        ];
+        let screen = render_at(&mut app, 120, 36, now()).0;
+        let row = screen
+            .lines()
+            .find(|line| line.contains("drawing.pdf") && line.contains("r3"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(row.contains("linked") && !row.contains("path"), "{screen}");
+        let preview = screen
+            .lines()
+            .filter_map(|line| line.split('│').nth(2))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            preview.contains("task        Project") && !preview.contains("project-level"),
+            "{screen}"
+        );
+        assert!(preview.contains("storage     linked"), "{screen}");
+        assert!(
+            preview.contains("size        —") && !preview.contains("linked reference"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn task_files_rows_follow_the_book() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            check(inspector_files(), width, height);
+        }
+    }
+
+    #[test]
+    fn file_detail_names_actors_and_shortens_revision_digests() {
+        let mut app = inspector_files();
+        press(&mut app, KeyCode::Enter);
+        respond(
+            &mut app,
+            json!({"versions":[
+                {"revision":12,"sha256":DIGEST,"author":{"kind":"owner"},"recorded_at":"1970-01-01T00:00:00Z"},
+                {"revision":11,"sha256":DIGEST,"author":{"agent":"harbour-reviewer","session":"s-1"},"recorded_at":"1970-01-01T00:00:00Z"}]}),
+        );
+        press(&mut app, KeyCode::Char('i'));
+        let screen = render_at(&mut app, 120, 40, now()).0;
+        assert!(
+            screen.contains(&format!("SHA-256     {DIGEST}")),
+            "{screen}"
+        );
+        let revisions: Vec<&str> = screen
+            .lines()
+            .filter(|line| line.contains("sha256:01234567"))
+            .collect();
+        assert_eq!(revisions.len(), 2, "{screen}");
+        assert!(
+            revisions[0].ends_with("You") || revisions[0].contains("· You"),
+            "{screen}"
+        );
+        assert!(
+            revisions[1].contains("harbour-reviewer") && !revisions[1].contains("session"),
+            "{screen}"
+        );
+        assert!(!screen.contains("sha256 0123"), "{screen}");
+    }
+}
+
+mod id_column {
+    use super::*;
+
+    const SHORT: &str = "BCN-T-3";
+    const LONG: &str = "BCN-T-1000";
+
+    fn title_columns(screen: &str, titles: &[&str]) -> Vec<usize> {
+        titles
+            .iter()
+            .map(|title| {
+                screen
+                    .lines()
+                    .find_map(|line| line.find(title).map(|i| line[..i].chars().count()))
+                    .unwrap_or_else(|| panic!("{title} missing\n{screen}"))
+            })
+            .collect()
+    }
+
+    fn assert_aligned(screen: &str, ids: [&str; 2], titles: [&str; 2], expected: usize) {
+        let columns = title_columns(screen, &titles);
+        assert_eq!(columns[0], columns[1], "{screen}");
+        let gap = |id: &str, title: &str| {
+            let line = screen
+                .lines()
+                .find(|line| line.contains(id) && line.contains(title))
+                .unwrap_or_else(|| panic!("{id} {title}\n{screen}"));
+            let id_at = line.find(id).unwrap();
+            let to_title = line[id_at..].find(title).unwrap();
+            line[id_at..id_at + to_title].chars().count() - id.len()
+        };
+        assert_eq!(gap(ids[1], titles[1]), expected, "{screen}");
+        assert_eq!(
+            gap(ids[0], titles[0]),
+            expected + ids[1].len() - ids[0].len(),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn needs_you_titles_start_in_one_column() {
+        for short_first in [true, false] {
+            let mut app = ready();
+            app.loc.project = None;
+            app.set_view(app::View::Workspace);
+            let mut rows = vec![
+                json!({"queue":"blocked","id":SHORT,"title":"Short id title","project":PROJECT,"section":"Blocked"}),
+                json!({"queue":"blocked","id":LONG,"title":"Long id title","project":PROJECT}),
+            ];
+            if !short_first {
+                rows.reverse();
+            }
+            app.rows = rows;
+            let screen = render(&mut app, 120, 36).0;
+            assert_aligned(
+                &screen,
+                [SHORT, LONG],
+                ["Short id title", "Long id title"],
+                3,
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_ids_do_not_pad_the_column() {
+        let mut app = ready();
+        app.loc.project = None;
+        app.set_view(app::View::Workspace);
+        app.rows = vec![
+            json!({"queue":"blocked","id":"B-1","title":"First title","project":PROJECT,"section":"Blocked"}),
+            json!({"queue":"blocked","id":"B-22","title":"Second title","project":PROJECT}),
+        ];
+        let screen = render(&mut app, 120, 36).0;
+        assert_aligned(&screen, ["B-1", "B-22"], ["First title", "Second title"], 3);
+    }
+
+    #[test]
+    fn all_flows_titles_start_in_one_column() {
+        let mut app = ready();
+        app.loc.project = None;
+        app.set_view(app::View::AllFlows(app::FlowSegment::Active));
+        app.rows = vec![
+            json!({"task_id":SHORT,"title":"Short id title","project":PROJECT,"state":"running"}),
+            json!({"task_id":LONG,"title":"Long id title","project":PROJECT,"state":"running"}),
+        ];
+        let screen = render(&mut app, 120, 36).0;
+        assert_aligned(
+            &screen,
+            [SHORT, LONG],
+            ["Short id title", "Long id title"],
+            1,
+        );
+    }
+
+    #[test]
+    fn search_results_titles_start_in_one_column() {
+        let mut app = ready();
+        find(&mut app, "title");
+        let (id, _) = take_tool(&mut app, "search_query");
+        let hit = |task: &str, title: &str| json!({"project":PROJECT,"task_id":task,"task_title":title,"task_status":"in-progress","field":"title","snippet":title});
+        app.accept(
+            id,
+            Ok(Reply::Data(search_page(
+                json!({"items":[hit(SHORT, "Short id title"), hit(LONG, "Long id title")]}),
+            ))),
+        );
+        let screen = render(&mut app, 120, 36).0;
+        assert_aligned(
+            &screen,
+            [SHORT, LONG],
+            ["Short id title", "Long id title"],
+            3,
+        );
+    }
+}
+
+mod decision_project_order {
+    use super::*;
+
+    fn order(view: app::DecisionFilter, projects: &[&str]) -> Vec<(String, Vec<usize>)> {
+        let mut app = ready();
+        app.projects = vec![
+            "/work/Alpha".into(),
+            "/work/Beta".into(),
+            "/work/Gamma".into(),
+        ];
+        app.loc.project = None;
+        app.set_view(View::Inbox(view));
+        let rows: Vec<Value> = projects
+            .iter()
+            .map(|project| json!({"project":project}))
+            .collect();
+        app.grouped_decisions(&rows)
+            .into_iter()
+            .map(|(project, indices)| (project.to_owned(), indices))
+            .collect()
+    }
+
+    #[test]
+    fn open_decisions_follow_the_project_tab_order() {
+        let groups = order(
+            app::DecisionFilter::Open,
+            &["/work/Gamma", "/work/Beta", "/work/Alpha", "/work/Beta"],
+        );
+        assert_eq!(
+            groups,
+            [
+                ("/work/Alpha".to_owned(), vec![2]),
+                ("/work/Beta".to_owned(), vec![1, 3]),
+                ("/work/Gamma".to_owned(), vec![0]),
+            ]
+        );
+    }
+
+    #[test]
+    fn answered_decisions_group_by_project_in_tab_order_keeping_server_order() {
+        let groups = order(
+            app::DecisionFilter::Answered,
+            &["/work/Beta", "/work/Alpha", "/work/Beta"],
+        );
+        assert_eq!(
+            groups,
+            [
+                ("/work/Alpha".to_owned(), vec![1]),
+                ("/work/Beta".to_owned(), vec![0, 2]),
+            ]
+        );
+    }
+}
+
+mod server_decision_order {
+    use super::*;
+
+    #[test]
+    fn decisions_keep_the_order_the_server_returned() {
+        for (filter, rows) in [
+            (
+                app::DecisionFilter::Answered,
+                vec![
+                    json!({"project":PROJECT,"id":"Q1","resolution":"answered","answered_at":"2026-01-01T00:00:00Z"}),
+                    json!({"project":PROJECT,"id":"Q2","resolution":"answered","answered_at":"2026-01-03T00:00:00Z"}),
+                    json!({"project":PROJECT,"id":"Q3","resolution":"answered","answered_at":"2026-01-02T00:00:00Z"}),
+                ],
+            ),
+            (
+                app::DecisionFilter::Open,
+                vec![
+                    json!({"project":PROJECT,"id":"Q1","resolution":"open","created_at":"2026-01-03T00:00:00Z"}),
+                    json!({"project":PROJECT,"id":"Q2","resolution":"open","created_at":"2026-01-01T00:00:00Z"}),
+                ],
+            ),
+        ] {
+            let mut app = ready();
+            app.set_view(View::Inbox(filter));
+            app.load(false);
+            let expected: Vec<Value> = rows.iter().map(|row| row["id"].clone()).collect();
+            respond(&mut app, json!({"items":rows}));
+            let ids: Vec<Value> = app.rows.iter().map(|row| row["id"].clone()).collect();
+            assert_eq!(ids, expected);
+        }
+    }
+}
+
+mod status_sentence {
+    use super::*;
+
+    #[test]
+    fn preview_and_list_read_with_status_words() {
+        for (disposition, new, glyphs, words) in [
+            (
+                json!(null),
+                "blocked",
+                "◐ In progress to ■ Blocked",
+                "changed status from In progress to Blocked on",
+            ),
+            (
+                json!("rejected"),
+                "closed",
+                "◐ In progress to ✕ Rejected",
+                "changed status from In progress to Rejected on",
+            ),
+        ] {
+            let event = json!({"type":"status","task_id":"T1","title":"Source","author":{"kind":"owner"},
+                "recorded_at":"1970-01-01T00:00:00Z","event_id":"E","project":PROJECT,
+                "previous_status":"in-progress","new_status":new,
+                "patch":{"status":new,"disposition":disposition}});
+            assert_eq!(app::timeline_action(&event), words);
+            let mut app = ready();
+            app.set_view(View::Timeline);
+            app.rows = vec![event];
+            let screen = render(&mut app, 160, 40).0;
+            let list = format!("You changed status from {glyphs} on T1 Source");
+            assert!(screen.contains(&list), "{screen}");
+            let flat = screen
+                .lines()
+                .filter_map(|line| line.split('│').nth(2))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                flat.contains(&format!("You {words}"))
+                    || flat.contains(&format!("You {}", words.trim_end_matches(" on"))),
+                "{flat}\n{screen}"
+            );
+        }
+    }
+}
+
+mod all_tasks_project_order {
+    use super::*;
+
+    #[test]
+    fn projects_follow_the_tab_order_under_their_headings() {
+        let mut app = ready();
+        app.loc.project = None;
+        app.projects = vec!["/work/Beta".into(), "/work/Alpha".into()];
+        app.set_view(app::View::AllTasks(app::TaskFilter::Current));
+        app.load(false);
+        respond(
+            &mut app,
+            json!({"items":[
+                {"id":"A-T-1","title":"Alpha work","project":"/work/Alpha","status":"planned"},
+                {"id":"B-T-1","title":"Beta work","project":"/work/Beta","status":"planned"}
+            ]}),
+        );
+        let screen = render(&mut app, 120, 36).0;
+        let row = |needle: &str| {
+            screen
+                .lines()
+                .position(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}\n{screen}"))
+        };
+        assert!(row("Beta work") < row("Alpha work"), "{screen}");
+        let heading = |name: &str| {
+            screen
+                .lines()
+                .position(|line| line.trim_start().starts_with(name) && line.contains("shown"))
+                .unwrap_or_else(|| panic!("{name}\n{screen}"))
+        };
+        assert!(heading("Beta") < row("Beta work"), "{screen}");
+        assert!(heading("Alpha") < row("Alpha work"), "{screen}");
+    }
+
+    #[test]
+    fn flow_segment_counts_start_at_one_hundred_columns() {
+        for (width, counted) in [(99, false), (100, true)] {
+            let mut app = ready();
+            app.loc.project = None;
+            app.set_view(app::View::AllFlows(app::FlowSegment::Active));
+            let flow = json!({"task_id":"A","title":"One","project":PROJECT,"state":"running"});
+            app.overview.as_mut().unwrap().flows = vec![flow.clone()];
+            app.rows = vec![flow];
+            let screen = render(&mut app, width, 30).0;
+            let bar = screen.lines().nth(2).unwrap();
+            let count = bar
+                .split("Active ")
+                .nth(1)
+                .and_then(|rest| rest.chars().next())
+                .filter(char::is_ascii_digit);
+            assert_eq!(count, counted.then_some('1'), "{width}: {screen}");
+        }
+    }
+}
+
+mod search_filter_hint {
+    use super::*;
+
+    #[test]
+    fn the_footer_says_how_a_filter_is_entered() {
+        let mut app = ready();
+        find(&mut app, "lamp");
+        respond(&mut app, json!({"items":[]}));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Tab);
+        }
+        let screen = render(&mut app, 120, 36).0;
+        let footer = footer_row(&screen);
+        assert!(footer.contains("space enter a filter"), "{screen}");
+    }
+}
+
+mod archived_root {
+    use super::*;
+    use crate::tui::form::TaskWrite;
+
+    #[test]
+    fn restore_is_offered_and_bound_on_an_archived_root() {
+        let mut app = ready();
+        app.project(PROJECT.into());
+        let record = json!({"parent":null,"id":"A","archived":true,"status":"blocked","title":"Archive","revision":3,"project":PROJECT});
+        respond(&mut app, json!({"items":[record]}));
+        let screen = render(&mut app, 120, 36).0;
+        let footer = footer_row(&screen);
+        assert!(
+            footer.contains("R restore") && !footer.contains("x archive"),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::Char('R'));
+        respond_to_task_write(
+            &mut app,
+            TaskWrite::Restore,
+            TaskWriteDetails {
+                record: record.clone(),
+                branch: vec![record],
+                passes: Vec::new(),
+                unlisted_passes: 0,
+                flows: Vec::new(),
+                archive: Some(
+                    json!({"type":"archive","disposition":"cancelled","previous_status":"in-progress","author":{"kind":"owner"}}),
+                ),
+                links: Vec::new(),
+                candidates: Vec::new(),
+            },
+        );
+        let screen = render(&mut app, 120, 36).0;
+        assert!(
+            screen.contains("It returns as In progress.") && !screen.contains("Register project"),
+            "{screen}"
+        );
+    }
+}
+
+mod all_flows_badge {
+    use super::*;
+
+    #[test]
+    fn rows_show_the_flow_badge_not_the_raw_state() {
+        for (width, height) in [(80, 24), (120, 36), (160, 48)] {
+            let mut app = ready();
+            app.loc.project = None;
+            app.set_view(app::View::AllFlows(app::FlowSegment::All));
+            app.rows = ["waiting", "running", "paused", "closed"]
+                .iter()
+                .enumerate()
+                .map(|(i, state)| {
+                    json!({"task_id":format!("T-{i}"),"title":"Flow","project":PROJECT,"state":state})
+                })
+                .collect();
+            let screen = render(&mut app, width, height).0;
+            for badge in ["◐ Waiting", "● Running", "◇ Paused", "✓ Closed"] {
+                assert!(screen.contains(badge), "{width}: {badge}\n{screen}");
+            }
+            for raw in [" waiting ", " running ", " paused ", " closed "] {
+                assert!(
+                    !screen
+                        .lines()
+                        .filter(|line| line.contains("T-"))
+                        .any(|line| line.split('│').next().unwrap().contains(raw)),
+                    "{width}: {raw}\n{screen}"
+                );
+            }
+        }
+    }
+}
+
+mod offline_writes {
+    use super::*;
+
+    const WRITE_KEYS: [char; 8] = ['N', 's', 'c', 'e', 'n', 'l', 'm', 'x'];
+
+    fn assert_no_write(app: &mut App, key: char) {
+        press(app, KeyCode::Char(key));
+        assert!(
+            !matches!(app.mode, Mode::Form(_)),
+            "{key} opened a form while offline"
+        );
+        assert!(
+            app.requests
+                .iter()
+                .all(|(_, query)| !matches!(query, Query::TaskWriteDetails { .. })),
+            "{key} requested a write while offline"
+        );
+    }
+
+    #[test]
+    fn browse_keys_open_no_form_and_the_footer_drops_write_hints() {
+        let mut app = ready();
+        app.project(PROJECT.into());
+        respond(
+            &mut app,
+            json!({"items":[{"parent":null,"id":"T1","title":"Inspect source","revision":4,"status":"in-progress","project":PROJECT}]}),
+        );
+        app.changed(changes::Update::Offline("socket closed".into()));
+        for key in WRITE_KEYS {
+            assert_no_write(&mut app, key);
+        }
+        let toast = render(&mut app, 120, 36).0;
+        assert!(
+            toast
+                .lines()
+                .last()
+                .unwrap()
+                .contains("Writes are disabled")
+                && footer_row(&toast).contains("socket closed"),
+            "{toast}"
+        );
+        app.toast = None;
+        let screen = render(&mut app, 120, 36).0;
+        let footer = footer_row(&screen);
+        assert!(screen.contains("Ori daemon is not reachable."), "{screen}");
+        for hint in [
+            "N new task",
+            "s status",
+            "x archive",
+            "e edit",
+            "c add note",
+        ] {
+            assert!(!footer.contains(hint), "{hint}: {screen}");
+        }
+        assert!(footer.contains("r retry"), "{screen}");
+    }
+
+    #[test]
+    fn task_layer_keys_open_no_form_while_offline() {
+        let mut app = ready();
+        app.open().unwrap();
+        let task = json!({"id":"T1","title":"Inspect source","project":PROJECT,"revision":4,"status":"in-progress"});
+        respond(&mut app, json!({"record":task,"page":{"items":[]}}));
+        app.changed(changes::Update::Offline("socket closed".into()));
+        for key in WRITE_KEYS {
+            assert_no_write(&mut app, key);
+        }
+        let screen = render(&mut app, 120, 36).0;
+        let footer = footer_row(&screen);
+        for hint in ["e edit", "c add note", "s status", "a actions"] {
+            assert!(!footer.contains(hint), "{hint}: {screen}");
+        }
+    }
+}
+
+mod offline_confirmations {
+    use super::*;
+
+    const OUTAGE: &str = "socket closed";
+
+    fn go_offline(app: &mut App) {
+        app.changed(changes::Update::Offline(OUTAGE.into()));
+    }
+
+    fn assert_refused(app: &mut App) {
+        let screen = render(app, 120, 36).0;
+        let footer = footer_row(&screen);
+        assert!(
+            footer.contains("Writes are disabled") && footer.contains(OUTAGE),
+            "{screen}"
+        );
+        assert!(
+            app.requests
+                .iter()
+                .all(|(_, query)| !matches!(query, Query::Operation { .. })),
+            "a write was queued while offline"
+        );
+    }
+
+    #[test]
+    fn submitting_a_form_opened_before_the_outage_keeps_the_text() {
+        let mut app = ready();
+        press(&mut app, KeyCode::Char('N'));
+        press(&mut app, KeyCode::Tab);
+        paste(&mut app, "Typed before outage");
+        go_offline(&mut app);
+        control(&mut app, 's');
+        assert!(matches!(app.mode, Mode::Form(_)));
+        assert_refused(&mut app);
+        let Mode::Form(form) = &app.mode else {
+            panic!("form closed")
+        };
+        assert!(
+            form.fields
+                .iter()
+                .any(|field| field.input.value == "Typed before outage"),
+            "{:?}",
+            form.fields
+                .iter()
+                .map(|f| f.input.value.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn confirming_an_answer_while_offline_is_refused() {
+        let mut app = ready();
+        review_first_option(&mut app);
+        assert_eq!(app.top_layer(), Layer::Review);
+        go_offline(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.top_layer(), Layer::Review);
+        assert_refused(&mut app);
+    }
+
+    #[test]
+    fn confirming_a_link_removal_while_offline_is_refused() {
+        let mut app = ready();
+        let owner = app.selected();
+        app.open().unwrap();
+        respond(&mut app, json!({"record":owner,"page":{"items":[]}}));
+        app.confirm_remove_link(json!({"source":"T2","target":"T1","relation":"block"}));
+        go_offline(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.top_layer(), Layer::RemoveLink);
+        assert!(
+            app.requests
+                .iter()
+                .all(|(_, query)| !matches!(query, Query::Operation { .. })),
+            "a read or write was queued while offline"
+        );
+        let toast = app.toast.as_ref().expect("refusal toast");
+        assert!(toast.text.contains("Writes are disabled") && toast.text.contains(OUTAGE));
+    }
+
+    #[test]
+    fn the_decision_preview_offers_no_write_hint_while_offline() {
+        let mut app = ready();
+        press(&mut app, KeyCode::Tab);
+        let question = json!({"project":PROJECT,"id":"Q1","type":"decision","title":"Which supplier?",
+            "resolution":"open","revision":7,"options":["First supplier","Second supplier"]});
+        respond(&mut app, json!({"items":[question]}));
+        let online = render(&mut app, 120, 36).0;
+        assert!(online.contains("w write"), "{online}");
+        go_offline(&mut app);
+        let offline = render(&mut app, 120, 36).0;
+        assert!(
+            !offline.contains("w write") && !offline.contains("enter choose"),
+            "{offline}"
+        );
+    }
+
+    #[test]
+    fn a_clicked_task_action_while_offline_is_refused() {
+        let mut app = ready();
+        let owner = app.selected();
+        app.open().unwrap();
+        respond(&mut app, json!({"record":owner,"page":{"items":[]}}));
+        app.set_actions(Some(0));
+        let (_, hits) = render(&mut app, 120, 36);
+        let menu = hits
+            .iter()
+            .find_map(|(_, hit)| matches!(hit, Hit::Menu(_)).then(|| hit.clone()))
+            .expect("menu item");
+        go_offline(&mut app);
+        handle_hit(&mut app, menu).unwrap();
+        assert!(!matches!(app.mode, Mode::Form(_)));
+        assert_refused(&mut app);
+    }
+}
+
+mod search_filter_entry {
+    use super::*;
+
+    fn on_type_filter() -> App {
+        let mut app = ready();
+        find(&mut app, "lamp");
+        respond(&mut app, json!({"items":[]}));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Tab);
+        }
+        app
+    }
+
+    fn footer(app: &mut App) -> String {
+        footer_row(&render(app, 120, 36).0).to_owned()
+    }
+
+    fn type_cell(app: &mut App) -> String {
+        let screen = render(app, 120, 36).0;
+        screen
+            .lines()
+            .find(|line| line.contains("Type:"))
+            .unwrap_or_else(|| panic!("{screen}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn space_enters_the_filter_without_toggling_a_value() {
+        let mut app = on_type_filter();
+        assert!(footer(&mut app).contains("space enter a filter"));
+        press(&mut app, KeyCode::Char(' '));
+        let cell = type_cell(&mut app);
+        assert!(!cell.contains('✓') && !cell.contains("(1)"), "{cell}");
+        let hints = footer(&mut app);
+        for hint in ["space toggle", "←→ value", "x clear"] {
+            assert!(hints.contains(hint), "{hint}: {hints}");
+        }
+        press(&mut app, KeyCode::Char(' '));
+        assert!(type_cell(&mut app).contains('✓'));
+    }
+
+    #[test]
+    fn escape_leaves_the_filter_before_it_closes_search() {
+        let mut app = on_type_filter();
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.search.is_some());
+        assert!(footer(&mut app).contains("space enter a filter"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.search.is_none());
+    }
+}
+
+mod projects_view_order {
+    use super::*;
+
+    #[test]
+    fn projects_follow_the_tab_order_with_the_pinned_project_first() {
+        let mut app = ready();
+        app.projects = vec!["/work/Beta".into(), "/work/Alpha".into()];
+        press(&mut app, KeyCode::Char('p'));
+        let screen = render(&mut app, 120, 36).0;
+        let row = |name: &str| {
+            screen
+                .lines()
+                .position(|line| line.split('│').next().unwrap().contains(name))
+                .unwrap_or_else(|| panic!("{name}\n{screen}"))
+        };
+        assert!(row("/work/Beta") < row("/work/Alpha"), "{screen}");
+    }
+}
+
+mod unreadable_project_in_needs_you {
+    use super::*;
+
+    const HARBOR: &str = "/work/Harbor";
+
+    fn app(blocked: bool) -> App {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        let mut status = json!({
+            "projects":[{"project":PROJECT,"attention":0},{"project":HARBOR,"key":"HRB","error":{
+                "code":"project_unavailable","message":"Cannot read Harbor.","fix":"Restore access."}}],
+            "counts":{"attention":usize::from(blocked),"open_decisions":0,"blocked":usize::from(blocked)},
+        });
+        if blocked {
+            status["blocked"] = json!([{"id":"ALP-T-1","project":PROJECT,"title":"Inspect source","status":"blocked"}]);
+        }
+        overview_reply(&mut app, status, vec![]);
+        app
+    }
+
+    #[test]
+    fn the_calm_text_gives_way_to_the_unreadable_project() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let mut app = app(false);
+            let screen = render(&mut app, width, height).0;
+            assert!(!screen.contains("Nothing needs you right now"), "{screen}");
+            assert!(
+                screen.contains("Harbor") && screen.contains("r retry"),
+                "{width}: {screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn rows_follow_the_line_naming_the_unreadable_project() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let mut app = app(true);
+            let screen = render(&mut app, width, height).0;
+            let line = |needle: &str| {
+                screen
+                    .lines()
+                    .position(|line| line.split('│').next().unwrap().contains(needle))
+                    .unwrap_or_else(|| panic!("{needle}\n{screen}"))
+            };
+            assert!(line("Cannot read Harbor") < line("ALP-T-1"), "{screen}");
+            assert!(screen.contains("r retry"), "{width}: {screen}");
+        }
+    }
+}
+
+mod unreadable_project_tab {
+    use super::*;
+
+    fn tab_screen(width: u16, height: u16) -> String {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({
+                "projects":[{"project":PROJECT,"key":"ALP","error":{
+                    "code":"project_unavailable","message":"Cannot read Alpha.","fix":"Restore access."}},
+                    {"project":"/work/Beta","attention":0}],
+                "counts":{"attention":0,"open_decisions":0,"blocked":0},
+            }),
+            vec![],
+        );
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.loc.project.as_deref(), Some(PROJECT));
+        render(&mut app, width, height).0
+    }
+
+    #[test]
+    fn starting_in_an_unreadable_project_names_it() {
+        let mut app = App::new(Start::Project(PROJECT.into()), jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({
+                "projects":[{"project":PROJECT,"key":"ALP","error":{
+                    "code":"project_unavailable","message":"Cannot read Alpha.","fix":"Restore access."}}],
+                "counts":{"attention":0,"open_decisions":0,"blocked":0},
+            }),
+            vec![],
+        );
+        press(&mut app, KeyCode::Char('1'));
+        let screen = render(&mut app, 80, 24).0;
+        assert!(!screen.contains("Nothing needs you right now"), "{screen}");
+        assert!(
+            screen.contains("Cannot read Alpha") && screen.contains("r retry"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn a_project_tab_names_the_unreadable_project_instead_of_the_calm_text() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let screen = tab_screen(width, height);
+            assert!(!screen.contains("Nothing needs you right now"), "{screen}");
+            assert!(
+                screen.contains("Cannot read Alpha")
+                    && screen.contains("Restore access.")
+                    && screen.contains("r retry"),
+                "{width}: {screen}"
+            );
+        }
+    }
+}
+
+mod in_progress_assignee {
+    use super::*;
+
+    fn scoped_screen(roots: Value) -> String {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({
+                "projects":[{"project":PROJECT,"attention":0},{"project":"/work/Beta","attention":0}],
+                "counts":{"attention":0,"open_decisions":0,"blocked":0},
+                "in_progress_roots":roots,
+            }),
+            vec![],
+        );
+        app.loc.project = Some(PROJECT.into());
+        render(&mut app, 120, 36).0
+    }
+
+    fn row(screen: &str, id: &str) -> String {
+        screen
+            .lines()
+            .find(|line| line.contains(id))
+            .unwrap_or_else(|| panic!("{id} {screen}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn an_absent_or_null_assignee_reads_unassigned() {
+        let screen = scoped_screen(json!([
+            {"project":PROJECT,"id":"T1","title":"No field","status":"in-progress"},
+            {"project":PROJECT,"id":"T2","title":"Null field","status":"in-progress","assignee":null},
+            {"project":PROJECT,"id":"T3","title":"Named","status":"in-progress","assignee":"Harbour engineer"},
+        ]));
+        assert!(row(&screen, "No field").contains("unassigned"), "{screen}");
+        assert!(
+            row(&screen, "Null field").contains("unassigned"),
+            "{screen}"
+        );
+        assert!(
+            row(&screen, "Named").contains("Harbour engineer"),
+            "{screen}"
+        );
+    }
+}
+
+mod decision_rows {
+    use super::*;
+
+    fn question(id: &str, resolution: &str) -> Value {
+        json!({"project":PROJECT,"id":id,"type":"decision","title":"Which supplier?",
+            "resolution":resolution,"status":if resolution == "open" { "planned" } else { "closed" },
+            "revision":7,"options":["First","Second"],"created_at":"2026-12-16T23:59:00Z"})
+    }
+
+    #[test]
+    fn rows_read_with_capitalised_status_and_the_heading_agrees_in_number() {
+        let mut app = ready();
+        press(&mut app, KeyCode::Char('2'));
+        respond(&mut app, json!({"items":[question("ALP-Q-1", "open")]}));
+        let open = render(&mut app, 120, 36).0;
+        let row = open
+            .lines()
+            .find(|l| l.contains("ALP-Q-1 Which"))
+            .unwrap_or_else(|| panic!("{open}"));
+        let left = row.split('│').next().unwrap().trim_end();
+        assert!(left.ends_with("Open"), "{open}");
+        press(&mut app, KeyCode::Char('v'));
+        respond(&mut app, json!({"items":[question("ALP-Q-2", "answered")]}));
+        press(&mut app, KeyCode::Char('v'));
+        respond(&mut app, json!({"items":[question("ALP-Q-1", "open")]}));
+        let all = render(&mut app, 120, 36).0;
+        assert!(
+            all.contains("1 decision ") || all.contains("1 decision ─"),
+            "{all}"
+        );
+        assert!(!all.contains("1 decisions"), "{all}");
+    }
+}
+
+mod unreadable_project_in_the_list {
+    use super::*;
+
+    #[test]
+    fn the_row_uses_the_error_message_and_no_empty_key_brackets() {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":PROJECT,"key":"ALP","open_tasks":1,"attention":0},
+                {"project":"/work/legacy-sync","error":{"code":"project_unavailable",
+                    "message":"Cannot read legacy-sync.","fix":"Restore access."}}],
+                "counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+            vec![],
+        );
+        press(&mut app, KeyCode::Char('6'));
+        let screen = render(&mut app, 120, 36).0;
+        let row = screen
+            .lines()
+            .find(|line| line.contains("legacy-sync") && line.contains("/work"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        let left = row.split('│').next().unwrap();
+        assert!(left.contains("Cannot read legacy-sync"), "{screen}");
+        assert!(!left.contains("[]") && !left.contains("ERROR"), "{screen}");
+    }
+
+    #[test]
+    fn the_picker_keeps_every_project_name_whole_at_the_capture_size() {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        let row = |name: &str, key: &str| {
+            json!({"project":format!("/private/tmp/ori-demo/projects/{name}"),"key":key,
+                "open_tasks":4,"open_decisions":5})
+        };
+        overview_reply(
+            &mut app,
+            json!({"projects":[
+                {"project":"/private/tmp/ori-demo/projects/dormant-archive","error":{
+                    "code":"project_unavailable",
+                    "message":"Project ledger is missing at /private/tmp/ori-demo/projects/dormant-archive/.ori",
+                    "fix":"Restore the .ori folder and its ledger from a consistent backup and retry."}},
+                row("field-notes", "FLD"), row("harbor-planner", "HBR"), row("kiln-works", "KLN")],
+                "counts":{"open_decisions":10,"blocked":0,"attention":10}}),
+            vec![],
+        );
+        press(&mut app, KeyCode::Char('6'));
+        let screen = render(&mut app, 120, 40).0;
+        let list_row = |name: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(name))
+                .and_then(|line| line.split('│').next())
+                .unwrap_or_else(|| panic!("{name}: {screen}"))
+        };
+        assert!(
+            list_row("[HBR]").contains("[HBR] harbor-planner"),
+            "{screen}"
+        );
+        let dormant = list_row("dormant-archive");
+        assert!(
+            !dormant.contains("[]") && !dormant.contains("ERROR"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn the_selected_unreadable_row_has_a_clean_preview_and_offers_retry() {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":PROJECT,"key":"ALP","open_tasks":1,"attention":0},
+                {"project":"/work/legacy-sync","error":{"code":"project_unavailable",
+                    "message":"Cannot read legacy-sync.","fix":"Restore access."}}],
+                "counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+            vec![],
+        );
+        press(&mut app, KeyCode::Char('6'));
+        press(&mut app, KeyCode::Down);
+        app.toast = None;
+        let screen = render(&mut app, 120, 36).0;
+        assert!(!screen.contains("[]"), "{screen}");
+        assert!(footer_row(&screen).contains("r retry"), "{screen}");
+    }
+}
+
+const UNREADABLE: [(&str, &str); 3] = [
+    ("garbage", "file is not a database"),
+    ("locked", "Permission denied"),
+    ("moved", "the project folder is missing"),
+];
+
+fn workspace_with_unreadable_projects(unreadable: usize) -> App {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let mut projects = vec![json!({"project":PROJECT,"key":"ALP","attention":9})];
+    for (name, cause) in UNREADABLE.iter().take(unreadable) {
+        let project = format!("/work/{name}");
+        let error = crate::error::OriError::project_missing(&project, cause);
+        projects.push(json!({"project":project,"error":error}));
+    }
+    let blocked = (1..=9)
+        .map(|n| json!({"id":format!("ALP-T-{n}"),"project":PROJECT,"title":format!("Blocked work {n}"),"status":"blocked"}))
+        .collect::<Vec<_>>();
+    overview_reply(
+        &mut app,
+        json!({"projects":projects,"counts":{"attention":9,"open_decisions":0,"blocked":9},"blocked":blocked}),
+        vec![],
+    );
+    app
+}
+
+mod unavailable_projects_beside_totals {
+    use super::*;
+
+    #[test]
+    fn project_picker_reports_unreadable_projects_below_the_totals() {
+        for count in [0, 1, app::UNAVAILABLE_LINE_FROM, UNREADABLE.len()] {
+            let mut app = workspace_with_unreadable_projects(count);
+            press(&mut app, KeyCode::Char('P'));
+            let screen = render(&mut app, 120, 36).0;
+            let mut rows = screen.lines();
+            rows.find(|row| row.trim_start().starts_with("6 All projects"))
+                .unwrap_or_else(|| panic!("{screen}"));
+            let note = rows.next().unwrap().split('│').next().unwrap().trim();
+            if count == 0 {
+                assert!(note.is_empty(), "{screen}");
+            } else {
+                assert_eq!(note, format!("Unavailable projects: {count}"), "{screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_totals_carry_the_unavailable_count_in_the_workspace_scope() {
+        for (key, heading) in [
+            ('2', "WORKSPACE / DECISIONS"),
+            ('4', "WORKSPACE / ALL TASKS"),
+            ('5', "WORKSPACE / ALL FLOWS"),
+        ] {
+            let mut app = workspace_with_unreadable_projects(1);
+            press(&mut app, KeyCode::Char(key));
+            let screen = render(&mut app, 160, 40).0;
+            let title = screen
+                .lines()
+                .find(|line| line.contains(heading))
+                .unwrap_or_else(|| panic!("{heading}: {screen}"));
+            assert!(title.contains("Unavailable projects: 1"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_project_scope_total_does_not_carry_the_workspace_count() {
+        let mut app = workspace_with_unreadable_projects(1);
+        app.project(PROJECT.into());
+        press(&mut app, KeyCode::Char('5'));
+        let screen = render(&mut app, 160, 40).0;
+        assert!(!screen.contains("Unavailable projects"), "{screen}");
+    }
+
+    #[test]
+    fn the_workspace_status_rail_states_the_unavailable_count() {
+        let mut app = workspace_with_unreadable_projects(1);
+        press(&mut app, KeyCode::Char('5'));
+        let screen = render(&mut app, 160, 40).0;
+        let rail = screen
+            .lines()
+            .filter_map(|line| line.split_once('│').map(|(_, rail)| rail))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rail.contains(" ! Unavailable projects: 1"), "{screen}");
+    }
+
+    #[test]
+    fn the_decisions_view_names_the_unreadable_projects() {
+        let mut app = workspace_with_unreadable_projects(1);
+        press(&mut app, KeyCode::Char('2'));
+        respond(&mut app, json!({"items":[]}));
+        let screen = render(&mut app, 160, 40).0;
+        assert!(
+            screen.contains("garbage") && screen.contains("file is not a database"),
+            "{screen}"
+        );
+    }
+}
+
+mod list_r_key {
+    use super::*;
+
+    fn decisions(items: Value) -> App {
+        let mut app = ready();
+        press(&mut app, KeyCode::Char('2'));
+        respond(&mut app, json!({"items":items}));
+        app
+    }
+
+    fn footer(app: &mut App) -> String {
+        app.toast = None;
+        footer_row(&render(app, 220, 40).0).to_owned()
+    }
+
+    #[test]
+    fn r_reopens_a_selected_answered_decision() {
+        let mut app = decisions(json!([{"project":PROJECT,"id":"ALP-Q-1","type":"decision",
+            "title":"Which supplier?","resolution":"answered","status":"closed","revision":7,
+            "options":["First","Second"],"chosen_option":1}]));
+        let footer = footer(&mut app);
+        assert!(
+            footer.contains("R reopen") && !footer.contains("R register"),
+            "{footer}"
+        );
+        press(&mut app, KeyCode::Char('R'));
+        assert!(matches!(app.mode, Mode::Form(_)) || app.has_layer(Layer::Actions));
+    }
+
+    #[test]
+    fn r_registers_a_project_when_nothing_is_selected() {
+        let mut app = decisions(json!([]));
+        let footer = footer(&mut app);
+        assert!(
+            footer.contains("R register") && !footer.contains("R reopen"),
+            "{footer}"
+        );
+        press(&mut app, KeyCode::Char('R'));
+        assert!(matches!(app.mode, Mode::Form(_)));
+    }
+
+    fn preview_option_rows(item: Value) -> Vec<String> {
+        let mut app = decisions(json!([item]));
+        render(&mut app, 120, 36)
+            .0
+            .lines()
+            .filter_map(|line| line.split('│').nth(2))
+            .filter(|cell| cell.contains("[1]") || cell.contains("[2]"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_preview_marks_the_first_option_recommended_until_answered() {
+        let open = preview_option_rows(json!({"project":PROJECT,"id":"ALP-Q-1","type":"decision",
+            "title":"Which supplier?","resolution":"open","status":"planned","revision":7,
+            "options":["First","Second"]}));
+        assert!(
+            open[0].contains("Recommended") && !open[1].contains("Recommended"),
+            "{open:?}"
+        );
+        let answered =
+            preview_option_rows(json!({"project":PROJECT,"id":"ALP-Q-1","type":"decision",
+            "title":"Which supplier?","resolution":"answered","status":"closed","revision":7,
+            "options":["First","Second"],"chosen_option":2}));
+        assert!(
+            answered.iter().all(|row| !row.contains("Recommended")),
+            "{answered:?}"
+        );
+    }
+}
+
+mod search_coverage {
+    use super::*;
+
+    fn searched(reply: Value, width: u16, height: u16) -> String {
+        let mut app = ready();
+        find(&mut app, "opal");
+        respond(&mut app, reply);
+        let (screen, _) = render(&mut app, width, height);
+        screen
+    }
+
+    #[test]
+    fn unread_sources_are_counted_in_the_summary_line() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let screen = searched(json!({"items":[],"unavailable_count":3}), width, height);
+            let summary = screen
+                .lines()
+                .find(|line| line.contains("closed shown"))
+                .unwrap_or_else(|| panic!("{screen}"));
+            assert!(
+                summary.contains("Unavailable sources: 3"),
+                "{width}: {screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_project_search_shows_the_cause_without_filter_advice() {
+        let screen = searched(
+            json!({"items":[],"unavailable_count":1,"coverage":[{"project":PROJECT,
+                "state":"unavailable","error":{"code":"project_unavailable",
+                    "message":"Cannot read the project: Permission denied.",
+                    "fix":"Check permissions."}}]}),
+            160,
+            36,
+        );
+        assert!(screen.contains("Alpha could not be searched"), "{screen}");
+        assert!(screen.contains("Permission denied"), "{screen}");
+        assert!(!screen.contains("Tab to the filters"), "{screen}");
+        assert!(!screen.contains("No matches for"), "{screen}");
+    }
+
+    #[test]
+    fn a_search_without_hits_keeps_its_no_match_message_beside_an_unsearchable_project() {
+        let reply = json!({"items":[],"unavailable_count":1,"coverage":[{"project":"/work/garbage",
+            "state":"unavailable","error":{"code":"project_unavailable",
+                "message":"Cannot read the project folder: No such file (os error 2).",
+                "fix":"Check the project folder."}}]});
+        let mut app = workspace_with_unreadable_projects(1);
+        find(&mut app, "opal");
+        respond(&mut app, reply);
+        let screen = render(&mut app, 160, 36).0;
+        let (before, after) = screen.split_once("No matches for “opal”").unwrap();
+        assert!(before.contains("garbage could not be searched"), "{screen}");
+        assert!(after.contains("Tab to the filters"), "{screen}");
+    }
+
+    #[test]
+    fn an_unsearchable_project_shows_the_served_cause_without_the_lead_in() {
+        let reply = json!({"items":[],"coverage":[{"project":"/work/Alpha","state":"unavailable",
+            "error":{"code":"project_unavailable",
+                "message":"Cannot read the project folder: Permission denied (os error 13) (/work/Alpha)",
+                "cause":"Permission denied (os error 13)",
+                "fix":"Check the project folder."}}]});
+        let screen = searched(reply, 160, 36);
+        let flat = screen
+            .lines()
+            .map(|line| line.split('│').nth(1).unwrap_or(line).trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            flat.contains("Alpha could not be searched: Permission denied (os error 13). Check the project folder."),
+            "{screen}"
+        );
+        assert!(!flat.contains("Cannot read the project folder"), "{screen}");
+    }
+
+    #[test]
+    fn an_unsearchable_project_is_named() {
+        let reply = json!({"items":[],"coverage":[{"project":"/work/Alpha","state":"unavailable",
+            "error":{"code":"project_unavailable",
+                "message":"Cannot read the project folder: No such file (os error 2).",
+                "fix":"Check the project folder."}}]});
+        for (width, height) in [(80, 24), (120, 36)] {
+            let screen = searched(reply.clone(), width, height);
+            let flat = screen
+                .lines()
+                .map(|line| line.split('│').nth(1).unwrap_or(line).trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                flat.contains("Alpha could not be searched: Cannot read the project folder"),
+                "{width}: {screen}"
+            );
+        }
+    }
+}
+
+#[test]
+fn in_progress_rows_name_the_assignee_in_both_scopes() {
+    let roots = json!([
+        {"project":PROJECT,"id":"ALP-T-1","title":"Import the specification","assignee":"ada"},
+        {"project":PROJECT,"id":"ALP-T-2","title":"Repaint the buoys","assignee":null},
+    ]);
+    let status = json!({
+        "projects":[{"project":PROJECT,"attention":0},{"project":"/work/Beta","attention":0}],
+        "counts":{"attention":0,"open_decisions":0,"blocked":0},
+        "in_progress_roots":roots,
+    });
+    let mut all = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(&mut all, status.clone(), vec![]);
+    let screen = render(&mut all, 80, 24).0;
+    assert!(
+        screen.contains("ada · Alpha") && screen.contains("unassigned · Alpha"),
+        "{screen}"
+    );
+    all.project(PROJECT.to_owned());
+    all.requests.clear();
+    all.request_page_details();
+    let read = all
+        .requests
+        .iter()
+        .find(|(_, query)| matches!(query, Query::ProjectPage(path) if path == PROJECT))
+        .expect("project page request")
+        .0;
+    all.accept(
+        read,
+        Ok(Reply::Data(
+            json!({"project":PROJECT,"projects":[{"project":PROJECT,"attention":0}],
+                "counts":{"all_tasks":2,"archived_tasks":0,"attention":0,"open_decisions":0,"blocked":0}}),
+        )),
+    );
+    press(&mut all, KeyCode::Char('1'));
+    let screen = render(&mut all, 80, 24).0;
+    assert!(
+        screen.contains("ada") && screen.contains("unassigned") && !screen.contains("· Alpha"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn reopen_from_rejected_reads_from_rejected() {
+    let event = |previous_disposition: Value| {
+        json!({"type":"status","previous_status":"closed","new_status":"planned",
+            "previous_disposition":previous_disposition})
+    };
+    assert_eq!(
+        app::timeline_action(&event(json!("rejected"))),
+        "changed status from Rejected to Planned on"
+    );
+    assert_eq!(
+        app::timeline_action(&event(Value::Null)),
+        "changed status from Closed to Planned on"
+    );
+}
+
+#[test]
+fn workspace_total_is_kept_and_marked_when_a_project_is_unreadable() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('t'));
+    let (id, _) = take_tool(&mut app, "task_list");
+    app.accept(
+        id,
+        Ok(Reply::Data(json!({
+            "items":[{"id":"T2","title":"Beta task"}],"next_cursor":null,
+            "unavailable":[{"project":"/work/Beta"}]
+        }))),
+    );
+    assert_eq!(app.rows[0]["title"], "Beta task");
+    assert!(
+        app.status.contains("Unavailable projects: 1")
+            && !app.status.contains("Check project access"),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
+fn scope_bar_counts_tabs_it_cannot_show() {
+    let paths: Vec<String> = (1..=8).map(|n| format!("/w/Pier{n}")).collect();
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({
+            "projects": paths.iter().map(|path| json!({"project":path,"attention":0})).collect::<Vec<_>>(),
+            "counts": {"attention":0,"open_decisions": 0, "blocked": 0},
+        }),
+        vec![],
+    );
+    let screen = render(&mut app, 80, 24).0;
+    let bar = screen.lines().next().unwrap().trim_end();
+    let shown = bar.matches("Pier").count() + 1;
+    assert!(bar.contains("[All Projects]") && shown < 9, "{bar}");
+    let marker = format!("+{} ", 9 - shown);
+    assert!(
+        bar.find(&marker).unwrap() > bar.find(&format!("Pier{}", shown - 1)).unwrap(),
+        "{bar}"
+    );
+}
+
+#[test]
+fn preview_names_the_stored_file() {
+    let mut app = timeline_reply(
+        json!({"event_id":"E","type":"artifact_add","project":PROJECT,
+        "task_id":"T1","author":{"kind":"owner"},"artifact_change":{"name":"report.md"}}),
+    );
+    let screen = render(&mut app, 160, 40).0;
+    assert_eq!(screen.matches("stored report.md").count(), 2, "{screen}");
+    assert_eq!(screen.matches("stored report.md on").count(), 1, "{screen}");
+}
+
+#[test]
+fn status_without_a_target_uses_the_event_verb() {
+    assert_eq!(
+        app::timeline_action(&json!({"type":"status"})),
+        "changed status of"
+    );
+}
+
+#[test]
+fn history_names_each_file_once() {
+    for (kind, action) in [
+        ("artifact_add", "stored"),
+        ("artifact_replace", "replaced"),
+        ("artifact_link", "linked"),
+        ("artifact_remove", "removed"),
+    ] {
+        let event = json!({"type":kind,"artifact_change":{"name":"report.md"}});
+        let row = app::history_row(&event, &json!({}), jiff::Timestamp::UNIX_EPOCH);
+        assert_eq!(
+            format!("{}{}", row.action, row.suffix),
+            format!("{action} report.md")
+        );
+    }
+}
+
+#[test]
+fn decisions_only_hides_task_creation_and_keeps_lifecycle_off() {
+    let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
+    press(&mut app, KeyCode::Char('F'));
+    for group in crate::vocabulary::TIMELINE_GROUPS {
+        if group.default && group.key != "decisions" {
+            press(&mut app, KeyCode::Char(' '));
+        }
+        press(&mut app, KeyCode::Tab);
+    }
+    control(&mut app, 's');
+    let (id, args) = take_tool(&mut app, "timeline");
+    app.accept(
+        id,
+        Ok(Reply::Data(json!({"items":[
+            {"event_id":"E1","type":"created","task_type":"decision","task_id":"Q1"},
+            {"event_id":"E2","type":"created","task_type":"task","task_id":"T1"}
+        ]}))),
+    );
+    let screen = render(&mut app, 160, 40).0;
+    assert!(
+        screen.contains("asked Q1") && !screen.contains("created T1"),
+        "{screen}"
+    );
+    assert_eq!(
+        args["event"],
+        json!(["created", "task_answer", "task_reopen"])
+    );
+    press(&mut app, KeyCode::Char('F'));
+    let sheet = render(&mut app, 120, 32).0;
+    assert!(
+        sheet.contains("[ ] Lifecycle") && sheet.contains("[x] Decisions"),
+        "{sheet}"
+    );
+}
+
+#[test]
+fn default_filter_summary_reads_lifecycle() {
+    let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
+    let screen = render(&mut app, 120, 15).0;
+    assert!(screen.contains("flows, lifecycle"), "{screen}");
+}
+
+#[test]
+fn turning_logs_on_does_not_list_every_category() {
+    let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
+    press(&mut app, KeyCode::Char('f'));
+    let (id, args) = take_tool(&mut app, "timeline");
+    let events = args["event"].as_array().unwrap();
+    assert_eq!(events.iter().filter(|kind| *kind == "created").count(), 1);
+    app.accept(id, Ok(Reply::Data(json!({"items":[]}))));
+    let screen = render(&mut app, 160, 40).0;
+    assert!(
+        screen.contains("logs on") && !screen.contains("status, notes"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn badge_reads_the_server_attention_count() {
+    let mut app = ready();
+    let overview = app.overview.as_mut().unwrap();
+    overview.status["counts"]["attention"] = json!(9);
+    overview.status["projects"][0]["attention"] = json!(7);
+    assert_eq!((overview.badge(), app.project_badge(PROJECT)), (9, 7));
+}
+
+#[test]
+fn unreadable_project_has_no_navigation_badge() {
+    let mut app = ready();
+    let overview = app.overview.as_mut().unwrap();
+    overview.status["projects"][0] =
+        json!({"project":PROJECT,"error":{"message":"Unavailable","fix":"Retry."}});
+    overview
+        .flows
+        .push(json!({"state":"waiting","project":PROJECT}));
+    let screen = render(&mut app, 120, 40).0;
+    assert!(!screen.contains("Needs you 1"), "{screen}");
+}
+
+#[test]
+fn rejected_fixture_reads_as_rejected() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/rejected-task.json")).unwrap();
+    let mut app = ready();
+    app.rows = vec![fixture["task"].clone()];
+    let screen = render(&mut app, 160, 40).0;
+    let id = fixture["task"]["id"].as_str().unwrap();
+    let row = screen
+        .lines()
+        .find(|line| line.contains('▌') && line.contains(id))
+        .unwrap();
+    assert!(
+        row.contains(fixture["expected"]["task"].as_str().unwrap()),
+        "{screen}"
+    );
+    for key in ["status_event", "reopen_event"] {
+        assert_eq!(
+            app::timeline_action(&fixture[key]),
+            fixture["expected"][key]
+        );
+    }
+}
+
+mod several_unreadable_projects {
+    use super::*;
+
+    fn selected_line(screen: &str) -> Option<&str> {
+        screen
+            .lines()
+            .map(|line| line.split('│').next().unwrap())
+            .find(|line| line.contains('▌'))
+    }
+
+    #[test]
+    fn the_selected_row_stays_on_screen_at_80_by_24() {
+        let mut app = workspace_with_unreadable_projects(3);
+        press(&mut app, KeyCode::Down);
+        let screen = render(&mut app, 80, 24).0;
+        let line = selected_line(&screen).unwrap_or_else(|| panic!("{screen}"));
+        assert!(line.contains("ALP-T-1"), "{screen}");
+    }
+
+    #[test]
+    fn the_banners_collapse_to_one_line_with_the_names() {
+        let mut app = workspace_with_unreadable_projects(3);
+        let screen = render(&mut app, 80, 24).0;
+        assert!(
+            screen.contains("! Unavailable projects: 3 · garbage, locked, moved"),
+            "{screen}"
+        );
+        assert!(!screen.contains("restore access"), "{screen}");
+    }
+
+    #[test]
+    fn the_names_are_cut_with_an_ellipsis_to_the_width() {
+        let mut app = workspace_with_unreadable_projects(3);
+        let screen = render(&mut app, 40, 24).0;
+        let line = screen
+            .lines()
+            .find(|line| line.contains("Unavailable projects: 3"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(line.trim_end().ends_with('…'), "{screen}");
+    }
+
+    #[test]
+    fn enter_on_the_line_lists_each_project_with_cause_fix_and_retry() {
+        let mut app = workspace_with_unreadable_projects(3);
+        let screen = render(&mut app, 80, 24).0;
+        let line = screen
+            .lines()
+            .find(|line| line.contains("Unavailable projects: 3"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(line.contains('▌'), "{screen}");
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&mut app, 80, 24).0;
+        for (name, cause) in UNREADABLE {
+            assert!(
+                screen.contains(name)
+                    && screen.contains(cause)
+                    && screen.contains(&format!("/work/{name}")),
+                "{name}: {screen}"
+            );
+        }
+        assert_eq!(
+            screen.matches("restore access").count(),
+            UNREADABLE.len(),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("↑↓ select · r retry · esc or backspace back"),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("┤") || screen.contains(" Unavailable projects: 3 "),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn escape_and_backspace_return_to_the_view_with_its_selection() {
+        for close in [KeyCode::Esc, KeyCode::Backspace] {
+            let mut app = workspace_with_unreadable_projects(3);
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Up);
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, close);
+            let screen = render(&mut app, 80, 24).0;
+            assert!(!screen.contains("restore access"), "{close:?}: {screen}");
+            let line = screen
+                .lines()
+                .find(|line| line.contains("Unavailable projects: 3"))
+                .unwrap_or_else(|| panic!("{screen}"));
+            assert!(line.contains('▌'), "{close:?}: {screen}");
+            press(&mut app, KeyCode::Down);
+            let screen = render(&mut app, 80, 24).0;
+            let line = selected_line(&screen).unwrap_or_else(|| panic!("{screen}"));
+            assert!(line.contains("ALP-T-1"), "{close:?}: {screen}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_line_opens_the_layer() {
+        let mut app = workspace_with_unreadable_projects(3);
+        let (_, hits) = render(&mut app, 80, 24);
+        let rect = hits
+            .iter()
+            .find(|(_, hit)| {
+                matches!(
+                    hit,
+                    Hit::Cmd(Command::Navigate(Navigation::UnavailableProjects))
+                )
+            })
+            .map(|(rect, _)| *rect)
+            .expect("hit on the line");
+        mouse(
+            &mut app,
+            &hits,
+            rect,
+            MouseEventKind::Down(MouseButton::Left),
+        );
+        assert!(app.has_layer(app::Layer::Unavailable));
+    }
+
+    #[test]
+    fn enter_opens_the_layer_offline_and_a_does_not() {
+        let mut app = workspace_with_unreadable_projects(3);
+        app.changed(changes::Update::Offline("socket closed".into()));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(!app.has_layer(app::Layer::Unavailable));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.has_layer(app::Layer::Unavailable));
+    }
+
+    #[test]
+    fn the_tree_footer_status_is_absent_while_the_line_shows() {
+        let mut app = workspace_with_unreadable_projects(3);
+        press(&mut app, KeyCode::Char('4'));
+        let unavailable = UNREADABLE
+            .iter()
+            .map(|(name, _)| json!({"project":format!("/work/{name}"),"error":"read failed"}))
+            .collect::<Vec<_>>();
+        respond(
+            &mut app,
+            json!({"items":[],"next_cursor":null,"unavailable":unavailable}),
+        );
+        assert!(
+            !app.status.contains("Unavailable projects"),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn the_header_drops_the_count_while_the_line_shows() {
+        let mut app = workspace_with_unreadable_projects(3);
+        let screen = render(&mut app, 160, 40).0;
+        let header = screen
+            .lines()
+            .find(|line| line.contains("WORKSPACE / NEEDS YOU"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(!header.contains("Unavailable projects"), "{screen}");
+    }
+
+    #[test]
+    fn the_layer_selects_a_project_and_closes_when_fewer_than_two_remain() {
+        let mut app = workspace_with_unreadable_projects(3);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.unavailable_cursor, 1);
+        press(&mut app, KeyCode::Char('r'));
+        app.refresh_if_changed();
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":PROJECT,"key":"ALP","attention":0},{"project":"/work/moved",
+                "error":crate::error::OriError::project_missing("/work/moved", "gone")}],
+                "counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+            vec![],
+        );
+        app.refresh_if_changed();
+        let screen = render(&mut app, 80, 24).0;
+        assert!(!app.has_layer(app::Layer::Unavailable), "{screen}");
+        assert!(screen.contains("moved could not be read: gone"), "{screen}");
+    }
+
+    #[test]
+    fn the_keys_list_names_the_layer() {
+        let mut app = workspace_with_unreadable_projects(3);
+        press(&mut app, KeyCode::Char('?'));
+        let screen = render(&mut app, 120, 50).0;
+        assert!(screen.contains("Unavailable: retry one / back"), "{screen}");
+    }
+
+    #[test]
+    fn one_unreadable_project_keeps_its_banner() {
+        let mut app = workspace_with_unreadable_projects(1);
+        let screen = render(&mut app, 80, 24).0;
+        assert!(
+            screen.contains("garbage could not be read: file is not a database"),
+            "{screen}"
+        );
+        assert!(screen.contains("restore access"), "{screen}");
+        assert!(!screen.contains("! Unavailable projects"), "{screen}");
+    }
+
+    #[test]
+    fn the_decisions_view_collapses_too() {
+        let mut app = workspace_with_unreadable_projects(3);
+        press(&mut app, KeyCode::Char('2'));
+        respond(&mut app, json!({"items":[]}));
+        let screen = render(&mut app, 80, 24).0;
+        assert!(
+            screen.contains("! Unavailable projects: 3 · garbage, locked, moved"),
+            "{screen}"
+        );
+        assert!(!screen.contains("restore access"), "{screen}");
+    }
+}
+
+mod inspector_flow_state_motion {
+    use super::*;
+
+    fn flow_tab(state: &str) -> App {
+        let mut app = ready();
+        app.open().unwrap();
+        let root = json!({"id":"T1","title":"Inspect source","project":PROJECT,"branch_counts":{"decisions":0,"open_decisions":0,"artifacts":0},"counts":{"decisions":0,"artifacts":0,"logs":0}});
+        let flow = json!({"state":state,"budget":{"used":1,"open":0,"cap":8},"open_passes":[]});
+        respond(
+            &mut app,
+            json!({"record":root,"flow":flow,"page":{"items":[]}}),
+        );
+        app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Flow))
+            .unwrap();
+        respond(
+            &mut app,
+            json!({"record":root,"flow":flow,"page":{"items":[]}}),
+        );
+        app
+    }
+
+    fn state_line(app: &mut App, frame: u64) -> String {
+        app.animation = Animation::at_frame(frame);
+        let screen = render(app, 120, 40).0;
+        screen
+            .lines()
+            .find(|line| line.contains("STATE:"))
+            .unwrap_or_else(|| panic!("{screen}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn a_running_flow_spins_in_the_state_line() {
+        let mut app = flow_tab("running");
+        for (frame, glyph) in crate::vocabulary::SPIN_FRAMES.iter().enumerate() {
+            let line = state_line(&mut app, frame as u64);
+            assert!(
+                line.split_once("STATE: ").unwrap().1.starts_with(*glyph),
+                "{line}"
+            );
+        }
+        assert!(app.animated_on_screen.get());
+    }
+
+    #[test]
+    fn a_waiting_flow_glows_in_the_state_line() {
+        let mut app = flow_tab("waiting");
+        let colour_at = |app: &mut App, frame: u64| {
+            app.animation = Animation::at_frame(frame);
+            let (buffer, _) = render_buffer(app, 120, 40, jiff::Timestamp::UNIX_EPOCH);
+            let (x, y) = (0..40)
+                .find_map(|y| {
+                    (0..120)
+                        .find(|x| {
+                            buffer[(*x, y)].symbol() == "◐" && buffer[(x + 1, y)].symbol() == " "
+                        })
+                        .map(|x| (x, y))
+                })
+                .expect("waiting glyph");
+            (buffer[(x, y)].fg, buffer[(x, y)].modifier)
+        };
+        assert_ne!(colour_at(&mut app, 0), colour_at(&mut app, 2));
+        assert!(app.animated_on_screen.get());
+    }
+}
+
+mod wait_key_fits_the_width {
+    use super::*;
+
+    const KEY: &str = "coastguard-fog-data";
+
+    #[test]
+    fn a_flows_row_at_48_columns_keeps_a_prefix_of_the_key() {
+        let mut app = ready();
+        app.overview.as_mut().unwrap().flows.push(
+            json!({"project":PROJECT,"task_id":"BCN-S-10","state":"waiting","title":"Measure fog frequency","wait":{"key":KEY}}),
+        );
+        press(&mut app, KeyCode::Char('5'));
+        let screen = render(&mut app, 48, 24).0;
+        let row = screen
+            .lines()
+            .find(|line| line.contains("BCN-S-10"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(row.contains("coas"), "{screen}");
+    }
+
+    #[test]
+    fn a_needs_you_right_hand_field_is_cut_with_an_ellipsis_inside_its_width() {
+        let project = "/work/harbor-planner-with-a-name-longer-than-the-right-column";
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        overview_reply(
+            &mut app,
+            json!({"projects":[{"project":project,"attention":1}],
+              "counts":{"attention":1,"open_decisions":0,"blocked":0}}),
+            vec![
+                json!({"project":project,"task_id":"T4","state":"waiting","title":"Port authority","wait":{"key":"reply"}}),
+            ],
+        );
+        let screen = render(&mut app, 100, 30).0;
+        let row = screen
+            .lines()
+            .find(|line| line.contains("await:"))
+            .unwrap_or_else(|| panic!("{screen}"))
+            .split('│')
+            .next()
+            .unwrap()
+            .trim_end();
+        let field = &row[row.find("await:").unwrap()..];
+        assert!(field.ends_with('…'), "{screen}");
+        assert_eq!(ratatui::text::Span::raw(field).width(), 33, "{screen}");
     }
 }

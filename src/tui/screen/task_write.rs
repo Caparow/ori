@@ -1,7 +1,7 @@
 use super::form::{line, refusal, render_focus_bar, render_input};
 use super::{
     App, Hit, Hits, Layer, Palette, Paragraph, Rect, Role, Stylize, Wrap, clean, clear,
-    editor_window, row_within, styled,
+    editor_window, fits_modal, row_within, styled,
 };
 use crate::tui::form::{FieldKind, Focus, Form, status_choice};
 use ratatui::{
@@ -167,6 +167,40 @@ pub(super) fn remove_confirmation(
     p: &Palette,
 ) {
     let confirmation = app.link_confirmation();
+    if fits_modal(area) {
+        let width = 70.min(area.width);
+        let error = confirmation.refusal.as_ref().map(|refusal| {
+            super::form::error_block(&refusal.text("remove the link", confirmation.show_code), p)
+        });
+        let lines = error
+            .as_ref()
+            .map_or(0, |widget| widget.line_count(width - 4) as u16);
+        let panel = super::shell::modal(frame, area, width, 6 + lines, "Remove link", p);
+        let prompt = super::workspace::columns(panel, 1, panel.width.saturating_sub(2));
+        line(
+            frame,
+            row_within(prompt, 0),
+            "Remove this link?",
+            Role::Failure,
+            p,
+        );
+        let target = crate::tui::form::link_text(&confirmation.link, &confirmation.owner);
+        line(
+            frame,
+            row_within(prompt, 2),
+            &format!(
+                "{}  {target}",
+                confirmation.owner.as_str().expect("link owner")
+            ),
+            Role::Text,
+            p,
+        );
+        if let Some(error) = error {
+            frame.render_widget(error, super::workspace::below(prompt, 3));
+        }
+        hits.clear();
+        return;
+    }
     let selected = app.inspector.as_ref().and_then(|task| {
         let choices = app.link_choices();
         if let Some(choices) = choices {

@@ -1,16 +1,18 @@
 use super::{Command, Navigation};
 use super::{
-    form::{Editor, Form, MoveResult, TIMELINE_TASK_SCOPE, TaskWrite},
+    form::{Form, MoveResult, TIMELINE_TASK_SCOPE, TaskWrite},
     service::{Overview, Query, Reply, TaskList, TaskPages, TaskWriteRequest, Unreachable},
     time::LocalTime,
 };
 use crate::error::ErrorCode;
+use crate::ledger::Containing;
 use crate::operations::into_arguments;
 use crate::tui::form::FormKind;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -46,6 +48,7 @@ struct RefreshQueue {
     interrupted_list: Option<Box<ListBuffer>>,
     more: Option<ListScope>,
     open_view: bool,
+    removed_project: Option<String>,
     generations: HashMap<String, Option<u64>>,
 }
 
@@ -91,9 +94,11 @@ pub(super) struct Toast {
     pub expires: Instant,
 }
 
+mod commands;
 mod decision;
 use decision::AnswerReview;
 mod inspector;
+pub(super) const RECENT_NOTES: usize = 3;
 pub(super) use inspector::{InspectorDetail, TaskFile, list as task_rows, text as task_text};
 mod navigation;
 pub(super) mod search;
@@ -182,6 +187,7 @@ pub(super) struct Location {
     pub index: usize,
     project_timeline_tab: bool,
     pub decision_filter: DecisionFilter,
+    pub past_unavailable_line: bool,
 }
 
 impl Location {
@@ -297,6 +303,11 @@ fn seek_selection(old: &[Value], rows: &[Value], index: usize, extra_pages: usiz
         })
 }
 
+pub(super) const REGISTER_ROW_FIELD: &str = "register";
+/// From this many unreadable projects a view over several projects shows one line in place of the banners.
+pub(super) const UNAVAILABLE_LINE_FROM: usize = 2;
+pub(super) const REGISTER_ROW_LABEL: &str = "Register project…";
+
 fn list_identity(row: &Value) -> Value {
     let mut key = serde_json::Map::new();
     for field in [
@@ -321,7 +332,6 @@ fn list_identity(row: &Value) -> Value {
 
 pub(super) enum Mode {
     Browse,
-    Filter(Editor),
     Form(Box<Form>),
 }
 impl Mode {
@@ -336,12 +346,13 @@ pub(super) enum Layer {
     Detail,
     Decision,
     Task,
-    Filter,
     Form,
     Search,
+    Commands,
     MoveResult,
     Review,
     Projects,
+    Unavailable,
     Actions,
     RemoveLink,
     Discard,
@@ -418,20 +429,28 @@ enum Connection {
     Online,
 }
 
+/// Where the TUI was launched from; resolved against the registry on the first overview.
+pub(super) enum Start {
+    Workspace,
+    Project(String),
+    Directory(PathBuf),
+}
+
 pub(super) struct App {
     pub loc: Location,
     pub tree: tree::TaskTree,
     pub pages: workspace::WorkspacePages,
     pub inspector: Option<Inspector>,
-    tree_states: HashMap<String, tree::TaskTree>,
+    pub(super) tree_states: HashMap<String, tree::TaskTree>,
     pub project_filter: String,
     trail: Vec<NavigationLayer>,
     notice: Option<String>,
+    pub port: Option<u16>,
     pub projects: Vec<String>,
     labels: HashMap<String, String>,
     pub mode: Mode,
     layers: Vec<Layer>,
-    sidebar: Option<usize>,
+    focused_project: Option<usize>,
     pub rows: Vec<Value>,
     pub scroll: u16,
     pub reveal_selection: bool,
@@ -439,6 +458,8 @@ pub(super) struct App {
     loaded_pages: usize,
     missing_selection: Option<Value>,
     pub search: Option<Box<search::Search>>,
+    pub commands: Option<commands::Commands>,
+    pub theme: super::Theme,
     pub prompt: Option<String>,
     pub status: String,
     pub error: bool,
@@ -460,9 +481,10 @@ pub(super) struct App {
     timeline_details: Option<Value>,
     pub timeline_restarted: bool,
     actions: Option<usize>,
+    action_target: Option<task_write::TaskTarget>,
+    quick_answer: bool,
     link_confirmation: Option<task_write::LinkConfirmation>,
     link_choices: Option<task_write::LinkChoices>,
-    project_popup: bool,
     list_epoch: u64,
     building_list_refresh: bool,
     help: Option<usize>,
@@ -474,6 +496,11 @@ pub(super) struct App {
     pub visible_options: usize,
     pub option_area: (u16, u16),
     pub decision_context_hint: bool,
+    /// The frame clock of the state glyphs; `off` unless the run loop sets it.
+    pub animation: super::animation::Animation,
+    /// Whether the last draw showed a glyph that moves, so the run loop redraws on the frame interval.
+    pub animated_on_screen: std::cell::Cell<bool>,
+    pub unavailable_cursor: usize,
     pub decision_context: Option<Value>,
     pub move_result: Option<MoveResult>,
     pub quit: bool,
@@ -481,6 +508,8 @@ pub(super) struct App {
     generation: u64,
     pending: Option<Pending>,
     next_background: u64,
+    start: Start,
+    pinned_project: Option<String>,
 }
 pub(super) fn owner_id(row: &Value) -> &Value {
     if row["task"].is_string() {
@@ -503,6 +532,14 @@ pub(super) fn validate_reply(reply: Reply) -> Result<Reply> {
                 overview.status["counts"]["open_decisions"].is_u64(),
                 "Missing or invalid counts.open_decisions in workspace overview"
             );
+            ensure!(
+                overview.status["counts"]["blocked"].is_u64(),
+                "Missing or invalid counts.blocked in workspace overview"
+            );
+            ensure!(
+                overview.status["counts"]["attention"].is_u64(),
+                "Missing or invalid counts.attention in workspace overview"
+            );
             for row in overview.status["projects"]
                 .as_array()
                 .context("Missing workspace projects")?
@@ -513,6 +550,14 @@ pub(super) fn validate_reply(reply: Reply) -> Result<Reply> {
                     error.is_null() || error["message"].is_string() && error["fix"].is_string(),
                     "Invalid project error"
                 );
+                if error.is_null() {
+                    for field in ["open_tasks", "open_decisions", "blocked", "attention"] {
+                        ensure!(
+                            row[field].is_u64(),
+                            "Missing or invalid {field} in a workspace project"
+                        );
+                    }
+                }
             }
             for flow in &overview.flows {
                 validate_flow(flow)?;
@@ -748,12 +793,7 @@ fn validate_events(items: &Value) -> Result<()> {
                 "Invalid timeline {field}"
             );
         }
-        for (value, field) in [
-            (row, "revision"),
-            (row, "cap"),
-            (&row["artifact_change"], "revision"),
-            (&row["artifact_change"], "previous_revision"),
-        ] {
+        for (value, field) in [(row, "revision"), (row, "cap")] {
             ensure!(
                 value[field].is_null() || value[field].is_u64(),
                 "Invalid timeline {field}"
@@ -782,7 +822,8 @@ pub(super) fn author_label(author: &Value) -> String {
 #[cfg(test)]
 pub(super) use navigation::event_summary as event_label;
 pub(super) use navigation::{
-    event_author, event_detail, event_target, history_row, timed_event, timeline_action,
+    event_author, event_detail, event_name, event_target, history_row, status_event_target,
+    timed_event, timeline_action,
 };
 pub(super) fn project_name(s: &str) -> &str {
     std::path::Path::new(s)
@@ -790,6 +831,10 @@ pub(super) fn project_name(s: &str) -> &str {
         .and_then(|n| n.to_str())
         .unwrap_or(s)
 }
+pub(super) fn unavailable_title(count: usize) -> String {
+    format!("Unavailable projects: {count}")
+}
+
 pub(super) fn row_title(v: &Value, now: Option<jiff::Timestamp>) -> String {
     if let Some(s) = v.as_str() {
         return project_name(s).into();
@@ -824,7 +869,8 @@ pub(super) fn row_title(v: &Value, now: Option<jiff::Timestamp>) -> String {
     v.to_string()
 }
 impl App {
-    pub fn new(preferred: String, explicit: bool, zone: jiff::tz::TimeZone) -> Self {
+    pub fn new(start: Start, zone: jiff::tz::TimeZone) -> Self {
+        let explicit = matches!(start, Start::Project(_));
         let mut s = Self {
             tree: tree::TaskTree::default(),
             pages: workspace::WorkspacePages::default(),
@@ -832,7 +878,10 @@ impl App {
             tree_states: HashMap::new(),
             project_filter: String::new(),
             loc: Location {
-                project: explicit.then_some(preferred),
+                project: match &start {
+                    Start::Project(path) => Some(path.clone()),
+                    _ => None,
+                },
                 view: if explicit {
                     View::Tree(TaskFilter::Current)
                 } else {
@@ -842,14 +891,16 @@ impl App {
                 index: 0,
                 project_timeline_tab: false,
                 decision_filter: DecisionFilter::Open,
+                past_unavailable_line: false,
             },
             trail: vec![],
             notice: None,
+            port: None,
             projects: vec![],
             labels: HashMap::new(),
             mode: Mode::Browse,
             layers: vec![Layer::Browse],
-            sidebar: None,
+            focused_project: None,
             rows: vec![],
             scroll: 0,
             reveal_selection: false,
@@ -857,6 +908,8 @@ impl App {
             loaded_pages: 0,
             missing_selection: None,
             search: None,
+            commands: None,
+            theme: super::Theme::Terminal,
             prompt: None,
             status: String::new(),
             error: false,
@@ -878,9 +931,10 @@ impl App {
             timeline_details: None,
             timeline_restarted: false,
             actions: None,
+            action_target: None,
+            quick_answer: false,
             link_confirmation: None,
             link_choices: None,
-            project_popup: false,
             list_epoch: 0,
             building_list_refresh: false,
             help: None,
@@ -892,6 +946,9 @@ impl App {
             visible_options: 0,
             option_area: (0, 0),
             decision_context_hint: false,
+            animation: super::animation::Animation::off(),
+            animated_on_screen: std::cell::Cell::new(false),
+            unavailable_cursor: 0,
             decision_context: None,
             move_result: None,
             quit: false,
@@ -899,11 +956,17 @@ impl App {
             generation: 0,
             pending: None,
             next_background: u64::MAX,
+            start,
+            pinned_project: None,
         };
         s.refresh.queued.all = true;
         s.refresh_if_changed();
         s
     }
+    pub fn trail_is_empty(&self) -> bool {
+        self.trail.is_empty()
+    }
+
     pub fn top_layer(&self) -> Layer {
         *self.layers.last().expect("base layer")
     }
@@ -936,7 +999,6 @@ impl App {
     }
 
     pub fn set_mode(&mut self, mode: Mode) -> Mode {
-        self.set_layer(Layer::Filter, matches!(mode, Mode::Filter(_)));
         self.set_layer(Layer::Form, matches!(mode, Mode::Form(_)));
         let previous = std::mem::replace(&mut self.mode, mode);
         if matches!(previous, Mode::Form(_)) && !matches!(self.mode, Mode::Form(_)) {
@@ -952,6 +1014,12 @@ impl App {
     }
 
     pub fn set_actions(&mut self, selected: Option<usize>) {
+        if selected.is_some() && self.actions.is_none() {
+            self.action_target = self.target();
+        }
+        if selected.is_none() {
+            self.action_target = None;
+        }
         self.set_layer(Layer::Actions, selected.is_some());
         self.actions = selected;
         if selected.is_none() {
@@ -959,18 +1027,85 @@ impl App {
         }
     }
 
-    pub fn sidebar_selection(&self) -> Option<usize> {
-        self.sidebar
+    pub fn focused_project(&self) -> Option<usize> {
+        self.focused_project
     }
 
     pub fn project_popup(&self) -> bool {
-        self.project_popup
+        self.has_layer(Layer::Projects)
     }
 
     pub fn set_focused_project(&mut self, selected: Option<usize>, popup: bool) {
-        self.set_layer(Layer::Projects, selected.is_some() || popup);
-        self.sidebar = selected;
-        self.project_popup = popup;
+        self.set_layer(Layer::Projects, popup);
+        self.focused_project = selected;
+    }
+
+    pub fn unavailable_rows(&self) -> Vec<&Value> {
+        self.overview
+            .iter()
+            .flat_map(|overview| overview.projects())
+            .filter(|row| row["error"].is_object() && self.in_scope(row))
+            .collect()
+    }
+
+    /// Whether the unavailable-projects line stands in for the banners in the current view.
+    pub fn unavailable_line_applies(&self) -> bool {
+        self.loc.project.is_none()
+            && matches!(
+                self.loc.view,
+                View::Workspace
+                    | View::Inbox(_)
+                    | View::Timeline
+                    | View::AllTasks(_)
+                    | View::AllFlows(_)
+            )
+            && self.unavailable_rows().len() >= UNAVAILABLE_LINE_FROM
+    }
+
+    pub fn unavailable_line_selected(&self) -> bool {
+        self.inspector.is_none()
+            && !self.loc.past_unavailable_line
+            && self.unavailable_line_applies()
+    }
+
+    fn move_over_unavailable_line(&mut self, by: isize) -> bool {
+        if !self.unavailable_line_applies() || self.top_layer() != Layer::Browse {
+            return false;
+        }
+        if self.unavailable_line_selected() {
+            if by > 0 && !self.rows.is_empty() {
+                self.loc.past_unavailable_line = true;
+                if by == isize::MAX {
+                    self.move_by(by);
+                }
+            }
+            return true;
+        }
+        let at_top = self.rows.is_empty()
+            || (by < 0 && self.moved_index(&self.rows, self.loc.index, by) == self.loc.index);
+        if by < 0 && at_top {
+            self.loc.past_unavailable_line = false;
+            return true;
+        }
+        false
+    }
+
+    pub fn open_unavailable(&mut self) {
+        self.unavailable_cursor = 0;
+        self.set_layer(Layer::Unavailable, true);
+    }
+
+    pub fn close_unavailable(&mut self) {
+        self.set_layer(Layer::Unavailable, false);
+    }
+
+    fn move_unavailable(&mut self, by: isize) {
+        let last = self.unavailable_rows().len().saturating_sub(1);
+        self.unavailable_cursor = match by {
+            isize::MIN => 0,
+            isize::MAX => last,
+            by => self.unavailable_cursor.saturating_add_signed(by).min(last),
+        };
     }
 
     pub fn keys_scroll(&self) -> usize {
@@ -1003,14 +1138,20 @@ impl App {
         self.loc.view == View::Decision && self.inspector.is_none()
     }
 
-    pub fn top_bar_view(&self) -> &View {
+    pub fn top_bar_location(&self) -> &Location {
         std::iter::once(&self.loc)
             .chain(self.trail.iter().rev().map(|layer| &layer.location))
             .find(|location| Layer::for_view(&location.view) == Layer::Browse)
-            .map_or(&self.loc.view, |location| &location.view)
+            .unwrap_or(&self.loc)
+    }
+
+    pub fn top_bar_view(&self) -> &View {
+        &self.top_bar_location().view
     }
     pub fn set_view(&mut self, view: View) {
+        self.pages.invalidate_selection();
         self.prompt = None;
+        self.quick_answer = false;
         if self.loc.view == View::Timeline {
             self.timeline_details = None;
             self.timeline_restarted = false;
@@ -1021,9 +1162,73 @@ impl App {
         self.loc.view = view;
     }
 
+    /// Applies the launch location to the first overview, once, and only while nothing was navigated.
+    fn resolve_start(&mut self, projects: &[String]) -> Option<String> {
+        match std::mem::replace(&mut self.start, Start::Workspace) {
+            Start::Workspace => {}
+            Start::Directory(directory) => {
+                if self.loc.view != View::Workspace
+                    || self.loc.project.is_some()
+                    || !self.trail_is_empty()
+                    || self.top_layer() != Layer::Browse
+                {
+                    return None;
+                }
+                match crate::ledger::containing_project(&directory, projects) {
+                    Ok(Containing::Registered(project)) => {
+                        let project = project.to_owned();
+                        self.pinned_project = Some(project.clone());
+                        self.loc.project = Some(project);
+                    }
+                    Ok(Containing::UnregisteredRoot(root)) => {
+                        return self.scope_to_unregistered(root);
+                    }
+                    Ok(Containing::Outside) => {}
+                    Err(error) => return Some(format!("resolve working directory: {error}")),
+                }
+            }
+            Start::Project(path) => {
+                if self.loc.project.as_deref() != Some(path.as_str()) || !self.trail_is_empty() {
+                    return None;
+                }
+                match crate::ledger::containing_project(Path::new(&path), projects) {
+                    Ok(Containing::Registered(project)) if project != path => {
+                        self.tree = tree::TaskTree::default();
+                        self.tree_states.remove(&path);
+                        self.loc.project = Some(project.to_owned());
+                    }
+                    Ok(Containing::Registered(_) | Containing::Outside) => {}
+                    Ok(Containing::UnregisteredRoot(root)) => {
+                        return self.scope_to_unregistered(root);
+                    }
+                    Err(error) => return Some(format!("resolve project: {error}")),
+                }
+            }
+        }
+        None
+    }
+
+    fn scope_to_unregistered(&mut self, root: PathBuf) -> Option<String> {
+        match root.into_os_string().into_string() {
+            Ok(root) => {
+                self.loc.project = Some(root);
+                None
+            }
+            Err(_) => Some("project path must be UTF-8".into()),
+        }
+    }
+
     fn set_projects(&mut self, mut projects: Vec<String>) {
         projects.sort();
         projects.dedup();
+        if let Some(index) = self
+            .pinned_project
+            .as_ref()
+            .and_then(|pinned| projects.iter().position(|project| project == pinned))
+        {
+            let pinned = projects.remove(index);
+            projects.insert(0, pinned);
+        }
         let suffixes = |p: &str| {
             p.rmatch_indices('/')
                 .map(|(i, _)| i + 1)
@@ -1239,6 +1444,16 @@ impl App {
         matches!(self.connection, Connection::Online)
     }
 
+    pub(in crate::tui) fn refuse_offline_write(&mut self) -> bool {
+        let Some(reason) = self.connection_notice().map(str::to_owned) else {
+            return false;
+        };
+        self.toast(format!(
+            "Writes are disabled: Ori daemon is not reachable ({reason})."
+        ));
+        true
+    }
+
     pub fn connection_notice(&self) -> Option<&str> {
         match &self.connection {
             Connection::AwaitingEvents { notice, .. } | Connection::AwaitingOverview { notice } => {
@@ -1278,6 +1493,11 @@ impl App {
     }
 
     pub fn refresh_if_changed(&mut self) {
+        if self.has_layer(Layer::Unavailable)
+            && self.unavailable_rows().len() < UNAVAILABLE_LINE_FROM
+        {
+            self.close_unavailable();
+        }
         if self.saving() || self.busy() {
             return;
         }
@@ -1298,6 +1518,15 @@ impl App {
         }
         if let Some((overview, scope)) = self.refresh.received.take() {
             self.apply_overview(overview, scope);
+        }
+        if self.top_layer() == Layer::Browse
+            && let Some(path) = self.refresh.removed_project.take()
+            && self.loc.project.as_ref() == Some(&path)
+            && !self.projects.contains(&path)
+        {
+            self.select_scope(0);
+            self.trail
+                .retain(|layer| layer.location.project.as_ref() != Some(&path));
         }
         if self.busy() || !self.finish_list_refresh() {
             return;
@@ -1353,8 +1582,9 @@ impl App {
 
     fn apply_overview(&mut self, overview: Overview, scope: RefreshScope) {
         let first_overview = self.overview.is_none();
+        self.project_keys.clear();
         let focused_project = self
-            .sidebar
+            .focused_project
             .and_then(|index| self.projects.get(index))
             .cloned();
         let projects: Vec<_> = overview
@@ -1372,6 +1602,20 @@ impl App {
                 project.to_owned()
             })
             .collect();
+        if let Some(project) = &self.loc.project
+            && self.projects.contains(project)
+            && !projects.contains(project)
+        {
+            self.refresh.removed_project = Some(project.clone());
+        }
+        self.trail.retain(|layer| {
+            layer
+                .location
+                .project
+                .as_ref()
+                .is_none_or(|path| !self.projects.contains(path) || projects.contains(path))
+        });
+        let start_error = self.resolve_start(&projects);
         self.set_projects(projects);
         let focused_project = focused_project
             .and_then(|project| self.projects.iter().position(|path| path == &project));
@@ -1380,7 +1624,7 @@ impl App {
             .project
             .as_ref()
             .is_some_and(|p| !self.projects.contains(p));
-        self.set_focused_project(focused_project, self.project_popup);
+        self.set_focused_project(focused_project, self.project_popup());
         self.overview = Some(overview);
         self.overview_error = None;
         self.connection = match std::mem::replace(&mut self.connection, Connection::Starting) {
@@ -1407,7 +1651,8 @@ impl App {
         for (project, tree) in &mut self.tree_states {
             tree.dirty |= scope.includes(Some(project));
         }
-        if scope.includes(self.loc.project.as_deref())
+        if !self.unregistered
+            && scope.includes(self.loc.project.as_deref())
             && !matches!(self.loc.view, View::Task | View::HistoryEvent | View::File)
         {
             if self.loc.view == View::Workspace {
@@ -1418,13 +1663,16 @@ impl App {
                 if self.dirty_draft() {
                     self.defer_draft();
                 }
-            } else if !self.unregistered && !self.workspace_overview_rows() {
+            } else if !self.workspace_overview_rows() {
                 if first_overview {
                     self.load(false);
                 } else {
                     self.refresh_list(scope.retry.as_ref() != Some(&self.loc.list_scope()));
                 }
             }
+        }
+        if let Some(message) = start_error {
+            self.error(message);
         }
         self.refresh.layers = Some(scope);
     }
@@ -1450,8 +1698,28 @@ impl App {
             }
             return;
         }
-        let mut data = overview.status.clone();
-        data["waiting"] = json!(overview.waiting().collect::<Vec<_>>());
+        let mut data = if let Some(project) = &self.loc.project {
+            let Some(status) = self.project_status() else {
+                return;
+            };
+            let mut data = status.clone();
+            data["in_progress_roots"] = overview.status["in_progress_roots"]
+                .as_array()
+                .expect("loaded roots")
+                .iter()
+                .filter(|row| row["project"] == *project)
+                .cloned()
+                .collect();
+            data
+        } else {
+            overview.status.clone()
+        };
+        data["waiting"] = json!(
+            overview
+                .waiting()
+                .filter(|row| self.in_scope(row))
+                .collect::<Vec<_>>()
+        );
         let old = list_identity(&self.selected());
         match self.read_overview(&data) {
             Ok(()) => {
@@ -1477,6 +1745,16 @@ impl App {
     pub fn project_error(&self, project: &str) -> Option<&Value> {
         self.overview.as_ref()?.projects().iter().find_map(|row| {
             (row["project"] == project && row["error"].is_object()).then_some(&row["error"])
+        })
+    }
+
+    pub fn unavailable_projects(&self) -> usize {
+        self.overview.as_ref().map_or(0, |overview| {
+            overview
+                .projects()
+                .iter()
+                .filter(|row| row["error"].is_object())
+                .count()
         })
     }
 
@@ -1922,6 +2200,9 @@ impl App {
         self.error = true;
     }
     pub fn selected(&self) -> Value {
+        if self.unavailable_line_selected() {
+            return Value::Null;
+        }
         self.rows
             .get(self.loc.index)
             .cloned()
@@ -1936,6 +2217,13 @@ impl App {
     pub fn move_by(&mut self, by: isize) {
         self.reveal_selection = true;
         self.cancel_prepare();
+        if self.top_layer() == Layer::Unavailable {
+            self.move_unavailable(by);
+            return;
+        }
+        if self.move_over_unavailable_line(by) {
+            return;
+        }
         if self.rows.is_empty() {
             self.scroll = self
                 .scroll
@@ -1989,6 +2277,9 @@ impl App {
     }
 
     pub fn select_row(&mut self, index: usize) {
+        if index != self.loc.index {
+            self.pages.invalidate_selection();
+        }
         self.missing_selection = None;
         self.loc.index = index;
         if !self.selected_timeline_details() {
@@ -2008,6 +2299,11 @@ impl App {
         }
     }
 
+    fn toggle_logs(&mut self) {
+        let mut filter = self.loc.owner.clone();
+        super::form::toggle_logs(&mut filter);
+        self.request_timeline_filter(filter, false);
+    }
     pub fn clear_timeline_filter(&mut self) {
         if self.loc.owner != json!({}) {
             self.request_timeline_filter(json!({}), false);
@@ -2016,7 +2312,10 @@ impl App {
 
     fn timeline_arguments(&self, filter: &Value) -> Value {
         let mut args = json!({"limit":25});
-        for key in ["task", "event", "since", "until"] {
+        if let Some(groups) = filter["groups"].as_array() {
+            args["event"] = json!(super::form::timeline_events(groups));
+        }
+        for key in ["task", "since", "until"] {
             if let Some(value) = filter.get(key) {
                 args[key] = value.clone();
             }
@@ -2074,7 +2373,6 @@ impl App {
         let mode = if search.is_some() {
             self.set_layer(Layer::Search, false);
             self.set_layer(Layer::Form, false);
-            self.set_layer(Layer::Filter, false);
             std::mem::replace(&mut self.mode, Mode::Browse)
         } else {
             Mode::Browse
@@ -2105,6 +2403,7 @@ impl App {
             project,
             owner,
             index: 0,
+            past_unavailable_line: false,
         };
         self.reset_decision_display();
         if view == View::Decision {
@@ -2139,7 +2438,7 @@ impl App {
         }
     }
     pub fn arrow_labels(&self) -> ((&'static str, bool), (&'static str, bool)) {
-        if let Some(ix) = self.sidebar {
+        if let Some(ix) = self.focused_project {
             return (
                 ("← Back", !self.trail.is_empty()),
                 ("→ Project", ix < self.projects.len()),
@@ -2154,59 +2453,60 @@ impl App {
         let r = self.selected();
         if matches!(self.loc.view, View::Tree(_)) {
             let expanded = r["expanded"] == true;
+            let filtered = self.tree.filtering();
             return (
                 (
-                    if expanded {
+                    if expanded && !filtered {
                         "← Collapse"
                     } else {
                         "← Parent"
                     },
-                    expanded || r["parent"].is_string() || r["page_owner"].is_string(),
+                    r["parent"].is_string()
+                        || !filtered && (expanded || r["page_owner"].is_string()),
                 ),
                 (
                     if expanded {
                         "→ First child"
-                    } else if r.get("page_owner").is_some() || r["filter_more"] == true {
+                    } else if r["page_owner"].is_string() || r["filter_more"] == true {
                         "→ More"
                     } else {
                         "→ Expand"
                     },
-                    r["has_children"] == true
-                        || r.get("page_owner").is_some()
-                        || r["filter_more"] == true,
+                    r["filter_more"] == true
+                        || !filtered && (r["has_children"] == true || r["page_owner"].is_string()),
                 ),
             );
         }
         (("← Back", !self.trail.is_empty()), ("→ Open", !r.is_null()))
     }
+    /// Whether the arrow keeps its own meaning on the selected row; otherwise it stands for Esc or Enter.
+    pub fn arrow_bound(&self, right: bool) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+        match self.loc.view {
+            View::Tree(_) => {
+                let labels = self.arrow_labels();
+                if right { labels.1.1 } else { labels.0.1 }
+            }
+            View::AllTasks(_) => {
+                let row = self.selected();
+                if right {
+                    row["expanded"] == true || row["visible_children"] == true
+                } else {
+                    row["expanded"] == true || row["parent"].is_string()
+                }
+            }
+            _ => false,
+        }
+    }
     pub fn arrow(&mut self, right: bool) -> Result<()> {
-        if matches!(self.loc.view, View::AllTasks(_)) && self.sidebar.is_none() {
+        if matches!(self.loc.view, View::AllTasks(_)) {
             self.workspace_fold(right);
-            return Ok(());
-        }
-        let labels = self.arrow_labels();
-        if !(if right { labels.1.1 } else { labels.0.1 }) {
-            return Ok(());
-        }
-        if let Some(index) = self.sidebar {
-            if let Some(project) = self.projects.get(index).cloned()
-                && right
-            {
-                self.set_focused_project(None, false);
-                self.project(project);
-            }
-            return Ok(());
-        }
-        if matches!(self.loc.view, View::Tree(_)) {
-            if right {
-                self.tree_right()?
-            } else {
-                self.tree_left()
-            }
         } else if right {
-            self.open()?
+            self.tree_right()?
         } else {
-            self.back()
+            self.tree_left()
         }
         Ok(())
     }
@@ -2404,6 +2704,9 @@ impl App {
     }
     pub fn accept(&mut self, id: u64, result: Result<Reply>) {
         let result = result.and_then(validate_reply);
+        let Some(result) = self.accept_commands(id, result) else {
+            return;
+        };
         let Some(result) = self.accept_search(id, result) else {
             return;
         };
@@ -2682,6 +2985,16 @@ impl App {
             }
             pending => pending,
         };
+        if self.loc.view == View::Timeline
+            && matches!(pending, Pending::Read(_) | Pending::Replace(_))
+            && let Some(groups) = self.loc.owner["groups"].as_array()
+            && let Reply::Data(data) = &mut reply
+        {
+            data["items"]
+                .as_array_mut()
+                .expect("timeline items")
+                .retain(|row| super::form::timeline_matches(groups, row));
+        }
         if let (Pending::Replace(buffer), Reply::Data(data)) = (&mut pending, &mut reply) {
             buffer.rows.extend(take_rows(data));
             buffer.pages += 1;
@@ -2794,9 +3107,6 @@ impl App {
                         } else {
                             self.rows.extend(rows);
                         }
-                        if let View::Inbox(state) = self.loc.view {
-                            decision::sort_decisions(&mut self.rows, state);
-                        }
                         if !replacing
                             && let Some(focus) = self.loc.owner.get("focus_decision")
                             && let Some(index) = self.rows.iter().position(|r| {
@@ -2845,13 +3155,6 @@ impl App {
                             self.status.push_str(". Page loaded");
                         }
                     }
-                    if self.loc.view == View::Workspace && data["counts"].is_object() {
-                        let c = &data["counts"];
-                        self.status = format!(
-                            "{} open tasks, {} active projects, {} running flows",
-                            c["open_tasks"], c["active_projects"], c["running_flows"]
-                        );
-                    }
                     let unavailable = data["unavailable"].as_array().map_or_else(
                         || {
                             data["projects"]
@@ -2864,10 +3167,9 @@ impl App {
                         },
                         Vec::len,
                     );
-                    if unavailable > 0 {
-                        self.status.push_str(&format!(
-                            "   {unavailable} unavailable. Check project access."
-                        ));
+                    if unavailable > 0 && !self.unavailable_line_applies() {
+                        self.status
+                            .push_str(&format!("   {}", unavailable_title(unavailable)));
                     }
                     if data["coverage"].as_array().is_some_and(|rows| {
                         rows.iter()
@@ -2954,9 +3256,14 @@ impl App {
                     self.toast(format!("Registered {path}."));
                     self.retry();
                     self.project(path.into());
-                } else if form.kind == FormKind::AppendLog && self.inspector.is_some() {
+                } else if form.kind == FormKind::AppendLog {
                     self.toast("Log entry appended.");
-                    self.reload_inspector();
+                    if self.inspector.is_some() {
+                        self.reload_inspector();
+                    }
+                } else if form.kind == FormKind::Reopen {
+                    self.toast("Decision reopened.");
+                    self.load(false);
                 } else {
                     self.error(format!("Unexpected response to {}", form.title));
                 }
@@ -2968,6 +3275,10 @@ impl App {
         }
     }
     pub fn open(&mut self) -> Result<()> {
+        if self.unavailable_line_selected() {
+            self.open_unavailable();
+            return Ok(());
+        }
         let row = self.selected();
         ensure!(!row.is_null(), "No item selected");
         if matches!(self.loc.view, View::Tree(_)) {
@@ -2984,6 +3295,9 @@ impl App {
         if matches!(self.loc.view, View::AllFlows(_)) {
             return self.inspect_tab(row, TaskTab::Flow);
         }
+        if self.loc.view == View::Projects && row[REGISTER_ROW_FIELD] == true {
+            return self.activate(Command::Navigate(Navigation::Register));
+        }
         if matches!(self.loc.view, View::Projects | View::ActiveProjects)
             && row["project"].is_string()
         {
@@ -2998,9 +3312,8 @@ impl App {
                 return self.inspect_tab(row, TaskTab::Timeline);
             }
             let change = &row["artifact_change"];
-            let revision = change["revision"]
+            let revision = row["revision"]
                 .as_u64()
-                .or_else(|| change["previous_revision"].as_u64())
                 .context("Missing artifact revision")?;
             return self.open_file(json!({"project":self.item_project(&row),"name":change["name"],"revision":revision}));
         }
@@ -3013,7 +3326,7 @@ impl App {
         );
         self.start_inspector(row)
     }
-    pub fn toggle_projects(&mut self, width: u16) {
+    pub fn toggle_projects(&mut self) {
         if self.has_layer(Layer::Projects) {
             self.set_focused_project(None, false);
             return;
@@ -3025,7 +3338,7 @@ impl App {
             .as_ref()
             .and_then(|path| self.projects.iter().position(|project| project == path))
             .or_else(|| (!self.projects.is_empty()).then_some(0));
-        self.set_focused_project(selected, width < super::screen::SIDEBAR_WIDTH);
+        self.set_focused_project(selected, true);
     }
 
     pub fn list_complete(&self) -> bool {
@@ -3042,16 +3355,45 @@ impl App {
             let tab = tabs[(index as isize + delta).rem_euclid(tabs.len() as isize) as usize];
             return self.inspector_action(InspectorAction::Tab(tab));
         }
-        if let Some(index) = self.project_tab() {
-            if self.empty_project() {
-                return Ok(());
-            }
-
-            let tabs = super::project_tabs(self);
-            let next = (index as isize + delta).rem_euclid(tabs.len() as isize) as usize;
-            return self.activate(tabs[next]);
+        let index = self
+            .loc
+            .project
+            .as_ref()
+            .and_then(|project| self.projects.iter().position(|p| p == project))
+            .map_or(0, |index| index + 1);
+        let index = (index as isize + delta).rem_euclid(self.projects.len() as isize + 1) as usize;
+        self.select_scope(index);
+        Ok(())
+    }
+    pub fn select_scope(&mut self, index: usize) {
+        let scope = index.checked_sub(1).map(|i| self.projects[i].clone());
+        if self.loc.project == scope {
+            return;
         }
-        self.cycle_segment(delta)
+        match self.loc.view {
+            View::Tree(_) | View::AllTasks(_) | View::Projects | View::ActiveProjects => {
+                self.scope_tasks(scope)
+            }
+            View::ProjectFiles if scope.is_none() => {
+                self.location(View::Projects, None, Value::Null)
+            }
+            View::Timeline => self.location(View::Timeline, scope, json!({})),
+            _ => self.location(self.loc.view.clone(), scope, Value::Null),
+        }
+    }
+    fn scope_tasks(&mut self, scope: Option<String>) {
+        if let Some(project) = scope {
+            let filter = if self.tree.project == project {
+                self.tree.filter
+            } else {
+                self.tree_states
+                    .get(&project)
+                    .map_or(TaskFilter::Current, |tree| tree.filter)
+            };
+            self.show_tree(filter, project);
+        } else {
+            self.location(View::AllTasks(TaskFilter::Current), None, Value::Null)
+        }
     }
     pub fn cycle_segment(&mut self, delta: isize) -> Result<()> {
         if let View::AllFlows(segment) = self.loc.view {
@@ -3083,7 +3425,21 @@ impl App {
 
     pub fn activate(&mut self, cmd: Command) -> Result<()> {
         use Command::*;
+        if super::bindings::is_write(super::bindings::Action::Run(cmd))
+            && self.refuse_offline_write()
+        {
+            return Ok(());
+        }
         match cmd {
+            Commands => self.open_commands(),
+            Theme => {
+                use super::Theme;
+                self.theme = match self.theme {
+                    Theme::Terminal => Theme::Light,
+                    Theme::Light => Theme::Dark,
+                    Theme::Dark => Theme::Terminal,
+                };
+            }
             Search => self.open_search(),
             Help => self.toggle_keys(),
             Refresh
@@ -3144,16 +3500,14 @@ impl App {
             Owner => {
                 self.open_task_owner()?;
             }
-            Status => {
-                if self.inspector.is_none() {
-                    self.open()?;
-                }
-                if self.inspector.is_some() {
-                    self.write_on_task(TaskWrite::Status)?;
-                }
-            }
+            Status => self.write_on_task(TaskWrite::Status)?,
             Note => self.write_on_task(TaskWrite::Note)?,
-            AppendLog => self.inspector_action(InspectorAction::AppendLog)?,
+            AppendLog if self.inspector.is_some() => {
+                self.inspector_action(InspectorAction::AppendLog)?
+            }
+            AppendLog => self.append_log()?,
+            Reopen => self.reopen_decision()?,
+            ToggleLogs => self.toggle_logs(),
             SaveCopy => self.save_file()?,
             More if self.top_layer() == Layer::Search => {
                 self.search.as_mut().expect("search layer").more()
@@ -3190,26 +3544,24 @@ impl App {
                     .unwrap_or(".");
                 self.set_mode(Mode::form(Form::register(directory)));
             }
-            NeedsYou => self.location(View::Workspace, None, Value::Null),
+            NeedsYou => self.location(View::Workspace, scope, Value::Null),
             WorkspaceDecisions => {
-                self.location(View::Inbox(DecisionFilter::Open), None, Value::Null)
+                self.location(View::Inbox(self.loc.decision_filter), scope, Value::Null)
             }
-            WorkspaceTimeline => self.location(View::Timeline, None, json!({})),
-            WorkspaceTasks => self.location(View::AllTasks(TaskFilter::Current), None, Value::Null),
-            WorkspaceFlows => self.location(View::AllFlows(FlowSegment::Active), None, Value::Null),
+            WorkspaceTasks => self.scope_tasks(scope),
+            WorkspaceFlows => {
+                self.location(View::AllFlows(FlowSegment::Active), scope, Value::Null)
+            }
+            FilesOrProjects => {
+                if scope.is_some() {
+                    self.location(View::ProjectFiles, scope, Value::Null)
+                } else {
+                    self.location(View::Projects, None, Value::Null)
+                }
+            }
             Projects => self.location(View::Projects, None, Value::Null),
             ActiveProjects => self.location(View::ActiveProjects, None, Value::Null),
-            Tree => {
-                let project = scope.context("Choose a project first")?;
-                let filter = if self.tree.project == project {
-                    self.tree.filter
-                } else {
-                    self.tree_states
-                        .get(&project)
-                        .map_or(TaskFilter::Current, |tree| tree.filter)
-                };
-                self.show_tree(filter, project);
-            }
+            Tree => self.scope_tasks(Some(scope.context("Choose a project first")?)),
             ProjectFiles => {
                 let project = scope
                     .or_else(|| self.item_project(&self.selected()))
@@ -3217,7 +3569,7 @@ impl App {
                 self.location(View::ProjectFiles, Some(project), Value::Null);
             }
             Timeline => self.location(View::Timeline, scope, json!({})),
-            WorkspaceFilters => {
+            TaskFilters => {
                 self.set_mode(Mode::form(self.task_filter_form()));
             }
             NewProjectTask => self.create_task(scope, Value::Null)?,
@@ -3231,14 +3583,12 @@ impl App {
                     jiff::Timestamp::now(),
                 )));
             }
-            FilterTree => {
-                self.set_mode(Mode::Filter(Editor::from(&self.tree.query)));
-            }
             History => {
                 ensure!(owner_id(&self.loc.owner).is_string(), "No task owner");
                 self.location(View::History, scope, self.loc.owner.clone());
             }
             Back => self.back(),
+            UnavailableProjects => self.open_unavailable(),
             Tasks(filter) => {
                 if let Some(project) = scope {
                     self.show_tree(filter, project);
@@ -3289,7 +3639,7 @@ impl App {
     }
 
     pub fn submit(&mut self) -> Result<()> {
-        if self.saving() {
+        if self.saving() || self.refuse_offline_write() {
             return Ok(());
         }
         let Mode::Form(form) = &mut self.mode else {
@@ -3353,6 +3703,7 @@ impl App {
             }
             FormKind::Task => form.task.as_ref().expect("task form").write.operation(),
             FormKind::Register => "project_add",
+            FormKind::Reopen => "task_reopen",
             FormKind::AppendLog => "task_log",
         };
         self.request(
@@ -3393,7 +3744,7 @@ impl App {
         self.set_layer(Layer::Discard, false);
         self.close_review();
         let written_only = matches!(&self.mode, Mode::Form(form) if form.kind == FormKind::Answer)
-            && self.rows.is_empty();
+            && (self.rows.is_empty() || self.quick_answer);
         self.set_mode(Mode::Browse);
         self.deferred = None;
         self.draft_request = None;
@@ -3404,6 +3755,10 @@ impl App {
         self.toast("Draft discarded");
     }
     pub fn escape(&mut self) {
+        if self.has_layer(Layer::Unavailable) {
+            self.close_unavailable();
+            return;
+        }
         let saving = self.saving();
         if let Some(task) = self.inspector.as_mut()
             && matches!(self.mode, Mode::Browse)
@@ -3448,7 +3803,7 @@ impl App {
             }
         } else {
             let written_only = matches!(&self.mode, Mode::Form(form) if form.kind == FormKind::Answer)
-                && self.rows.is_empty();
+                && (self.rows.is_empty() || self.quick_answer);
             self.set_mode(Mode::Browse);
             self.status.clear();
             if written_only {

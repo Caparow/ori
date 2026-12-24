@@ -1,6 +1,8 @@
 mod task;
+pub(super) use task::statuses;
 
 use super::time::LocalTime;
+use crate::vocabulary::{CREATED_GROUPS, TIMELINE_GROUPS};
 
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -95,61 +97,64 @@ enum ArgumentMapping {
 }
 pub(super) const TIMELINE_TASK_SCOPE: &str = "Open a project to filter by task ID.";
 
-pub(super) fn default_timeline_types() -> String {
-    "status, notes, decisions, files, flows, structure".into()
+pub(super) fn timeline_groups(filter: &Value) -> Vec<&'static str> {
+    TIMELINE_GROUPS
+        .iter()
+        .filter_map(|group| {
+            filter
+                .get("groups")
+                .map_or(group.default, |groups| {
+                    groups
+                        .as_array()
+                        .expect("timeline groups")
+                        .iter()
+                        .any(|selected| selected == group.key)
+                })
+                .then_some(group.key)
+        })
+        .collect()
 }
 
-const TIMELINE_EVENT_GROUPS: &[(&str, &[&str])] = &[
-    ("Status", &["status"]),
-    ("Notes", &["note"]),
-    ("Decisions", &["task_answer", "task_reopen"]),
-    (
-        "Files",
-        &[
-            "artifact_add",
-            "artifact_replace",
-            "artifact_link",
-            "artifact_remove",
-        ],
-    ),
-    (
-        "Flows",
-        &[
-            "flow_start",
-            "flow_pause",
-            "flow_await",
-            "flow_resume",
-            "flow_close",
-            "flow_retired",
-            "flow_budget_adopt",
-            "flow_pass_reserve",
-            "flow_pass_finish",
-        ],
-    ),
-    (
-        "Structure",
-        &[
-            "created",
-            "updated",
-            "archive",
-            "reopen",
-            "branch_archive",
-            "branch_reopen",
-            "move",
-            "task_link",
-            "task_unlink",
-            "import",
-        ],
-    ),
-    ("Logs", &["log"]),
-];
-pub(super) fn timeline_categories(types: &[Value]) -> String {
-    let names = TIMELINE_EVENT_GROUPS
+pub(super) fn group_events(group: &str) -> &'static [&'static str] {
+    TIMELINE_GROUPS
         .iter()
-        .filter(|(name, kinds)| {
-            *name != "Logs" && kinds.iter().any(|kind| types.iter().any(|t| t == kind))
-        })
-        .map(|(name, _)| name.to_lowercase())
+        .find(|entry| entry.key == group)
+        .expect("timeline group")
+        .events
+}
+
+pub(super) fn timeline_events(groups: &[Value]) -> Vec<&'static str> {
+    let mut events = Vec::new();
+    for group in groups {
+        for &event in group_events(group.as_str().expect("timeline group key")) {
+            if !events.contains(&event) {
+                events.push(event);
+            }
+        }
+    }
+    events
+}
+
+pub(super) fn timeline_matches(groups: &[Value], row: &Value) -> bool {
+    let kind = row["type"].as_str().expect("timeline event type");
+    if kind == "created" {
+        let group = if row["task_type"] == "decision" {
+            CREATED_GROUPS.decision
+        } else {
+            CREATED_GROUPS.otherwise
+        };
+        return groups.iter().any(|key| key == group);
+    }
+    groups
+        .iter()
+        .any(|key| group_events(key.as_str().expect("timeline group key")).contains(&kind))
+}
+
+pub(super) fn timeline_categories(groups: &[&str]) -> String {
+    let names = TIMELINE_GROUPS
+        .iter()
+        .filter(|group| group.key != "logs" && groups.contains(&group.key))
+        .map(|group| group.label.to_lowercase())
         .collect::<Vec<_>>();
     if names.is_empty() {
         "logs".into()
@@ -161,15 +166,26 @@ pub(super) fn timeline_categories(types: &[Value]) -> String {
 const TIMELINE_EVENT_OFF: &str = "Off";
 const TIMELINE_EVENT_ON: &str = "On";
 
-fn timeline_event_types() -> &'static [&'static str] {
-    let field = crate::operations::lookup("timeline")
-        .expect("timeline operation")
-        .field("event")
-        .expect("timeline event field");
-    let crate::operations::Kind::EnumList(types) = field.kind else {
-        unreachable!("timeline event types");
-    };
-    types
+fn set_groups(filter: &mut Map<String, Value>, groups: &[&str]) {
+    if groups.is_empty()
+        || TIMELINE_GROUPS
+            .iter()
+            .all(|group| groups.contains(&group.key) == group.default)
+    {
+        filter.remove("groups");
+    } else {
+        filter.insert("groups".into(), json!(groups));
+    }
+}
+
+pub(super) fn toggle_logs(filter: &mut Value) {
+    let mut groups = timeline_groups(filter);
+    if groups.contains(&"logs") {
+        groups.retain(|key| *key != "logs");
+    } else {
+        groups.push("logs");
+    }
+    set_groups(filter.as_object_mut().expect("timeline filters"), &groups);
 }
 
 pub(super) struct Field {
@@ -222,6 +238,7 @@ impl Field {
 pub(super) enum FormKind {
     Task,
     Answer,
+    Reopen,
     Register,
     AppendLog,
     TimelineFilter,
@@ -326,6 +343,17 @@ impl Form {
             task: None,
         }
     }
+    pub fn reopen(base: Map<String, Value>) -> Self {
+        let mut form = Self::local(FormKind::Reopen, base, vec![]);
+        form.title = format!(
+            "Reopen {}?",
+            form.base["task"].as_str().expect("decision id")
+        );
+        form.subtitle = Some("The recorded answer stays in the history.".into());
+        form.submit_label = "reopen";
+        form.keyed = true;
+        form
+    }
     pub fn decision_answer(base: Map<String, Value>, written: bool) -> Self {
         let mut fields = Vec::new();
         if written {
@@ -333,6 +361,10 @@ impl Form {
         }
         fields.push(Field::text("reason", "Reason (optional)", "", false));
         let mut form = Self::local(FormKind::Answer, base, fields);
+        form.title = format!(
+            "Write answer for {}",
+            form.base["task"].as_str().expect("decision id")
+        );
         form.submit_label = "record answer";
         form.keyed = true;
         form.enter_newline = written;
@@ -345,19 +377,17 @@ impl Form {
         time: &LocalTime,
         now: Timestamp,
     ) -> Self {
-        let selected = filter["event"].as_array();
-        let mut fields = TIMELINE_EVENT_GROUPS
+        let selected = timeline_groups(filter);
+        let mut fields = TIMELINE_GROUPS
             .iter()
-            .map(|&(label, events)| {
-                let enabled = events.iter().any(|event| {
-                    selected.map_or(*event != "log", |values| values.iter().any(|v| v == *event))
-                });
-                let initial = if enabled {
+            .map(|group| {
+                let (key, label) = (group.key, group.label);
+                let initial = if selected.contains(&key) {
                     TIMELINE_EVENT_ON
                 } else {
                     TIMELINE_EVENT_OFF
                 };
-                Field::text(label, label, initial, false)
+                Field::text(key, label, initial, false)
                     .choice([TIMELINE_EVENT_OFF, TIMELINE_EVENT_ON])
             })
             .collect::<Vec<_>>();
@@ -383,14 +413,9 @@ impl Form {
             period_field("since", &format!("Period from ({zone})")),
             period_field("until", &format!("Period to ({zone}, exclusive)")),
         ]);
-        let base = filter
-            .get("event")
-            .map(|events| ("event".into(), events.clone()))
-            .into_iter()
-            .collect();
-        let mut form = Self::local(FormKind::TimelineFilter, base, fields);
+        let mut form = Self::local(FormKind::TimelineFilter, Map::new(), fields);
         form.mapping = ArgumentMapping::Timeline;
-        form.title = "Filter events".into();
+        form.title = "Filters".into();
         form.submit_label = "apply";
         form
     }
@@ -418,7 +443,7 @@ impl Form {
         let mut key = Field::text("key", "Key", "", false);
         key.hint = Some("optional; letters for task IDs");
         let mut form = Self::local(FormKind::Register, Map::new(), vec![directory, key]);
-        form.title = "Register a project".into();
+        form.title = "Register project".into();
 
         form.submit_label = "register";
         form.mapping = ArgumentMapping::Register;
@@ -561,7 +586,7 @@ impl Form {
             KeyCode::Left | KeyCode::Right => index,
             _ => return false,
         };
-        if next < TIMELINE_EVENT_GROUPS.len() {
+        if next < TIMELINE_GROUPS.len() {
             self.focus = Focus::Field(next);
         }
         true
@@ -609,36 +634,13 @@ impl Form {
 
     fn timeline_arguments(&self) -> Map<String, Value> {
         let mut args = self.base.clone();
-        let (groups, filters) = self.fields.split_at(TIMELINE_EVENT_GROUPS.len());
-        if groups
+        let (groups, filters) = self.fields.split_at(TIMELINE_GROUPS.len());
+        let selected = groups
             .iter()
-            .any(|field| field.input.value != field.initial)
-        {
-            let selected = args.get("event").and_then(Value::as_array);
-            let types = timeline_event_types();
-            let events = types
-                .iter()
-                .copied()
-                .filter(|event| {
-                    let index = TIMELINE_EVENT_GROUPS
-                        .iter()
-                        .position(|(_, events)| events.contains(event))
-                        .expect("timeline event group");
-                    let field = &groups[index];
-                    if field.input.value == field.initial {
-                        selected
-                            .map_or(*event != "log", |values| values.iter().any(|v| v == *event))
-                    } else {
-                        field.input.value == TIMELINE_EVENT_ON
-                    }
-                })
-                .collect::<Vec<_>>();
-            if events.is_empty() || (events.len() + 1 == types.len() && !events.contains(&"log")) {
-                args.remove("event");
-            } else {
-                args.insert("event".into(), json!(events));
-            }
-        }
+            .filter(|field| field.input.value == TIMELINE_EVENT_ON)
+            .map(|field| field.key.as_str())
+            .collect::<Vec<_>>();
+        set_groups(&mut args, &selected);
         args.extend(
             filters
                 .iter()

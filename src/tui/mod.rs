@@ -1,3 +1,4 @@
+mod animation;
 mod app;
 mod bindings;
 mod changes;
@@ -11,7 +12,7 @@ pub(crate) use theme::Theme;
 mod tests;
 
 use anyhow::{Context, Result, ensure};
-use app::{App, Layer, Mode};
+use app::{App, Layer, Mode, Start};
 use crossterm::{
     cursor::Show,
     event::{
@@ -30,7 +31,7 @@ use ratatui::{Terminal, backend::CrosstermBackend, layout::Position};
 use screen::{Hit, Hits};
 use std::{
     io::{self, IsTerminal},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use tokio::sync::mpsc;
 
@@ -50,12 +51,13 @@ impl<W: io::Write> Drop for TerminalGuard<W> {
     }
 }
 
-fn handle_hit(app: &mut App, hit: Hit, width: u16) -> Result<()> {
+fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
     app.prompt = None;
     if app.saving() {
         return Ok(());
     }
     match hit {
+        Hit::Scope(index) => app.select_scope(index),
         Hit::TreeToggle(i) => app.tree_disclosure(i)?,
         Hit::FlowSegment(i) => app.show_flow_segment(i),
         Hit::Inspector(action) => app.inspector_action(action)?,
@@ -74,10 +76,11 @@ fn handle_hit(app: &mut App, hit: Hit, width: u16) -> Result<()> {
         }
         Hit::Cmd(key) => app.activate(key)?,
         Hit::Binding(binding) => {
-            key(app, KeyEvent::new(binding.key, binding.modifiers), width)?;
+            key(app, KeyEvent::new(binding.key, binding.modifiers))?;
         }
+        Hit::Command(index) => app.run_command(index)?,
         Hit::Menu(index) => choose_menu(app, index)?,
-        Hit::Open(index) => {
+        Hit::Open(index) | Hit::Preview(index) => {
             app.select_row(index);
             app.open()?;
         }
@@ -85,7 +88,19 @@ fn handle_hit(app: &mut App, hit: Hit, width: u16) -> Result<()> {
             app.search.as_mut().expect("search layer").selected = index;
             app.open_search_result()?;
         }
-        Hit::SearchFocus(focus) => app.search.as_mut().expect("search layer").focus = focus,
+        Hit::SearchFocus(focus) => {
+            let search = app.search.as_mut().expect("search layer");
+            search.set_focus(focus);
+            if matches!(
+                focus,
+                app::search::Focus::Type | app::search::Focus::Status | app::search::Focus::Field
+            ) {
+                search.inside_filter = true;
+                search.toggle_choice();
+            } else if search.can_change_setting() {
+                search.change(1);
+            }
+        }
         Hit::Project(path) => {
             app.set_focused_project(None, false);
             app.project(path);
@@ -115,6 +130,8 @@ fn handle_hit(app: &mut App, hit: Hit, width: u16) -> Result<()> {
 enum Command {
     Navigate(Navigation),
     Search,
+    Commands,
+    Theme,
     Refresh,
     Help,
     Quit,
@@ -125,6 +142,8 @@ enum Command {
     SaveCopy,
     Owner,
     Answer,
+    Reopen,
+    ToggleLogs,
     Context,
 }
 
@@ -132,7 +151,7 @@ enum Command {
 enum Navigation {
     NeedsYou,
     WorkspaceDecisions,
-    WorkspaceTimeline,
+    FilesOrProjects,
     WorkspaceTasks,
     WorkspaceFlows,
     Projects,
@@ -140,10 +159,10 @@ enum Navigation {
     ProjectFiles,
     Register,
     Back,
+    UnavailableProjects,
 
-    FilterTree,
     FilterTimeline,
-    WorkspaceFilters,
+    TaskFilters,
     NewProjectTask,
     History,
     ActiveProjects,
@@ -152,19 +171,11 @@ enum Navigation {
     Timeline,
 }
 
-fn project_tabs(app: &App) -> [Command; 4] {
-    [
-        Command::Navigate(Navigation::Tree),
-        Command::Navigate(Navigation::Decisions(app.loc.decision_filter)),
-        Command::Navigate(Navigation::Timeline),
-        Command::Navigate(Navigation::ProjectFiles),
-    ]
-}
-
 fn choose_menu(app: &mut App, index: usize) -> Result<()> {
     let items = bindings::action_items(app);
     if let Some((item, _)) = items.get(index)
         && let bindings::Action::Menu(code) = item.action
+        && !app.refuse_offline_write()
     {
         menu_action(app, code)?;
     }
@@ -181,12 +192,24 @@ fn menu_action(app: &mut App, code: bindings::TaskAction) -> Result<()> {
     {
         return Ok(());
     }
-    app.set_actions(None);
     let write = match code {
         TaskAction::Edit => TaskWrite::Edit,
         TaskAction::Add => TaskWrite::Add,
         TaskAction::Link => TaskWrite::Link,
         TaskAction::Unlink => return app.open_link_choices(),
+        TaskAction::Answer => {
+            let result = app.write_decision();
+            app.set_actions(None);
+            return result;
+        }
+        TaskAction::Reopen => {
+            let result = app.reopen_decision();
+            app.set_actions(None);
+            return result;
+        }
+        TaskAction::Note => TaskWrite::Note,
+        TaskAction::Status => TaskWrite::Status,
+        TaskAction::Log => return app.append_log(),
         TaskAction::Move => TaskWrite::Move,
         TaskAction::Archive => TaskWrite::Archive,
         TaskAction::Restore => TaskWrite::Restore,
@@ -194,7 +217,7 @@ fn menu_action(app: &mut App, code: bindings::TaskAction) -> Result<()> {
     app.write_on_task(write)
 }
 
-fn key(app: &mut App, key: KeyEvent, width: u16) -> Result<()> {
+fn key(app: &mut App, key: KeyEvent) -> Result<()> {
     use app::{InspectorAction as A, View};
     use bindings::Action;
     app.prompt = None;
@@ -209,12 +232,20 @@ fn key(app: &mut App, key: KeyEvent, width: u16) -> Result<()> {
     let Some(action) = bindings::resolve(app, key) else {
         return Ok(());
     };
+    if bindings::is_write(action) && app.refuse_offline_write() {
+        return Ok(());
+    }
     match (layer, action) {
         (_, Action::Run(name)) => return app.activate(name),
         (_, Action::Escape) => {
             match layer {
                 Layer::Keys => app.toggle_keys(),
-                Layer::Search => app.close_search(),
+                Layer::Search => {
+                    if !app.search.as_mut().expect("search layer").leave_filter() {
+                        app.close_search();
+                    }
+                }
+                Layer::Commands => app.close_commands(),
                 Layer::Actions => app.set_actions(None),
                 Layer::RemoveLink => {
                     app.close_remove_link();
@@ -294,11 +325,27 @@ fn key(app: &mut App, key: KeyEvent, width: u16) -> Result<()> {
             }
             return Ok(());
         }
+        (Layer::Commands, action) => {
+            let menu = app.commands.as_mut().expect("commands layer");
+            match action {
+                Action::Input => menu.edit(|editor| editor.key(key)),
+                Action::Move(delta) => menu.step(delta),
+                Action::Open => {
+                    let index = menu.selected;
+                    app.run_command(index)?;
+                }
+                _ => unreachable!("commands binding"),
+            }
+            return Ok(());
+        }
         (Layer::Search, action) => {
             let search = app.search.as_mut().expect("search layer");
             match action {
-                Action::Tab(delta) => search.focus = search.focus.step(delta),
+                Action::Tab(delta) => search.set_focus(search.focus.step(delta)),
                 Action::Open => app.open_search_result()?,
+                Action::ResetSearch => search.reset(),
+                Action::ToggleChoice => search.toggle_choice(),
+                Action::ClearFilter => search.clear_facet(),
                 Action::Arrow(right) => search.change(if right { 1 } else { -1 }),
                 Action::Input => search.edit(|editor| editor.key(key)),
                 Action::Move(delta) => search.move_by(delta),
@@ -306,25 +353,10 @@ fn key(app: &mut App, key: KeyEvent, width: u16) -> Result<()> {
             }
             return Ok(());
         }
-        (Layer::Filter, action) => {
-            let Mode::Filter(editor) = &mut app.mode else {
-                unreachable!("filter layer")
-            };
-            match action {
-                Action::Open => {
-                    let query = editor.value.clone();
-                    app.set_mode(Mode::Browse);
-                    app.filter_tree(query);
-                }
-                Action::Input => editor.key(key),
-                _ => unreachable!("filter binding"),
-            }
-            return Ok(());
-        }
         _ => {}
     }
     match action {
-        Action::Projects => app.toggle_projects(width),
+        Action::Projects => app.toggle_projects(),
         Action::Actions => app.set_actions(Some(0)),
         Action::Menu(code) => menu_action(app, code)?,
         Action::Open => {
@@ -338,11 +370,14 @@ fn key(app: &mut App, key: KeyEvent, width: u16) -> Result<()> {
                 }
             } else if layer == Layer::Projects {
                 let project = app
-                    .sidebar_selection()
+                    .focused_project()
                     .and_then(|index| app.projects.get(index))
                     .cloned();
+                let register = app.focused_project() == Some(app.projects.len());
                 app.set_focused_project(None, false);
-                if let Some(project) = project {
+                if register {
+                    app.activate(Command::Navigate(Navigation::Register))?;
+                } else if let Some(project) = project {
                     app.project(project);
                 }
             } else if layer == Layer::Task {
@@ -372,10 +407,8 @@ fn key(app: &mut App, key: KeyEvent, width: u16) -> Result<()> {
                     app.set_actions(Some(index.saturating_add_signed(delta).min(last)));
                 }
             } else if layer == Layer::Projects {
-                if let Some(index) = app.sidebar_selection() {
-                    let next = index
-                        .saturating_add_signed(delta)
-                        .min(app.projects.len().saturating_sub(1));
+                if let Some(index) = app.focused_project() {
+                    let next = index.saturating_add_signed(delta).min(app.projects.len());
                     app.set_focused_project(Some(next), app.project_popup());
                 }
             } else if layer == Layer::Task {
@@ -420,13 +453,6 @@ fn key(app: &mut App, key: KeyEvent, width: u16) -> Result<()> {
         }
         Action::Segment(delta) => app.cycle_segment(delta)?,
         Action::Tab(delta) => app.cycle_tab(delta)?,
-        Action::Arrow(right) if layer == Layer::Task => {
-            if right {
-                app.cycle_tab(1)?;
-            } else {
-                app.close_inspector();
-            }
-        }
         Action::Arrow(right) => app.arrow(right)?,
         Action::ClearFilter => {
             if layer == Layer::Browse && app.loc.view == View::Timeline {
@@ -463,9 +489,9 @@ fn scroll_delta(scroll: u16, delta: isize) -> u16 {
         delta => scroll.saturating_add_signed(delta as i16),
     }
 }
-fn event(app: &mut App, event: Event, hits: &Hits, width: u16) -> Result<()> {
+fn event(app: &mut App, event: Event, hits: &Hits) -> Result<()> {
     match event {
-        Event::Key(k) if k.kind != KeyEventKind::Release => key(app, k, width)?,
+        Event::Key(k) if k.kind != KeyEventKind::Release => key(app, k)?,
         Event::Mouse(mouse) => {
             if app.saving() {
                 return Ok(());
@@ -480,7 +506,7 @@ fn event(app: &mut App, event: Event, hits: &Hits, width: u16) -> Result<()> {
                     if !matches!(hit, Hit::Binding(_)) {
                         app.set_focused_project(None, false);
                     }
-                    handle_hit(app, hit, width)?;
+                    handle_hit(app, hit)?;
                 }
             } else if matches!(
                 mouse.kind,
@@ -491,15 +517,11 @@ fn event(app: &mut App, event: Event, hits: &Hits, width: u16) -> Result<()> {
                 } else {
                     KeyCode::Down
                 };
-                if matches!(target, Some(Hit::Project(_))) {
-                    if let Some(Hit::Project(project)) = target {
-                        let index = app.projects.iter().position(|path| path == &project);
-                        app.set_focused_project(index, app.project_popup());
-                    }
-                } else if !app.project_popup() {
-                    app.set_focused_project(None, false);
+                if let Some(Hit::Project(project)) = target {
+                    let index = app.projects.iter().position(|path| path == &project);
+                    app.set_focused_project(index, true);
                 }
-                key(app, KeyEvent::new(keycode, KeyModifiers::NONE), width)?;
+                key(app, KeyEvent::new(keycode, KeyModifiers::NONE))?;
             }
         }
         Event::Paste(text) if !app.saving() => match app.top_layer() {
@@ -509,17 +531,16 @@ fn event(app: &mut App, event: Event, hits: &Hits, width: u16) -> Result<()> {
                 .text_input()
                 .expect("reason input")
                 .insert(&text),
+            Layer::Commands => app
+                .commands
+                .as_mut()
+                .expect("commands layer")
+                .edit(|editor| editor.insert(&text)),
             Layer::Search if bindings::text_focus(app) => {
                 app.search
                     .as_mut()
                     .expect("search layer")
                     .edit(|editor| editor.insert(&text));
-            }
-            Layer::Filter => {
-                let Mode::Filter(editor) = &mut app.mode else {
-                    unreachable!("filter layer")
-                };
-                editor.insert(&text);
             }
             Layer::Form => {
                 let Mode::Form(form) = &mut app.mode else {
@@ -571,13 +592,23 @@ fn draw_frame<W: io::Write>(
 
 const IDLE_REDRAW: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Sleeps until the idle tick, the next animation frame or the toast expires; true on the idle tick.
 async fn wait_for_redraw(
     next_tick: &mut tokio::time::Instant,
+    next_frame: Option<tokio::time::Instant>,
     toast: Option<std::time::Instant>,
 ) -> bool {
-    let deadline = toast
-        .filter(|expires| *expires > std::time::Instant::now())
-        .map_or(*next_tick, |expires| (*next_tick).min(expires.into()));
+    let deadline = [
+        Some(*next_tick),
+        next_frame,
+        toast
+            .filter(|expires| *expires > std::time::Instant::now())
+            .map(Into::into),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .expect("idle tick");
     tokio::time::sleep_until(deadline).await;
     if tokio::time::Instant::now() < *next_tick {
         return false;
@@ -586,32 +617,33 @@ async fn wait_for_redraw(
     true
 }
 
+/// Explicit `project` wins; otherwise the canonical working directory, resolved on the first overview.
+fn start(project: Option<PathBuf>, cwd: &Path) -> Result<Start> {
+    match project {
+        Some(path) => Ok(Start::Project(
+            path.canonicalize()
+                .with_context(|| format!("resolve {}", path.display()))?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("project path must be UTF-8"))?,
+        )),
+        None => Ok(Start::Directory(
+            cwd.canonicalize().context("resolve working directory")?,
+        )),
+    }
+}
+
 pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "ori tui needs an interactive terminal"
     );
-    let project = match project {
-        Some(path) => Some(path),
-        None => {
-            let cwd = std::env::current_dir()?;
-            crate::ledger::project_data(&cwd)
-                .join("ledger.db")
-                .is_file()
-                .then_some(cwd)
-        }
-    };
-    let explicit = project.is_some();
-    let preferred = if let Some(path) = project {
-        path.canonicalize()
-            .with_context(|| format!("resolve {}", path.display()))?
-            .into_os_string()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("project path must be UTF-8"))?
-    } else {
-        String::new()
-    };
-    let mut app = App::new(preferred, explicit, jiff::tz::TimeZone::system());
+    let start = start(
+        project,
+        &std::env::current_dir().context("read working directory")?,
+    )?;
+    let mut app = App::new(start, jiff::tz::TimeZone::system());
+    app.port = Some(port);
     let (requests, queue) = mpsc::channel(16);
     let (results, mut replies) = mpsc::channel(16);
     let worker = tokio::spawn(service::worker(port, queue, results));
@@ -631,13 +663,19 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let palette = theme.palette();
+    app.theme = theme;
     let mut events = EventStream::new();
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut next_tick = tokio::time::Instant::now() + IDLE_REDRAW;
+    let animated = animation::Animation::enabled_by(
+        std::env::var(animation::ANIMATION_VARIABLE).ok().as_deref(),
+    );
+    let started = tokio::time::Instant::now();
     while !app.quit {
         let now = jiff::Timestamp::now();
+        app.animation = animation::Animation::at(animated, started.elapsed());
+        app.animated_on_screen.set(false);
         while let Ok((id, result)) = replies.try_recv() {
             app.accept(id, result);
         }
@@ -647,16 +685,19 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
         app.refresh_if_changed();
         dispatch(&mut app, &requests)?;
         let mut hits = vec![];
-        let mut width = 0;
         draw_frame(&mut terminal, |f| {
-            width = f.area().width;
+            let palette = app.theme.palette();
             hits = screen::draw(f, &mut app, &palette, now, std::time::Instant::now());
         })?;
+        let next_frame = app
+            .animated_on_screen
+            .get()
+            .then(|| started + animation::Animation::next_frame_at(started.elapsed()));
         tokio::select! {
             update=changes.recv()=>app.changed(update.context("Change subscriber ended")?),
             reply=replies.recv()=>{let (id,value)=reply.context("HTTP worker ended")?;app.accept(id,value);}
-            input=events.next()=>{let input=input.context("terminal input closed")??;if let Err(err)=event(&mut app,input,&hits,width){app.error(format!("{err:#}"));}}
-            tick=wait_for_redraw(&mut next_tick, app.toast.as_ref().map(|toast| toast.expires))=>if tick { app.idle_tick(); },
+            input=events.next()=>{let input=input.context("terminal input closed")??;if let Err(err)=event(&mut app,input,&hits){app.error(format!("{err:#}"));}}
+            tick=wait_for_redraw(&mut next_tick, next_frame, app.toast.as_ref().map(|toast| toast.expires))=>if tick { app.idle_tick(); },
             _=terminate.recv()=>break,
             _=interrupt.recv()=>break,
         }

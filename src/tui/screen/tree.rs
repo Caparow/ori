@@ -47,6 +47,30 @@ pub(super) fn summary_line(text: &str, cells: u16) -> String {
     result
 }
 
+/// `[done/total]` of the children: the count of finished children is Success, the rest Muted.
+pub(super) fn progress_spans(
+    row: &serde_json::Value,
+    p: &Palette,
+    muted: bool,
+) -> Vec<Span<'static>> {
+    let Some(progress) = ChildProgress::of(row) else {
+        return Vec::new();
+    };
+    let role = |role| p.style(if muted { Role::Muted } else { role });
+    let [open, done, close] = progress.pieces;
+    if progress.complete {
+        return vec![styled(format!("{open}{done}{close}"), role(Role::Success))];
+    }
+    if progress.untouched {
+        return vec![styled(format!("{open}{done}{close}"), role(Role::Muted))];
+    }
+    vec![
+        styled(open, role(Role::Muted)),
+        styled(done, role(Role::Success).bold()),
+        styled(close, role(Role::Muted)),
+    ]
+}
+
 fn blocks(row: &serde_json::Value) -> String {
     const TARGET_LIMIT: usize = 3;
     if row["blocking"] != true {
@@ -72,47 +96,6 @@ fn blocks(row: &serde_json::Value) -> String {
         mark.push_str(&format!(" +{extra}"));
     }
     mark
-}
-
-fn task_context(app: &App, row: &serde_json::Value, now: Timestamp) -> String {
-    let detail = app.selected_preview();
-    if let Some(error) = detail["error"].as_str() {
-        return error.to_owned();
-    }
-    let mut parts = Vec::new();
-    let blocked = row["status"] == "blocked";
-    if blocked && let Some(reason) = detail["reason"].as_str() {
-        parts.push(format!("“{reason}”"));
-        if let Some(at) = detail["blocked_at"].as_str() {
-            parts.push(format!("blocked {}", super::super::time::relative(at, now)));
-        }
-        return parts.join("  ");
-    }
-    if let Some(next) = detail["next"].as_str() {
-        parts.push(format!("Next: {next}"));
-    }
-    if parts.is_empty()
-        && let Some(assignee) = detail["assignee"].as_str().or(row["assignee"].as_str())
-    {
-        parts.push(format!("Assignee: {assignee}"));
-    }
-    if let Some(count) = detail["decisions"].as_u64().filter(|count| *count > 0) {
-        let decisions = crate::vocabulary::counted(count, "decision");
-        parts.push(format!("{decisions} open in this branch"));
-    }
-    parts.join("  ")
-}
-
-pub(super) fn status_role(state: &str) -> Role {
-    match state {
-        "blocked" => Role::Failure,
-        "open" => Role::Needs,
-        "paused" => Role::Attention,
-        "closed" => Role::Success,
-        "answered" | "planned" | "rejected" => Role::Muted,
-        "in-progress" => Role::Accent,
-        _ => Role::Text,
-    }
 }
 
 pub(super) fn rows(
@@ -156,21 +139,25 @@ pub(super) fn rows(
     };
     let groups =
         |i: usize| workspace && (i == 0 || app.rows[i]["project"] != app.rows[i - 1]["project"]);
-    const STATUS_WIDTH: u16 = 13;
+    /// The widest status word, `In progress`.
+    const STATUS_WIDTH: u16 = 11;
+    /// The status in square brackets, `[◐]`.
+    const TIGHT_STATUS_WIDTH: u16 = 3;
+    /// Below this list width the status is its glyph in brackets and the title keeps the room.
+    const TIGHT_LIST_WIDTH: u16 = 50;
     const STATUS_GAP: u16 = 1;
     const MARKER_GAP: u16 = 2;
-    const MIN_TITLE_WIDTH: u16 = 3;
+    const MIN_TITLE_WIDTH: u16 = 8;
+    /// The flow mark and the cell after it.
+    const FLOW_MARK_COLUMNS: u16 = 2;
     const MIN_LIST_WIDTH_WITH_BLOCKS: u16 = 90;
-    const NEEDS_INPUT: &str = "• Needs input";
     let screen = frame.area();
-    let disclosure_x = 5 + u16::from(list.x > screen.x);
+    let disclosure_x = 4 + u16::from(list.x > screen.x);
     let id_x = disclosure_x + 2;
     // Leave one cell next to the rail and two at the terminal edge.
     let status_padding = 1 + u16::from(list.right() == screen.right());
     let status_end = list.width.saturating_sub(status_padding);
-    let preview = task_context(app, &app.selected(), now);
-    let has_preview = |index| index == app.loc.index && !preview.is_empty();
-    let row_height = |index: usize| 1 + u16::from(groups(index)) + u16::from(has_preview(index));
+    let row_height = |index: usize| 1 + u16::from(groups(index));
     let capacity = list.height.saturating_sub(u16::from(workspace));
     let start = if workspace {
         0
@@ -260,26 +247,51 @@ pub(super) fn rows(
         let Some(id) = row["id"].as_str() else {
             text(
                 frame,
-                columns(cell, disclosure_x - 2, cell.width),
+                columns(cell, disclosure_x - 1, cell.width),
                 &row_title(row, Some(now)),
                 p.style(Role::Accent),
             );
-            let cell = columns(cell, disclosure_x - 3, cell.width);
+            let cell = columns(cell, disclosure_x - 2, cell.width);
             p.select(frame.buffer_mut(), cell, current);
             hits.push((cell, Hit::Open(index)));
             continue;
         };
         let muted = row["context"] == true;
         let style = |role| p.style(if muted { Role::Muted } else { role });
+        let emphasised = |style: Style| if muted { p.style(Role::Muted) } else { style };
         let state = super::super::app::display_status(row).unwrap_or("");
-        let chip = format!(
-            "{} {}",
-            crate::vocabulary::status_glyph(state),
-            crate::vocabulary::status_label(state)
-        );
-        let status_width = STATUS_WIDTH.min(status_end);
+        let tight = list.width < TIGHT_LIST_WIDTH;
+        let chip = if tight {
+            format!("[{}]", crate::vocabulary::status_glyph(state))
+        } else {
+            crate::vocabulary::status_label(state).to_owned()
+        };
+        let flow_state = crate::vocabulary::flow_state(row);
+        let (flow_glyph, flow_style) = workspace::flow_mark(app, p, flow_state);
+        let status_width = if tight {
+            TIGHT_STATUS_WIDTH
+        } else {
+            STATUS_WIDTH
+        }
+        .min(status_end);
         let status_x = status_end - status_width;
+        let right_capacity =
+            status_x.saturating_sub(id_x + id.width() as u16 + MIN_TITLE_WIDTH + 3);
+        let mut marker_end = status_x;
+        let progress = progress_spans(row, p, muted);
+        let progress_width = progress.iter().map(Span::width).sum::<usize>() as u16;
+        if progress_width > 0
+            && marker_end.saturating_sub(status_x.saturating_sub(right_capacity))
+                > progress_width + 1
+        {
+            marker_end -= progress_width + 1;
+            frame.render_widget(
+                Paragraph::new(Line::from(progress)),
+                columns(cell, marker_end, progress_width),
+            );
+        }
         let severity = match row["severity"].as_str().filter(|_| list.width >= 60) {
+            Some("low") => "Low",
             Some("medium") => "Medium",
             Some("high") => "High",
             Some("critical") => "Critical",
@@ -290,48 +302,37 @@ pub(super) fn rows(
         } else {
             String::new()
         };
-        let needs_input =
-            if list.width >= 60 && row["type"] != "decision" && row["needs_input"] == true {
-                NEEDS_INPUT
-            } else {
-                ""
-            };
         let severity_width = severity.width() as u16;
-        let needs_width = needs_input.width() as u16;
-        let other_markers_width = severity_width
-            + needs_width
-            + MARKER_GAP * (u16::from(severity_width > 0) + u16::from(needs_width > 0));
-        let blocks_width = (blocks.width() as u16).min(status_x.saturating_sub(
+        let other_markers_width = severity_width + MARKER_GAP * u16::from(severity_width > 0);
+        let blocks_width = (blocks.width() as u16).min(marker_end.saturating_sub(
             id_x + id.width() as u16 + 1 + MARKER_GAP + other_markers_width + STATUS_GAP,
         ));
-        let mut content_end = status_x;
+        let mut content_end = marker_end;
         let mut gap = STATUS_GAP;
-        for (marker, width, role) in [
-            (needs_input, needs_width, Role::Needs),
-            (blocks.as_str(), blocks_width, Role::Muted),
+        for (marker, width, marker_style) in [
+            (blocks.as_str(), blocks_width, p.style(Role::Muted)),
             (
                 severity,
                 severity_width,
-                if severity == "High" {
-                    Role::Failure
-                } else {
-                    Role::Attention
-                },
+                emphasised(p.severity_style(severity)),
             ),
         ] {
-            if width > 0 {
+            if width > 0
+                && content_end.saturating_sub(id_x + id.width() as u16 + MIN_TITLE_WIDTH + 3)
+                    >= width + gap
+            {
                 content_end = content_end.saturating_sub(width + gap);
                 text(
                     frame,
                     columns(cell, content_end, width),
                     marker,
-                    style(role),
+                    marker_style,
                 );
                 gap = MARKER_GAP;
             }
         }
         let prefix = if row["has_children"] != true {
-            " "
+            "·"
         } else if row["expanded"] == true {
             "▾"
         } else {
@@ -344,34 +345,22 @@ pub(super) fn rows(
         let indent = (depth * 2)
             .min(content_end.saturating_sub(id_x + id_width + 1 + MARKER_GAP + MIN_TITLE_WIDTH))
             & !1;
-        let title_x = id_x + indent + id_width + 1;
+        let flow_x = id_x + indent + id_width + 1;
+        let title_x = flow_x + FLOW_MARK_COLUMNS;
         let title_end = content_end.saturating_sub(MARKER_GAP);
         let title_width = title_end.saturating_sub(title_x);
         let title = row_title(row, Some(now));
-        let desc = row["desc"].as_str().unwrap_or("");
-        let can_show_desc =
-            !desc.is_empty() && list.width >= 90 && title.width() + 15 < usize::from(title_width);
-        if let Some(flow) = app.overview.as_ref().and_then(|overview| {
-            overview
-                .flows
-                .iter()
-                .find(|flow| flow["project"] == project && flow["task_id"] == id)
-        }) {
-            let (badge, role) = super::workspace::flow_badge(flow["state"].as_str().unwrap_or(""));
-            if flow["state"] != "closed" {
-                text(
-                    frame,
-                    columns(cell, disclosure_x - 2, 1),
-                    &badge.chars().take(1).collect::<String>(),
-                    style(role),
-                );
-            }
-        }
         text(
             frame,
             columns(cell, disclosure_x, indent),
             &"│ ".repeat(usize::from(indent / 2)),
-            style(Role::Faint),
+            style(Role::Guide),
+        );
+        text(
+            frame,
+            columns(cell, flow_x, 1),
+            flow_glyph,
+            emphasised(flow_style),
         );
         let disclosure = columns(cell, disclosure_x + indent, 2);
         text(frame, disclosure, prefix, style(Role::Muted));
@@ -379,7 +368,7 @@ pub(super) fn rows(
             frame,
             columns(cell, id_x + indent, id_width),
             id,
-            style(Role::Muted),
+            emphasised(p.id_style(row["type"].as_str().unwrap_or(""))),
         );
         text(
             frame,
@@ -387,48 +376,17 @@ pub(super) fn rows(
             &title,
             style(Role::Text),
         );
-        if can_show_desc {
-            let x = title_x + title.width() as u16 + 2;
-            text(
-                frame,
-                columns(cell, x, title_end.saturating_sub(x)),
-                desc,
-                style(Role::Muted),
-            );
-        }
         text(
             frame,
             columns(cell, status_x, status_width),
             &chip,
-            style(status_role(state)),
+            emphasised(workspace::status_style(app, p, state)),
         );
-        if has_preview(index) {
-            let detail = columns(
-                row_within(list, y + 1),
-                title_x.min(if list.x == 0 { 12 } else { 18 }),
-                status_end.saturating_sub(title_x.min(if list.x == 0 { 12 } else { 18 })),
-            );
-            let preview = preview.split_once("”  blocked ").map_or_else(
-                || {
-                    let mut parts = preview.split("  ").collect::<Vec<_>>();
-                    while parts.len() > 1 && parts.join("  ").width() > usize::from(detail.width) {
-                        parts.pop();
-                    }
-                    summary_line(&parts.join("  "), detail.width)
-                },
-                |(quote, age)| {
-                    let suffix = format!("”  blocked {age}");
-                    let width = detail.width.saturating_sub(suffix.width() as u16);
-                    format!("{}{suffix}", summary_line(quote, width))
-                },
-            );
-            text(frame, detail, &preview, p.style(Role::Muted));
-        }
-        let cell = columns(cell, disclosure_x - 3, cell.width);
+        let cell = columns(cell, disclosure_x - 2, cell.width);
         p.select(frame.buffer_mut(), cell, current);
         hits.push((
             Rect {
-                height: 1 + u16::from(has_preview(index)),
+                height: 1,
                 width: if workspace {
                     cell.width.saturating_sub(status_padding)
                 } else {

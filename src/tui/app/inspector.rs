@@ -350,7 +350,9 @@ impl Inspector {
     }
 
     pub fn older_notes_entry(&self) -> Option<Entry> {
-        let older = list(&self.record["notes"]).len().checked_sub(1)?;
+        let older = list(&self.record["notes"])
+            .len()
+            .checked_sub(super::RECENT_NOTES)?;
         if older == 0 {
             return None;
         }
@@ -454,7 +456,7 @@ impl Inspector {
     }
 
     pub fn entries(&self, now: jiff::Timestamp) -> Vec<Entry> {
-        let mut entries = match self.tab {
+        let mut entries: Vec<Entry> = match self.tab {
             TaskTab::Work => {
                 return self
                     .work_sections(now)
@@ -462,7 +464,12 @@ impl Inspector {
                     .flat_map(|(_, rows)| rows)
                     .collect();
             }
-            TaskTab::Flow => vec![],
+            TaskTab::Flow => self
+                .questions
+                .iter()
+                .rev()
+                .map(|event| Entry::row("", InspectorAction::History(event.clone())))
+                .collect(),
             tab => self
                 .questions
                 .iter()
@@ -531,7 +538,7 @@ impl Inspector {
             TaskTab::Decisions => "More decisions",
             TaskTab::Files => "More files",
             TaskTab::Log => "Older entries",
-            TaskTab::Flow => "Older passes",
+            TaskTab::Flow => "Older events",
             TaskTab::Timeline => "Older events",
             TaskTab::Work => return None,
         };
@@ -743,10 +750,17 @@ impl App {
             }
             _ => {
                 task.event_detail = Some(InspectorDetail::Text(format!(
-                    "Technical details\nTask ID: {}\nRevision: {}\nCreated: {}",
+                    "Technical details\nTask ID: {}\nRevision: r{}\nCreated: {}\nUpdated: {}\nGit: {}\nPR: {}\nTitle: {}\nAssignee: {}\nNext step: {}\nDescription: {}",
                     super::task_label(&task.record),
                     task.record["revision"],
                     self.time.exact_with_utc(text(&task.record["created_at"])),
+                    self.time.exact_with_utc(text(&task.record["updated_at"])),
+                    task.record["working_revision"].as_str().unwrap_or("—"),
+                    task.record["pr_url"].as_str().unwrap_or("—"),
+                    text(&task.record["title"]),
+                    text(&task.record["assignee"]),
+                    text(&task.record["next"]),
+                    text(&task.record["desc"]),
                 )));
             }
         }
@@ -907,10 +921,7 @@ impl App {
                 self.start_inspector(json!({"project":project,"id":peer["id"]}))?;
             }
             InspectorAction::AppendLog => {
-                ensure!(
-                    i.can_append_log() && i.tab == TaskTab::Log,
-                    "Open Log on an active top-level task"
-                );
+                ensure!(i.can_append_log(), "Open Log on an active top-level task");
                 self.set_mode(Mode::form(Form::append_log(into_arguments(scope))));
             }
             InspectorAction::History(_) => {}
@@ -930,7 +941,7 @@ impl App {
                 .context("Task ID required")?;
                 let mut filters = json!({"task":task});
                 if logs {
-                    filters["event"] = json!(["log"]);
+                    filters["groups"] = json!(["logs"]);
                 }
                 self.inspector = None;
                 self.set_layer(super::Layer::Task, false);

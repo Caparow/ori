@@ -1,30 +1,9 @@
 use super::*;
 use serde_json::Value;
 
-const FULL_COLUMNS: u16 = 90;
-
-const ID_WIDTH: u16 = 10;
-const PROJECT_WIDTH: u16 = 16;
-const COLUMN_GAP: u16 = 2;
-
 fn line(frame: &mut Frame, rect: Rect, text: &str, style: Style) {
     frame.render_widget(
         Paragraph::new(styled(tree::summary_line(text, rect.width), style)),
-        rect,
-    );
-}
-
-fn heading(frame: &mut Frame, rect: Rect, title: &str, p: &Palette) {
-    let (title, detail) = title.split_once("  ").unwrap_or((title, ""));
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            styled(
-                format!("{}{title}", " ".repeat(browse_indent(rect).into())),
-                p.style(Role::Text),
-            )
-            .bold(),
-            styled(format!("  {detail}"), p.style(Role::Muted)),
-        ])),
         rect,
     );
 }
@@ -94,53 +73,21 @@ pub(super) fn option_count(row: &Value) -> usize {
         .unwrap_or_else(|| row["options"].as_array().map_or(0, Vec::len))
 }
 
-fn selected_line(app: &App, row: &Value, inbox: bool, width: u16) -> String {
-    if row["resolution"] == "answered" {
-        let reason = row["reason"].as_str().filter(|reason| !reason.is_empty());
-        return format!(
-            "{} · {}{}",
-            row["answer"].as_str().unwrap_or(""),
-            answer_kind(row),
-            reason.map_or_else(String::new, |reason| format!("  “{reason}”")),
-        );
-    }
-    let project = !inbox;
-    let path = |width| context_path(app, row, project, width);
-    if row["type"] == "decision" {
-        let count = option_count(row);
-        let options = if count == 0 {
-            "written answer".into()
+/// The parts cut to `width` columns: the part that overflows ends in an ellipsis, later parts are dropped.
+fn fit_parts(parts: Vec<(String, Role)>, width: u16) -> Vec<(String, Role)> {
+    let mut left = width;
+    let mut fitted = Vec::new();
+    for (text, role) in parts {
+        let columns = text.width() as u16;
+        if columns <= left {
+            left -= columns;
+            fitted.push((text, role));
         } else {
-            crate::vocabulary::counted(count as u64, "option")
-        };
-        let context = path(width.saturating_sub(options.width() as u16 + 3));
-        return if context.is_empty() {
-            options
-        } else {
-            format!("{context} · {options}")
-        };
+            fitted.push((tree::summary_line(&text, left), role));
+            break;
+        }
     }
-    let reason = match row["queue"].as_str() {
-        Some("in_progress") => row["next"].as_str().map(|value| format!("Next: {value}")),
-        Some("blocked") => row["reason"].as_str().map(|value| format!("“{value}”")),
-        Some("waiting") => row["wait"]["reason"]
-            .as_str()
-            .map(|value| format!("“{value}”")),
-        _ => None,
-    };
-    let Some(reason) = reason else {
-        return path(width);
-    };
-    let project_width = row["project"]
-        .as_str()
-        .map_or(0, |project| app.label(project).width() as u16);
-    let reason = tree::summary_line(&reason, width.saturating_sub(project_width + 3));
-    let context = path(width.saturating_sub(reason.width() as u16 + 3));
-    if context.is_empty() {
-        reason
-    } else {
-        format!("{context} · {reason}")
-    }
+    fitted
 }
 
 fn age(row: &Value, key: &str, now: Timestamp) -> String {
@@ -149,66 +96,85 @@ fn age(row: &Value, key: &str, now: Timestamp) -> String {
         .map_or_else(String::new, |at| super::super::time::relative(at, now))
 }
 
-fn right_column(row: &Value, wide: bool, now: Timestamp) -> (String, Role) {
-    let decision = row["type"] == "decision";
-    if decision {
-        if row["resolution"] == "answered" {
-            return (
-                format!("{} ✓ Answered", age(row, "answered_at", now)),
-                Role::Muted,
-            );
-        }
-        let age = age(row, "created_at", now);
-        let asker = row["asker"]["agent"]
-            .as_str()
-            .or(row["author"]["agent"].as_str());
-        return (
-            match asker.filter(|_| wide && !age.is_empty()) {
-                Some(asker) => format!("{asker} · {age}"),
-                None => age,
-            },
-            Role::Muted,
-        );
-    }
+fn right_column(
+    app: &App,
+    row: &Value,
+    now: Timestamp,
+    wait_key_columns: u16,
+) -> Vec<(String, Role)> {
+    let project = row["project"]
+        .as_str()
+        .map(|path| app.label(path))
+        .unwrap_or("");
     match row["queue"].as_str() {
-        Some("blocked") => (
-            format!("blocked {}", age(row, "recorded_at", now))
-                .trim_end()
-                .into(),
-            Role::Failure,
+        Some("blocked") => with_project(
+            app,
+            project,
+            (
+                severity_label(row["severity"].as_str().unwrap_or("blocked")),
+                Role::Failure,
+            ),
         ),
-        Some("waiting") => (
-            row["wait"]["key"]
-                .as_str()
-                .filter(|key| !key.is_empty())
-                .map_or_else(
-                    || "waiting on a reply".into(),
-                    |key| format!("waiting on {key}"),
+        Some("waiting") => with_project(
+            app,
+            project,
+            (
+                format!(
+                    "await: {}",
+                    tree::summary_line(row["wait"]["key"].as_str().unwrap_or(""), wait_key_columns)
                 ),
-            Role::Needs,
+                Role::Needs,
+            ),
         ),
-        Some("in_progress") => match row["flow_state"].as_str() {
-            Some("running") => ("● Flow running".into(), Role::Success),
-            Some("paused") => ("‖ Flow paused".into(), Role::Attention),
-            _ => (String::new(), Role::Muted),
-        },
-        _ => (String::new(), Role::Muted),
+        Some("in_progress") => {
+            let assignee = row["assignee"].as_str().unwrap_or(UNASSIGNED);
+            let mut parts = vec![(assignee.to_owned(), Role::Muted)];
+            if app.loc.project.is_none() {
+                parts.push((" · ".to_owned(), Role::Muted));
+                parts.push((project.to_owned(), Role::Ident));
+            }
+            parts
+        }
+        _ if row["type"] == "decision" => {
+            if matches!(app.loc.view, View::Inbox(_)) {
+                let status = crate::vocabulary::display_status(row).unwrap_or("");
+                let mut parts = vec![(
+                    crate::vocabulary::status_label(status).to_owned(),
+                    status_role(status),
+                )];
+                if app.loc.project.is_none() {
+                    parts.push((" · ".to_owned(), Role::Muted));
+                    parts.push((project.to_owned(), Role::Ident));
+                }
+                parts
+            } else if app.loc.project.is_some() {
+                vec![(age(row, "created_at", now), Role::Muted)]
+            } else {
+                vec![(project.to_owned(), Role::Ident)]
+            }
+        }
+        _ => Vec::new(),
     }
 }
 
-fn project_and_status(
-    app: &App,
-    row: &Value,
-    width: u16,
-    now: Timestamp,
-) -> (String, String, Role) {
-    let name = row["project"].as_str().map_or("", |path| app.label(path));
-    let (status, role) = right_column(row, true, now);
-    (
-        tree::summary_line(name, PROJECT_WIDTH),
-        tree::summary_line(&status, width / 2),
-        role,
-    )
+const WAIT_KEY_COLUMNS: u16 = 10;
+const UNASSIGNED: &str = "unassigned";
+
+pub(super) fn severity_label(severity: &str) -> String {
+    let mut chars = severity.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// In All Projects a row also names its project.
+fn with_project(app: &App, project: &str, part: (String, Role)) -> Vec<(String, Role)> {
+    let mut parts = vec![part];
+    if app.loc.project.is_none() {
+        parts.push((" · ".to_owned(), Role::Muted));
+        parts.push((project.to_owned(), Role::Ident));
+    }
+    parts
 }
 
 struct Group {
@@ -222,13 +188,32 @@ fn groups(app: &App, inbox: bool) -> Vec<Group> {
         let noun = match app.loc.view {
             View::Inbox(crate::tui::app::DecisionFilter::Open) => "open",
             View::Inbox(crate::tui::app::DecisionFilter::Answered) => "answered",
-            _ => "decisions",
+            _ => "decision",
         };
         groups.extend(
             app.grouped_decisions(&app.rows)
                 .into_iter()
                 .map(|(project, rows)| Group {
-                    heading: format!("{}  {} {noun}", app.label(project), rows.len()),
+                    heading: format!(
+                        "{} · {} {noun}{}{}",
+                        app.label(project),
+                        rows.len(),
+                        if rows.len() == 1 || noun != "decision" {
+                            ""
+                        } else {
+                            "s"
+                        },
+                        match app.loc.view {
+                            View::Inbox(crate::tui::app::DecisionFilter::Open) => " · oldest first",
+                            View::Inbox(crate::tui::app::DecisionFilter::Answered)
+                                if app.list_complete() =>
+                                " · newest answer first",
+                            View::Inbox(crate::tui::app::DecisionFilter::Answered)
+                                if !app.next.is_null() =>
+                                " · more pages available",
+                            _ => "",
+                        }
+                    ),
                     rows,
                 }),
         );
@@ -252,6 +237,117 @@ struct QueueRow<'a> {
     group_start: bool,
 }
 
+const UNAVAILABLE_LAYER_COLUMNS: u16 = 100;
+const UNAVAILABLE_LAYER_KEYS: &str = "↑↓ select · r retry · esc or backspace back";
+const UNAVAILABLE_LAYER_CHROME_ROWS: u16 = 2;
+
+/// The first selectable row of a view over several projects with two or more unreadable ones.
+pub(super) fn unavailable_line(
+    frame: &mut Frame,
+    app: &App,
+    rect: Rect,
+    selected: bool,
+    hits: &mut Hits,
+    p: &DrawContext<'_>,
+) {
+    let projects = app.unavailable_rows();
+    let names = projects
+        .iter()
+        .map(|row| app.label(row["project"].as_str().expect("project path")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    line(
+        frame,
+        rect,
+        &format!(" ! {} · {names}", unavailable_title(projects.len())),
+        p.style(Role::Failure),
+    );
+    p.select(frame.buffer_mut(), rect, selected);
+    hits.push((
+        rect,
+        Hit::Cmd(Command::Navigate(Navigation::UnavailableProjects)),
+    ));
+}
+
+/// The layer over the list that gives each unreadable project its cause and fix.
+pub(super) fn unavailable_layer(frame: &mut Frame, app: &App, area: Rect, p: &DrawContext<'_>) {
+    let projects = app.unavailable_rows();
+    if projects.is_empty() {
+        return;
+    }
+    let width = area.width.min(UNAVAILABLE_LAYER_COLUMNS);
+    let inner = super::shell::modal(
+        frame,
+        area,
+        width,
+        area.height,
+        &unavailable_title(projects.len()),
+        p,
+    );
+    let text_width = inner.width.saturating_sub(2);
+    let blocks = projects
+        .iter()
+        .map(|row| {
+            let name = app.label(row["project"].as_str().expect("project path"));
+            let error = &row["error"];
+            let cause = super::workspace::error_headline(error);
+            let fix = error["fix"].as_str().expect("project read error fix");
+            let heading = Paragraph::new(Line::from(vec![
+                styled(clean(name), p.style(Role::Text).bold()),
+                styled(format!("  {}.", clean(cause)), p.style(Role::Failure)),
+            ]))
+            .wrap(Wrap { trim: true });
+            let detail =
+                Paragraph::new(styled(clean(fix), p.style(Role::Muted))).wrap(Wrap { trim: true });
+            let heights = (
+                heading.line_count(text_width) as u16,
+                detail.line_count(text_width) as u16,
+            );
+            (heading, detail, heights)
+        })
+        .collect::<Vec<_>>();
+    let available = inner.height.saturating_sub(UNAVAILABLE_LAYER_CHROME_ROWS);
+    let cursor = app.unavailable_cursor.min(blocks.len() - 1);
+    let height_of = |index: usize| blocks[index].2.0 + blocks[index].2.1;
+    let mut start = cursor;
+    let mut used = height_of(cursor);
+    while start > 0 && used + height_of(start - 1) <= available {
+        start -= 1;
+        used += height_of(start);
+    }
+    let mut y = 0;
+    for (index, (heading, detail, (heading_rows, detail_rows))) in
+        blocks.into_iter().enumerate().skip(start)
+    {
+        if y + heading_rows + detail_rows > available {
+            break;
+        }
+        let head = Rect::new(inner.x + 1, inner.y + y, text_width, heading_rows);
+        let body = Rect::new(
+            inner.x + 1,
+            inner.y + y + heading_rows,
+            text_width,
+            detail_rows,
+        );
+        frame.render_widget(heading, head);
+        frame.render_widget(detail, body);
+        let block = Rect::new(
+            inner.x,
+            inner.y + y,
+            inner.width,
+            heading_rows + detail_rows,
+        );
+        p.select(frame.buffer_mut(), block, index == cursor);
+        y += heading_rows + detail_rows;
+    }
+    line(
+        frame,
+        Rect::new(inner.x + 1, inner.bottom() - 1, text_width, 1),
+        UNAVAILABLE_LAYER_KEYS,
+        p.style(Role::Muted),
+    );
+}
+
 pub(super) fn render(
     frame: &mut Frame,
     app: &App,
@@ -269,7 +365,9 @@ pub(super) fn render(
     } else {
         area
     };
-    if let View::Inbox(state) = app.loc.view {
+    if let View::Inbox(state) = app.loc.view
+        && is_short(frame.area())
+    {
         let rect = row_within(area, 1);
         line(
             frame,
@@ -331,72 +429,64 @@ pub(super) fn render(
             p.style(Role::Muted),
         );
     }
-    let mut y = if inbox { 3 } else { 1 };
-    if !inbox && (!app.rows.is_empty() || app.loc.owner["unavailable_notice"].is_string()) {
-        let count = |i: usize| app.loc.owner["needs_counts"][i].as_u64().unwrap_or(0);
-        let header = format!(
-            "Needs you  {} · {} waiting on a reply · {} blocked",
-            crate::vocabulary::counted(count(0), "decision"),
-            count(2),
-            count(1),
-        );
-        heading(frame, row_within(area, y), &header, p);
-        y += 2;
-        if let Some(notice) = app.loc.owner["unavailable_notice"].as_str() {
-            for project in app.loc.owner["projects"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["error"].is_object())
-            {
-                let path = project["project"].as_str().unwrap();
-                let key = app.distinct_key(path);
-                let name = app.label(path);
-                let project_name = if key.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{key}  {name}")
-                };
-                let error = &project["error"];
-                let message = error["message"]
-                    .as_str()
-                    .unwrap()
-                    .split(": ")
-                    .next()
-                    .unwrap()
-                    .trim_end_matches('.');
-                let title = Paragraph::new(styled(
-                    clean(&format!("! {project_name} — {message}.")),
-                    p.style(Role::Failure).bold(),
-                ))
-                .wrap(Wrap { trim: true });
-                let mut block =
-                    super::workspace::columns(super::workspace::below(area, y), 2, area.width);
-                block.height = block.height.min(title.line_count(block.width) as u16);
-                frame.render_widget(title, block);
-                y += block.height;
-                let fix = error["fix"].as_str().unwrap();
-                let body = Paragraph::new(styled(clean(fix), p.style(Role::Text)))
-                    .wrap(Wrap { trim: true });
-                let mut block =
-                    super::workspace::columns(super::workspace::below(area, y), 2, area.width);
-                block.height = block.height.min(body.line_count(block.width) as u16);
-                frame.render_widget(body, block);
-                y += block.height;
-            }
-            if notice.contains("previously loaded work") {
-                line(
-                    frame,
-                    row_within(area, y),
-                    "  Showing previously loaded work.",
-                    p.style(Role::Muted),
-                );
-                y += 1;
-            }
+    let collapsed = app.unavailable_line_applies();
+    let mut y = if inbox && is_short(frame.area()) {
+        3
+    } else {
+        1
+    };
+    let unreadable: Vec<&Value> = app
+        .overview
+        .as_ref()
+        .map(|overview| overview.projects())
+        .into_iter()
+        .flatten()
+        .filter(|row| row["error"].is_object() && app.in_scope(row))
+        .collect();
+    if !unreadable.is_empty() {
+        let notice = app.loc.owner["unavailable_notice"].as_str().unwrap_or("");
+        for project in unreadable.into_iter().filter(|_| !collapsed) {
+            let path = project["project"].as_str().expect("project path");
+            let key = app.distinct_key(path);
+            let name = app.label(path);
+            let project_name = if key.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{key}  {name}")
+            };
+            let error = &project["error"];
+            let message = super::workspace::error_headline(error);
+            let title = Paragraph::new(styled(
+                clean(&format!("! {project_name} could not be read: {message}.")),
+                p.style(Role::Failure).bold(),
+            ))
+            .wrap(Wrap { trim: true });
+            let mut block =
+                super::workspace::columns(super::workspace::below(area, y), 2, area.width);
+            block.height = block.height.min(title.line_count(block.width) as u16);
+            frame.render_widget(title, block);
+            y += block.height;
+            let fix = error["fix"].as_str().expect("project read error fix");
+            let body =
+                Paragraph::new(styled(clean(fix), p.style(Role::Text))).wrap(Wrap { trim: true });
+            let mut block =
+                super::workspace::columns(super::workspace::below(area, y), 2, area.width);
+            block.height = block.height.min(body.line_count(block.width) as u16);
+            frame.render_widget(body, block);
+            y += block.height;
+        }
+        if notice.contains("previously loaded work") {
+            line(
+                frame,
+                row_within(area, y),
+                "  Showing previously loaded work.",
+                p.style(Role::Muted),
+            );
             y += 1;
-            if app.rows.is_empty() {
-                return;
-            }
+        }
+        y += u16::from(!collapsed);
+        if app.rows.is_empty() && !inbox {
+            return;
         }
     }
     if app.rows.is_empty() {
@@ -433,6 +523,29 @@ pub(super) fn render(
                     ],
                 )
             };
+            if !inbox
+                && !app.projects.is_empty()
+                && area.width >= 40
+                && area.height.saturating_sub(y) >= 6
+            {
+                let body = Paragraph::new(vec![
+                    Line::from(styled(heading.trim(), p.style(Role::Text)).bold()),
+                    Line::from(styled(detail[0].trim(), p.style(Role::Muted))),
+                    Line::from(styled(detail[1].trim(), p.style(Role::Muted))),
+                ])
+                .wrap(Wrap { trim: true });
+                let width = area.width - 4;
+                let height = (body.line_count(width - 2) as u16 + 2).min(area.height - y);
+                let rect = Rect::new(area.x + 2, area.y + y, width, height);
+                p.fill(frame.buffer_mut(), rect);
+                let box_widget = Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(p.style(Role::Faint));
+                let inner = box_widget.inner(rect);
+                frame.render_widget(box_widget, rect);
+                frame.render_widget(body, inner);
+                return;
+            }
             let indent = if inbox { browse_indent(area) } else { 2 };
             line(
                 frame,
@@ -485,33 +598,24 @@ pub(super) fn render(
         .iter()
         .position(|row| row.index == app.loc.index)
         .unwrap_or(0);
-    let context = selected_line(
-        app,
-        &app.rows[app.loc.index],
-        inbox,
-        area.width
-            .saturating_sub(ID_WIDTH + (browse_indent(area) + 2)),
-    );
-    let detail = usize::from(!context.is_empty() && owner_id_present(&app.rows[app.loc.index]));
-    let right_columns_width = (area.width >= FULL_COLUMNS && !inbox).then(|| {
-        rows.iter()
-            .map(|row| &app.rows[row.index])
-            .filter(|data| owner_id_present(data))
-            .map(|data| {
-                let (project, status, _) = project_and_status(app, data, area.width, now);
-                (project.width() + status.width()) as u16 + COLUMN_GAP
-            })
-            .max()
-            .unwrap_or(0)
-    });
     let show_more = area.width >= 80;
-    let mut used = 1
-        + detail
+    let id_column = workspace::id_column_width(&app.rows);
+    let terminal_width = frame.area().width;
+    let height_of = |row: &QueueRow| {
+        1 + usize::from(stacked(
+            app,
+            &app.rows[row.index],
+            (terminal_width, area.width),
+            now,
+        ))
+    };
+    let mut used = height_of(&rows[selected])
         + usize::from(!rows[selected].heading.is_empty())
         + usize::from(show_more && selected + 1 < rows.len());
     let mut start = selected;
     while start > 0 {
-        let extra = 1 + 2 * usize::from(rows[start].group_start && !rows[start].heading.is_empty());
+        let extra = height_of(&rows[start - 1])
+            + usize::from(rows[start].group_start && !rows[start].heading.is_empty());
         if used + extra > height {
             break;
         }
@@ -520,14 +624,13 @@ pub(super) fn render(
     }
     let mut end = start;
     for (offset, row) in rows.iter().enumerate().skip(start) {
-        let heading_rows = if offset == start && !row.heading.is_empty() {
+        let heading_rows = if (offset == start || row.group_start) && !row.heading.is_empty() {
             1
-        } else if row.group_start && !row.heading.is_empty() {
-            2
         } else {
             0
         };
-        let needed = heading_rows + 1 + if offset == selected { detail } else { 0 };
+        let row_height = height_of(row);
+        let needed = heading_rows + row_height;
         if needed + usize::from(show_more && offset + 1 < rows.len())
             > usize::from(area.height.saturating_sub(y))
         {
@@ -535,21 +638,35 @@ pub(super) fn render(
         }
         if heading_rows > 0 {
             y += heading_rows as u16 - 1;
-            heading(frame, row_within(area, y), row.heading, p);
+            let label = if inbox {
+                row.heading.to_owned()
+            } else {
+                let title = row.heading.split("  ").next().unwrap_or("");
+                if matches!(
+                    title,
+                    "Decisions" | "Blocked" | "Waiting on a reply" | "In progress"
+                ) {
+                    title.to_uppercase()
+                } else {
+                    title.to_owned()
+                }
+            };
+            super::workspace::section_heading(frame, row_within(area, y), &label, p);
             y += 1;
         }
         let rect = row_within(area, y);
         let data = &app.rows[row.index];
         let current = offset == selected;
         if owner_id_present(data) {
-            draw_row(frame, app, rect, data, right_columns_width, p, now);
+            let second = (row_height > 1).then(|| row_within(area, y + 1));
+            draw_row(frame, app, rect, (data, id_column), second, p, now);
         } else {
             line(
                 frame,
                 rect,
                 &format!(
                     "{}{}",
-                    " ".repeat(usize::from((browse_indent(area) + 2) + ID_WIDTH)),
+                    " ".repeat(usize::from((browse_indent(area) + 2) + id_column)),
                     row_title(data, Some(now))
                 ),
                 p.style(if data["more_decisions"] == true {
@@ -559,20 +676,11 @@ pub(super) fn render(
                 }),
             );
         }
-        let rect = super::workspace::columns(rect, (browse_indent(area) + 2) - 1, rect.width);
+        let mut rect = super::workspace::columns(rect, 1, rect.width.saturating_sub(2));
+        rect.height = row_height as u16;
         p.select(frame.buffer_mut(), rect, current);
         hits.push((rect, Hit::Open(row.index)));
-        y += 1;
-        if current && detail > 0 {
-            let rect = row_within(area, y);
-            let value = format!(
-                "{}{context}",
-                " ".repeat(usize::from((browse_indent(area) + 2) + ID_WIDTH))
-            );
-            line(frame, rect, &value, p.style(Role::Muted));
-            hits.push((rect, Hit::Open(row.index)));
-            y += 1;
-        }
+        y += row_height as u16;
         end = offset + 1;
     }
     if show_more && end < rows.len() {
@@ -601,59 +709,170 @@ pub(super) fn render(
     }
 }
 
+const OPEN_DECISION_GLYPH: &str = "?";
+
 fn owner_id_present(row: &Value) -> bool {
     super::super::app::owner_id(row).is_string()
+}
+
+/// Where a row's first glyph sits; a row without one starts its ID here.
+const GLYPH_COLUMN: u16 = 2;
+/// Where the ID starts after a first glyph and its space; titles of all groups start after it.
+const ID_AFTER_GLYPH_COLUMN: u16 = 4;
+
+/// Blocked and in-progress rows are task rows and carry the flow mark; decision rows and the
+/// rows about waiting flows do not (book S8).
+fn task_flow_mark(app: &App, p: &Palette, data: &Value) -> Option<(&'static str, Style)> {
+    if !matches!(data["queue"].as_str(), Some("blocked" | "in_progress")) {
+        return None;
+    }
+    let state = crate::vocabulary::flow_state(data);
+    Some(workspace::flow_mark(app, p, state))
 }
 
 fn draw_row(
     frame: &mut Frame,
     app: &App,
     rect: Rect,
-    data: &Value,
-    right_columns_width: Option<u16>,
+    (data, id_column): (&Value, u16),
+    second: Option<Rect>,
     p: &Palette,
     now: Timestamp,
 ) {
-    let (project, right, role) = if right_columns_width.is_some() {
-        project_and_status(app, data, rect.width, now)
-    } else {
-        let (right, role) = right_column(
-            data,
-            rect.width
-                >= if matches!(app.loc.view, View::Inbox(_)) {
-                    72
-                } else {
-                    FULL_COLUMNS
-                },
-            now,
-        );
-        (String::new(), right, role)
+    let right = right_column(
+        app,
+        data,
+        now,
+        if second.is_some() {
+            u16::MAX
+        } else {
+            WAIT_KEY_COLUMNS
+        },
+    );
+    let (glyph, role) = match data["queue"].as_str() {
+        Some("blocked") => (None, Role::Failure),
+        Some("waiting") => (Some(workspace::flow_mark(app, p, "waiting")), Role::Needs),
+        Some("in_progress") => (None, Role::Progress),
+        _ if data["type"] == "decision" && data["resolution"] != "answered" => (
+            Some((OPEN_DECISION_GLYPH, p.style(Role::Needs))),
+            Role::Needs,
+        ),
+        _ => {
+            let status = crate::vocabulary::display_status(data).unwrap_or("");
+            (
+                Some((
+                    crate::vocabulary::status_glyph(status),
+                    p.style(status_role(status)),
+                )),
+                status_role(status),
+            )
+        }
     };
     let id = task_label(data);
-    let row_width = rect.width.saturating_sub(browse_indent(rect) + 2);
-    let id_limit =
-        right_columns_width.map_or(row_width, |width| row_width.saturating_sub(width + 3));
-    let id_width = ID_WIDTH.max(id.width() as u16 + 2).min(id_limit);
-    let available = row_width.saturating_sub(id_width + 3);
-    let right_width = right.width().min(usize::from(available)) as u16;
-    let title_width = available.saturating_sub(
-        right_width + project.width() as u16 + if project.is_empty() { 0 } else { COLUMN_GAP },
-    );
-    let title = tree::summary_line(&row_title(data, Some(now)), title_width);
-    let span = |s: String, width: u16, role| {
-        let pad = usize::from(width).saturating_sub(s.width());
-        styled(s + &" ".repeat(pad), p.style(role))
+    let right_text_width = right.iter().map(|(text, _)| text.width()).sum::<usize>() as u16;
+    let right_width = if second.is_some() {
+        right_text_width
+    } else {
+        right_text_width.min(rect.width / 3)
     };
-    let spans = vec![
-        Span::raw(" ".repeat((browse_indent(rect) + 2).into())),
-        span(tree::summary_line(&id, id_width), id_width, Role::Muted),
-        styled(format!("{title}  "), p.style(Role::Text)),
-        span(
-            project,
-            available.saturating_sub(right_width + title.width() as u16),
-            Role::Muted,
+    let right = fit_parts(right, right_width);
+    let spans = Line::from(
+        right
+            .into_iter()
+            .enumerate()
+            .map(|(at, (text, role))| {
+                let style = if at == 0 && data["queue"] == "blocked" {
+                    workspace::status_style(app, p, "blocked")
+                } else {
+                    p.style(role)
+                };
+                styled(text, style)
+            })
+            .collect::<Vec<_>>(),
+    );
+    let has_glyph = glyph.is_some();
+    if let Some((glyph, style)) = glyph {
+        workspace::text(
+            frame,
+            workspace::columns(rect, GLYPH_COLUMN, 1),
+            glyph,
+            style,
+        );
+    }
+    let mark = task_flow_mark(app, p, data);
+    let id_x = if has_glyph {
+        ID_AFTER_GLYPH_COLUMN
+    } else {
+        GLYPH_COLUMN
+    };
+    let title_x = |id_width: u16| ID_AFTER_GLYPH_COLUMN + id_width + 1;
+    let draw_mark = |frame: &mut Frame, id_width: u16| {
+        if let Some((glyph, style)) = mark {
+            workspace::text(
+                frame,
+                workspace::columns(rect, id_x + id_width + 1, 1),
+                glyph,
+                style,
+            );
+        }
+    };
+    if let Some(second) = second {
+        let id_width = id_column.min(rect.width.saturating_sub(12));
+        workspace::text(
+            frame,
+            workspace::columns(rect, id_x, id_width),
+            &id,
+            p.style(role),
+        );
+        draw_mark(frame, id_width);
+        workspace::text(
+            frame,
+            workspace::columns(
+                rect,
+                title_x(id_width),
+                rect.width.saturating_sub(title_x(id_width) + 1),
+            ),
+            &row_title(data, Some(now)),
+            p.style(role),
+        );
+        frame.render_widget(
+            Paragraph::new(spans),
+            workspace::columns(second, title_x(id_width), right_text_width),
+        );
+        return;
+    }
+    let right_x = rect.width.saturating_sub(right_width + 1);
+    let id_width = id_column.min(right_x.saturating_sub(12));
+    workspace::text(
+        frame,
+        workspace::columns(rect, id_x, id_width),
+        &id,
+        p.style(role),
+    );
+    draw_mark(frame, id_width);
+    workspace::text(
+        frame,
+        workspace::columns(
+            rect,
+            title_x(id_width),
+            right_x.saturating_sub(title_x(id_width) + 1),
         ),
-        styled(tree::summary_line(&right, right_width), p.style(role)),
-    ];
-    frame.render_widget(Paragraph::new(Line::from(spans)), rect);
+        &row_title(data, Some(now)),
+        p.style(role),
+    );
+    frame.render_widget(
+        Paragraph::new(spans),
+        workspace::columns(rect, right_x, right_width),
+    );
+}
+
+/// Whether a row's right-hand fields move to a second line (book T20).
+fn stacked(app: &App, data: &Value, (terminal, width): (u16, u16), now: Timestamp) -> bool {
+    owner_id_present(data)
+        && terminal < super::WIDE_ROW_WIDTH
+        && right_column(app, data, now, u16::MAX)
+            .iter()
+            .map(|(text, _)| text.width())
+            .sum::<usize>() as u16
+            > width / 3
 }

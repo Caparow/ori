@@ -1,4 +1,4 @@
-use super::{App, Pending, View, take_field};
+use super::{App, Pending, View, take_field, unavailable_title};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -48,7 +48,7 @@ pub(crate) struct TaskTree {
     pub(crate) dirty: bool,
     pub(super) interrupted: bool,
     demand: HashMap<Value, Demand>,
-    pub(crate) query: String,
+    pub(crate) filters: super::workspace::TaskFilters,
     matches: Vec<Value>,
     matches_filter: super::TaskFilter,
     cursor: Value,
@@ -71,8 +71,11 @@ fn root() -> Value {
     Value::Null
 }
 impl TaskTree {
+    pub(crate) fn filtering(&self) -> bool {
+        self.filters.is_active()
+    }
     fn different_segment(&self) -> bool {
-        self.query.is_empty() && self.branches_filter != self.filter
+        !self.filtering() && self.branches_filter != self.filter
     }
 
     pub(super) fn cancel_refresh(&mut self) {
@@ -197,7 +200,7 @@ impl App {
             self.tree.cursor = Value::Null;
             self.tree.dirty = true;
         }
-        self.loc.owner = json!(self.tree.query);
+        self.loc.owner = self.tree.filters.to_owner();
         if let Some(position) = self.tree.positions.get(&filter) {
             self.loc.index = position.index;
             self.tree.selected_id = position.selected.clone();
@@ -215,7 +218,7 @@ impl App {
             .and_then(|r| r.get("id"))
             .or_else(|| self.tree.positions.get(&self.tree.filter)?.first.as_ref());
         let mut rows = Vec::new();
-        if self.tree.query.is_empty() {
+        if !self.tree.filtering() {
             if !self.tree.different_segment() {
                 self.tree.flatten(&root(), 0, &mut rows);
             }
@@ -239,7 +242,7 @@ impl App {
         self.status.clear();
     }
     fn query_children(&mut self, owner: Value, cursor: Value) {
-        let mut args = json!({"project":self.tree.project,"limit":PAGE,"view":self.tree.filter});
+        let mut args = json!({"project":self.tree.project,"limit":PAGE,"view":self.tree.filter,"exclude_decisions":true});
         if owner.is_null() {
             args["root"] = json!(true);
         } else {
@@ -321,9 +324,9 @@ impl App {
         }
         if let Some(unavailable) = data["unavailable"]
             .as_array()
-            .filter(|rows| !rows.is_empty())
+            .filter(|rows| !rows.is_empty() && !self.unavailable_line_applies())
         {
-            let status = format!("{} unavailable. Check project access.", unavailable.len());
+            let status = unavailable_title(unavailable.len());
             if let Some(build) = &mut self.tree.build {
                 build.status = status;
             } else {
@@ -439,16 +442,16 @@ impl App {
             restarted,
             ..Build::default()
         });
-        if self.tree.query.is_empty() {
-            self.query_children(root(), Value::Null);
-        } else {
+        if self.tree.filtering() {
             self.query_filter(Value::Null);
+        } else {
+            self.query_children(root(), Value::Null);
         }
     }
 
-    pub(crate) fn filter_tree(&mut self, text: String) {
-        self.tree.query = text;
-        self.loc.owner = json!(self.tree.query);
+    pub(crate) fn filter_tree(&mut self, filters: impl Into<super::workspace::TaskFilters>) {
+        self.tree.filters = filters.into();
+        self.loc.owner = self.tree.filters.to_owner();
         self.tree.positions.clear();
         self.tree.selected_id = None;
         self.tree.match_pages = 0;
@@ -462,7 +465,11 @@ impl App {
     }
 
     fn query_filter(&mut self, cursor: Value) {
-        let mut args = json!({"project":self.loc.project,"text":self.tree.query,"view":self.tree.filter,"limit":50});
+        let mut args = self.tree.filters.arguments();
+        args["project"] = json!(self.loc.project);
+        args["view"] = json!(self.tree.filter);
+        args["limit"] = json!(50);
+        args["exclude_decisions"] = json!(true);
         let more = !cursor.is_null();
         if more {
             args["cursor"] = cursor;
@@ -549,7 +556,7 @@ impl App {
         if self.error || self.busy() && self.tree.build.is_none() {
             return;
         }
-        if !self.tree.query.is_empty() && !self.tree.cursor.is_null() {
+        if self.tree.filtering() && !self.tree.cursor.is_null() {
             self.more_matches();
         } else if let Some(owner) = self
             .rows
@@ -569,7 +576,7 @@ impl App {
             self.more_matches();
             return Ok(());
         }
-        if !self.tree.query.is_empty() {
+        if self.tree.filtering() {
             return Ok(());
         }
         if let Some(owner) = row.get("page_owner") {
@@ -596,7 +603,7 @@ impl App {
     }
     pub(crate) fn tree_left(&mut self) {
         let row = self.selected();
-        if row["expanded"] == true {
+        if row["expanded"] == true && !self.tree.filtering() {
             let addr = &row["id"];
             self.tree.demand.entry(addr.clone()).or_default().expanded = false;
             self.render_tree(Some(addr));
@@ -612,7 +619,7 @@ impl App {
             self.workspace_fold(self.selected()["expanded"] != true);
             return Ok(());
         }
-        if !self.tree.query.is_empty() {
+        if self.tree.filtering() {
             return Ok(());
         }
         if self.selected()["expanded"] == true {

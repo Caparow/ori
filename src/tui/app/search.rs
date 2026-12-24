@@ -1,4 +1,4 @@
-use super::{App, Layer, Pending, Query, Reply, View};
+use super::{App, Layer, Pending, Query, Reply, TaskTab, View};
 use crate::operations::into_arguments;
 use crate::tui::{
     form::Editor,
@@ -6,15 +6,17 @@ use crate::tui::{
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 const MODES: [(&str, &str); 4] = [
     ("ranked", "Best match"),
-    ("exact", "Exact"),
+    ("exact", "Exact text"),
     ("regex", "Pattern"),
     ("semantic", "Similar meaning"),
 ];
 const SEMANTIC_MODE: usize = 3;
 const MAX_FIELDS: usize = 2;
+const CLOSED_STATUS: &str = "closed";
 const MAX_EMPTY_PAGES: usize = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,10 +25,30 @@ pub(in crate::tui) enum Focus {
     Scope,
     Mode,
     Closed,
+    Type,
+    Status,
+    Field,
 }
+const FIELDS: &[(&str, &[&str])] = &[
+    ("Titles", &["title"]),
+    ("Descriptions", &["description"]),
+    ("Requirements", &["requirements"]),
+    ("Notes", &["note"]),
+    ("Logs", &["log"]),
+    ("Decisions", &["question", "option", "answer", "reason"]),
+    ("Files", &["name", "filename", "file"]),
+];
 
 impl Focus {
-    const ORDER: [Self; 4] = [Self::Query, Self::Scope, Self::Mode, Self::Closed];
+    const ORDER: [Self; 7] = [
+        Self::Query,
+        Self::Scope,
+        Self::Mode,
+        Self::Closed,
+        Self::Type,
+        Self::Status,
+        Self::Field,
+    ];
 
     pub fn step(self, delta: isize) -> Self {
         Self::ORDER[(self as isize + delta).rem_euclid(Self::ORDER.len() as isize) as usize]
@@ -35,13 +57,14 @@ impl Focus {
 
 pub(in crate::tui) struct TaskMatch {
     pub record: Value,
+    tab: TaskTab,
     pub title: Option<Value>,
     pub fields: Vec<Value>,
 }
 
 #[derive(Clone)]
 pub(in crate::tui) enum Selection {
-    Task(Value),
+    Task(Value, TaskTab),
     File(Value),
 }
 
@@ -59,8 +82,8 @@ pub(in crate::tui) fn title_field(hit: &Value) -> bool {
     }
 }
 
-pub(in crate::tui) fn file_field(hit: &Value) -> bool {
-    hit["source_kind"] == "artifact"
+fn same_file(a: &Value, b: &Value) -> bool {
+    a["project"] == b["project"] && a["task_id"] == b["task_id"] && a["artifact"] == b["artifact"]
 }
 
 impl Results {
@@ -71,18 +94,20 @@ impl Results {
                     && (hit["task_id"].is_string() || hit["artifact"].is_string()),
                 "Invalid search hit"
             );
-            if file_field(hit) {
-                anyhow::ensure!(
-                    hit["artifact"].is_string() && hit["location"].is_string(),
-                    "Invalid file search hit"
-                );
-            }
         }
         for hit in hits {
             let project = hit["project"]
                 .as_str()
                 .context("Missing search hit project")?;
-            if let Some(task) = hit["task_id"].as_str() {
+            if hit["artifact"].is_string() {
+                if let Some(existing) = self.files.iter_mut().find(|file| same_file(file, &hit)) {
+                    if existing["field"] != "file" && hit["field"] == "file" {
+                        *existing = hit;
+                    }
+                } else {
+                    self.files.push(hit);
+                }
+            } else if let Some(task) = hit["task_id"].as_str() {
                 let index = self.tasks.iter().position(|row| {
                     row.record["project"] == project && row.record["task_id"] == task
                 });
@@ -93,7 +118,14 @@ impl Results {
                         record: json!({
                             "project": project, "task_id": task, "title": hit["task_title"],
                             "status": hit["task_status"], "type": hit["task_type"],
+                            "archived": hit["task_archived"],
+                            "flow_state": hit["flow_state"], "wait_key": hit["wait_key"],
                         }),
+                        tab: if hit["field"] == "log" {
+                            TaskTab::Log
+                        } else {
+                            TaskTab::Work
+                        },
                         title: None,
                         fields: Vec::new(),
                     });
@@ -112,25 +144,13 @@ impl Results {
                         && hit["location"]
                             .as_str()
                             .is_some_and(|location| location.starts_with("storage/")))
-                    && !row.fields.iter().any(|field| {
-                        if file_field(&hit) || file_field(field) {
-                            file_field(&hit)
-                                && file_field(field)
-                                && field["artifact"] == hit["artifact"]
-                        } else {
-                            field["field"] == hit["field"]
-                        }
-                    })
+                    && !row
+                        .fields
+                        .iter()
+                        .any(|field| field["field"] == hit["field"])
                 {
                     row.fields.push(hit);
                 }
-            } else if hit["artifact"].is_string()
-                && !self
-                    .files
-                    .iter()
-                    .any(|file| file["project"] == project && file["artifact"] == hit["artifact"])
-            {
-                self.files.push(hit);
             }
         }
         Ok(())
@@ -142,7 +162,7 @@ impl Results {
 
     fn selection(&self, index: usize) -> Option<Selection> {
         if let Some(task) = self.tasks.get(index) {
-            Some(Selection::Task(task.record.clone()))
+            Some(Selection::Task(task.record.clone(), task.tab))
         } else {
             self.files
                 .get(index - self.tasks.len())
@@ -153,16 +173,14 @@ impl Results {
 
     fn index_of(&self, selection: &Selection) -> Option<usize> {
         match selection {
-            Selection::Task(record) => self.tasks.iter().position(|row| {
+            Selection::Task(record, _) => self.tasks.iter().position(|row| {
                 row.record["project"] == record["project"]
                     && row.record["task_id"] == record["task_id"]
             }),
             Selection::File(hit) => self
                 .files
                 .iter()
-                .position(|row| {
-                    row["project"] == hit["project"] && row["artifact"] == hit["artifact"]
-                })
+                .position(|row| same_file(row, hit))
                 .map(|index| self.tasks.len() + index),
         }
     }
@@ -170,20 +188,99 @@ impl Results {
 
 pub(super) struct FileActivation {
     project: String,
+    task: Option<String>,
     name: String,
+}
+
+const NO_MATCH_CLOSED_HIDDEN: &str = "Tab to the filters and choose closed shown or archived shown, or clear the type, status and field filters; ctrl-r resets them.";
+const NO_MATCH_CLOSED_SHOWN: &str = "Tab to the filters and choose archived shown, or clear the type, status and field filters; ctrl-r resets them.";
+const NO_MATCH_ARCHIVED_SHOWN: &str =
+    "Clear the type, status and field filters; ctrl-r resets them.";
+
+/// Which finished work a search includes; archived items stay hidden unless asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    ClosedShown,
+    ClosedHidden,
+    ArchivedShown,
+}
+
+/// Ordered by how much is included; the arrows move along it without wrapping.
+const VISIBILITIES: [Visibility; 3] = [
+    Visibility::ClosedHidden,
+    Visibility::ClosedShown,
+    Visibility::ArchivedShown,
+];
+
+/// The values chosen on one facet and the value the arrows currently point at.
+#[derive(Default)]
+struct Facet {
+    chosen: Vec<usize>,
+    cursor: usize,
+}
+
+impl Facet {
+    fn toggle(&mut self) {
+        match self.chosen.iter().position(|value| *value == self.cursor) {
+            Some(position) => {
+                self.chosen.remove(position);
+            }
+            None => {
+                self.chosen.push(self.cursor);
+                self.chosen.sort_unstable();
+            }
+        }
+    }
+
+    fn step(&mut self, delta: isize, size: usize) {
+        self.cursor = (self.cursor as isize + delta).rem_euclid(size as isize) as usize;
+    }
+
+    fn label(&self, name: &str, focused: bool, value: impl Fn(usize) -> String) -> String {
+        if focused {
+            let mark = if self.chosen.contains(&self.cursor) {
+                " ✓"
+            } else {
+                ""
+            };
+            let count = if self.chosen.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", self.chosen.len())
+            };
+            format!("{name}: {}{mark}{count}", value(self.cursor))
+        } else if self.chosen.is_empty() {
+            format!("{name}: Any")
+        } else {
+            let values = self
+                .chosen
+                .iter()
+                .map(|index| value(*index))
+                .collect::<Vec<_>>();
+            format!("{name}: {}", values.join(", "))
+        }
+    }
 }
 
 pub(in crate::tui) struct Search {
     pub editor: Editor,
     pub focus: Focus,
+    /// Whether a filter cell has been entered with Space; only then Space toggles values.
+    pub inside_filter: bool,
+    /// Sources the search could not read, as counted by the server for the latest page.
+    pub unavailable_sources: u64,
     project: Option<String>,
     all: bool,
     mode: usize,
-    closed: bool,
+    visibility: Visibility,
+    kind: Facet,
+    status: Facet,
+    field: Facet,
     settings: Option<Settings>,
     settings_request: Option<u64>,
     settings_error: Option<String>,
     query_error: Option<String>,
+    coverage_error: Option<String>,
     query_request: Option<(u64, u64)>,
     pub(super) file_activation: Option<FileActivation>,
     revision: u64,
@@ -200,14 +297,20 @@ impl Search {
         Self {
             editor: Editor::default(),
             focus: Focus::Query,
+            inside_filter: false,
             all: project.is_none(),
+            unavailable_sources: 0,
             project,
             mode: 0,
-            closed: false,
+            visibility: Visibility::ClosedShown,
+            kind: Facet::default(),
+            status: Facet::default(),
+            field: Facet::default(),
             settings: None,
             settings_request: None,
             settings_error: None,
             query_error: None,
+            coverage_error: None,
             query_request: None,
             file_activation: None,
             revision: 0,
@@ -232,7 +335,7 @@ impl Search {
         match self.focus {
             Focus::Query => false,
             Focus::Scope => self.project.is_some(),
-            Focus::Mode | Focus::Closed => true,
+            Focus::Mode | Focus::Closed | Focus::Type | Focus::Status | Focus::Field => true,
         }
     }
 
@@ -240,12 +343,107 @@ impl Search {
         MODES[self.mode].1
     }
 
-    pub fn closed(&self) -> &str {
-        if self.closed {
-            "closed shown"
-        } else {
-            "closed hidden"
+    pub fn engine_label(&self) -> &str {
+        match self.mode {
+            0..SEMANTIC_MODE => self.mode(),
+            SEMANTIC_MODE => match &self.settings {
+                Some(settings) if settings.semantic_search => "Lexical + semantic",
+                Some(_) => "Semantic unavailable",
+                None => "Semantic settings pending",
+            },
+            _ => unreachable!("search mode"),
         }
+    }
+
+    pub fn ranked(&self) -> bool {
+        MODES[self.mode].0 == "ranked"
+    }
+
+    pub fn closed(&self) -> &str {
+        match self.visibility {
+            Visibility::ClosedShown => "closed shown",
+            Visibility::ClosedHidden => "closed hidden",
+            Visibility::ArchivedShown => "archived shown",
+        }
+    }
+
+    pub fn facets(&self) -> [(Focus, String); 3] {
+        let focused = |focus| self.focus == focus;
+        [
+            (
+                Focus::Type,
+                self.kind.label("Type", focused(Focus::Type), |i| {
+                    crate::vocabulary::kind_label(crate::operations::KINDS[i]).into()
+                }),
+            ),
+            (
+                Focus::Status,
+                self.status.label("Status", focused(Focus::Status), |i| {
+                    crate::vocabulary::status_label(crate::tui::form::statuses()[i]).into()
+                }),
+            ),
+            (
+                Focus::Field,
+                self.field
+                    .label("Field", focused(Focus::Field), |i| FIELDS[i].0.into()),
+            ),
+        ]
+    }
+
+    pub fn reset(&mut self) {
+        self.kind = Facet::default();
+        self.status = Facet::default();
+        self.field = Facet::default();
+        self.visibility = Visibility::ClosedShown;
+        self.focus = Focus::Query;
+        self.inside_filter = false;
+        self.restart();
+    }
+    pub fn clear_facet(&mut self) {
+        match self.focus {
+            Focus::Type => self.kind.chosen.clear(),
+            Focus::Status => self.status.chosen.clear(),
+            Focus::Field => self.field.chosen.clear(),
+            _ => return,
+        }
+        self.restart();
+    }
+
+    pub fn set_focus(&mut self, focus: Focus) {
+        self.focus = focus;
+        self.inside_filter = false;
+    }
+
+    /// Leaves an entered filter; false when none was entered.
+    pub fn leave_filter(&mut self) -> bool {
+        std::mem::take(&mut self.inside_filter)
+    }
+
+    pub fn toggle_choice(&mut self) {
+        if matches!(self.focus, Focus::Type | Focus::Status | Focus::Field) && !self.inside_filter {
+            self.inside_filter = true;
+            return;
+        }
+        match self.focus {
+            Focus::Type => self.kind.toggle(),
+            Focus::Status => {
+                self.status.toggle();
+                if self.status_chosen(CLOSED_STATUS) && self.visibility == Visibility::ClosedHidden
+                {
+                    self.visibility = Visibility::ClosedShown;
+                }
+            }
+            Focus::Field => self.field.toggle(),
+            _ => return,
+        }
+        self.restart();
+    }
+
+    fn status_chosen(&self, status: &str) -> bool {
+        self.status
+            .chosen
+            .iter()
+            .any(|index| crate::tui::form::statuses()[*index] == status)
     }
 
     pub fn change(&mut self, delta: isize) {
@@ -256,7 +454,26 @@ impl Search {
             Focus::Mode => {
                 self.mode = (self.mode as isize + delta).rem_euclid(MODES.len() as isize) as usize
             }
-            Focus::Closed => self.closed = !self.closed,
+            Focus::Closed => {
+                let position = VISIBILITIES
+                    .iter()
+                    .position(|visibility| *visibility == self.visibility)
+                    .expect("listed visibility");
+                let target = (position as isize + delta).clamp(0, VISIBILITIES.len() as isize - 1);
+                if target as usize == position {
+                    return;
+                }
+                self.visibility = VISIBILITIES[target as usize];
+                if self.visibility == Visibility::ClosedHidden {
+                    let statuses = crate::tui::form::statuses();
+                    self.status
+                        .chosen
+                        .retain(|index| statuses[*index] != CLOSED_STATUS);
+                }
+            }
+            Focus::Type => self.kind.step(delta, crate::operations::KINDS.len()),
+            Focus::Status => self.status.step(delta, crate::tui::form::statuses().len()),
+            Focus::Field => self.field.step(delta, FIELDS.len()),
         }
         self.restart();
     }
@@ -274,6 +491,8 @@ impl Search {
         self.revision += 1;
         self.needs_query = !self.editor.value.trim().is_empty();
         self.query_error = None;
+        self.coverage_error = None;
+        self.unavailable_sources = 0;
         self.cursor = Value::Null;
         self.empty_pages = 0;
         self.results = Results::default();
@@ -309,14 +528,47 @@ impl Search {
         }
         self.needs_query = false;
         self.query_error = None;
+        self.coverage_error = None;
         let mut args = json!({
             "text": self.editor.value.trim(), "mode": MODES[self.mode].0,
-            "verbose": true, "active_only": !self.closed,
+            "verbose": true, "active_only": self.visibility == Visibility::ClosedHidden,
         });
+        if self.visibility == Visibility::ClosedShown {
+            args["archived"] = false.into();
+        }
         if let Some(project) = self.project() {
             args["project"] = project.into();
         } else {
             args["all"] = true.into();
+        }
+        if !self.kind.chosen.is_empty() {
+            args["type"] = json!(
+                self.kind
+                    .chosen
+                    .iter()
+                    .map(|index| crate::operations::KINDS[*index])
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !self.status.chosen.is_empty() {
+            args["status"] = json!(
+                self.status
+                    .chosen
+                    .iter()
+                    .map(|index| crate::tui::form::statuses()[*index])
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !self.field.chosen.is_empty() {
+            let mut fields: Vec<&str> = Vec::new();
+            for index in &self.field.chosen {
+                for field in FIELDS[*index].1 {
+                    if !fields.contains(field) {
+                        fields.push(field);
+                    }
+                }
+            }
+            args["field"] = json!(fields);
         }
         if !self.cursor.is_null() {
             args["cursor"] = self.cursor.clone();
@@ -349,7 +601,7 @@ impl Search {
         }
     }
 
-    fn receive_results(&mut self, reply: Result<Reply>) {
+    fn receive_results(&mut self, reply: Result<Reply>, labels: &HashMap<String, String>) {
         let (_, revision) = self.query_request.take().expect("pending search query");
         if revision != self.revision {
             return;
@@ -377,22 +629,33 @@ impl Search {
             } else {
                 self.empty_pages = 0;
             }
+            self.unavailable_sources = data["unavailable_count"]
+                .as_u64()
+                .expect("search unavailable count");
             let errors = data["coverage"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|row| row["error"].is_object())
                 .map(|row| {
-                    search_error(
-                        row["error"]["message"]
-                            .as_str()
-                            .unwrap_or("Project unavailable."),
-                        row["error"]["fix"].as_str().unwrap_or(""),
+                    let path = row["project"].as_str().expect("coverage project");
+                    let name = labels
+                        .get(path)
+                        .map_or_else(|| super::project_name(path), String::as_str);
+                    format!(
+                        "{name} could not be searched: {}",
+                        search_error(
+                            row["error"]["cause"]
+                                .as_str()
+                                .or_else(|| row["error"]["message"].as_str())
+                                .expect("coverage error message"),
+                            row["error"]["fix"].as_str().expect("coverage error fix"),
+                        )
                     )
                 })
                 .collect::<Vec<_>>();
             if !errors.is_empty() {
-                self.query_error = Some(errors.join("\n"));
+                self.coverage_error = Some(errors.join("\n"));
             }
             Ok(())
         });
@@ -409,13 +672,13 @@ impl Search {
         self.query_error = Some(format!("Could not open the project file. {error}"));
     }
 
-    pub fn message(&self) -> Option<(&str, bool)> {
+    pub fn message(&self) -> Option<(std::borrow::Cow<'_, str>, bool)> {
         if let Some(error) = self
             .settings_error
             .as_deref()
             .or(self.query_error.as_deref())
         {
-            return Some((error, true));
+            return Some((error.into(), true));
         }
         if self.mode == SEMANTIC_MODE {
             match &self.settings {
@@ -424,20 +687,34 @@ impl Search {
                         settings
                             .semantic_fix
                             .as_deref()
-                            .expect("semantic search fix"),
+                            .expect("semantic search fix")
+                            .into(),
                         true,
                     ));
                 }
-                None => return Some(("Loading search settings…", false)),
+                None => return Some(("Loading search settings…".into(), false)),
                 Some(_) => {}
             }
         }
         if self.query_request.is_some() || self.needs_query {
-            Some(("Searching…", false))
+            Some(("Searching…".into(), false))
         } else if !self.editor.value.trim().is_empty() && self.results.len() == 0 {
-            Some(("No matches.", false))
+            let query = self.editor.value.trim();
+            let recovery = match self.visibility {
+                Visibility::ClosedHidden => NO_MATCH_CLOSED_HIDDEN,
+                Visibility::ClosedShown => NO_MATCH_CLOSED_SHOWN,
+                Visibility::ArchivedShown => NO_MATCH_ARCHIVED_SHOWN,
+            };
+            let no_match = format!("No matches for “{query}”. {recovery}");
+            Some(match self.coverage_error.as_deref() {
+                Some(errors) if self.project().is_some() => (errors.into(), true),
+                Some(errors) => (format!("{errors}\n{no_match}").into(), true),
+                None => (no_match.into(), false),
+            })
         } else {
-            None
+            self.coverage_error
+                .as_deref()
+                .map(|errors| (errors.into(), true))
         }
     }
 }
@@ -458,6 +735,7 @@ impl App {
     pub fn open_search(&mut self) {
         if let Some(search) = &mut self.search {
             search.focus = Focus::Query;
+            search.inside_filter = false;
             return;
         }
         let project = self
@@ -505,11 +783,11 @@ impl App {
     pub fn open_search_result(&mut self) -> Result<()> {
         let search = self.search.as_ref().expect("search layer");
         match search.results.selection(search.selected) {
-            Some(Selection::Task(record)) => {
+            Some(Selection::Task(record, tab)) => {
                 if record["type"] != "decision" {
                     self.location(View::Task, self.item_project(&record), Value::Null);
                 }
-                self.start_inspector(record)
+                self.inspect_tab(record, tab)
             }
             Some(Selection::File(hit)) => {
                 if !matches!(self.pending, Some(Pending::SearchFile(_))) {
@@ -519,7 +797,8 @@ impl App {
                                 .as_str()
                                 .expect("search result project")
                                 .into(),
-                            name: hit["artifact"].as_str().expect("project file name").into(),
+                            task: hit["task_id"].as_str().map(str::to_owned),
+                            name: hit["artifact"].as_str().expect("file name").into(),
                         });
                     self.request_search_file();
                 }
@@ -540,9 +819,13 @@ impl App {
         else {
             return;
         };
-        let query = Query::FileDetails(into_arguments(json!({
+        let mut args = into_arguments(json!({
             "project": file.project, "name": file.name, "versions": true,
-        })));
+        }));
+        if let Some(task) = file.task {
+            args.insert("task".into(), task.into());
+        }
+        let query = Query::FileDetails(args);
         let status = std::mem::take(&mut self.status);
         let error = self.error;
         self.request(Pending::SearchFile(file.project), query);
@@ -562,6 +845,7 @@ impl App {
     }
 
     pub(super) fn accept_search(&mut self, id: u64, reply: Result<Reply>) -> Option<Result<Reply>> {
+        let labels = &self.labels;
         for search in self.search.iter_mut().chain(
             self.trail
                 .iter_mut()
@@ -575,7 +859,7 @@ impl App {
                 .query_request
                 .is_some_and(|(request, _)| request == id)
             {
-                search.receive_results(reply);
+                search.receive_results(reply, labels);
                 return None;
             }
         }

@@ -120,9 +120,9 @@ pub(super) fn age(at: Timestamp, now: Timestamp) -> String {
     let seconds = now.as_second() - at.as_second();
     match seconds {
         ..SECONDS_PER_MINUTE => "just now".into(),
-        SECONDS_PER_MINUTE..SECONDS_PER_HOUR => format!("{}m ago", seconds / SECONDS_PER_MINUTE),
-        SECONDS_PER_HOUR..SECONDS_PER_DAY => format!("{}h ago", seconds / SECONDS_PER_HOUR),
-        _ => format!("{}d ago", seconds / SECONDS_PER_DAY),
+        SECONDS_PER_MINUTE..SECONDS_PER_HOUR => format!("{} min ago", seconds / SECONDS_PER_MINUTE),
+        SECONDS_PER_HOUR..SECONDS_PER_DAY => format!("{} h ago", seconds / SECONDS_PER_HOUR),
+        _ => format!("{} d ago", seconds / SECONDS_PER_DAY),
     }
 }
 
@@ -158,9 +158,9 @@ mod tests {
         let at = "2026-12-06T22:23:00Z";
         for (end, expected) in [
             ("2026-12-06T22:23:30Z", "just now"),
-            ("2026-12-06T22:29:00Z", "6m ago"),
-            ("2026-12-07T01:23:00Z", "3h ago"),
-            ("2026-12-08T22:23:00Z", "2d ago"),
+            ("2026-12-06T22:29:00Z", "6 min ago"),
+            ("2026-12-07T01:23:00Z", "3 h ago"),
+            ("2026-12-08T22:23:00Z", "2 d ago"),
         ] {
             assert_eq!(relative(at, end.parse().unwrap()), expected);
         }

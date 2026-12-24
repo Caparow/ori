@@ -1,10 +1,11 @@
 use super::{
-    Hit, Hits, clean, editor_window, row_within, styled, task, task_label, tree, workspace,
+    Hit, Hits, WIDE_ROW_WIDTH, clean, editor_window, row_within, styled, task, task_label, tree,
+    workspace,
 };
 use crate::tui::{
     app::{
         App,
-        search::{Focus, file_field, title_field},
+        search::{Focus, title_field},
     },
     theme::{DrawContext, Palette, Role},
 };
@@ -17,18 +18,33 @@ use ratatui::{
     widgets::{Block, Paragraph, Wrap},
 };
 use serde_json::Value;
-use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 
-fn highlighted(hit: &Value, width: usize, p: &Palette, role: Role) -> Vec<Span<'static>> {
+fn plain_markdown(gap: &str, starts_line: bool) -> String {
+    let mut result = String::new();
+    for (i, line) in gap.split_inclusive('\n').enumerate() {
+        let content = line.trim_start_matches('#');
+        let heading = (starts_line || i > 0)
+            && (1..=6).contains(&(line.len() - content.len()))
+            && content.starts_with(char::is_whitespace);
+        let text = if heading { content.trim_start() } else { line };
+        result.push_str(&text.replace("**", "").replace('`', ""));
+    }
+    result
+}
+
+fn highlighted(
+    hit: &Value,
+    width: usize,
+    p: &Palette,
+    role: Role,
+    ranked: bool,
+) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if width < 3 {
         return spans;
     }
-    let text = hit["snippet"]
-        .as_str()
-        .unwrap_or("")
-        .replace(['\n', '\r', '\t'], " ");
+    let text = hit["snippet"].as_str().unwrap_or("");
     let marks: Vec<_> = hit["highlights"]
         .as_array()
         .into_iter()
@@ -39,9 +55,39 @@ fn highlighted(hit: &Value, width: usize, p: &Palette, role: Role) -> Vec<Span<'
             text.get(a..b).filter(|v| !v.is_empty()).map(|_| (a, b))
         })
         .collect();
+    // Decode byte ranges in the original snippet before removing markup around matches.
+    let (text, marks) = if ranked {
+        let mut plain = String::new();
+        let mut remapped = Vec::new();
+        let mut from = 0;
+        for (a, b) in marks {
+            if a < from {
+                continue;
+            }
+            plain.push_str(&plain_markdown(
+                &text[from..a],
+                from == 0 || text[..from].ends_with('\n'),
+            ));
+            let start = plain.len();
+            plain.push_str(&text[a..b]);
+            remapped.push((start, plain.len()));
+            from = b;
+        }
+        plain.push_str(&plain_markdown(
+            &text[from..],
+            from == 0 || text[..from].ends_with('\n'),
+        ));
+        (plain, remapped)
+    } else {
+        (text.to_owned(), marks)
+    };
+    let text = text.replace(['\n', '\r', '\t'], " ");
     let anchor = marks.first().map_or(0, |mark| mark.0);
     let title = title_field(hit);
-    let mut left = if title && Span::raw(&text[..anchor]).width() < width {
+    let flags = usize::from(hit["snippet_truncated_start"] == true)
+        + usize::from(hit["snippet_truncated_end"] == true);
+    let fits = Span::raw(&text).width() + flags <= width;
+    let mut left = if fits || title && Span::raw(&text[..anchor]).width() < width {
         0
     } else {
         anchor
@@ -57,13 +103,7 @@ fn highlighted(hit: &Value, width: usize, p: &Palette, role: Role) -> Vec<Span<'
         }
         left = start;
     }
-    let markdown = if hit["artifact"].is_string() && text.starts_with("# ") {
-        2
-    } else {
-        0
-    };
-    left = left.max(markdown);
-    let leading = left > markdown || hit["snippet_truncated_start"] == true;
+    let leading = left > 0 || hit["snippet_truncated_start"] == true;
     let available = width - usize::from(leading);
     let tail = &text[left..];
     let mut right = text.len();
@@ -97,7 +137,7 @@ fn highlighted(hit: &Value, width: usize, p: &Palette, role: Role) -> Vec<Span<'
         if start < end {
             spans.push(styled(clean(&text[offset..start]), style));
             let text = clean(&text[start..end]);
-            spans.push(styled(text, p.style(Role::Accent)).bold());
+            spans.push(styled(text, p.style(Role::Attention)).bold());
             offset = end;
         }
     }
@@ -109,42 +149,12 @@ fn highlighted(hit: &Value, width: usize, p: &Palette, role: Role) -> Vec<Span<'
 }
 
 const LIST_INSET: u16 = 3;
-const TASK_INDENT: usize = 11;
 const FIELD_COLUMN: u16 = 13;
 
-fn field_spans(hit: &Value, width: usize, p: &Palette) -> Vec<Span<'static>> {
-    if !file_field(hit) {
-        return highlighted(hit, width, p, Role::Text);
-    }
-    let name = hit["artifact"].as_str().expect("artifact name");
-    let location = hit["location"].as_str().expect("artifact location");
-    let filename = Path::new(location)
-        .file_name()
-        .and_then(|name| name.to_str());
-    match (hit["field"].as_str(), filename) {
-        (Some("name"), Some(file)) if file != name => {
-            let mut spans = highlighted(hit, width, p, Role::Text);
-            let remaining = width.saturating_sub(spans.iter().map(Span::width).sum::<usize>());
-            if remaining > " · ".width() {
-                spans.push(styled(
-                    tree::summary_line(&format!(" · {file}"), remaining as u16),
-                    p.style(Role::Text),
-                ));
-            }
-            spans
-        }
-        (Some("filename" | "location"), _) if hit["snippet"] != name => {
-            let prefix = tree::summary_line(&format!("{name} · "), (width / 2) as u16);
-            let remaining = width.saturating_sub(prefix.width());
-            let mut spans = vec![styled(prefix, p.style(Role::Text))];
-            spans.extend(highlighted(hit, remaining, p, Role::Text));
-            spans
-        }
-        _ => highlighted(hit, width, p, Role::Text),
-    }
-}
 const SETTINGS_INSET: u16 = 2;
 const SETTINGS_SEPARATORS: u16 = 6;
+const SETTINGS_SEPARATOR_WIDTH: u16 = 3;
+const UNAVAILABLE_SOURCES_LABEL: &str = "Unavailable sources: ";
 
 pub(super) fn render(
     frame: &mut Frame,
@@ -166,10 +176,7 @@ pub(super) fn render(
     let all = search.project().is_none();
     let project_label = |row: &serde_json::Value| {
         let path = row["project"].as_str().expect("search result project");
-        app.project_keys.get(path).map_or_else(
-            || tree::summary_line(app.label(path), 11),
-            |label| tree::summary_line(label, 11),
-        )
+        tree::summary_line(app.label(path), 11)
     };
     let input = row_within(area, 1);
     let input = Rect::new(
@@ -189,18 +196,21 @@ pub(super) fn render(
     };
     let mut spans = vec![styled("/ ", p.style(Role::Accent)).bold()];
     spans.extend(text.spans);
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(p.style(Role::Surface)),
-        input,
-    );
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(p.input()), input);
     hits.push((input, Hit::SearchFocus(Focus::Query)));
 
     let settings = row_within(area, 2);
+    let unavailable = (search.unavailable_sources > 0)
+        .then(|| format!("{UNAVAILABLE_SOURCES_LABEL}{}", search.unavailable_sources));
+    let unavailable_width = unavailable
+        .as_ref()
+        .map_or(0, |text| text.width() as u16 + SETTINGS_SEPARATOR_WIDTH);
     let scope_width = settings.width.saturating_sub(
         SETTINGS_INSET
             + SETTINGS_SEPARATORS
             + search.mode().width() as u16
-            + search.closed().width() as u16,
+            + search.closed().width() as u16
+            + unavailable_width,
     );
     let split = scope_width < 8;
     let scope = tree::summary_line(
@@ -243,13 +253,39 @@ pub(super) fn render(
         }
         x += width;
     }
+    if let Some(text) = unavailable {
+        spans.push(styled(" · ", p.style(Role::Muted)));
+        spans.push(styled(text, p.style(Role::Attention)));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), settings);
 
-    let mut list = workspace::below(area, 4);
+    let mut line = if split { 4 } else { 3 };
+    let mut x = SETTINGS_INSET;
+    for (focus, label) in search.facets() {
+        if x + label.width() as u16 > area.width {
+            x = SETTINGS_INSET;
+            line += 1;
+        }
+        let rect = workspace::columns(row_within(area, line), x, label.width() as u16);
+        let style = if focus == search.focus {
+            p.style(Role::Accent).bold().underlined()
+        } else {
+            p.style(Role::Muted)
+        };
+        workspace::text(frame, rect, &label, style);
+        hits.push((rect, Hit::SearchFocus(focus)));
+        x += rect.width + 3;
+    }
+    let mut list = workspace::below(area, line + 1);
     list.height = list.height.saturating_sub(1);
+    let engine = search.engine_label();
+    frame.render_widget(
+        Paragraph::new(styled(engine, p.style(Role::Muted))).right_aligned(),
+        row_within(area, area.height.saturating_sub(1)),
+    );
     let message = search.message();
-    if let Some((message, failure)) = message {
-        let style = p.style(if failure { Role::Failure } else { Role::Muted });
+    if let Some((message, failure)) = &message {
+        let style = p.style(if *failure { Role::Failure } else { Role::Muted });
         let message = Paragraph::new(clean(message))
             .style(style)
             .block(Block::new().padding(ratatui::widgets::Padding::left(2)))
@@ -258,13 +294,30 @@ pub(super) fn render(
         frame.render_widget(message, Rect::new(list.x, list.y, list.width, height));
         list = workspace::below(list, height + 1);
     }
+    if search.editor.value.trim().is_empty() && message.is_none() {
+        let hint = Paragraph::new(vec![
+            Line::from(styled(
+                "Search task titles, descriptions, notes, logs, decisions and file contents.",
+                p.style(Role::Muted),
+            )),
+            Line::from(styled(
+                "Try a task ID, title words or a file name.",
+                p.style(Role::Accent),
+            )),
+        ])
+        .wrap(Wrap { trim: true });
+        frame.render_widget(
+            hint,
+            workspace::columns(list, 2, list.width.saturating_sub(4)),
+        );
+    }
     if list.is_empty() || search.results.len() == 0 {
         return;
     }
 
     let file_start = search.results.tasks.len();
     let count = search.results.len();
-    let gap = usize::from(list.width >= 100);
+    let gap = usize::from(list.width >= WIDE_ROW_WIDTH);
     let height = |index: usize| {
         if let Some(task) = search.results.tasks.get(index) {
             1 + task.fields.len() + gap
@@ -274,21 +327,40 @@ pub(super) fn render(
     };
     let mut first = search.first.min(search.selected);
     let rows_to_selection = (first..=search.selected).map(height).sum::<usize>();
-    let mut overflowing = rows_to_selection.saturating_sub(usize::from(list.height));
+    let mut overflowing =
+        rows_to_selection.saturating_sub(usize::from(list.height.saturating_sub(1)));
     while overflowing > 0 && first < search.selected {
         overflowing = overflowing.saturating_sub(height(first));
         first += 1;
     }
-    let mut y = 0;
     let inset = LIST_INSET;
     let width = list.width.saturating_sub(inset + 2);
+    let mut y = 0;
+    if first < file_start {
+        workspace::text(
+            frame,
+            workspace::columns(row_within(list, y), inset, width),
+            &format!("── Tasks & decisions ({file_start}) ──"),
+            p.style(Role::Accent).bold(),
+        );
+        y += 1;
+    }
     let project_width = if all && width >= 50 { 12 } else { 0 };
+    let task_indent = 1
+        + search
+            .results
+            .tasks
+            .iter()
+            .map(|task| task_label(&task.record).width())
+            .max()
+            .unwrap_or(0)
+        + 1;
     let chip_width = search
         .results
         .tasks
         .iter()
-        .filter_map(|task| super::super::app::display_status(&task.record))
-        .map(|status| task::status_chip(status).0.width())
+        .filter_map(|task| result_status(&task.record))
+        .map(|(status, _)| status.width())
         .max()
         .unwrap_or(0);
     for index in first..count {
@@ -297,13 +369,22 @@ pub(super) fn render(
         }
         let current = index == search.selected;
         if let Some(task) = search.results.tasks.get(index) {
-            let status = super::super::app::display_status(&task.record).map(task::status_chip);
+            let status = result_status(&task.record);
             let status_width = chip_width + 1;
             let id = task_label(&task.record);
-            let prefix = format!(" {:<width$}", id, width = TASK_INDENT - 1);
-            let title_width =
-                usize::from(width).saturating_sub(prefix.width() + status_width + project_width);
+            let prefix = format!(" {:<width$}", id, width = task_indent - 1);
             let mut spans = vec![styled(prefix, p.style(Role::Muted))];
+            if task.record["type"] != "decision" {
+                let state = crate::vocabulary::flow_state(&task.record);
+                let (glyph, style) = workspace::flow_mark(app, p, state);
+                spans.push(styled(glyph, style));
+                spans.push(Span::raw(" "));
+            } else {
+                spans.push(Span::raw("  "));
+            }
+            let title_indent = spans.iter().map(Span::width).sum::<usize>();
+            let title_width =
+                usize::from(width).saturating_sub(title_indent + status_width + project_width);
             spans.extend(task.title.as_ref().map_or_else(
                 || {
                     vec![styled(
@@ -314,7 +395,7 @@ pub(super) fn render(
                         p.style(Role::Text),
                     )]
                 },
-                |hit| highlighted(hit, title_width, p, Role::Text),
+                |hit| highlighted(hit, title_width, p, Role::Text, search.ranked()),
             ));
             if project_width > 0 {
                 let used = spans.iter().map(Span::width).sum::<usize>();
@@ -347,23 +428,25 @@ pub(super) fn render(
                 if y >= list.height {
                     break;
                 }
-                let label = if file_field(field) {
-                    "file".into()
-                } else {
-                    field["source_label"]
-                        .as_str()
-                        .unwrap_or("match")
-                        .to_lowercase()
-                };
+                let label = field["source_label"]
+                    .as_str()
+                    .unwrap_or("match")
+                    .to_lowercase();
                 let label = tree::summary_line(&label, FIELD_COLUMN - 2);
                 let prefix = format!(
                     "{}{label}{}",
-                    " ".repeat(TASK_INDENT),
+                    " ".repeat(title_indent),
                     " ".repeat(usize::from(FIELD_COLUMN) - label.width())
                 );
                 let available = usize::from(width).saturating_sub(prefix.width());
                 let mut spans = vec![styled(prefix, p.style(Role::Muted))];
-                spans.extend(field_spans(field, available, p));
+                spans.extend(highlighted(
+                    field,
+                    available,
+                    p,
+                    Role::Text,
+                    search.ranked(),
+                ));
                 let row = Rect::new(row.x, list.y + y, row.width, 1);
                 frame.render_widget(Paragraph::new(Line::from(spans)), row);
                 hits.push((row, Hit::SearchResult(index)));
@@ -371,16 +454,21 @@ pub(super) fn render(
             }
             y = y.saturating_add(gap as u16);
         } else {
-            if index == file_start && list.height > 1 {
+            if (index == file_start || index == first) && list.height > 1 {
                 if index != first && gap == 0 {
                     y += 1;
                 }
                 if y + 1 >= list.height {
                     break;
                 }
-                frame.render_widget(
-                    Paragraph::new(styled(" Project files", p.style(Role::Text)).bold()),
+                workspace::text(
+                    frame,
                     workspace::columns(row_within(list, y), inset, width),
+                    &format!(
+                        "── Stored & linked files ({}) ──",
+                        search.results.files.len()
+                    ),
+                    p.style(Role::Accent).bold(),
                 );
                 y += 1;
             }
@@ -389,6 +477,10 @@ pub(super) fn render(
                 hit["artifact"].as_str().expect("project file name"),
                 width / 2,
             );
+            let name = match hit["task_id"].as_str() {
+                Some(owner) => format!("{owner} · {name}"),
+                None => name,
+            };
             let prefix = if project_width > 0 {
                 format!("{name} · {}  ", project_label(hit))
             } else {
@@ -402,7 +494,13 @@ pub(super) fn render(
             ];
             if available >= 2 {
                 spans.push(styled("“", p.style(Role::Muted)));
-                spans.extend(highlighted(hit, available - 2, p, Role::Muted));
+                spans.extend(highlighted(
+                    hit,
+                    available - 2,
+                    p,
+                    Role::Muted,
+                    search.ranked(),
+                ));
                 spans.push(styled("”", p.style(Role::Muted)));
             }
             let row = Rect::new(list.x + inset, list.y + y, width, 1);
@@ -411,6 +509,16 @@ pub(super) fn render(
         }
     }
     app.search.as_mut().expect("search layer").first = first;
+}
+
+const ARCHIVED_LABEL: &str = "Archived";
+
+/// The status word of a result row; an archived task shows `Archived` without a glyph.
+fn result_status(record: &serde_json::Value) -> Option<(String, Role)> {
+    if record["archived"] == true {
+        return Some((ARCHIVED_LABEL.into(), Role::Muted));
+    }
+    super::super::app::display_status(record).map(task::status_chip)
 }
 
 fn draw_result(
@@ -423,10 +531,6 @@ fn draw_result(
     p: &DrawContext<'_>,
 ) {
     frame.render_widget(Paragraph::new(Line::from(spans)), row);
-    let selection = Rect {
-        width: frame.area().right().saturating_sub(row.x),
-        ..row
-    };
-    p.select(frame.buffer_mut(), selection, current);
+    p.select(frame.buffer_mut(), row, current);
     hits.push((row, Hit::SearchResult(index)));
 }

@@ -25,6 +25,7 @@ pub(super) enum Query {
     RowPreview {
         args: Map<String, Value>,
         file: bool,
+        flow: bool,
         blocked: bool,
         needs_input: bool,
     },
@@ -63,6 +64,10 @@ pub(super) enum Query {
         edit_fields: Option<&'static [&'static str]>,
     },
 }
+pub(super) fn is_active_flow(flow: &Value) -> bool {
+    flow["state"] != "closed"
+}
+
 pub(super) struct Overview {
     pub status: Value,
     pub flows: Vec<Value>,
@@ -75,15 +80,20 @@ impl Overview {
             .expect("overview projects")
     }
 
+    pub fn active_flows<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a Value> {
+        self.flows.iter().filter(move |flow| {
+            is_active_flow(flow) && project.is_none_or(|path| flow["project"] == path)
+        })
+    }
+
     pub fn waiting(&self) -> impl Iterator<Item = &Value> {
         self.flows.iter().filter(|row| row["state"] == "waiting")
     }
 
     pub fn badge(&self) -> u64 {
-        self.status["counts"]["open_decisions"]
+        self.status["counts"]["attention"]
             .as_u64()
-            .expect("overview open decision count")
-            + self.waiting().count() as u64
+            .expect("overview attention count")
     }
 }
 
@@ -170,10 +180,11 @@ pub(super) async fn worker(
                     Query::RowPreview {
                         args,
                         file,
+                        flow,
                         blocked,
                         needs_input,
                     } => Ok(Reply::Data(
-                        row_preview(&client, args, file, blocked, needs_input).await?,
+                        row_preview(&client, args, file, flow, blocked, needs_input).await?,
                     )),
                     Query::TaskWriteDetails {
                         write,
@@ -325,9 +336,7 @@ impl TaskList {
             Self::Log | Self::Timeline | Self::FlowEvents => {
                 match self {
                     Self::Log => args["event"] = json!(["log"]),
-                    Self::FlowEvents => {
-                        args["event"] = json!(["flow_pass_reserve", "flow_pass_finish"])
-                    }
+                    Self::FlowEvents => args["event"] = json!(super::form::group_events("flows")),
                     Self::Timeline => args["descendants"] = true.into(),
                     _ => unreachable!(),
                 }
@@ -340,6 +349,20 @@ impl TaskList {
             args["cursor"] = cursor;
         }
         let mut page = read_loaded(client, tool, into_arguments(args), self.rows(), loaded).await?;
+        if self == Self::FlowEvents {
+            let scope = into_arguments(json!({"project":project,"task":id}));
+            for event in page["items"]
+                .as_array_mut()
+                .context("missing flow events")?
+            {
+                if event["truncated"] == true {
+                    let cursor = event.get("cursor").context("missing event cursor")?;
+                    let mut text = String::new();
+                    read_continuation(client, &scope, cursor.clone(), &mut text).await?;
+                    *event = serde_json::from_str(&text)?;
+                }
+            }
+        }
         if self == Self::Links {
             for edge in page["items"].as_array_mut().context("missing task links")? {
                 let peer = super::form::link_peer(edge, id);
@@ -392,7 +415,14 @@ async fn read_task(
             client,
             &args,
             &mut flow,
-            &["/checkpoint", "/wait/reason", "/outcome"],
+            &[
+                "/checkpoint",
+                "/next",
+                "/wait/key",
+                "/wait/reason",
+                "/outcome",
+                "/open_passes",
+            ],
         )
         .await?;
         Ok(flow)
@@ -626,6 +656,7 @@ async fn row_preview(
     client: &impl OperationClient,
     args: Map<String, Value>,
     file: bool,
+    flow: bool,
     blocked: bool,
     needs_input: bool,
 ) -> Result<Value> {
@@ -633,13 +664,47 @@ async fn row_preview(
 
     let record = client.operation("task_show", args.clone()).await?;
     ensure!(
-        args.get("task") == record.get("id"),
+        args.get("task") == record.get("id")
+            && (record["project"].is_null() || args.get("project") == record.get("project")),
         "Different task in preview response"
     );
     if file {
         return Ok(json!({"title":record["title"]}));
     }
-    let mut preview = json!({"next":record["next"],"assignee":record["assignee"]});
+    let mut preview = record;
+    complete_fields(
+        client,
+        &args,
+        &mut preview,
+        &["/title", "/desc", "/next", "/assignee", "/options"],
+    )
+    .await?;
+    if flow {
+        let mut status = client.operation("flow_status", args.clone()).await?;
+        complete_fields(
+            client,
+            &args,
+            &mut status,
+            &[
+                "/checkpoint",
+                "/next",
+                "/wait/key",
+                "/wait/reason",
+                "/open_passes",
+                "/outcome",
+            ],
+        )
+        .await?;
+        ensure!(
+            status["revision"].is_u64(),
+            "Selected flow changed before preview was read"
+        );
+        ensure!(
+            status["open_passes"].is_array(),
+            "Invalid flow preview passes"
+        );
+        preview["flow"] = status;
+    }
     if blocked {
         let mut history = args.clone();
         history.insert("event".into(), json!(["status"]));
@@ -935,28 +1000,37 @@ async fn complete_fields(
         let is_json = cursor["encoding"] == "json";
         let value = record.pointer_mut(&path).context("missing field")?;
         let mut text = value.as_str().unwrap_or("").to_string();
-        let mut args = owner.clone();
-        cursor = cursor["cursor"].take();
-        while !cursor.is_null() {
-            args.insert("cursor".into(), cursor.clone());
-            let part = client.operation("task_read", args.clone()).await?;
-            text.push_str(
-                part["text"]
-                    .as_str()
-                    .context("missing field continuation")?,
-            );
-            let next = &part["next_cursor"];
-            ensure!(
-                next.is_null() || next != &cursor,
-                "non-advancing field continuation"
-            );
-            cursor = next.clone();
-        }
+        read_continuation(client, owner, cursor["cursor"].take(), &mut text).await?;
         *value = if is_json {
             serde_json::from_str(&text)?
         } else {
             Value::String(text)
         };
+    }
+    Ok(())
+}
+
+async fn read_continuation(
+    client: &impl OperationClient,
+    owner: &Map<String, Value>,
+    mut cursor: Value,
+    text: &mut String,
+) -> Result<()> {
+    let mut args = owner.clone();
+    while !cursor.is_null() {
+        args.insert("cursor".into(), cursor.clone());
+        let part = client.operation("task_read", args.clone()).await?;
+        text.push_str(
+            part["text"]
+                .as_str()
+                .context("missing field continuation")?,
+        );
+        let next = &part["next_cursor"];
+        ensure!(
+            next.is_null() || next != &cursor,
+            "non-advancing field continuation"
+        );
+        cursor = next.clone();
     }
     Ok(())
 }
@@ -1072,6 +1146,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn flow_events_restore_truncated_payloads_without_consuming_the_page_cursor() -> Result<()>
+    {
+        struct Client;
+        impl OperationClient for Client {
+            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                assert_eq!(args["project"], "/work/Alpha");
+                assert_eq!(args["task"], "T1");
+                match (name, args.get("cursor").and_then(Value::as_str)) {
+                    ("timeline", None) => {
+                        Ok(json!({"items":[{"type":"flow_pause","truncated":true,
+                        "cursor":"first"}],"next_cursor":"older"}))
+                    }
+                    ("task_read", Some("first")) => Ok(json!({"text":"{\"type\":\"flow_pause\",",
+                        "next_cursor":"last"})),
+                    ("task_read", Some("last")) => Ok(json!({"text":"\"checkpoint\":\"done\"}",
+                        "next_cursor":null})),
+                    _ => panic!("Unexpected request {name} {args:?}"),
+                }
+            }
+        }
+        let page = TaskList::FlowEvents
+            .read(&Client, "/work/Alpha", &json!("T1"), Value::Null, 0)
+            .await?;
+        assert_eq!(page["next_cursor"], "older");
+        assert_eq!(
+            page["items"][0],
+            json!({"type":"flow_pause","checkpoint":"done"})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn task_lists_use_the_daemon_read_schemas_and_keep_their_cursors() {
         #[derive(Default)]
         struct Client(Mutex<Vec<Value>>);
@@ -1121,6 +1227,12 @@ mod tests {
         assert_eq!(calls[1][1]["state"], "open");
         assert_eq!(calls[4][0], "timeline");
         assert_eq!(calls[4][1]["event"], json!(["log"]));
+        assert!(
+            calls[5][1]["event"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("flow_await"))
+        );
         assert_eq!(calls[6][1]["descendants"], true);
         assert_eq!(
             calls.last().unwrap()[1],
@@ -1311,7 +1423,9 @@ mod tests {
                 let mut requests = self.0.lock().unwrap();
                 requests.push(json!([name, args]));
                 Ok(match name {
-                    "project_status" => json!({"projects": [], "counts": {"open_decisions": 15}}),
+                    "project_status" => {
+                        json!({"projects": [], "counts": {"open_decisions": 15, "blocked": 0, "attention": 16}})
+                    }
                     "task_list" => json!({"items":[{"id":"C"}]}),
                     "flow_list" => match args
                         .get("cursor")

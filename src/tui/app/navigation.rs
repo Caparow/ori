@@ -1,30 +1,19 @@
 use super::{App, View, owner_id};
+use crate::vocabulary::{DECISION_EVENT_VERBS, EVENT_VERBS, OWNER_EVENT_VERBS};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 pub(in crate::tui) fn artifact_summary(event: &Value) -> Option<String> {
     let change = &event["artifact_change"];
     let name = change["name"].as_str()?;
-    let revisions = match (
-        change["previous_revision"].as_i64(),
-        change["revision"].as_i64(),
-    ) {
-        (Some(previous), Some(next)) => format!("{previous} → {next}"),
-        (Some(previous), None) => format!("{previous} → removed"),
-        (None, Some(next)) => next.to_string(),
-        (None, None) => return Some(name.to_owned()),
+    let Some(revision) = event["revision"].as_u64() else {
+        return Some(name.to_owned());
     };
-    Some(format!("Revision {revisions}  {name}"))
+    Some(format!("Revision {revision}  {name}"))
 }
 
 pub(in crate::tui) fn event_name(kind: &str) -> &str {
-    match kind {
-        "artifact_add" => "File added",
-        "artifact_replace" => "File replaced",
-        "artifact_link" => "File linked",
-        "artifact_remove" => "File removed",
-        _ => crate::vocabulary::event_label(kind),
-    }
+    crate::vocabulary::event_label(kind)
 }
 
 pub(in crate::tui) fn event_summary(e: &Value) -> String {
@@ -106,6 +95,14 @@ pub(in crate::tui) fn event_author(event: &Value) -> &Value {
         &event["author"]
     }
 }
+pub(in crate::tui) fn status_event_target<'a>(status: &'a str, disposition: &Value) -> &'a str {
+    let row = serde_json::json!({"status": status, "disposition": disposition});
+    if crate::vocabulary::display_status(&row) == Some("rejected") {
+        "rejected"
+    } else {
+        status
+    }
+}
 pub(in crate::tui) fn timeline_action(item: &Value) -> String {
     let kind = item["type"].as_str().unwrap_or_default();
     let key = item["key"]
@@ -113,31 +110,46 @@ pub(in crate::tui) fn timeline_action(item: &Value) -> String {
         .or(item["wait_key"].as_str())
         .or(item["wait"]["key"].as_str())
         .filter(|s| !s.is_empty());
-    match kind {
-        "created" if item["task_type"] == "decision" => "asked",
-        "updated" => "edited",
-        "import" => "imported",
-        "task_link" => "linked",
-        "task_unlink" => "unlinked",
-        "flow_start" => "started a flow on",
-        "flow_pause" => "paused the flow on",
-        "flow_resume" => "resumed the flow on",
-        "flow_close" => "closed the flow on",
-        "flow_retired" => "retired the flow on",
-        "flow_budget_adopt" => "set a budget on",
-        "flow_await" if event_author(item)["kind"] == "owner" => "are waiting for a reply on",
-        "flow_await" => "is waiting for a reply on",
-        "flow_pass_reserve" | "flow_pass_finish" => {
-            let verb = if kind == "flow_pass_finish" {
-                "finished"
-            } else {
-                "started"
-            };
-            return format!("{verb} pass {} on", key.unwrap_or("—"));
-        }
-        _ => return crate::human::timeline_verb(kind).into_owned(),
+    if kind == "status"
+        && let Some(new) = item["new_status"].as_str()
+    {
+        let new = crate::vocabulary::status_label(status_event_target(
+            new,
+            &item["patch"]["disposition"],
+        ));
+        return match item["previous_status"].as_str() {
+            Some(old) => format!(
+                "changed status from {} to {new} on",
+                crate::vocabulary::status_label(status_event_target(
+                    old,
+                    &item["previous_disposition"]
+                ))
+            ),
+            None => format!("changed status to {new} on"),
+        };
     }
-    .into()
+    let lookup = |table: &'static [(&str, &str)]| {
+        table
+            .iter()
+            .find_map(|&(key, verb)| (key == kind).then_some(verb))
+    };
+    let Some(verb) = lookup(OWNER_EVENT_VERBS)
+        .filter(|_| event_author(item)["kind"] == "owner")
+        .or_else(|| lookup(DECISION_EVENT_VERBS).filter(|_| item["task_type"] == "decision"))
+        .or_else(|| lookup(EVENT_VERBS))
+    else {
+        return crate::vocabulary::event_label(kind).replace('_', " ");
+    };
+    match (kind, item["artifact_change"]["name"].as_str()) {
+        ("artifact_add" | "artifact_replace" | "artifact_link", Some(name)) => {
+            format!("{verb} {name} on")
+        }
+        ("artifact_remove", Some(name)) => format!("{verb} {name} from"),
+        ("flow_pass_reserve" | "flow_pass_finish", _) => {
+            format!("{verb} {} on", key.unwrap_or("—"))
+        }
+        _ => verb.to_owned(),
+    }
 }
 pub(in crate::tui) fn event_target(event: &Value, id: &str) -> String {
     if !matches!(event["type"].as_str(), Some("task_link" | "task_unlink")) {
@@ -209,8 +221,6 @@ pub(in crate::tui) fn history_row<'a>(
             .or(super::owner_id(owner).as_str())
             .unwrap_or_default();
         suffix = format!(" {}", event_target(event, id));
-    } else if let Some(name) = event["artifact_change"]["name"].as_str() {
-        suffix = format!(" {name}");
     }
     if event["type"] == "flow_await"
         && let Some(key) = event["wait_key"]
@@ -261,12 +271,14 @@ fn history_action(
             None => new,
         };
     }
-    let phrase = match event["type"].as_str() {
-        Some("created") if owner["type"] == "decision" => "asked".into(),
-        _ => timeline_action(event),
+    let phrase = if event["type"] == "created" && owner["type"] == "decision" {
+        timeline_action(&json!({"type":"created","task_type":"decision"}))
+    } else {
+        timeline_action(event)
     };
     let verb = phrase
         .strip_suffix(" on")
+        .or_else(|| phrase.strip_suffix(" from"))
         .or_else(|| phrase.strip_suffix(" to"))
         .unwrap_or(&phrase);
     if event["type"] == "status"
@@ -308,6 +320,7 @@ pub(in crate::tui) fn event_detail(e: &Value, now: Option<jiff::Timestamp>) -> S
             let text = match value {
                 Value::String(s) => s.clone(),
                 Value::Object(_) | Value::Array(_) => format!("{value:#}"),
+                Value::Number(n) if key == "revision" => format!("r{n}"),
                 other => other.to_string(),
             };
             if !text.is_empty() {
@@ -407,16 +420,6 @@ impl App {
                 }
                 let mut row = value.clone();
                 row["queue"] = if group == 3 { "in_progress" } else { key }.into();
-                if group == 3
-                    && let Some(flow) = self
-                        .overview
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|overview| &overview.flows)
-                        .find(|flow| &flow["project"] == project && owner_id(flow) == id)
-                {
-                    row["flow_state"] = flow["state"].clone();
-                }
                 self.rows.push(row);
             }
             if first == self.rows.len() {
@@ -454,7 +457,7 @@ impl App {
         if self.loc.view == View::Workspace && row["more_decisions"] == true {
             self.location(
                 View::Inbox(crate::tui::app::DecisionFilter::Open),
-                None,
+                self.loc.project.clone(),
                 Value::Null,
             );
             return Ok(true);

@@ -1,4 +1,4 @@
-use super::{App, Layer, Pending, View, list_identity, owner_id};
+use super::{App, Layer, Pending, REGISTER_ROW_FIELD, View, list_identity, owner_id};
 use crate::operations::into_arguments;
 use crate::tui::{Command, Navigation};
 use crate::tui::{
@@ -48,7 +48,7 @@ impl FlowSegment {
 
     pub fn matches(self, row: &Value) -> bool {
         match self {
-            Self::Active => row["state"] != "closed",
+            Self::Active => crate::tui::service::is_active_flow(row),
             Self::Waiting => row["state"] == "waiting",
             Self::Running => row["state"] == "running",
             Self::Paused => row["state"] == "paused",
@@ -81,7 +81,6 @@ const FILTER_OPTIONS: &[(&str, &str, &[&str])] = &[
             "Pull request",
             "Subtask",
             "Backlog item",
-            "Decision",
         ],
     ),
     (
@@ -101,8 +100,10 @@ const FILTER_OPTIONS: &[(&str, &str, &[&str])] = &[
         "Flow",
         &["Any", "Waiting", "Running", "Paused", "Closed"],
     ),
-    ("root", "Top-level only", &["No", "Yes"]),
+    ("root", "Level", &["Any", "Top-level only"]),
 ];
+
+const TEXT_FILTER_KEY: &str = "text";
 
 fn filter_value(key: &str, value: &str) -> String {
     match (key, value) {
@@ -112,17 +113,126 @@ fn filter_value(key: &str, value: &str) -> String {
     }
 }
 
-pub(in crate::tui) fn active_filters(owner: &Value) -> Vec<&str> {
-    FILTER_OPTIONS
-        .iter()
-        .filter_map(|(key, label, values)| {
-            let choice = owner[*key].as_str()?;
-            (choice != values[0]).then_some(if *key == "root" { *label } else { choice })
-        })
-        .collect()
+pub(in crate::tui) fn active_filters(owner: &Value) -> Vec<String> {
+    TaskFilters::from_owner(owner).active()
+}
+
+/// The applied task filters of the project tree and All tasks: the text and the four choices,
+/// each `None` while it reads `Any`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::tui) struct TaskFilters {
+    text: String,
+    kind: Option<String>,
+    status: Option<String>,
+    flow_state: Option<String>,
+    root: Option<String>,
+}
+
+impl From<Value> for TaskFilters {
+    fn from(owner: Value) -> Self {
+        Self::from_owner(&owner)
+    }
+}
+
+impl TaskFilters {
+    /// Reads the filters from a location owner or a submitted form; `Null` means none.
+    pub(in crate::tui) fn from_owner(owner: &Value) -> Self {
+        let choice = |key: &str| {
+            let (_, _, values) = FILTER_OPTIONS
+                .iter()
+                .find(|(option, _, _)| *option == key)
+                .expect("task filter option");
+            owner[key]
+                .as_str()
+                .filter(|value| *value != values[0])
+                .map(str::to_owned)
+        };
+        Self {
+            text: owner[TEXT_FILTER_KEY].as_str().unwrap_or("").to_owned(),
+            kind: choice("type"),
+            status: choice("status"),
+            flow_state: choice("flow_state"),
+            root: choice("root"),
+        }
+    }
+
+    /// The location owner the Filters form is filled from.
+    pub(in crate::tui) fn to_owner(&self) -> Value {
+        let mut owner = json!({ TEXT_FILTER_KEY: self.text });
+        for (key, value) in self.chosen() {
+            owner[key] = value.into();
+        }
+        owner
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui) fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn choices(&self) -> [(&'static str, &str); 4] {
+        [
+            ("type", &self.kind),
+            ("status", &self.status),
+            ("flow_state", &self.flow_state),
+            ("root", &self.root),
+        ]
+        .map(|(key, value)| (key, value.as_deref().unwrap_or("")))
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.choices()
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+    }
+
+    /// The applied filters as the words shown to the owner.
+    pub(in crate::tui) fn active(&self) -> Vec<String> {
+        Some(self.text.as_str())
+            .filter(|text| !text.is_empty())
+            .into_iter()
+            .chain(self.chosen().map(|(_, value)| value))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub(in crate::tui) fn is_active(&self) -> bool {
+        !self.text.is_empty() || self.chosen().next().is_some()
+    }
+
+    /// The `task_list` arguments for the applied filters, shared by the project tree and All tasks.
+    pub(super) fn arguments(&self) -> Value {
+        let mut args = json!({"exclude_decisions":true});
+        if !self.text.is_empty() {
+            args[TEXT_FILTER_KEY] = self.text.as_str().into();
+        }
+        for (key, value) in self.chosen() {
+            args[key] = if key == "root" {
+                true.into()
+            } else {
+                filter_value(key, value).into()
+            };
+        }
+        if self.root.is_none()
+            && (self.kind.is_some() || self.status.is_some() || self.flow_state.is_some())
+        {
+            args["tree_context"] = true.into();
+        }
+        args
+    }
 }
 
 type TaskKey = (String, String);
+
+#[derive(PartialEq, Eq)]
+struct PreviewKey {
+    scope: Option<String>,
+    view: View,
+    project: String,
+    task: String,
+    revision: Value,
+    file: Value,
+}
 
 #[derive(Default)]
 pub(in crate::tui) struct WorkspacePages {
@@ -130,11 +240,38 @@ pub(in crate::tui) struct WorkspacePages {
     collapsed: HashSet<TaskKey>,
     pub project_status: Option<Value>,
     project_request: Option<(u64, String, Option<std::time::Instant>)>,
-    selection_request: Option<(u64, Value, Option<std::time::Instant>)>,
+    selection_request: Option<(u64, PreviewKey, Option<std::time::Instant>)>,
     pub selection: Value,
 }
 
+impl WorkspacePages {
+    pub(super) fn invalidate_selection(&mut self) {
+        self.selection_request = None;
+        self.selection = Value::Null;
+    }
+}
+
 impl App {
+    pub fn in_scope(&self, row: &Value) -> bool {
+        self.loc
+            .project
+            .as_ref()
+            .is_none_or(|project| row["project"] == *project)
+    }
+
+    pub fn project_badge(&self, project: &str) -> u64 {
+        let Some(data) = &self.overview else { return 0 };
+        let Some(counts) = data.projects().iter().find(|row| row["project"] == project) else {
+            return 0;
+        };
+        if counts["error"].is_object() {
+            return 0;
+        }
+        counts["attention"]
+            .as_u64()
+            .expect("project attention count")
+    }
+
     pub fn project_tab(&self) -> Option<usize> {
         self.loc.project.as_ref()?;
         match self.loc.view {
@@ -161,6 +298,7 @@ impl App {
     }
 
     pub fn show_flow_segment(&mut self, index: usize) {
+        self.pages.invalidate_selection();
         self.loc.view = View::AllFlows(FlowSegment::ALL[index]);
         self.loc.index = 0;
         self.rows.clear();
@@ -169,11 +307,12 @@ impl App {
 
     pub fn filters_active(&self) -> bool {
         match self.loc.view {
-            View::Timeline => ["event", "task", "since", "until"]
+            View::Timeline => ["groups", "task", "since", "until"]
                 .iter()
                 .any(|k| !self.loc.owner[*k].is_null()),
-            View::Tree(_) => !self.tree.query.is_empty(),
-            View::AllTasks(_) => !active_filters(&self.loc.owner).is_empty(),
+            View::Tree(_) | View::AllTasks(_) => {
+                TaskFilters::from_owner(&self.loc.owner).is_active()
+            }
             _ => false,
         }
     }
@@ -182,17 +321,18 @@ impl App {
         if !self.filters_active() {
             return;
         }
-        if matches!(self.loc.view, View::Tree(_)) {
-            self.filter_tree(String::new());
-        } else {
-            self.apply_task_filters(Map::new());
-        }
+        self.apply_task_filters(Map::new());
     }
 
     pub(super) fn task_filter_form(&self) -> Form {
-        let fields = FILTER_OPTIONS
-            .iter()
-            .map(|(key, label, values)| {
+        let text = Field::text(
+            TEXT_FILTER_KEY,
+            "Text",
+            self.loc.owner[TEXT_FILTER_KEY].as_str().unwrap_or(""),
+            false,
+        );
+        let fields = std::iter::once(text)
+            .chain(FILTER_OPTIONS.iter().map(|(key, label, values)| {
                 Field::text(
                     key,
                     label,
@@ -200,7 +340,7 @@ impl App {
                     true,
                 )
                 .choice(values.iter().copied())
-            })
+            }))
             .collect();
         let mut form = Form::local(crate::tui::form::FormKind::TaskFilters, Map::new(), fields);
         form.title = "Filters".into();
@@ -209,32 +349,21 @@ impl App {
     }
 
     pub(super) fn apply_task_filters(&mut self, filters: Map<String, Value>) {
-        self.loc.owner = Value::Object(filters);
+        let filters = TaskFilters::from_owner(&Value::Object(filters));
+        if matches!(self.loc.view, View::Tree(_)) {
+            self.filter_tree(filters);
+            return;
+        }
+        self.loc.owner = filters.to_owner();
         self.loc.index = 0;
         self.load(false);
     }
 
     pub(super) fn query_workspace_tasks(&mut self, view: super::TaskFilter, pending: Pending) {
-        let mut args = json!({"all":true,"limit":100,"view":view});
-        for (key, _, values) in FILTER_OPTIONS {
-            if let Some(value) = self.loc.owner[*key]
-                .as_str()
-                .filter(|value| *value != values[0])
-            {
-                args[*key] = if *key == "root" {
-                    true.into()
-                } else {
-                    filter_value(key, value).into()
-                };
-            }
-        }
-        if args["root"].is_null()
-            && ["type", "status", "flow_state"]
-                .iter()
-                .any(|key| !args[*key].is_null())
-        {
-            args["tree_context"] = true.into();
-        }
+        let mut args = TaskFilters::from_owner(&self.loc.owner).arguments();
+        args["all"] = true.into();
+        args["limit"] = 100.into();
+        args["view"] = json!(view);
         self.request(pending, Query::WorkspaceTasks(into_arguments(args)));
     }
 
@@ -255,7 +384,14 @@ impl App {
                 .push(row);
         }
         let mut rows = Vec::new();
-        for group in groups.into_values() {
+        let mut groups = groups.into_iter().collect::<Vec<_>>();
+        groups.sort_by_key(|(project, _)| {
+            self.projects
+                .iter()
+                .position(|tab| tab == project)
+                .unwrap_or(usize::MAX)
+        });
+        for (_, group) in groups {
             rows.extend(flatten(group, &self.pages.collapsed));
         }
         self.rows = rows;
@@ -304,7 +440,7 @@ impl App {
                 self.rows = overview
                     .flows
                     .iter()
-                    .filter(|row| segment.matches(row))
+                    .filter(|row| self.in_scope(row) && segment.matches(row))
                     .cloned()
                     .collect();
                 self.rows.sort_by(|a, b| {
@@ -333,18 +469,29 @@ impl App {
                     .filter(|row| {
                         self.loc.view == View::Projects
                             || row["error"].is_object()
-                            || row["open_tasks"].as_u64().unwrap_or(0) > 0
+                            || row["open_tasks"].as_u64().expect("project open tasks") > 0
                             || overview.flows.iter().any(|flow| {
-                                flow["project"] == row["project"] && flow["state"] != "closed"
+                                flow["project"] == row["project"]
+                                    && crate::tui::service::is_active_flow(flow)
                             })
                     })
                     .cloned()
                     .collect();
+                self.rows.sort_by_key(|row| {
+                    self.projects
+                        .iter()
+                        .position(|tab| row["project"] == *tab)
+                        .unwrap_or(usize::MAX)
+                });
                 self.status = if self.loc.view == View::Projects {
                     format!("{} registered", self.rows.len())
                 } else {
                     format!("{} with open work", self.rows.len())
                 };
+                if self.loc.view == View::Projects {
+                    self.rows
+                        .push(json!({REGISTER_ROW_FIELD: true, "name": REGISTER_ROW_FIELD}));
+                }
             }
             _ => return false,
         }
@@ -352,10 +499,36 @@ impl App {
             .rows
             .iter()
             .position(|row| list_identity(row) == selected)
-            .unwrap_or(index)
+            .unwrap_or_else(|| {
+                let action_rows = usize::from(self.loc.view == View::Projects);
+                index.min(self.rows.len().saturating_sub(1 + action_rows))
+            })
             .min(self.rows.len().saturating_sub(1));
         self.error = false;
         true
+    }
+
+    fn preview_key(&self) -> Option<PreviewKey> {
+        if !matches!(
+            self.loc.view,
+            View::Tree(_)
+                | View::AllTasks(_)
+                | View::ProjectFiles
+                | View::Workspace
+                | View::Inbox(_)
+                | View::AllFlows(_)
+        ) {
+            return None;
+        }
+        let row = self.rows.get(self.loc.index)?;
+        Some(PreviewKey {
+            scope: self.loc.project.clone(),
+            view: self.loc.view.clone(),
+            project: self.item_project(row)?,
+            task: owner_id(row).as_str()?.to_owned(),
+            revision: row["revision"].clone(),
+            file: row["name"].clone(),
+        })
     }
 
     pub fn request_page_details(&mut self) {
@@ -363,7 +536,8 @@ impl App {
             return;
         }
         let updated = self.updated;
-        if self.project_tab().is_some()
+        if (self.project_tab().is_some()
+            || matches!(self.loc.view, View::Workspace | View::AllFlows(_)))
             && let Some(project) = self.loc.project.clone()
             && self.project_error(&project).is_none()
             && self
@@ -375,23 +549,16 @@ impl App {
             let request = self.background(Query::ProjectPage(project.clone()));
             self.pages.project_request = Some((request, project, updated));
         }
-        if self.inspector.is_some()
-            || !matches!(
-                self.loc.view,
-                View::Tree(_) | View::AllTasks(_) | View::ProjectFiles
-            )
-        {
+        if self.inspector.is_some() {
             return;
         }
+        let Some(identity) = self.preview_key() else {
+            self.pages.selection_request = None;
+            self.pages.selection = Value::Null;
+            return;
+        };
         let row = self.selected();
-        let Some(project) = self.item_project(&row) else {
-            return;
-        };
-        let Some(task) = owner_id(&row).as_str() else {
-            return;
-        };
         let file = self.loc.view == View::ProjectFiles;
-        let identity = json!([project, task, row["revision"], file]);
         if self
             .pages
             .selection_request
@@ -400,10 +567,11 @@ impl App {
         {
             return;
         }
-        let args = into_arguments(json!({"project":project,"task":task}));
+        let args = into_arguments(json!({"project":identity.project,"task":identity.task}));
         let request = self.background(Query::RowPreview {
             args,
             file,
+            flow: row["state"].is_string() && row["task_id"].is_string(),
             blocked: row["status"] == "blocked",
             needs_input: row["needs_input"] == true,
         });
@@ -423,9 +591,14 @@ impl App {
             .is_some_and(|(request, _, _)| id == *request)
         {
             match result {
-                Ok(Reply::Data(data)) => self.pages.project_status = Some(data),
+                Ok(Reply::Data(data)) => {
+                    self.pages.project_status = Some(data);
+                    if self.loc.view == View::Workspace && self.project_status().is_some() {
+                        self.workspace();
+                    }
+                }
                 Err(error) => {
-                    if self.project_tab().is_some()
+                    if (self.project_tab().is_some() || self.loc.view == View::Workspace)
                         && self
                             .pages
                             .project_request
@@ -443,8 +616,40 @@ impl App {
             .as_ref()
             .is_some_and(|(request, _, _)| id == *request)
         {
+            if !self
+                .pages
+                .selection_request
+                .as_ref()
+                .is_some_and(|(_, key, at)| {
+                    self.preview_key().as_ref() == Some(key) && *at == self.updated
+                })
+            {
+                self.pages.selection_request = None;
+                self.pages.selection = Value::Null;
+                return None;
+            }
             match result {
-                Ok(Reply::Data(data)) => self.pages.selection = data,
+                Ok(Reply::Data(data)) => {
+                    let (_, key, _) = self
+                        .pages
+                        .selection_request
+                        .as_ref()
+                        .expect("selected preview request");
+                    let revision = if data["flow"].is_object() {
+                        data["flow"]["revision"].as_u64()
+                    } else {
+                        data["revision"].as_u64()
+                    };
+                    if !key.file.is_string()
+                        && let (Some(expected), Some(actual)) = (key.revision.as_u64(), revision)
+                        && expected != actual
+                    {
+                        self.pages.selection = json!({"error":"Selected record changed. Refresh the list and retry.","changed":true});
+                        self.retry();
+                    } else {
+                        self.pages.selection = data;
+                    }
+                }
                 Err(error) => {
                     self.pages.selection =
                         json!({"error":format!("Could not read the selected row. {error:#}")});
@@ -458,32 +663,26 @@ impl App {
     }
 
     pub fn preview_failed(&self) -> bool {
-        self.top_layer() == Layer::Browse
-            && matches!(
-                self.loc.view,
-                View::Tree(_) | View::AllTasks(_) | View::ProjectFiles
-            )
-            && self.selected_preview()["error"].is_string()
+        self.top_layer() == Layer::Browse && self.selected_preview()["error"].is_string()
     }
 
     pub(super) fn retry_preview(&mut self) {
+        if self.pages.selection["changed"] == true {
+            self.retry();
+        }
         self.pages.selection_request = None;
         self.request_page_details();
     }
 
     pub fn selected_preview(&self) -> &Value {
-        let row = self.selected();
-        let identity = json!([
-            self.item_project(&row),
-            owner_id(&row),
-            row["revision"],
-            self.loc.view == View::ProjectFiles
-        ]);
+        let Some(identity) = self.preview_key() else {
+            return &Value::Null;
+        };
         if self
             .pages
             .selection_request
             .as_ref()
-            .is_some_and(|(_, key, _)| *key == identity)
+            .is_some_and(|(_, key, at)| *key == identity && *at == self.updated)
         {
             &self.pages.selection
         } else {

@@ -9,27 +9,6 @@ pub(in crate::tui) struct AnswerReview {
     pub form: super::Form,
 }
 
-pub(super) fn sort_decisions(rows: &mut [Value], state: super::DecisionFilter) {
-    let oldest = |a: &Value, b: &Value| {
-        let a = a["created_at"].as_str();
-        let b = b["created_at"].as_str();
-        (a.is_none(), a).cmp(&(b.is_none(), b))
-    };
-    let answered = |row: &Value| row["answered_at"].as_str()?.parse::<jiff::Timestamp>().ok();
-    let newest = |a: &Value, b: &Value| answered(b).cmp(&answered(a));
-    match state {
-        super::DecisionFilter::Open => rows.sort_by(oldest),
-        super::DecisionFilter::Answered => rows.sort_by(newest),
-        _ => rows.sort_by(|a, b| {
-            match (a["resolution"] == "answered", b["resolution"] == "answered") {
-                (true, true) => newest(a, b),
-                (false, false) => oldest(a, b),
-                (a, b) => a.cmp(&b),
-            }
-        }),
-    }
-}
-
 impl App {
     pub(in crate::tui) fn grouped_decisions<'a>(
         &'a self,
@@ -42,11 +21,6 @@ impl App {
                 .as_str()
                 .or(self.loc.project.as_deref())
                 .unwrap_or("");
-            if matches!(self.loc.view, View::Inbox(super::DecisionFilter::Answered))
-                && groups.last().is_some_and(|(last, _)| *last != project)
-            {
-                positions.remove(project);
-            }
             let position = *positions.entry(project).or_insert_with(|| {
                 let index = groups.len();
                 groups.push((project, Vec::new()));
@@ -54,6 +28,12 @@ impl App {
             });
             groups[position].1.push(index);
         }
+        groups.sort_by_key(|(project, _)| {
+            self.projects
+                .iter()
+                .position(|tab| tab == project)
+                .unwrap_or(usize::MAX)
+        });
         groups
     }
 
@@ -121,7 +101,7 @@ impl App {
             {
                 self.rows.push(json!({"title": option, "option":i}));
             }
-            if first && self.rows.is_empty() {
+            if first && (self.rows.is_empty() || self.quick_answer) {
                 self.write_decision()?;
             }
         }
@@ -156,7 +136,41 @@ impl App {
         Ok(())
     }
 
+    pub(in crate::tui) fn reopen_decision(&mut self) -> Result<()> {
+        let (project, record) = if self.loc.view == View::Decision {
+            (
+                self.loc.project.clone().context("Missing project")?,
+                self.loc.owner.clone(),
+            )
+        } else {
+            let target = self.target().context("Select a decision")?;
+            (target.project, target.record)
+        };
+        ensure!(
+            record["resolution"] == "answered"
+                && record["archived"] != true
+                && record["ancestor_historical"] != true
+                && record["historical"] != true,
+            "Decision is read-only"
+        );
+        let revision = record["revision"]
+            .as_u64()
+            .context("Missing decision revision")?;
+        self.set_mode(Mode::form(super::Form::reopen(into_arguments(json!({"project":project,"task":owner_id(&record),"author":{"kind":"owner"},"if_revision":revision})))));
+        Ok(())
+    }
+
     pub(in crate::tui) fn write_decision(&mut self) -> Result<()> {
+        if self.loc.view != View::Decision {
+            let target = self.target().context("Select a decision")?;
+            ensure!(
+                target.decision() && !target.archived(),
+                "Select an open decision"
+            );
+            self.location(View::Decision, Some(target.project), target.record);
+            self.quick_answer = true;
+            return Ok(());
+        }
         ensure!(
             !self.busy() && self.can_answer_decision(),
             "Decision is read-only"
@@ -169,6 +183,9 @@ impl App {
     }
 
     pub(in crate::tui) fn confirm_answer(&mut self) -> Result<()> {
+        if self.refuse_offline_write() {
+            return Ok(());
+        }
         let review = self.review_mut();
         let answer = review.answer.clone();
         let args = review.form.arguments()?;

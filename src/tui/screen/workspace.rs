@@ -1,5 +1,8 @@
 use super::*;
-use crate::tui::app::{FlowSegment, TASK_SEGMENTS, TaskFilter, active_filters};
+use crate::tui::app::{
+    FlowSegment, REGISTER_ROW_FIELD, REGISTER_ROW_LABEL, TASK_SEGMENTS, TaskFilter, active_filters,
+};
+use crate::vocabulary::Motion;
 use serde_json::Value;
 
 pub(super) fn below(area: Rect, rows: u16) -> Rect {
@@ -10,6 +13,25 @@ pub(super) fn below(area: Rect, rows: u16) -> Rect {
 pub(super) fn columns(row: Rect, x: u16, width: u16) -> Rect {
     let x = x.min(row.width);
     Rect::new(row.x + x, row.y, width.min(row.width - x), row.height)
+}
+
+/// The served cause of a project read error, or its whole message when the server names none. No closing period.
+pub(super) fn error_headline(error: &serde_json::Value) -> &str {
+    error["cause"]
+        .as_str()
+        .or_else(|| error["message"].as_str())
+        .expect("project read error message")
+        .trim_end_matches('.')
+}
+
+/// The accented ` ── TITLE ──` rule that opens a pane section.
+pub(super) fn section_heading(frame: &mut Frame, rect: Rect, title: &str, p: &Palette) {
+    text(
+        frame,
+        rect,
+        &format!(" ── {title} ──"),
+        p.style(Role::Accent).bold(),
+    );
 }
 
 pub(super) fn text(frame: &mut Frame, rect: Rect, value: &str, style: Style) {
@@ -47,6 +69,14 @@ pub(super) fn window(
         .collect()
 }
 
+/// Width of the longest task ID among the rows of a list, so every title starts in one column.
+pub(super) fn id_column_width(rows: &[Value]) -> u16 {
+    rows.iter()
+        .map(|row| task_label(row).width() as u16)
+        .max()
+        .unwrap_or(0)
+}
+
 pub(super) fn more_rows(frame: &mut Frame, area: Rect, remaining: usize, p: &Palette) {
     if remaining > 0 {
         let rows = if remaining == 1 { "row" } else { "rows" };
@@ -63,39 +93,11 @@ pub(super) fn project_head(
     frame: &mut Frame,
     app: &App,
     area: Rect,
-    hits: &mut Hits,
+    _hits: &mut Hits,
     p: &Palette,
-    now: Timestamp,
+    _now: Timestamp,
 ) -> Rect {
-    let project = app.loc.project.as_deref().expect("project page path");
-    let name = app.label(project);
-    let meta = app.project_status();
-    let summary = app
-        .overview
-        .as_ref()
-        .and_then(|o| o.projects().iter().find(|row| row["project"] == project));
-    let key = app.distinct_key(project);
-    let head = row_within(area, 1);
     let pad = " ".repeat(browse_indent(area).into());
-    let prefix = if key.is_empty() {
-        pad.clone()
-    } else {
-        format!("{pad}{key}  ")
-    };
-    text(frame, head, &prefix, p.style(Role::Muted));
-    text(
-        frame,
-        columns(head, prefix.width() as u16, head.width),
-        name,
-        p.style(Role::Text).bold(),
-    );
-    let first = format!("{prefix}{name}  ");
-    text(
-        frame,
-        columns(head, first.width() as u16, head.width),
-        project,
-        p.style(Role::Muted),
-    );
     if app.empty_project() {
         for (i, value) in [
             " No tasks yet",
@@ -119,105 +121,7 @@ pub(super) fn project_head(
         }
         return below(area, area.height);
     }
-    if let Some(summary) = summary {
-        let counts = state_counts(&summary["states"]);
-        let change = changed(summary, now);
-        let segments = counts.into_iter().chain(std::iter::once(change));
-        complete_parts(
-            frame,
-            row_within(area, 2),
-            &pad,
-            segments,
-            p.style(Role::Muted),
-        );
-    }
-    let count_label = |label: &str, count: Option<u64>| {
-        count
-            .filter(|count| *count > 0)
-            .map_or_else(|| label.to_owned(), |count| format!("{label} {count}"))
-    };
-    let labels = [
-        "Tasks".into(),
-        count_label(
-            "Decisions",
-            summary.and_then(|row| row["open_decisions"].as_u64()),
-        ),
-        "Timeline".into(),
-        count_label(
-            "Files",
-            meta.and_then(|row| row["counts"]["artifacts"].as_u64()),
-        ),
-    ];
-    let active = app.project_tab().expect("project tab");
-    let tabs = crate::tui::project_tabs(app)
-        .into_iter()
-        .enumerate()
-        .map(|(index, cmd)| (labels[index].as_str(), Hit::Cmd(cmd), index == active))
-        .collect::<Vec<_>>();
-    tab_buttons(
-        3,
-        frame,
-        columns(row_within(area, 4), browse_indent(area), area.width),
-        &tabs,
-        hits,
-        p,
-    );
-    below(area, 6)
-}
-
-fn changed(row: &Value, now: Timestamp) -> String {
-    row["last_activity_at"].as_str().map_or_else(
-        || "No changes yet".into(),
-        |at| {
-            let age = at.parse::<jiff::civil::Date>().map_or_else(
-                |_| super::super::time::relative(at, now),
-                crate::tui::time::LocalTime::activity_date,
-            );
-            format!("last change {age}")
-        },
-    )
-}
-
-fn state_counts(states: &Value) -> Vec<String> {
-    ["planned", "in-progress", "blocked", "paused", "closed"]
-        .iter()
-        .filter_map(|state| {
-            states[*state].as_u64().filter(|n| *n > 0).map(|n| {
-                format!(
-                    "{n} {}",
-                    crate::vocabulary::status_label(state).to_lowercase()
-                )
-            })
-        })
-        .collect()
-}
-
-fn complete_parts(
-    frame: &mut Frame,
-    row: Rect,
-    prefix: &str,
-    parts: impl IntoIterator<Item = String>,
-    style: Style,
-) {
-    let parts: Vec<_> = parts.into_iter().collect();
-    let mut kept = parts.len();
-    while kept > 0 {
-        let omitted = parts.len() - kept;
-        let extra = if omitted == 0 {
-            String::new()
-        } else {
-            format!(" · +{omitted}")
-        };
-        let value = format!("{prefix}{}{extra}", parts[..kept].join(" · "));
-        if value.width() <= usize::from(row.width) {
-            text(frame, row, &value, style);
-            return;
-        }
-        kept -= 1;
-    }
-    if !parts.is_empty() {
-        text(frame, row, &format!("{prefix}+{}", parts.len()), style);
-    }
+    below(area, 1)
 }
 
 pub(super) fn task_segments(
@@ -243,39 +147,22 @@ pub(super) fn task_segments(
         .map(|(label, _, _)| label.width() as u16 + 2)
         .sum();
     let filter_rect = columns(row, x + tabs_width + 2, row.width);
-    let (description, cmd) = if workspace {
-        let filters = active_filters(&app.loc.owner);
-        let desc = if filters.is_empty() {
-            "f filter".into()
-        } else {
-            format!("Filters {}  f change · x clear", filters.join(", "))
-        };
-        (desc, Command::Navigate(Navigation::WorkspaceFilters))
-    } else if let Mode::Filter(input) = &app.mode {
-        let label = "Filter ";
-        text(frame, filter_rect, label, p.style(Role::Muted));
-        let input_rect = columns(filter_rect, label.width() as u16, filter_rect.width);
-        frame.render_widget(
-            Paragraph::new(editor_window(
-                input,
-                input_rect.width,
-                p.style(Role::Accent),
-            ))
-            .style(p.style(Role::Surface)),
-            input_rect,
-        );
-        return;
-    } else if app.tree.query.is_empty() {
-        ("f filter".into(), Command::Navigate(Navigation::FilterTree))
+    let filters = active_filters(&app.loc.owner);
+    let description = if filters.is_empty() {
+        crate::tui::bindings::filter_hint()
     } else {
-        (
-            format!("Filter {}  f change · x clear", app.tree.query),
-            Command::Navigate(Navigation::FilterTree),
+        format!(
+            "Filters {}  {}",
+            filters.join(", "),
+            crate::tui::bindings::filter_change_hint()
         )
     };
     text(frame, filter_rect, &description, p.style(Role::Muted));
     if !filter_rect.is_empty() {
-        hits.push((filter_rect, Hit::Cmd(cmd)));
+        hits.push((
+            filter_rect,
+            Hit::Cmd(Command::Navigate(Navigation::TaskFilters)),
+        ));
     }
 }
 
@@ -300,107 +187,116 @@ fn segment_header(
     );
 }
 
-pub(super) fn flow_badge(state: &str) -> (&'static str, Role) {
-    match state {
-        "running" => ("● Flow running", Role::Success),
-        "waiting" => ("◆ Waiting", Role::Needs),
-        "paused" => ("‖ Flow paused", Role::Attention),
-        "closed" => ("✓ Flow closed", Role::Muted),
-        _ => ("", Role::Text),
+/// A glyph and its style at the frame on screen: a spinning glyph shows the frame of the clock, a
+/// glowing one the brightness of the clock, a still one its still form. Drawing a moving glyph
+/// tells the run loop to redraw on the frame interval.
+pub(in crate::tui) fn motion_glyph(
+    app: &App,
+    p: &Palette,
+    (still, role): (&'static str, Role),
+    motion: Motion,
+) -> (&'static str, Style) {
+    let style = motion_style(app, p, role, motion);
+    if motion == Motion::Spin && app.animation.enabled() {
+        return (app.animation.spin(), style);
     }
+    (still, style)
 }
 
-pub(super) fn flow_age(row: &Value, now: Timestamp) -> String {
-    row["since"].as_str().map_or_else(String::new, |at| {
-        format!("since {}", super::super::time::relative(at, now))
-    })
-}
-
-fn flow_note(row: &Value) -> String {
-    match row["state"].as_str() {
-        Some("waiting") => {
-            let key = row["wait"]["key"].as_str().unwrap_or("");
-            row["wait"]["reason"]
-                .as_str()
-                .map_or_else(|| key.to_owned(), |reason| format!("{key} · “{reason}”"))
+/// The style of a role under a motion: a glowing role follows the clock, every other one is
+/// still. Drawing a moving style tells the run loop to redraw on the frame interval.
+fn motion_style(app: &App, p: &Palette, role: Role, motion: Motion) -> Style {
+    let animation = app.animation;
+    if !animation.enabled() {
+        return p.style(role);
+    }
+    match motion {
+        Motion::Still => p.style(role),
+        Motion::Spin => {
+            app.animated_on_screen.set(true);
+            p.style(role)
         }
-        Some("paused") => row["checkpoint"]
-            .as_str()
-            .map_or_else(String::new, |note| format!("“{note}”")),
-        Some("closed") => row["outcome"]
-            .as_str()
-            .map_or_else(String::new, |note| format!("“{note}”")),
-        _ => String::new(),
-    }
-}
-
-fn flow_context(app: &App, row: &Value, height: Rect) -> String {
-    let project = app.label(row["project"].as_str().unwrap_or(""));
-    let reserved = row["budget_root"]
-        .as_str()
-        .map_or_else(String::new, |root| {
-            if height.width < 100 {
-                format!("  Budget: {root}")
-            } else {
-                format!("  Counts against the budget of {root}")
-            }
-        });
-    let remaining = height.width.saturating_sub(reserved.width() as u16);
-    let mut titles = row["ancestors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item["title"].as_str())
-        .collect::<Vec<_>>();
-    let mut omitted = row["ancestors_omitted"].as_u64().unwrap_or(0) > 0;
-    loop {
-        let context = if omitted {
-            format!("{project} / … / {}", titles.join(" / "))
-        } else if titles.is_empty() {
-            project.to_owned()
-        } else {
-            format!("{project} / {}", titles.join(" / "))
-        };
-        if context.width() <= usize::from(remaining) || titles.len() <= 1 {
-            if remaining < (project.width() as u16).saturating_add(4) {
-                return tree::summary_line(&format!("{context}{reserved}"), height.width);
-            }
-            return format!("{}{reserved}", tree::summary_line(&context, remaining));
+        Motion::Glow => {
+            app.animated_on_screen.set(true);
+            p.glow(role, animation.glow())
         }
-        titles.remove(0);
-        omitted = true;
     }
 }
 
-pub(super) fn budget(frame: &mut Frame, row: Rect, value: &Value, app: &App, p: &Palette) {
-    const METER: usize = 12;
-    let cap = value["cap"].as_u64();
-    let mut parts = vec![budget_summary(value, BudgetFormat::AllFlows)];
-    if let Some(day) = value["deadline"].as_str().and_then(|at| app.time.day(at)) {
-        parts.push(format!(
-            "due {}",
-            crate::tui::time::LocalTime::due_date(day)
-        ));
-    }
-    if cap.is_some_and(|cap| cap > 0) && usize::from(row.width) > METER + parts[0].width() {
-        let [done, open, empty] = meter(value, METER);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                styled(done, p.style(Role::Accent)),
-                styled(open, p.style(Role::Accent)),
-                styled(empty, p.style(Role::Faint)),
-            ])),
-            columns(row, 0, METER as u16),
-        );
-        complete_parts(
-            frame,
-            columns(row, METER as u16, row.width),
-            " ",
-            parts,
-            p.style(Role::Muted),
-        );
+/// The style of a task status word or its bracketed glyph: a glowing status follows the clock.
+pub(in crate::tui) fn status_style(app: &App, p: &Palette, status: &str) -> Style {
+    motion_style(
+        app,
+        p,
+        status_role(status),
+        crate::vocabulary::status_motion(status),
+    )
+}
+
+/// The glyph a task row carries after its ID for its flow, and a flow row at its start: the
+/// state's glyph in the state's role, a muted `◌` without a flow (book S7, S8).
+pub(in crate::tui) fn flow_mark(app: &App, p: &Palette, state: &str) -> (&'static str, Style) {
+    let role = if flow_role(state) == Role::Text {
+        Role::Muted
     } else {
-        complete_parts(frame, row, "", parts, p.style(Role::Muted));
+        flow_role(state)
+    };
+    motion_glyph(
+        app,
+        p,
+        (crate::vocabulary::flow_glyph(state), role),
+        crate::vocabulary::flow_motion(state),
+    )
+}
+
+/// The glyph and word of a flow state, `◐ Waiting`; empty without a flow.
+pub(in crate::tui) fn flow_badge_spans(app: &App, p: &Palette, state: &str) -> Vec<Span<'static>> {
+    let (text, role) = flow_badge(state);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let (glyph, style) = flow_mark(app, p, state);
+    let word = text.split_once(' ').map_or("", |(_, word)| word);
+    vec![
+        styled(glyph.to_owned(), style),
+        styled(format!(" {word}"), word_style(app, p, state, role)),
+    ]
+}
+
+/// The word of a flow state glows with its glyph.
+fn word_style(app: &App, p: &Palette, state: &str, role: Role) -> Style {
+    let motion = match crate::vocabulary::flow_motion(state) {
+        Motion::Spin => Motion::Still,
+        motion => motion,
+    };
+    motion_style(app, p, role, motion)
+}
+
+pub(in crate::tui) fn flow_badge(state: &str) -> (String, Role) {
+    let glyph = match state {
+        "running" | "waiting" | "paused" | "closed" => crate::vocabulary::flow_glyph(state),
+        _ => "",
+    };
+    let label = crate::vocabulary::FLOWS
+        .iter()
+        .find(|(key, _)| *key == state)
+        .map_or("", |(_, label)| label);
+    let badge = if glyph.is_empty() || label.is_empty() {
+        String::new()
+    } else {
+        format!("{glyph} {label}")
+    };
+    (badge, flow_role(state))
+}
+
+/// Budget of a flow row: the used rounds in Text bold, the cap, root reference or dash in Muted.
+fn budget_spans(rounds: &str, p: &Palette) -> Vec<Span<'static>> {
+    match rounds.split_once('/') {
+        Some((used, cap)) => vec![
+            styled(used.to_owned(), p.style(Role::Text).bold()),
+            styled(format!("/{cap}"), p.style(Role::Muted)),
+        ],
+        None => vec![styled(rounds.to_owned(), p.style(Role::Muted))],
     }
 }
 
@@ -420,7 +316,7 @@ pub(super) fn flows(
             app.overview.as_ref().map_or(0, |data| data
                 .flows
                 .iter()
-                .filter(|row| state.matches(row))
+                .filter(|row| app.in_scope(row) && state.matches(row))
                 .count())
         )
     });
@@ -435,8 +331,16 @@ pub(super) fn flows(
             )
         })
         .collect::<Vec<_>>();
-    segment_header(frame, area, "All flows", &tabs, hits, p);
-    let list = below(area, 3);
+    let title = if app.loc.project.is_some() {
+        "Flows"
+    } else {
+        "All flows"
+    };
+    let compact = is_short(frame.area());
+    if compact {
+        segment_header(frame, area, title, &tabs, hits, p);
+    }
+    let list = below(area, if compact { 3 } else { 1 });
     if app.rows.is_empty() {
         text(
             frame,
@@ -446,131 +350,147 @@ pub(super) fn flows(
         );
         return;
     }
-    let row_height = |index: usize| {
-        let row = &app.rows[index];
-        2 + u16::from(row["budget"].is_object() || !flow_note(row).is_empty())
-            + u16::from(index == app.loc.index)
+    let capacity = list
+        .height
+        .saturating_sub(u16::from(app.rows.len() > usize::from(list.height)));
+    let rounds = |row: &Value| {
+        let budget = &row["budget"];
+        if let Some(used) = budget["used"].as_u64() {
+            format!(
+                "{used}/{}r",
+                budget["cap"]
+                    .as_u64()
+                    .map_or_else(|| "∞".into(), |cap| cap.to_string())
+            )
+        } else if let Some(root) = row["budget_root"].as_str() {
+            format!("→{root}")
+        } else {
+            "—".into()
+        }
     };
-    let full = window(app.rows.len(), app.loc.index, list.height, row_height);
-    let shown = if full
-        .last()
-        .is_some_and(|(last, _)| last + 1 < app.rows.len())
-    {
-        window(
-            app.rows.len(),
-            app.loc.index,
-            list.height.saturating_sub(1),
-            row_height,
-        )
+    let project_label = |row: &Value| {
+        row["project"]
+            .as_str()
+            .map_or_else(String::new, |path| app.label(path).to_owned())
+    };
+    let project_width = if app.loc.project.is_none() {
+        app.rows
+            .iter()
+            .map(|row| project_label(row).width() as u16)
+            .max()
+            .unwrap_or(0)
+            .min(12)
+            + 1
     } else {
-        full
+        0
     };
-    let widest = app
+    let budget_width = app
         .rows
         .iter()
-        .map(|row| {
-            let (badge, _) = flow_badge(row["state"].as_str().unwrap_or(""));
-            badge.width() + flow_age(row, now).width() + 3
-        })
+        .map(|row| rounds(row).width() as u16)
         .max()
-        .unwrap_or(0) as u16;
-    for &(index, y) in &shown {
+        .unwrap_or(0)
+        .min(16);
+    let right_width =
+        (project_width + FLOW_BADGE_WIDTH + budget_width + 1).min(list.width.saturating_sub(23));
+    let mut last = 0;
+    let id_column = id_column_width(&app.rows);
+    for (index, y) in window(app.rows.len(), app.loc.index, capacity, |_| 1) {
+        last = index;
         let row = &app.rows[index];
         let cell = row_within(list, y);
         let id = task_label(row);
-        let id_width = (id.width() as u16 + 6).max(14);
-        let age = flow_age(row, now);
-        let age_width = age.width() as u16 + 1;
-        let (status, role) = flow_badge(row["state"].as_str().unwrap_or(""));
-        let status_x = cell
-            .width
-            .saturating_sub(status.width() as u16 + 2 + age_width);
-        if status_x <= id_width + 1 {
+        let flow_state = row["state"].as_str().unwrap_or("");
+        let badge = flow_badge_spans(app, p, flow_state);
+        let rounds = rounds(row);
+        let right_width = right_width.min(cell.width.saturating_sub(id_column + 13));
+        let right_x = cell.width.saturating_sub(right_width + 1);
+        let id_width = id_column.min(right_x.saturating_sub(6));
+        if let Some(glyph) = badge.first() {
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![glyph.clone()])),
+                columns(cell, 1, 1),
+            );
+        }
+        text(frame, columns(cell, 3, id_width), &id, p.style(Role::Ident));
+        let title_width = right_x.saturating_sub(5 + id_width);
+        let wait = row["wait"]["key"]
+            .as_str()
+            .filter(|_| row["state"] == "waiting")
+            .map(|key| wait_text(key, title_width / 2));
+        let wait_width = wait.as_ref().map_or(0, |wait| wait.width() as u16 + 2);
+        let title = row_title(row, Some(now));
+        let title = tree::summary_line(&title, title_width.saturating_sub(wait_width));
+        let title_end = title.width() as u16;
+        text(
+            frame,
+            columns(cell, 4 + id_width, title_width.saturating_sub(wait_width)),
+            &title,
+            p.style(Role::Text),
+        );
+        if let Some(wait) = wait {
             text(
                 frame,
-                columns(cell, 4, cell.width),
-                &format!("{id} {}", row_title(row, Some(now))),
-                p.style(Role::Text),
+                columns(cell, 6 + id_width + title_end, wait_width - 2),
+                &wait,
+                p.style(Role::Needs),
+            );
+        }
+        if right_width >= project_width + FLOW_BADGE_WIDTH + 1 + budget_width {
+            text(
+                frame,
+                columns(cell, right_x, project_width.saturating_sub(1)),
+                &project_label(row),
+                p.style(Role::Ident),
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(badge)),
+                columns(cell, right_x + project_width, FLOW_BADGE_WIDTH),
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(budget_spans(&rounds, p))),
+                columns(
+                    cell,
+                    right_x + project_width + FLOW_BADGE_WIDTH + 1,
+                    budget_width,
+                ),
             );
         } else {
-            text(
-                frame,
-                columns(cell, 4, status_x.saturating_sub(4)),
-                &id,
-                p.style(Role::Muted),
-            );
-            let project_width = if cell.width >= 90 { 15 } else { 0 };
-            let project_x = if project_width == 0 {
-                status_x
-            } else {
-                cell.width.saturating_sub(project_width + widest)
-            };
-            text(
-                frame,
-                columns(cell, id_width, project_x.saturating_sub(id_width + 1)),
-                &row_title(row, Some(now)),
-                p.style(Role::Text),
-            );
-            if project_width > 0 {
-                let path = row["project"].as_str().unwrap_or("");
-                let project = app
-                    .project_keys
-                    .get(path)
-                    .map_or_else(|| app.label(path), String::as_str);
-                text(
-                    frame,
-                    columns(cell, project_x, project_width - 1),
-                    project,
-                    p.style(Role::Muted),
-                );
-            }
-            text(
-                frame,
-                columns(cell, status_x, status.width() as u16),
-                status,
-                p.style(role),
-            );
-            text(
-                frame,
-                columns(cell, cell.width.saturating_sub(age_width), age_width),
-                &age,
-                p.style(Role::Muted),
+            let mut spans = badge;
+            spans.push(Span::raw(" "));
+            spans.extend(budget_spans(&rounds, p));
+            frame.render_widget(
+                Paragraph::new(Line::from(spans)),
+                columns(cell, right_x, right_width),
             );
         }
-        let mut detail = y + 1;
-        let note = flow_note(row);
-        if row["budget"].is_object() || !note.is_empty() {
-            let line = columns(row_within(list, detail), id_width, list.width);
-            if row["budget"].is_object() {
-                budget(frame, line, &row["budget"], app, p);
-            } else {
-                text(frame, line, &note, p.style(Role::Muted));
-            }
-            detail += 1;
-        }
-        if index == app.loc.index {
-            let line = columns(row_within(list, detail), id_width, list.width);
-            text(
-                frame,
-                line,
-                &flow_context(app, row, line),
-                p.style(Role::Muted),
-            );
-        }
-        let cell = columns(cell, 3, cell.width);
         p.select(frame.buffer_mut(), cell, index == app.loc.index);
-        hits.push((
-            Rect {
-                height: (row_height(index) - 1).min(list.bottom() - cell.y),
-                ..cell
-            },
-            Hit::Open(index),
-        ));
+        hits.push((cell, Hit::Open(index)));
     }
-    if let Some(&(last, _)) = shown.last() {
-        more_rows(frame, list, app.rows.len() - last - 1, p);
+    more_rows(frame, list, app.rows.len().saturating_sub(last + 1), p);
+}
+
+const WAIT_LABEL: &str = "await: ";
+
+/// Fewest columns of a wait key, ellipsis included, worth showing before its label gives way.
+const MIN_WAIT_KEY_COLUMNS: u16 = 5;
+
+/// `await: <key>` cut with an ellipsis to `width`; the label is dropped when it would leave the key unreadable.
+fn wait_text(key: &str, width: u16) -> String {
+    if width >= WAIT_LABEL.width() as u16 + MIN_WAIT_KEY_COLUMNS
+        || key.width() as u16 + WAIT_LABEL.width() as u16 <= width
+    {
+        tree::summary_line(&format!("{WAIT_LABEL}{key}"), width)
+    } else {
+        tree::summary_line(key, width)
     }
 }
+
+/// Columns of the flow badge, `● Running`.
+const FLOW_BADGE_WIDTH: u16 = 9;
+
+/// Width of the flow count of a project row, `99 flows`.
+const FLOWS_WIDTH: usize = 8;
 
 pub(super) fn projects(
     frame: &mut Frame,
@@ -578,7 +498,7 @@ pub(super) fn projects(
     area: Rect,
     hits: &mut Hits,
     p: &DrawContext<'_>,
-    now: Timestamp,
+    _now: Timestamp,
 ) {
     let open = app.loc.view == View::ActiveProjects;
     let tabs = [
@@ -593,8 +513,11 @@ pub(super) fn projects(
             !open,
         ),
     ];
-    segment_header(frame, area, "All projects", &tabs, hits, p);
-    let list = below(area, 3);
+    let compact = is_short(frame.area());
+    if compact {
+        segment_header(frame, area, "All projects", &tabs, hits, p);
+    }
+    let list = below(area, if compact { 3 } else { 1 });
     if app.rows.is_empty() {
         text(
             frame,
@@ -604,111 +527,111 @@ pub(super) fn projects(
         );
         return;
     }
-    let preferred = app
+    let capacity = list
+        .height
+        .saturating_sub(u16::from(app.rows.len() > usize::from(list.height)));
+    let name_width = app
         .rows
         .iter()
-        .filter_map(|row| row.as_str().or(row["project"].as_str()))
-        .map(|path| app.label(path).width() + 2)
+        .filter(|row| row[REGISTER_ROW_FIELD] != true)
+        .map(|row| {
+            let path = row
+                .as_str()
+                .or(row["project"].as_str())
+                .expect("project path");
+            let key = app.project_keys.get(path).map_or("", String::as_str);
+            (key.width() + app.label(path).width() + 3) as u16
+        })
         .max()
         .unwrap_or(0)
-        .min(20) as u16;
-    let activity = |row: &Value| {
-        if row["error"].is_object() {
-            "Could not read this project".to_owned()
-        } else {
-            changed(row, now)
-        }
-    };
-    let activity_width = app
-        .rows
-        .iter()
-        .map(|row| activity(row).width())
-        .max()
-        .unwrap_or(0);
-    let change_x = list.width.saturating_sub(activity_width as u16 + 1);
-    let capacity = list.height / 3;
-    for (offset, index) in range(app.loc.index, app.rows.len(), capacity).enumerate() {
+        .min(list.width / 3);
+    let right_width = 28.min(list.width / 2);
+    let mut last = 0;
+    for (index, y) in window(app.rows.len(), app.loc.index, capacity, |_| 1) {
+        last = index;
         let row = &app.rows[index];
+        if row[REGISTER_ROW_FIELD] == true {
+            let cell = row_within(list, y);
+            text(
+                frame,
+                columns(cell, 2, cell.width.saturating_sub(2)),
+                REGISTER_ROW_LABEL,
+                p.style(Role::Muted),
+            );
+            p.select(frame.buffer_mut(), cell, index == app.loc.index);
+            hits.push((cell, Hit::Open(index)));
+            continue;
+        }
         let project = row
             .as_str()
             .or(row["project"].as_str())
             .expect("project row path");
-        let name = app.label(project);
-        let key = app.distinct_key(project);
-        let cell = row_within(list, offset as u16 * 3);
-        let change = activity(row);
-        let decisions = row["open_decisions"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .map_or_else(String::new, |count| {
-                crate::vocabulary::counted(count, "decision")
-            });
-        let decisions_x = change_x.saturating_sub(if cell.width < 60 && decisions.is_empty() {
-            0
+        let active = app
+            .overview
+            .as_ref()
+            .map_or(0, |o| o.active_flows(Some(project)).count());
+        let error = row["error"].is_object();
+        let count = |field: &str| row[field].as_u64().unwrap_or(0);
+        let right = if error {
+            tree::summary_line(error_headline(&row["error"]), right_width)
         } else {
-            14
-        });
-        let name_width = preferred.min(decisions_x.saturating_sub(10));
-        text(frame, columns(cell, 4, 5), key, p.style(Role::Muted));
+            format!(
+                "{:>2} open · {:>2} dec · {:>FLOWS_WIDTH$}",
+                count("open_tasks"),
+                count("open_decisions"),
+                crate::vocabulary::counted(active as u64, "flow"),
+            )
+        };
+        let cell = row_within(list, y);
+        let right_x = cell.width.saturating_sub(right_width + 1);
+        let key = app.project_keys.get(project).map_or("", String::as_str);
+        let key_label = if key.is_empty() {
+            String::new()
+        } else {
+            format!("[{key}]")
+        };
+        let name = if key.is_empty() {
+            app.label(project).to_owned()
+        } else {
+            format!("{key_label} {}", app.label(project))
+        };
+        let name_cell = columns(cell, 2, name_width);
         text(
             frame,
-            columns(cell, 9, name_width.saturating_sub(1)),
-            name,
-            p.style(Role::Text),
+            name_cell,
+            &name,
+            p.style(if error { Role::Failure } else { Role::Text }),
         );
-        let path_cell = columns(
-            cell,
-            9 + name_width,
-            decisions_x.saturating_sub(11 + name_width),
-        );
+        if !error {
+            text(
+                frame,
+                columns(cell, 2, key_label.width() as u16),
+                &key_label,
+                p.style(Role::Ident),
+            );
+        }
+        let path_cell = columns(cell, 3 + name_width, right_x.saturating_sub(4 + name_width));
         text(
             frame,
             path_cell,
             &tree::middle(project, path_cell.width),
             p.style(Role::Muted),
         );
+        let right_field = columns(cell, right_x, right_width);
         text(
             frame,
-            columns(cell, decisions_x, change_x - decisions_x),
-            &decisions,
-            p.style(Role::Needs),
+            columns(
+                right_field,
+                right_width.saturating_sub(right.width() as u16),
+                right_width,
+            ),
+            &right,
+            p.style(if error { Role::Failure } else { Role::Text }),
         );
-        text(
-            frame,
-            columns(cell, change_x, cell.width),
-            &change,
-            p.style(Role::Muted),
-        );
-        let mut counts = state_counts(&row["states"]);
-        let active = app.overview.as_ref().map_or(0, |o| {
-            o.flows
-                .iter()
-                .filter(|flow| flow["project"] == project && flow["state"] != "closed")
-                .count()
-        });
-        if active > 0 {
-            counts.push(crate::vocabulary::counted(active as u64, "flow"));
-        }
-        if counts.is_empty() && row["last_activity_at"].is_null() && !row["error"].is_object() {
-            counts.push("No tasks yet".into());
-        }
-        complete_parts(
-            frame,
-            row_within(list, offset as u16 * 3 + 1),
-            "       ",
-            counts,
-            p.style(Role::Muted),
-        );
-        let cell = columns(cell, 3, cell.width);
         p.select(frame.buffer_mut(), cell, index == app.loc.index);
-        hits.push((
-            Rect {
-                height: 2.min(list.bottom() - cell.y),
-                ..cell
-            },
-            Hit::Open(index),
-        ));
+        hits.push((cell, Hit::Open(index)));
     }
+    more_rows(frame, list, app.rows.len().saturating_sub(last + 1), p);
 }
 
 pub(super) fn file_location(row: &Value) -> &str {
@@ -721,10 +644,44 @@ pub(super) fn file_location(row: &Value) -> &str {
 
 pub(super) fn file_size(row: &Value) -> String {
     row["size"].as_u64().map_or_else(String::new, |size| {
-        if size < 1024 {
+        if size < BYTES_PER_KB {
             format!("{size} B")
+        } else if size < KB_ROUNDS_TO_MB {
+            format!("{} KB", one_decimal(size, BYTES_PER_KB))
         } else {
-            format!("{:.1} KB", size as f64 / 1024.0)
+            format!("{} MB", one_decimal(size, BYTES_PER_KB * BYTES_PER_KB))
         }
     })
+}
+
+const BYTES_PER_KB: u64 = 1000;
+const KB_ROUNDS_TO_MB: u64 = 999_950;
+
+fn one_decimal(size: u64, unit: u64) -> String {
+    let tenths = (size * 10 + unit / 2) / unit;
+    match tenths % 10 {
+        0 => format!("{}", tenths / 10),
+        fraction => format!("{}.{fraction}", tenths / 10),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_size;
+    use serde_json::json;
+
+    #[test]
+    fn sizes_step_by_a_thousand_with_one_decimal() {
+        for (size, expected) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1 KB"),
+            (1500, "1.5 KB"),
+            (999_949, "999.9 KB"),
+            (2_300_000, "2.3 MB"),
+            (1_000_000_000, "1000 MB"),
+        ] {
+            assert_eq!(file_size(&json!({"size": size})), expected, "{size}");
+        }
+    }
 }

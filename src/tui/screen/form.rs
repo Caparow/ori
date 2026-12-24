@@ -38,6 +38,7 @@ pub(super) fn refusal(form: &Form) -> String {
             }
         }
         FormKind::Register => format!("register {}", form.fields[0].input.value),
+        FormKind::Reopen => "reopen the decision".into(),
         FormKind::Answer => "record the answer".into(),
         FormKind::TimelineFilter | FormKind::TaskFilters => "apply the filters".into(),
         FormKind::AppendLog => "append the log entry".into(),
@@ -73,6 +74,43 @@ pub(super) fn error_block(error: &str, p: &Palette) -> Paragraph<'static> {
     )
     .wrap(Wrap { trim: true })
 }
+pub(super) fn modal_height(form: &Form, available: u16) -> u16 {
+    let fields = form
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| form.visible_field(*index))
+        .count() as u16;
+    let extra = match form.task.as_ref().map(|task| task.write) {
+        Some(TaskWrite::Move | TaskWrite::Archive) => 6,
+        Some(TaskWrite::Edit) => 3,
+        Some(TaskWrite::Link) => 2,
+        _ => 0,
+    };
+    let content = if form.blocked() {
+        form.task
+            .as_ref()
+            .map_or(0, |task| task.blockers.len() as u16 + 2)
+    } else {
+        3 * fields + extra + u16::from(form.subtitle.is_some())
+    };
+    let error = refusal(form);
+    let error_rows = if error.is_empty() {
+        0
+    } else {
+        error
+            .lines()
+            .map(|line| line.width().div_ceil(58).max(1) as u16)
+            .sum()
+    };
+    let total = if form.is_write(TaskWrite::Status) {
+        fields + error_rows.max(1) + 7
+    } else {
+        content + error_rows + 7
+    };
+    total.min(available)
+}
+
 pub(super) fn form_view(
     frame: &mut Frame,
     form: &Form,
@@ -88,6 +126,10 @@ pub(super) fn form_view(
         Paragraph::new(styled(title, p.style(Role::Text)).bold()),
         row_within(area, 0),
     );
+    if form.is_write(TaskWrite::Status) {
+        super::task_write::status_panel(frame, form, area, hits, p, focused);
+        return;
+    }
     if let Some(conflict) = form.conflict() {
         frame.render_widget(
             Paragraph::new(styled(
@@ -302,6 +344,9 @@ pub(super) fn fields(
         let index = index + skip;
         let field = &form.fields[index];
         let focus = form.focus == Focus::Field(index);
+        if y >= bottom {
+            break;
+        }
         let row = row_within(area, y - area.y);
         if field.kind == FieldKind::Disclosure {
             let expanded = form.task.as_ref().expect("edit form").more;
@@ -373,13 +418,22 @@ pub(super) fn fields(
         } else {
             1
         };
+        let input_height = input_height.min(bottom.saturating_sub(y + 1));
+        if input_height == 0 {
+            break;
+        }
         let input = Rect::new(area.x + 1, y + 1, inset.min(78), input_height);
         let cursor_style = p.style(Role::Accent);
         let mut scroll = 0;
         let value = if field.kind == FieldKind::Choice {
+            let display = form.field_display(field);
+            let display = super::tree::middle(
+                &display,
+                input.width.saturating_sub(SELECTION_BAR_WIDTH + 4),
+            );
             Text::from(Line::from(vec![
                 styled("‹ ", cursor_style),
-                styled(clean(&form.field_display(field)), p.style(Role::Text)),
+                styled(display, p.style(Role::Text)),
                 styled(" ›", cursor_style),
             ]))
         } else if focus && input_height > 1 {
@@ -511,7 +565,9 @@ pub(super) fn fields(
                             },
                             p,
                         );
-                        hits.push((cell, Hit::MoveParent(id.into())));
+                        if !cell.is_empty() {
+                            hits.push((cell, Hit::MoveParent(id.into())));
+                        }
                     }
                 }
             }
@@ -565,7 +621,7 @@ pub(super) fn render_input<'a>(
 ) {
     let widget = Paragraph::new(value)
         .block(Block::new().padding(Padding::left(SELECTION_BAR_WIDTH)))
-        .style(p.style(Role::Surface));
+        .style(p.input());
     let widget = if multiline {
         widget.wrap(Wrap { trim: false }).scroll((scroll, 0))
     } else {

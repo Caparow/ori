@@ -6,7 +6,7 @@ use crate::vocabulary::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 
-fn statuses() -> &'static [&'static str] {
+pub(in crate::tui) fn statuses() -> &'static [&'static str] {
     let field = crate::operations::lookup("task_update")
         .expect("task_update operation")
         .field("status")

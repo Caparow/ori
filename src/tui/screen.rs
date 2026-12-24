@@ -8,10 +8,10 @@ mod task;
 mod task_write;
 mod timeline;
 mod tree;
-mod workspace;
-use super::app::{App, Layer, Mode, View, row_title, task_label};
+pub(in crate::tui) mod workspace;
+use super::app::{App, Layer, Mode, View, row_title, task_label, unavailable_title};
 use super::form::TaskWrite;
-use super::theme::{DrawContext, Palette, Role};
+use super::theme::{DrawContext, Palette, Role, flow_role, flow_tag_role, status_role};
 use super::{Command, Navigation};
 use form::render_input;
 use jiff::Timestamp;
@@ -23,14 +23,16 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-pub(super) use shell::SIDEBAR_WIDTH;
 use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
 pub(super) enum Hit {
+    Scope(usize),
+    Preview(usize),
     Cmd(Command),
     Binding(super::bindings::Binding),
+    Command(usize),
     Menu(usize),
     TreeToggle(usize),
     FlowSegment(usize),
@@ -51,6 +53,34 @@ const SELECTION_BAR_WIDTH: u16 = 1;
 const MIN_TERMINAL_WIDTH: u16 = 28;
 const MIN_TERMINAL_HEIGHT: u16 = 9;
 const MIN_TASK_TITLE_CELLS: usize = 8;
+/// Below this height the sub-bar folds into the content and the top bar shrinks to one row.
+const SHORT_TERMINAL_HEIGHT: u16 = 16;
+/// Below this width (book T4) the view bar and the clear hint use their short names.
+const NARROW_WIDTH: u16 = 90;
+/// From this width (book T20) rows keep their right-hand fields on the title line.
+const WIDE_ROW_WIDTH: u16 = 100;
+const KEYS_MODAL_COLUMNS: u16 = 160;
+const SEARCH_MODAL_COLUMNS: u16 = 86;
+const SEARCH_MODAL_MAX_ROWS: u16 = 38;
+const COMMANDS_MODAL_COLUMNS: u16 = 84;
+const COMMANDS_MODAL_ROWS: u16 = 15;
+const FORM_MODAL_COLUMNS: u16 = 82;
+
+#[derive(Clone, Copy)]
+struct ModalSize {
+    width: u16,
+    height: u16,
+    title: &'static str,
+}
+const MIN_MODAL_WIDTH: u16 = 60;
+const MIN_MODAL_HEIGHT: u16 = 14;
+
+fn is_short(area: Rect) -> bool {
+    area.height < SHORT_TERMINAL_HEIGHT
+}
+fn fits_modal(area: Rect) -> bool {
+    area.width >= MIN_MODAL_WIDTH && area.height >= MIN_MODAL_HEIGHT
+}
 
 fn row_within(area: Rect, y: u16) -> Rect {
     Rect::new(
@@ -81,18 +111,6 @@ fn panel<'a>(title: &'a str, p: &Palette) -> Block<'a> {
         .borders(Borders::TOP)
         .border_style(p.style(Role::Faint))
 }
-fn sidebar_focused(app: &App) -> bool {
-    app.sidebar_selection().is_some() && !app.project_popup()
-}
-
-fn focused_panel<'a>(title: &'a str, focused: bool, p: &Palette) -> Block<'a> {
-    let block = panel(title, p);
-    if focused {
-        block.border_style(p.style(Role::Accent))
-    } else {
-        block
-    }
-}
 fn clear(frame: &mut Frame, area: Rect, p: &Palette) {
     frame.render_widget(ratatui::widgets::Clear, area);
     p.fill(frame.buffer_mut(), area);
@@ -109,8 +127,6 @@ fn cursor_line(left: String, right: String, style: Style) -> Line<'static> {
 }
 enum BudgetFormat {
     Task,
-    AllFlows,
-    Rail,
 }
 
 fn budget_summary(budget: &serde_json::Value, format: BudgetFormat) -> String {
@@ -121,14 +137,36 @@ fn budget_summary(budget: &serde_json::Value, format: BudgetFormat) -> String {
     let limit = cap.map(|cap| format!(" of {cap}")).unwrap_or_default();
     let unit = match format {
         BudgetFormat::Task => " rounds used",
-        BudgetFormat::Rail => "",
-        BudgetFormat::AllFlows => "",
     };
     let mut summary = format!("{finished}{limit}{unit}");
-    if open > 0 || matches!(format, BudgetFormat::Task) {
+    if open > 0 {
         summary.push_str(&format!(", {open} in progress"));
     }
     summary
+}
+
+/// `[done/total]` split in three so the finished count can be styled apart.
+struct ChildProgress {
+    pieces: [String; 3],
+    complete: bool,
+    untouched: bool,
+}
+
+impl ChildProgress {
+    fn of(row: &serde_json::Value) -> Option<Self> {
+        let (done, total) = (row["child_done"].as_u64()?, row["child_total"].as_u64()?);
+        (total > 0).then(|| Self {
+            pieces: ["[".to_string(), done.to_string(), format!("/{total}]")],
+            complete: done == total,
+            untouched: done == 0,
+        })
+    }
+}
+
+fn child_progress(row: &serde_json::Value) -> String {
+    ChildProgress::of(row)
+        .map(|progress| progress.pieces.concat())
+        .unwrap_or_default()
 }
 
 fn meter(value: &serde_json::Value, width: usize) -> [String; 3] {
@@ -144,6 +182,18 @@ fn meter(value: &serde_json::Value, width: usize) -> [String; 3] {
         "░".repeat(width - spent),
     ]
 }
+/// `[███▒▒░░░░░]` as spans: finished rounds Success, open passes Progress, the rest Guide.
+fn meter_spans(value: &serde_json::Value, width: usize, p: &Palette) -> Vec<Span<'static>> {
+    let [done, open, rest] = meter(value, width);
+    vec![
+        styled("[", p.style(Role::Muted)),
+        styled(done, p.style(Role::Success)),
+        styled(open, p.style(Role::Progress)),
+        styled(rest, p.style(Role::Guide)),
+        styled("]", p.style(Role::Muted)),
+    ]
+}
+
 fn browse_indent(area: Rect) -> u16 {
     if area.x == 0 { 1 } else { 2 }
 }
@@ -178,9 +228,15 @@ fn tab_buttons(
             .rsplit_once(' ')
             .filter(|(_, n)| n.parse::<usize>().is_ok())
             .map_or((label, String::new()), |(name, n)| (name, format!(" {n}")));
-        let cell = Rect::new(x, area.y, (width + 2).min(area.right() - x), 1);
+        let cell = Rect::new(x, area.y, width, 1);
         let style = if *selected {
-            p.style(Role::Accent).bold().underlined()
+            if area.y == 1 {
+                p.style(Role::Selection)
+                    .patch(p.style(Role::SelectionText))
+                    .remove_modifier(Modifier::UNDERLINED)
+            } else {
+                p.style(Role::Accent).bold().underlined()
+            }
         } else if matches!(hit, Hit::Inspector(_)) || area.y == 0 {
             p.style(Role::Text)
         } else {
@@ -188,9 +244,25 @@ fn tab_buttons(
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                styled(prefix.to_owned(), p.style(Role::Muted)),
+                styled(
+                    prefix.to_owned(),
+                    if *selected && area.y == 1 {
+                        style
+                    } else {
+                        p.style(Role::Muted)
+                    },
+                ),
                 styled(name.to_owned(), style),
-                styled(count, p.style(Role::Muted)),
+                styled(
+                    count,
+                    if *selected && area.y == 1 {
+                        style
+                    } else if matches!(hit, Hit::Cmd(Command::Navigate(Navigation::NeedsYou))) {
+                        p.style(Role::Needs).bold()
+                    } else {
+                        p.style(Role::Muted)
+                    },
+                ),
             ])),
             cell,
         );
@@ -201,7 +273,24 @@ fn tab_buttons(
 fn help_label_lines(label: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     for word in label.split_whitespace() {
-        let word = tree::summary_line(word, width as u16);
+        if word.width() > width {
+            let span = Span::raw(word);
+            if lines.last().is_some_and(|line| !line.is_empty()) {
+                lines.push(String::new());
+            }
+            for grapheme in span.styled_graphemes(Style::default()) {
+                let chunk = lines.last_mut().expect("help label line");
+                if chunk.width() + grapheme.symbol.width() > width {
+                    lines.push(String::new());
+                }
+                lines
+                    .last_mut()
+                    .expect("help label line")
+                    .push_str(grapheme.symbol);
+            }
+            continue;
+        }
+        let word = word.to_owned();
         let line = lines.last_mut().expect("help label line");
         if line.is_empty() {
             *line = word;
@@ -230,12 +319,18 @@ pub(super) fn draw(
         frame.render_widget(Paragraph::new("Enlarge the terminal\nCtrl-C exits"), area);
         return hits;
     }
+    let top_rows = if is_short(area) { 1 } else { 3 };
     let [top, mut content, footer] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(top_rows),
         Constraint::Min(2),
         Constraint::Length(1),
     ])
     .areas(area);
+    if !p.terminal_theme() {
+        frame
+            .buffer_mut()
+            .set_style(content, p.style(Role::Surface));
+    }
     app.resize_overview(decision::overview_limit(content.height));
     let layer = app.top_layer();
     let page = DrawContext::new(
@@ -248,7 +343,7 @@ pub(super) fn draw(
                 | Layer::Task
                 | Layer::Search
                 | Layer::Review
-        ) || (layer == Layer::RemoveLink && !app.has_layer(Layer::Actions)),
+        ) || (layer == Layer::RemoveLink && !app.has_layer(Layer::Actions) && !fits_modal(content)),
     );
     if p.terminal_theme() {
         frame.render_widget(
@@ -290,8 +385,86 @@ pub(super) fn draw(
     };
     let mut tree_status = None;
     let overlay_area = content;
-    if layer != Layer::Keys && matches!(app.content_layer(), Layer::Browse | Layer::Filter) {
-        content = shell::browse_area(frame, app, content, &mut hits, p, now);
+    let modal = matches!(app.content_layer(), Layer::Search | Layer::Commands)
+        || layer == Layer::Keys
+        || matches!(&app.mode, Mode::Form(form) if app.content_layer() == Layer::Form && (form.kind != FormKind::Answer || area.width >= 80));
+    let modal = modal && area.height >= 18 && area.width >= 60;
+    if modal {
+        let mut background_hits = Vec::new();
+        let background = DrawContext::new(p, false);
+        if app.inspector.is_some() {
+            task::render(
+                frame,
+                app,
+                content,
+                &mut background_hits,
+                &background,
+                now,
+                true,
+            );
+        } else if app.on_decision_card() {
+            decision::render(
+                frame,
+                app,
+                content,
+                &mut background_hits,
+                &background,
+                now,
+                true,
+            );
+        } else {
+            let (list, pending) =
+                shell::browse_area(frame, app, content, &mut background_hits, p, now);
+            browse(frame, app, list, &mut background_hits, &background, now);
+            if let Some(pane) = pending {
+                shell::below_preview(frame, app, pane, list, &mut background_hits, p, now);
+            }
+        }
+        let keys_modal = ModalSize {
+            width: KEYS_MODAL_COLUMNS,
+            height: content.height,
+            title: "Keys",
+        };
+        let size = match app.content_layer() {
+            Layer::Search => ModalSize {
+                width: SEARCH_MODAL_COLUMNS,
+                height: content.height.saturating_sub(2).min(SEARCH_MODAL_MAX_ROWS),
+                title: "Search",
+            },
+            Layer::Commands => ModalSize {
+                width: COMMANDS_MODAL_COLUMNS,
+                height: COMMANDS_MODAL_ROWS,
+                title: "Commands",
+            },
+            Layer::Form => {
+                let Mode::Form(form) = &app.mode else {
+                    unreachable!("form modal")
+                };
+                ModalSize {
+                    width: if form.kind == FormKind::Answer || form.is_write(TaskWrite::Status) {
+                        decision::PANEL_COLUMNS
+                    } else {
+                        FORM_MODAL_COLUMNS
+                    },
+                    height: form::modal_height(form, content.height.saturating_sub(2)),
+                    title: "",
+                }
+            }
+            _ => keys_modal,
+        };
+        let size = if layer == Layer::Keys {
+            keys_modal
+        } else {
+            size
+        };
+        content = shell::modal(frame, content, size.width, size.height, size.title, p);
+        hits.clear();
+    }
+    let mut below_preview = None;
+    if !modal && matches!(app.content_layer(), Layer::Browse) {
+        let (list, pending) = shell::browse_area(frame, app, content, &mut hits, p, now);
+        content = list;
+        below_preview = pending.map(|pane| (pane, list));
     }
     if app.connection_notice().is_some()
         && matches!(&app.mode, Mode::Form(form) if form.kind == FormKind::Answer && form.refusal.is_some())
@@ -317,21 +490,33 @@ pub(super) fn draw(
             })
             .collect::<Vec<_>>();
         let body = Paragraph::new(lines).wrap(Wrap { trim: true });
-        block.height = (body.line_count(block.width) as u16).min(content.height.saturating_sub(2));
+        let reserve = if app.content_layer() == Layer::Search {
+            5
+        } else {
+            2
+        };
+        block.height =
+            (body.line_count(block.width) as u16).min(content.height.saturating_sub(reserve));
         frame.render_widget(body, block);
         content = workspace::below(content, block.height + 1);
     }
 
-    let decision_card = app.loc.view == View::Decision
+    let decision_card = !modal
+        && app.loc.view == View::Decision
         && (matches!(app.content_layer(), Layer::Decision | Layer::Review)
             || matches!(&app.mode,Mode::Form(form) if form.kind==FormKind::Answer));
     if layer == Layer::Keys {
         let scroll = app.keys_scroll();
-        let mut entries = vec![
-            Line::default(),
-            Line::default(),
-            styled("  Keys", p.style(Role::Text)).bold().into(),
-        ];
+        let mut entries = if modal {
+            Vec::new()
+        } else {
+            vec![
+                Line::default(),
+                Line::default(),
+                styled("  Keys", p.style(Role::Text)).bold().into(),
+            ]
+        };
+        let heading_rows = entries.len();
         const CHORD_INDENT: usize = 4;
         const LABEL_GAP: usize = 2;
         let columns = match content.width {
@@ -378,14 +563,14 @@ pub(super) fn draw(
             }
         }
         if columns > 1 {
-            let mut merged = entries[..3].to_vec();
+            let mut merged = entries[..heading_rows].to_vec();
             for (column, chunk) in groups.chunks(groups.len().div_ceil(columns)).enumerate() {
                 let end = groups
                     .iter()
                     .find(|(index, _)| *index > chunk.last().unwrap().0)
                     .map_or(entries.len(), |g| g.0);
                 for (y, line) in entries[chunk[0].0..end].iter().enumerate() {
-                    let i = y + 3;
+                    let i = y + heading_rows;
                     if merged.len() <= i {
                         merged.push(Line::default());
                     }
@@ -424,26 +609,24 @@ pub(super) fn draw(
             content,
         );
     } else if decision_card {
-        decision::render(frame, app, content, &mut hits, &page, now);
+        decision::render(frame, app, content, &mut hits, &page, now, false);
     } else {
         match app.content_layer() {
-            Layer::Task => task::render(frame, app, content, &mut hits, &page, now),
+            Layer::Task => task::render(frame, app, content, &mut hits, &page, now, false),
             Layer::Detail if app.loc.view == View::File => {
                 task::project_file(frame, app, content, &page, now);
             }
             Layer::Browse | Layer::Detail | Layer::Decision => {
                 tree_status = browse(frame, app, content, &mut hits, &page, now);
             }
-            Layer::Filter => {
-                browse(frame, app, content, &mut Vec::new(), &page, now);
-            }
+            Layer::Commands => shell::commands(frame, app, content, &mut hits, p),
             Layer::Search => search::render(frame, app, content, &mut hits, &page),
             Layer::Form => {
                 let Mode::Form(form) = &app.mode else {
                     unreachable!("form layer")
                 };
-                if form.is_write(TaskWrite::Status) {
-                    task::render(frame, app, content, &mut hits, &page, now);
+                if !modal && form.is_write(TaskWrite::Status) && app.inspector.is_some() {
+                    task::render(frame, app, content, &mut hits, &page, now, false);
                 } else {
                     form::form_view(frame, form, content, &mut hits, p, layer == Layer::Form);
                 }
@@ -452,9 +635,24 @@ pub(super) fn draw(
             _ => unreachable!("content layer"),
         }
     }
+    if let Some((pane, list)) = below_preview {
+        shell::below_preview(frame, app, pane, list, &mut hits, p, now);
+    }
     if matches!(layer, Layer::Actions | Layer::RemoveLink) && app.has_layer(Layer::Actions) {
         shell::actions(frame, app, content, &mut hits, p);
-    } else if layer == Layer::Projects && app.project_popup() {
+    } else if layer == Layer::Unavailable {
+        overview::unavailable_layer(
+            frame,
+            app,
+            Rect::new(area.x, area.y, area.width, area.height - 1),
+            &DrawContext::new(p, true),
+        );
+        hits.clear();
+    } else if layer == Layer::Projects {
+        p.scrim(
+            frame.buffer_mut(),
+            Rect::new(area.x, area.y, area.width, area.height - 1),
+        );
         shell::popup(frame, app, overlay_area, &mut hits, p);
     }
     if layer == Layer::RemoveLink {
@@ -465,12 +663,19 @@ pub(super) fn draw(
     }
     if !decision_card
         && layer == Layer::Discard
-        && !matches!(&app.mode, Mode::Form(form) if form.is_write(TaskWrite::Status))
+        && (modal
+            || !matches!(&app.mode, Mode::Form(form) if form.is_write(TaskWrite::Status) && app.inspector.is_some()))
     {
-        clear(frame, row_within(content, content.height - 1), p);
+        let row =
+            if modal && matches!(&app.mode, Mode::Form(form) if form.is_write(TaskWrite::Status)) {
+                0
+            } else {
+                content.height - 1
+            };
+        clear(frame, row_within(content, row), p);
         frame.render_widget(
             Paragraph::new(styled(" Discard changes?", p.style(Role::Attention)).bold()),
-            row_within(content, content.height - 1),
+            row_within(content, row),
         );
     } else if !decision_card
         && let Some(deferred) = &app.deferred
@@ -527,12 +732,13 @@ fn browse(
     now: Timestamp,
 ) -> Option<String> {
     if app.overview.is_none() {
-        workspace::text(
-            frame,
-            row_within(main, 1),
-            &format!("  {}", app.loc.view.title()),
-            p.style(Role::Text).bold(),
-        );
+        let loading = app.connection_notice().is_none() && app.overview_error.is_none();
+        let (heading, role) = if loading {
+            ("  Loading…".to_owned(), Role::Accent)
+        } else {
+            (format!("  {}", app.loc.view.title()), Role::Text)
+        };
+        workspace::text(frame, row_within(main, 1), &heading, p.style(role).bold());
         return None;
     }
     if app.projects.is_empty()
@@ -566,6 +772,15 @@ fn browse(
         }
         return None;
     }
+    let selection_hidden;
+    let (main, p) = if app.unavailable_line_applies() && app.project_tab().is_none() {
+        let selected = app.unavailable_line_selected();
+        overview::unavailable_line(frame, app, row_within(main, 1), selected, hits, p);
+        selection_hidden = DrawContext::new(p, !selected);
+        (workspace::below(main, 1), &selection_hidden)
+    } else {
+        (main, p)
+    };
     let overview_view = matches!(app.loc.view, View::Workspace | View::Inbox(_));
     let project_tab = app.project_tab();
     if overview_view && project_tab.is_none() {
@@ -582,12 +797,32 @@ fn browse(
     }
     match app.loc.view {
         View::Tree(filter) => {
-            workspace::task_segments(frame, app, row_within(main, 0), filter, hits, p);
-            return tree::rows(frame, app, workspace::below(main, 2), hits, p, now);
+            let compact = is_short(frame.area());
+            if compact {
+                workspace::task_segments(frame, app, row_within(main, 0), filter, hits, p);
+            }
+            return tree::rows(
+                frame,
+                app,
+                workspace::below(main, u16::from(compact)),
+                hits,
+                p,
+                now,
+            );
         }
         View::AllTasks(filter) => {
-            workspace::task_segments(frame, app, row_within(main, 1), filter, hits, p);
-            return tree::rows(frame, app, workspace::below(main, 3), hits, p, now);
+            let compact = is_short(frame.area());
+            if compact {
+                workspace::task_segments(frame, app, row_within(main, 1), filter, hits, p);
+            }
+            return tree::rows(
+                frame,
+                app,
+                workspace::below(main, 1 + 2 * u16::from(compact)),
+                hits,
+                p,
+                now,
+            );
         }
         View::AllFlows(segment) => {
             workspace::flows(frame, app, main, segment, hits, p, now);
@@ -626,7 +861,7 @@ fn browse(
         );
         workspace::below(panel, 4)
     } else {
-        let b = focused_panel(label, !sidebar_focused(app), p);
+        let b = panel(label, p).border_style(p.style(Role::Accent));
         let list = b.inner(main);
         frame.render_widget(b, main);
         list
@@ -771,4 +1006,28 @@ fn editor_window(input: &super::form::Editor, width: u16, style: Style) -> Line<
     }
     let right = clean(&input.value[input.cursor..]).replace('\n', " ↵ ");
     cursor_line(left[bytes..].to_owned(), right, style)
+}
+
+#[cfg(test)]
+mod budget_summary_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn in_progress_part_appears_only_when_a_pass_is_open() {
+        let summary = |budget| budget_summary(&budget, BudgetFormat::Task);
+        assert_eq!(
+            summary(json!({"used":3,"open":1,"cap":8})),
+            "2 of 8 rounds used, 1 in progress"
+        );
+        assert_eq!(
+            summary(json!({"used":2,"open":0,"cap":8})),
+            "2 of 8 rounds used"
+        );
+        assert_eq!(summary(json!({"used":2,"open":0})), "2 rounds used");
+        assert_eq!(
+            summary(json!({"used":3,"open":1})),
+            "2 rounds used, 1 in progress"
+        );
+    }
 }

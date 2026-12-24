@@ -1,10 +1,8 @@
 use super::*;
 
-const CARD_COLUMNS: u16 = 96;
 const NARROW_CARD_LIMIT: u16 = 60;
 const BY_PREFIX: &str = "by ";
-const OPTION_COLUMNS: u16 = 59;
-const PANEL_COLUMNS: u16 = 72;
+pub(super) const PANEL_COLUMNS: u16 = 72;
 const PANEL_ROWS: u16 = 5;
 const ANSWER_LABEL: &str = "Answer  ";
 
@@ -36,6 +34,7 @@ struct CardRows {
     warning: u16,
     choice: u16,
     after_choice: u16,
+    before_answer: u16,
     answer: u16,
     credit: u16,
     reason: u16,
@@ -149,6 +148,7 @@ fn allocate_rows(height: u16, want: CardRows) -> CardRows {
     if want.panel > 0 {
         rows.options += grant(&mut left, want.options - rows.options);
     }
+    rows.before_answer = grant(&mut left, want.before_answer);
     rows.before_options = grant(&mut left, want.before_options);
     rows.after_context += grant(&mut left, want.after_context - rows.after_context);
     rows.before_context += grant(&mut left, want.before_context - rows.before_context);
@@ -193,11 +193,13 @@ pub(super) fn render(
     hits: &mut Hits,
     p: &DrawContext<'_>,
     now: Timestamp,
+    background: bool,
 ) {
+    p.fill(frame.buffer_mut(), content);
     let area = Rect::new(
         content.x + 2,
         content.y,
-        content.width.saturating_sub(4).min(CARD_COLUMNS),
+        content.width.saturating_sub(4),
         content.height,
     );
     let decision = &app.loc.owner;
@@ -207,17 +209,21 @@ pub(super) fn render(
     let age = decision["created_at"]
         .as_str()
         .map_or_else(String::new, |at| super::super::time::relative(at, now));
-    let asker = if decision["asker"].is_null() {
+    let asker_value = if decision["asker"].is_null() {
         &decision["author"]
     } else {
         &decision["asker"]
     };
-    let asker = author(asker);
+    let asker = author(asker_value);
     let title = wrapped(title, text.bold());
     let loaded = decision["detail_loaded"] == true;
     let expanded = app.decision_expanded && loaded;
     let preview = loaded && !expanded;
-    let card = preview && !matches!(app.mode, Mode::Form(_));
+    let editor = match &app.mode {
+        Mode::Form(form) if !background => Some(form),
+        _ => None,
+    };
+    let card = preview && editor.is_none();
     let reviewing = card && app.has_layer(Layer::Review);
     let writable = card && app.can_answer_decision();
     let answered = card && decision["resolution"] == "answered";
@@ -237,20 +243,22 @@ pub(super) fn render(
         height(&context, area.width)
     };
     let context_rows = if preview {
-        count.min(if area.width >= 90 { 3 } else { 2 })
+        count.min(if area.width < NARROW_WIDTH { 2 } else { 3 })
     } else {
         0
     };
     let continued = decision["continuations"]
         .as_array()
         .is_some_and(|parts| parts.iter().any(|part| part["field"] == "/desc"));
-    let editing = matches!(app.top_layer(), Layer::Review | Layer::Form);
+    let editing = !background && matches!(app.top_layer(), Layer::Review | Layer::Form);
     let notice_style = if app.top_layer() == Layer::Discard || (editing && app.deferred.is_some()) {
         p.style(Role::Attention)
     } else {
         p.style(Role::Failure)
     };
-    let notice = if app.top_layer() == Layer::Discard {
+    let notice = if background {
+        None
+    } else if app.top_layer() == Layer::Discard {
         Some(("Discard changes?".into(), 1))
     } else if editing && app.deferred.is_some() {
         app.deferred
@@ -287,11 +295,7 @@ pub(super) fn render(
         .map(|line| Line::from(styled(line.to_owned(), text).bold()))
         .collect::<Vec<_>>();
     let kind = overview::answer_kind(decision);
-    let name_style = if decision["answerer"]["kind"] == "owner" {
-        text.bold()
-    } else {
-        p.style(Role::Accent)
-    };
+    let name_style = p.actor_style(&decision["answerer"]);
     let attribution = Line::from(vec![
         styled(format!("{kind} · by "), muted),
         styled(&who, name_style),
@@ -349,6 +353,7 @@ pub(super) fn render(
                 .as_ref()
                 .map_or(0, |(_, msg)| height(msg, area.width)),
             after_choice: u16::from(conflict.is_some()),
+            before_answer: u16::from(answered),
             answer: if answered { height(&body, width) } else { 0 },
             credit: if answered && !inline {
                 height(&credit, width)
@@ -360,11 +365,11 @@ pub(super) fn render(
             } else {
                 0
             },
-            before_options: u16::from(answered && !options.is_empty()),
+            before_options: u16::from(answered),
             heading: u16::from(!options.is_empty()),
             options: options.len().min(usize::from(u16::MAX)) as u16,
             write: u16::from(writable && !reviewing),
-            fields: if let Mode::Form(form) = &app.mode {
+            fields: if let Some(form) = editor {
                 let error = form::refusal(form);
                 form::ANSWER_ROWS
                     + if error.is_empty() {
@@ -390,10 +395,10 @@ pub(super) fn render(
     if rows.top == 0 {
         super::clear(frame, super::row_within(content, 0), p);
     }
-    section(rows.top);
+    let top = section(rows.top);
     let asker = Line::from(vec![
         styled(format!("{}  asked by ", task_label(decision)), muted),
-        styled(asker, p.style(Role::Accent)),
+        styled(asker, p.actor_style(asker_value)),
         styled(format!(" {age}"), muted),
     ]);
     let rect = section(rows.asker);
@@ -463,16 +468,26 @@ pub(super) fn render(
                 ])),
                 cell,
             );
-            app.decision_context_hint = true;
+            app.decision_context_hint = !background;
             hits.push((cell, Hit::Cmd(Command::Context)));
         }
     }
-    section(rows.after_context);
+    let bottom = section(rows.after_context);
+    if !top.is_empty() && !bottom.is_empty() && !expanded {
+        let rect = Rect::new(area.x - 1, top.y, area.width + 2, bottom.bottom() - top.y);
+        frame.buffer_mut().set_style(rect, p.box_fill());
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(p.style(Role::Faint)),
+            rect,
+        );
+    }
     if let Some((widget, _)) = notice {
         draw_text(frame, section(rows.notice), widget, notice_style);
         section(rows.after_notice);
     }
-    if let Mode::Form(form) = &app.mode {
+    if let Some(form) = editor {
         form::fields(
             frame,
             form,
@@ -516,9 +531,13 @@ pub(super) fn render(
         }
         section(rows.after_choice);
     }
+    let before_answer = section(rows.before_answer);
     if answered {
         let rect = section(rows.answer);
-        frame.render_widget(styled(ANSWER_LABEL, text).bold(), row_within(rect, 0));
+        frame.render_widget(
+            styled(ANSWER_LABEL, p.style(Role::Success)).bold(),
+            row_within(rect, 0),
+        );
         let inset = |rect: Rect| Rect {
             x: rect.x + indent,
             width,
@@ -568,7 +587,22 @@ pub(super) fn render(
             draw_text(frame, inset(section(rows.reason)), reason, text);
         }
     }
-    section(rows.before_options);
+    let after_answer = section(rows.before_options);
+    if answered && !before_answer.is_empty() && !after_answer.is_empty() {
+        let rect = Rect::new(
+            area.x - 1,
+            before_answer.y,
+            area.width + 2,
+            after_answer.bottom() - before_answer.y,
+        );
+        frame.buffer_mut().set_style(rect, p.box_fill());
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(p.style(Role::Success)),
+            rect,
+        );
+    }
     let capacity = usize::from(rows.options);
     app.visible_options = 0;
     app.last_option_offset = 0;
@@ -641,14 +675,14 @@ pub(super) fn render(
             let (suffix, style) = if reviewing && index == selected {
                 ("   ✓ selected", p.style(Role::Accent).bold())
             } else if decision["chosen_option"].as_u64() == Some(index as u64 + 1) {
-                ("   chosen", p.style(Role::Success))
+                ("   Chosen", p.style(Role::Success))
             } else if index == 0 && !answered {
                 ("   Recommended", muted)
             } else {
                 ("", muted)
             };
             let number = format!("  {:>2}  ", index + 1);
-            let rect = super::workspace::columns(section(1), 0, OPTION_COLUMNS + 1);
+            let rect = section(1);
             let count = if rows.heading == 0 && options.len() > 1 {
                 format!(" +{}", options.len() - 1)
             } else {
@@ -673,7 +707,7 @@ pub(super) fn render(
                 styled(count, muted),
             ]);
             frame.render_widget(Paragraph::new(option), rect);
-            let rect = super::workspace::columns(rect, 1, OPTION_COLUMNS);
+            let rect = super::workspace::columns(rect, 1, rect.width - 1);
             p.select(
                 frame.buffer_mut(),
                 rect,

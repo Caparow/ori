@@ -11,7 +11,32 @@ use crate::vocabulary::status_label;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
+#[derive(Clone)]
+pub(in crate::tui) struct TaskTarget {
+    pub project: String,
+    pub record: Value,
+}
+
+impl TaskTarget {
+    pub fn archived(&self) -> bool {
+        ["archived", "historical", "ancestor_historical"]
+            .iter()
+            .any(|&key| self.record[key] == true)
+    }
+    pub fn root(&self) -> bool {
+        self.record["parent"].is_null()
+            && self.record["ancestors"][0].is_null()
+            && self.record["root"]["id"]
+                .as_str()
+                .is_none_or(|root| owner_id(&self.record) == root)
+    }
+    pub fn decision(&self) -> bool {
+        self.record["type"] == "decision"
+    }
+}
+
 pub(in crate::tui) struct LinkChoices {
+    project: String,
     pub owner: Value,
     pub links: Vec<Value>,
     pub selected: usize,
@@ -20,7 +45,7 @@ pub(in crate::tui) struct LinkChoices {
 pub(in crate::tui) struct LinkConfirmation {
     pub link: Value,
     project: String,
-    owner: Value,
+    pub owner: Value,
     revision: Option<u64>,
     request_key: RequestKey,
     pub refusal: Option<Refusal>,
@@ -28,10 +53,65 @@ pub(in crate::tui) struct LinkConfirmation {
 }
 
 impl App {
+    pub(in crate::tui) fn target(&self) -> Option<TaskTarget> {
+        if let Some(target) = &self.action_target {
+            return Some(target.clone());
+        }
+        if let Some(task) = &self.inspector {
+            return Some(TaskTarget {
+                project: task.project.clone(),
+                record: task.record.clone(),
+            });
+        }
+        if self.loc.view == super::View::Decision {
+            return Some(TaskTarget {
+                project: self.loc.project.clone()?,
+                record: self.loc.owner.clone(),
+            });
+        }
+        if !matches!(
+            self.loc.view,
+            super::View::Workspace
+                | super::View::Tree(_)
+                | super::View::AllTasks(_)
+                | super::View::AllFlows(_)
+                | super::View::Inbox(_)
+        ) {
+            return None;
+        }
+        let record = self.rows.get(self.loc.index)?;
+        owner_id(record).as_str()?;
+        let project = self.item_project(record)?;
+        if self.project_error(&project).is_some() {
+            return None;
+        }
+        Some(TaskTarget {
+            project,
+            record: record.clone(),
+        })
+    }
+
+    fn take_target(&mut self) -> Result<TaskTarget> {
+        let target = self.target().context("Select a task first")?;
+        self.set_actions(None);
+        Ok(target)
+    }
+
+    pub(in crate::tui) fn append_log(&mut self) -> Result<()> {
+        let target = self.take_target()?;
+        ensure!(
+            target.root() && !target.archived() && !target.decision(),
+            "Select an active top-level task"
+        );
+        let scope = json!({"project":target.project,"task":owner_id(&target.record)});
+        self.set_mode(Mode::form(Form::append_log(into_arguments(scope))));
+        Ok(())
+    }
+
     pub(in crate::tui) fn write_on_task(&mut self, write: TaskWrite) -> Result<()> {
-        let task = self.inspector.as_ref().context("Open a task first")?;
-        let record = task.record.clone();
-        let project = Some(task.project.clone());
+        let target = self.take_target()?;
+        let record = target.record;
+        let project = Some(target.project);
         if write == TaskWrite::Add {
             self.create_task(project, record)
         } else {
@@ -40,13 +120,32 @@ impl App {
     }
 
     pub(super) fn create_task(&mut self, project: Option<String>, parent: Value) -> Result<()> {
-        let project = project.context("Choose a project first")?;
-        self.set_mode(Mode::form(Form::create(
+        let options: Vec<_> = self
+            .projects
+            .iter()
+            .filter(|path| self.project_error(path).is_none())
+            .cloned()
+            .collect();
+        let choose = project.is_none();
+        let project = project
+            .or_else(|| options.first().cloned())
+            .context("Choose a project first")?;
+        let mut form = Form::create(
             &project,
             self.label(&project),
             owner_id(&parent).as_str(),
             &parent,
-        )));
+        );
+        if choose {
+            form.title = "New task".into();
+            form.fields.insert(
+                0,
+                crate::tui::form::Field::text("project", "Project", &project, true)
+                    .choice(options.iter())
+                    .with_hint("←→ change"),
+            );
+        }
+        self.set_mode(Mode::form(form));
         Ok(())
     }
 
@@ -60,10 +159,12 @@ impl App {
     }
 
     pub(in crate::tui) fn open_link_choices(&mut self) -> Result<()> {
-        let task = self.inspector.as_ref().context("Open a task first")?;
-        let record = task.record.clone();
-        let project = task.project.clone();
-        self.request_task_write(TaskWriteRequest::Unlink, Some(project), &record)
+        let target = self.take_target()?;
+        self.request_task_write(
+            TaskWriteRequest::Unlink,
+            Some(target.project),
+            &target.record,
+        )
     }
 
     fn request_task_write(
@@ -138,6 +239,7 @@ impl App {
                 ensure!(!links.is_empty(), "This task has no links.");
                 self.set_actions(Some(0));
                 self.link_choices = Some(LinkChoices {
+                    project: project.into(),
                     owner: record,
                     links,
                     selected: 0,
@@ -201,7 +303,7 @@ impl App {
                 let flows = flows
                     .iter()
                     .filter(|flow| {
-                        flow["state"] != "closed"
+                        crate::tui::service::is_active_flow(flow)
                             && (flow["task_id"] == scope["task"]
                                 || task.branch.iter().any(|row| row["id"] == flow["task_id"]))
                     })
@@ -279,11 +381,11 @@ impl App {
     }
 
     pub(in crate::tui) fn confirm_remove_link(&mut self, link: Value) {
-        let task = self.inspector.as_ref().expect("task layer");
-        let owner = self
-            .link_choices
-            .as_ref()
-            .map_or(&task.record, |choices| &choices.owner);
+        let (project, owner) = match (&self.link_choices, &self.inspector) {
+            (Some(choices), _) => (&choices.project, &choices.owner),
+            (None, Some(task)) => (&task.project, &task.record),
+            (None, None) => unreachable!("link removal requires a picker or a selected link"),
+        };
         let revision = if link["source"] == owner["id"] {
             owner["revision"].as_u64()
         } else {
@@ -291,7 +393,7 @@ impl App {
         };
         self.link_confirmation = Some(LinkConfirmation {
             link,
-            project: task.project.clone(),
+            project: project.clone(),
             owner: owner["id"].clone(),
             revision,
             request_key: RequestKey::default(),
@@ -310,7 +412,9 @@ impl App {
         let Some(confirmation) = &self.link_confirmation else {
             return;
         };
-        let task = self.inspector.as_ref().expect("task layer");
+        let Some(task) = &self.inspector else {
+            return;
+        };
         let links = &task.work["links"];
         if confirmation.project == task.project
             && confirmation.owner == task.record["id"]
@@ -338,6 +442,9 @@ impl App {
     }
 
     pub(in crate::tui) fn submit_unlink(&mut self) -> Result<()> {
+        if self.refuse_offline_write() {
+            return Ok(());
+        }
         let confirmation = self
             .link_confirmation
             .as_mut()

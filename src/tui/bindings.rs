@@ -16,6 +16,11 @@ pub(super) enum TaskAction {
     Move,
     Archive,
     Restore,
+    Status,
+    Note,
+    Log,
+    Answer,
+    Reopen,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Action {
@@ -31,6 +36,8 @@ pub(super) enum Action {
     Menu(TaskAction),
     RemoveLink,
     ClearFilter,
+    ResetSearch,
+    ToggleChoice,
     Details,
     Submit,
     Input,
@@ -87,20 +94,24 @@ binding_tables! {
         BROWSE: table = &[
             bind(Char('1'), "1", "Needs you", Run(Command::Navigate(Navigation::NeedsYou))),
             bind(Char('2'), "2", "Decisions", Run(Command::Navigate(Navigation::WorkspaceDecisions))),
-            bind(Char('3'), "3", "Timeline", Run(Command::Navigate(Navigation::WorkspaceTimeline))),
-            bind(Char('4'), "4", "All tasks", Run(Command::Navigate(Navigation::WorkspaceTasks))),
+            NAV_TIMELINE,
+            NAV_ALL_TASKS,
             bind(Char('5'), "5", "All flows", Run(Command::Navigate(Navigation::WorkspaceFlows))),
-            bind(Char('6'), "6", "All projects", Run(Command::Navigate(Navigation::ActiveProjects))),
+            bind(Char('6'), "6", "All projects", Run(Command::Navigate(Navigation::FilesOrProjects))),
             PROJECTS,
+            bind(Char('P'), "P", "project picker", Projects),
+            NEW_TASK,
             REGISTER,
             QUIT,
             MORE,
             bind(Char('t'), "t", "project tasks", Run(Command::Navigate(Navigation::Tree))),
             bind(Char('A'), "A", "project files", Run(Command::Navigate(Navigation::ProjectFiles))),
         ];
-        PROJECTS: key = bind(Char('p'), "p", "projects", Projects);
-        REGISTER: key = bind(Char('R'), "R", "register a project", Run(Command::Navigate(Navigation::Register)));
+        PROJECTS: key = bind(Char('p'), "p", "projects", Run(Command::Navigate(Navigation::Projects)));
+        REGISTER: key = bind(Char('R'), "R", "register project", Run(Command::Navigate(Navigation::Register)));
         REGISTER_HERE: key = bind(Char('R'), "R", "register this directory", REGISTER.action);
+        COMMANDS: key = bind(Char(':'),":","commands", Run(Command::Commands));
+        CONTROL_K: key = control('k',"ctrl-k","commands",Run(Command::Commands));
         SEARCH: key = bind(Char('/'), "/", "search", Run(Command::Search));
         RETRY: key = bind(Char('r'), "r", "retry", Run(Command::Refresh));
         BACK: key = bind(Esc, "esc", "back", Run(Command::Navigate(Navigation::Back)));
@@ -110,22 +121,31 @@ binding_tables! {
         INTERRUPT: key = control('c', "ctrl-c", "exit", Run(Command::Quit));
         ARCHIVED: key = bind(Char('X'), "X", "archived tasks", Run(Command::Navigate(Navigation::Tasks(crate::tui::app::TaskFilter::Archived))));
         BROWSE_NAVIGATION: table = &[
-            RETRY, NEXT_TAB, PREVIOUS_TAB, LEFT, FOLD, BACK,
+            RETRY, NEXT_TAB, PREVIOUS_TAB, BACK,
             bind(KeyCode::Backspace, "backspace", "back", BACK.action),
         ];
+        NAV_TIMELINE: key = bind(Char('3'), "3", "Timeline", Run(Command::Navigate(Navigation::Timeline)));
+        NAV_ALL_TASKS: key = bind(Char('4'), "4", "All tasks", Run(Command::Navigate(Navigation::WorkspaceTasks)));
         PICKER: table = &[
-            bind(Enter, "enter", "open project", Open),
+            PICKER_OPEN,
             MOVE,
             REGISTER,
             CLOSE,
         ];
+        PICKER_OPEN: key = bind(Enter, "enter", "open project", Open);
         HELP: table = &[CLOSE, bind(Down, "↑↓", "scroll", Move(1))];
+        UNAVAILABLE: table = &[
+            bind(Down, "↑↓", "select", Move(1)),
+            bind(Esc, "esc", "back", Escape),
+        ];
     },
     "Lists" => {
         OPEN: key = bind(Enter, "enter", "open", Open);
         MOVE: key = bind(Down, "↑↓", "move", Move(1));
         MOVEMENT: table = &[
             MOVE,
+            bind(Char('g'), "g", "first row", Move(isize::MIN)),
+            bind(Char('G'), "G", "last row", Move(isize::MAX)),
             bind(Up, "↑", "move up", Move(-1)),
             bind(Char('j'), "j", "move down", Move(1)),
             bind(Char('k'), "k", "move up", Move(-1)),
@@ -134,8 +154,8 @@ binding_tables! {
             bind(Home, "home", "first row", Move(isize::MIN)),
             bind(End, "end", "last row", Move(isize::MAX)),
         ];
-        SEGMENT: key = bind(Char('v'),"v","next segment",Action::Segment(1));
-        PREV_SEGMENT: key = bind(Char('V'),"V","previous segment",Action::Segment(-1));
+        SEGMENT: key = bind(Char('v'), "v", "next segment", Action::Segment(1));
+        PREV_SEGMENT: key = bind(Char('V'), "V", "previous segment", Action::Segment(-1));
         NEXT_TAB: key = bind(Tab, "tab", "next tab", Action::Tab(1));
         PREVIOUS_TAB: key = Binding {
             modifiers: KeyModifiers::SHIFT,
@@ -143,24 +163,23 @@ binding_tables! {
         };
         LEFT: key = bind(Left, "←", "collapse", Arrow(false));
         FOLD: key = bind(Right, "←→", "fold", Arrow(true));
-        PROJECT_FILTER: key = bind(Char('f'), "f", "filter", Run(Command::Navigate(Navigation::FilterTree)));
-        FILTER_EVENTS: key = bind(Char('f'), "f", "filter", Run(Command::Navigate(Navigation::FilterTimeline)));
+        LOGS: key = bind(Char('f'), "f", "logs", Run(Command::ToggleLogs));
+        REOPEN: key = bind(Char('R'), "R", "reopen", Run(Command::Reopen));
+        FILTER_EVENTS: key = bind(Char('F'), "F", "filter", Run(Command::Navigate(Navigation::FilterTimeline)));
         CLEAR: key = bind(Char('x'), "x", "clear filters", ClearFilter);
         DETAILS: key = bind(Char('i'), "i", "details", Details);
         ANSWER_OR_OPEN: key = bind(Enter, "enter", "answer or open", Open);
         OPEN_TASK: key = bind(Enter, "enter", "open task", Open);
         OPEN_FLOW: key = bind(Enter, "enter", "open flow tab", Open);
-        TOGGLE: key = bind(Char(' '),"space","toggle",Arrow(true));
-        FLOW_SEGMENT: key = bind(Tab, "tab", "next segment", Action::Tab(1));
-        WORKSPACE_FILTER: key = bind(Char('f'), "f", "filter", Run(Command::Navigate(Navigation::WorkspaceFilters)));
-        APPLY_FILTER: key = bind(Enter, "enter", "apply", Open);
-        COLLECTION_TAB: key = bind(Tab, "tab", "next segment", Action::Tab(1));
-        PROJECT_FILTER_TAB: key = bind(Tab, "tab", "next segment", Action::Tab(1));
+        TOGGLE: key = bind(Char(' '), "space", "toggle", Arrow(true));
+        CHOOSE: key = bind(Char(' '), "space", "choose", ToggleChoice);
+        TASK_FILTER: key = bind(Char('f'), "f", "filter", Run(Command::Navigate(Navigation::TaskFilters)));
         SEARCH_INPUT: table = &[
             bind(Enter, "enter", "open", Open),
             bind(Down, "↑↓", "results", Move(1)),
-            bind(Tab, "tab", "scope, mode, closed", Action::Tab(1)),
-            FORM[2],
+            bind(Tab, "tab", "filters", Action::Tab(1)),
+            control('r', "ctrl-r", "reset", ResetSearch),
+            FORM_CHANGE,
             CLOSE,
         ];
         CLOSE: key = bind(Esc, "esc", "close", Escape);
@@ -169,15 +188,23 @@ binding_tables! {
         WORK: table = &[
             NEXT_TAB,
             STATUS,
-            bind(Char('a'), "a", "actions", Actions),
-            bind(Char('c'), "c", "add note", Run(Command::Note)),
-            bind(Char('e'), "e", "edit", Menu(TaskAction::Edit)),
+            WORK_ACTIONS,
+            ADD_NOTE,
+            EDIT_TASK,
             CLOSE,
             DETAILS,
         ];
+        WORK_ACTIONS: key = bind(Char('a'), "a", "actions", Actions);
+        ADD_NOTE: key = bind(Char('c'), "c", "add note", Run(Command::Note));
+        EDIT_TASK: key = bind(Char('e'), "e", "edit", Menu(TaskAction::Edit));
+        ARCHIVE_TASK: key = bind(Char('x'), "x", "archive", Menu(TaskAction::Archive));
+        RESTORE_TASK: key = bind(Char('R'), "R", "restore", Menu(TaskAction::Restore));
         WORK_DIRECT: table = &[
             bind(Char('n'), "n", "add a subtask", Menu(TaskAction::Add)),
-            bind(Char('k'), "k", "link to another task", Menu(TaskAction::Link)),
+            bind(Char('l'), "l", "link", Menu(TaskAction::Link)),
+            bind(Char('u'), "u", "remove link", Menu(TaskAction::Unlink)),
+            ARCHIVE_TASK,
+            RESTORE_TASK,
             bind(Char('m'), "m", "move", Menu(TaskAction::Move)),
         ];
         APPEND_LOG: key = bind(Char('L'), "L", "append log", Run(Command::AppendLog));
@@ -185,9 +212,9 @@ binding_tables! {
             bind(Enter, "enter", "choose", Open),
             MOVE,
             CLOSE,
-            bind(Char('e'), "e", "Edit fields", Menu(TaskAction::Edit)),
+            ROW_MENU_EDIT,
             bind(Char('n'), "n", "Add a subtask", Menu(TaskAction::Add)),
-            bind(Char('k'), "k", "Link to another task", Menu(TaskAction::Link)),
+            bind(Char('l'), "l", "Link to another task", Menu(TaskAction::Link)),
             bind(Char('u'), "u", "Remove a link…", Menu(TaskAction::Unlink)),
             bind(
                 Char('m'),
@@ -198,27 +225,37 @@ binding_tables! {
             bind(Char('x'), "x", "Archive branch", Menu(TaskAction::Archive)),
             bind(Char('R'), "R", "Restore branch", Menu(TaskAction::Restore)),
         ];
+        ROW_MENU: table = &[
+            ROW_MENU_EDIT,
+            bind(Char('s'), "s", "Change status", Menu(TaskAction::Status)),
+            bind(Char('c'), "c", "Add note", Menu(TaskAction::Note)),
+            bind(Char('L'), "L", "Append root log", Menu(TaskAction::Log)),
+        ];
+        ROW_MENU_EDIT: key = bind(Char('e'), "e", "Edit fields", Menu(TaskAction::Edit));
         STATUS: key = bind(Char('s'), "s", "status", Run(Command::Status));
         LINKS: key = bind(Char('x'), "x", "remove link", RemoveLink);
         NEW_TASK: key = bind(Char('N'), "N", "new task", Run(Command::Navigate(Navigation::NewProjectTask)));
         ARTIFACT_DETAILS: key = bind(Enter, "enter", "details", Open);
         SAVE_FILE: key = bind(Char('s'), "s", "save a copy", Run(Command::SaveCopy));
         OWNER: key = bind(Char('o'), "o", "open", Run(Command::Owner));
-        TASK_NAVIGATION: table = &[OPEN, PREVIOUS_TAB, LEFT, FOLD, DETAILS, CLEAR, RETRY];
+        TASK_NAVIGATION: table = &[OPEN, PREVIOUS_TAB, DETAILS, CLEAR, RETRY];
         DECISION: table = &[
             bind(Enter, "enter", "choose", Open),
             MOVE,
-            bind(Char('w'), "w", "write an answer", Run(Command::Answer)),
-            bind(Char('+'), "+", "whole context", Run(Command::Context)),
-            bind(Char('h'), "h", "history", Run(Command::Navigate(Navigation::History))),
-            bind(Esc, "esc", "back", Escape),
+            WRITE_ANSWER,
+            WHOLE_CONTEXT,
+            DECISION_HISTORY,
+            DECISION_BACK,
         ];
-        FORM: table = &[
-            control('s', "ctrl-s", "save", Submit),
-            bind(Tab, "tab", "next field", Action::Tab(1)),
-            bind(Right, "←→", "change", Arrow(true)),
-            bind(Esc, "esc", "cancel", Escape),
-        ];
+        WRITE_ANSWER: key = bind(Char('w'), "w", "write an answer", Run(Command::Answer));
+        WHOLE_CONTEXT: key = bind(Char('+'), "+", "whole context", Run(Command::Context));
+        DECISION_HISTORY: key = bind(Char('h'), "h", "history", Run(Command::Navigate(Navigation::History)));
+        DECISION_BACK: key = bind(Esc, "esc", "back", Escape);
+        FORM: table = &[FORM_SAVE, FORM_NEXT_FIELD, FORM_CHANGE, FORM_CANCEL];
+        FORM_SAVE: key = control('s', "ctrl-s", "save", Submit);
+        FORM_NEXT_FIELD: key = bind(Tab, "tab", "next field", Action::Tab(1));
+        FORM_CHANGE: key = bind(Right, "←→", "change", Arrow(true));
+        FORM_CANCEL: key = bind(Esc, "esc", "cancel", Escape);
         FORM_NAVIGATION: table = &[
             PREVIOUS_TAB, RELOAD,
             bind(Down, "↓", "next field", Action::Tab(1)),
@@ -228,12 +265,12 @@ binding_tables! {
         EDIT_CONFLICT: table = &[
             control('o', "ctrl-o", "save mine", SaveMine),
             control('r', "ctrl-r", "use saved", UseSaved),
-            FORM[3],
+            FORM_CANCEL,
         ];
         STATUS_FORM: table = &[
             bind(Enter, "enter", "change status", Submit),
             bind(Right, "←→", "status", Arrow(true)),
-            FORM[1], FORM[3],
+            FORM_NEXT_FIELD, FORM_CANCEL,
         ];
         STATUS_RETRY: key = bind(Enter, "enter", "retry", Submit);
         MOVE_RESULT: table = &[
@@ -251,11 +288,13 @@ binding_tables! {
             bind(Esc, "esc", "back to options", Escape),
         ];
         WRITTEN: table = &[
-            control('s', "ctrl-s", "record answer", Submit),
+            WRITTEN_SUBMIT,
             NEWLINE,
-            bind(Tab, "tab", "reason", Action::Tab(1)),
-            DECISION[5],
+            WRITTEN_REASON,
+            DECISION_BACK,
         ];
+        WRITTEN_SUBMIT: key = control('s', "ctrl-s", "record answer", Submit);
+        WRITTEN_REASON: key = bind(Tab, "tab", "reason", Action::Tab(1));
         DISCARD: table = &[
             bind(Enter, "enter", "discard", Open),
             bind(Esc, "esc", "keep editing", Escape),
@@ -272,35 +311,55 @@ pub(super) fn interrupts(key: KeyEvent) -> bool {
 }
 
 pub(super) fn action_items(app: &App) -> Vec<(Binding, Option<&'static str>)> {
-    let Some(task) = &app.inspector else {
+    let Some(target) = app.target() else {
         return Vec::new();
     };
-    let archived = task.record["archived"] == true || task.record["ancestor_historical"] == true;
-    let root = task.record["parent"].is_null();
-    MENU.iter()
+    if target.archived() {
+        return MENU
+            .iter()
+            .filter(|binding| binding.action == Menu(TaskAction::Restore) && target.root())
+            .map(|&binding| (binding, None))
+            .collect();
+    }
+    if target.decision() {
+        let mut actions = vec![(ROW_MENU_EDIT, None)];
+        if target.record["resolution"] == "answered" {
+            actions.push((
+                bind(Char('R'), "R", "Reopen decision", Menu(TaskAction::Reopen)),
+                None,
+            ));
+        } else if target.record["status"] != "closed" {
+            actions.push((
+                bind(Char('w'), "w", "Write an answer", Menu(TaskAction::Answer)),
+                None,
+            ));
+        }
+        return actions;
+    }
+    ROW_MENU
+        .iter()
+        .chain(MENU.iter().skip(4))
         .copied()
         .filter_map(|binding| {
-            let Action::Menu(key) = binding.action else {
+            let Menu(key) = binding.action else {
                 return None;
             };
-            if archived {
-                return (key == TaskAction::Restore).then_some((
-                    binding,
-                    (!root).then_some("Open the root task to restore this branch."),
-                ));
+            if key == TaskAction::Restore || (key == TaskAction::Log && !target.root()) {
+                return None;
             }
-            if key == TaskAction::Restore
-                || (key == TaskAction::Unlink
-                    && task.record["counts"]["links"].as_u64().unwrap_or(0) == 0
-                    && !task
-                        .actions()
-                        .any(|action| matches!(action, InspectorAction::Link(_))))
+            if key == TaskAction::Unlink
+                && target.record["counts"]["links"].as_u64() == Some(0)
+                && !app.inspector.as_ref().is_some_and(|task| {
+                    task.actions()
+                        .any(|a| matches!(a, InspectorAction::Link(_)))
+                })
             {
                 return None;
             }
-            let disabled = match key {
-                TaskAction::Archive if !root => Some("Only top-level tasks can be archived"),
-                _ => None,
+            let disabled = if key == TaskAction::Archive && !target.root() {
+                Some("Only top-level tasks can be archived")
+            } else {
+                None
             };
             Some((binding, disabled))
         })
@@ -333,29 +392,84 @@ fn has_decision_context(app: &App) -> bool {
 }
 
 pub(super) fn list_tabs(app: &App) -> [Binding; 2] {
-    if app.project_tab().is_none()
-        && matches!(
-            app.loc.view,
-            View::Inbox(_)
-                | View::AllTasks(_)
-                | View::AllFlows(_)
-                | View::Projects
-                | View::ActiveProjects
-        )
-    {
+    if app.inspector.is_some() {
+        [NEXT_TAB, PREVIOUS_TAB]
+    } else {
         [
             Binding {
-                label: "next segment",
+                label: "next project",
                 ..NEXT_TAB
             },
             Binding {
-                label: "previous segment",
+                label: "previous project",
                 ..PREVIOUS_TAB
             },
         ]
-    } else {
-        [NEXT_TAB, PREVIOUS_TAB]
     }
+}
+
+const CLEAR_SHORT_LABEL: &str = "clear";
+
+fn hint(binding: Binding) -> String {
+    format!("{} {}", binding.chord, binding.label)
+}
+
+/// The sub-bar hint that opens the task filter.
+pub(super) fn filter_hint() -> String {
+    hint(TASK_FILTER)
+}
+
+/// The sub-bar hint that clears the task filter; `compact` uses the short label.
+pub(super) fn clear_hint(compact: bool) -> String {
+    if compact {
+        format!("{} {CLEAR_SHORT_LABEL}", CLEAR.chord)
+    } else {
+        hint(CLEAR)
+    }
+}
+
+/// The reminder after an active task filter: how to change it and clear it.
+pub(super) fn filter_change_hint() -> String {
+    format!(
+        "{} change · {} {CLEAR_SHORT_LABEL}",
+        TASK_FILTER.chord, CLEAR.chord
+    )
+}
+
+/// The sub-bar hint that opens the timeline filter.
+pub(super) fn timeline_filter_opener_hint() -> String {
+    hint(FILTER_EVENTS)
+}
+
+/// The reminder under an active timeline filter.
+pub(super) fn timeline_filter_hint() -> String {
+    format!(
+        " {} · {} change · {} {CLEAR_SHORT_LABEL}",
+        hint(LOGS),
+        FILTER_EVENTS.chord,
+        CLEAR.chord
+    )
+}
+
+/// Positions of the view-bar sections in `BROWSE`.
+pub(super) const SECTION_TASKS: usize = 3;
+pub(super) const SECTION_FLOWS: usize = 4;
+pub(super) const SECTION_FILES: usize = 5;
+
+pub(super) fn sections(app: &App) -> [(&'static str, Command); 6] {
+    std::array::from_fn(|i| {
+        let entry = BROWSE[i];
+        let Run(command) = entry.action else {
+            unreachable!("section binding")
+        };
+        let label = match (app.loc.project.is_some(), i) {
+            (true, SECTION_TASKS) => "Tasks",
+            (true, SECTION_FLOWS) => "Flows",
+            (true, SECTION_FILES) => "Files",
+            _ => entry.label,
+        };
+        (label, command)
+    })
 }
 
 fn local(app: &App) -> Vec<Binding> {
@@ -375,14 +489,26 @@ fn local(app: &App) -> Vec<Binding> {
             return MENU[..3].to_vec();
         }
         Layer::Projects => return PICKER.to_vec(),
+        Layer::Unavailable => return UNAVAILABLE.to_vec(),
         Layer::Form => {
             let Mode::Form(form) = &app.mode else {
                 unreachable!("form layer")
             };
+            if form.kind == FormKind::Reopen {
+                return vec![
+                    Binding {
+                        label: "reopen",
+                        ..FORM_SAVE
+                    },
+                    FORM_CANCEL,
+                ];
+            }
             if form.kind == FormKind::Answer {
                 match form.focused_kind() {
                     Some(FieldKind::Multiline) => return WRITTEN.to_vec(),
-                    Some(FieldKind::Text) => return vec![WRITTEN[0], FORM[1], WRITTEN[3]],
+                    Some(FieldKind::Text) => {
+                        return vec![WRITTEN_SUBMIT, FORM_NEXT_FIELD, DECISION_BACK];
+                    }
                     _ => {}
                 }
             }
@@ -391,15 +517,15 @@ fn local(app: &App) -> Vec<Binding> {
                 return EDIT_CONFLICT.to_vec();
             }
             let mut bindings = if form.kind == FormKind::Answer {
-                vec![WRITTEN[0], FORM[1], WRITTEN[3]]
+                vec![WRITTEN_SUBMIT, FORM_NEXT_FIELD, DECISION_BACK]
             } else if form.is_write(TaskWrite::Status) {
                 if form.error.is_empty() {
                     STATUS_FORM.to_vec()
                 } else {
-                    vec![STATUS_RETRY, FORM[3]]
+                    vec![STATUS_RETRY, FORM_CANCEL]
                 }
             } else if form.blocked() {
-                vec![FORM[3]]
+                vec![FORM_CANCEL]
             } else {
                 let mut entries = FORM.to_vec();
                 entries[0].label = form.submit_label;
@@ -410,7 +536,7 @@ fn local(app: &App) -> Vec<Binding> {
                         Binding {
                             chord: "↑↓←→",
                             label: "move",
-                            ..FORM[2]
+                            ..FORM_CHANGE
                         },
                     );
                 }
@@ -427,11 +553,11 @@ fn local(app: &App) -> Vec<Binding> {
             }
             return bindings;
         }
-        Layer::Filter => return vec![APPLY_FILTER, CLOSE],
+        Layer::Commands => return vec![OPEN, MOVE, CLOSE],
         Layer::MoveResult => return MOVE_RESULT.to_vec(),
         Layer::Search => {
             let search = app.search.as_ref().expect("search layer");
-            return SEARCH_INPUT
+            let mut entries: Vec<Binding> = SEARCH_INPUT
                 .iter()
                 .copied()
                 .filter(|entry| match entry.action {
@@ -440,6 +566,49 @@ fn local(app: &App) -> Vec<Binding> {
                     _ => true,
                 })
                 .collect();
+            if matches!(
+                search.focus,
+                super::app::search::Focus::Type
+                    | super::app::search::Focus::Status
+                    | super::app::search::Focus::Field
+            ) {
+                let after_tab = entries
+                    .iter()
+                    .position(|entry| entry.label == "filters")
+                    .map_or(entries.len(), |index| index + 1);
+                if search.inside_filter {
+                    entries.splice(
+                        after_tab..after_tab,
+                        [
+                            Binding {
+                                label: "toggle",
+                                ..CHOOSE
+                            },
+                            Binding {
+                                label: "value",
+                                ..FORM_CHANGE
+                            },
+                            Binding {
+                                label: "clear",
+                                ..CLEAR
+                            },
+                        ],
+                    );
+                    entries.retain(|entry| entry.action != Arrow(true) || entry.label == "value");
+                    if let Some(close) = entries.iter_mut().find(|entry| entry.action == Escape) {
+                        close.label = "leave filter";
+                    }
+                } else {
+                    entries.insert(
+                        after_tab,
+                        Binding {
+                            label: "enter a filter",
+                            ..CHOOSE
+                        },
+                    );
+                }
+            }
+            return entries;
         }
         _ => {}
     }
@@ -452,7 +621,7 @@ fn local(app: &App) -> Vec<Binding> {
             return file_hints(&file.row);
         }
         if task.event_detail.is_some() {
-            return vec![DECISION[5]];
+            return vec![DECISION_BACK];
         }
         return match task.tab {
             TaskTab::Work => std::iter::once(Binding {
@@ -461,7 +630,6 @@ fn local(app: &App) -> Vec<Binding> {
             })
             .filter(|_| task.actions().next().is_some())
             .chain(work_bindings(app))
-            .filter(|binding| binding.action != Details || task.selected_action().is_some())
             .collect(),
             TaskTab::Files => {
                 let file = task.selected_file();
@@ -488,15 +656,7 @@ fn local(app: &App) -> Vec<Binding> {
             }
             TaskTab::Flow => {
                 let other = task.budget_root().map_or(PREVIOUS_TAB, |_| OWNER);
-                vec![
-                    Binding {
-                        label: "scroll",
-                        ..MOVE
-                    },
-                    NEXT_TAB,
-                    other,
-                    CLOSE,
-                ]
+                vec![MOVE, NEXT_TAB, other, DETAILS, CLOSE]
             }
             TaskTab::Timeline => vec![OPEN, NEXT_TAB, DETAILS, CLOSE],
             TaskTab::Decisions => vec![OPEN, NEXT_TAB, CLOSE],
@@ -516,11 +676,11 @@ fn local(app: &App) -> Vec<Binding> {
             vec![
                 Binding {
                     label: "all tasks",
-                    ..BROWSE[3]
+                    ..NAV_ALL_TASKS
                 },
                 Binding {
                     label: "timeline",
-                    ..BROWSE[2]
+                    ..NAV_TIMELINE
                 },
                 SEARCH,
             ]
@@ -534,23 +694,19 @@ fn local(app: &App) -> Vec<Binding> {
                 ANSWER_OR_OPEN
             };
             let [next, previous] = list_tabs(app);
-            if app.project_tab().is_some() {
-                vec![open, next, SEGMENT, PREV_SEGMENT, previous]
-            } else {
-                vec![open, next, previous]
-            }
+            vec![open, next, SEGMENT, PREV_SEGMENT, previous]
         }
         View::Timeline => {
             let mut bindings = if app.rows.is_empty() {
-                vec![FILTER_EVENTS]
+                vec![LOGS, FILTER_EVENTS]
             } else {
-                vec![OPEN_TASK, DETAILS, FILTER_EVENTS, MOVE]
+                vec![OPEN_TASK, DETAILS, LOGS, FILTER_EVENTS, MOVE]
             };
             if app.filters_active() {
                 bindings.push(CLEAR);
             }
             if app.project_tab().is_some() {
-                bindings.insert(usize::from(!app.rows.is_empty()), NEXT_TAB);
+                bindings.insert(usize::from(!app.rows.is_empty()), list_tabs(app)[0]);
             }
             bindings
         }
@@ -560,7 +716,10 @@ fn local(app: &App) -> Vec<Binding> {
             } else {
                 let mut bindings = Vec::new();
                 if !app.rows.is_empty() {
-                    bindings.extend([OPEN, FOLD]);
+                    bindings.push(OPEN);
+                    if app.arrow_bound(true) || app.arrow_bound(false) {
+                        bindings.push(FOLD);
+                    }
                     let row = app.selected();
                     if super::app::owner_id(&row).is_string()
                         && row["archived"] != true
@@ -569,7 +728,13 @@ fn local(app: &App) -> Vec<Binding> {
                         bindings.push(STATUS);
                     }
                 }
-                bindings.extend([NEW_TASK, NEXT_TAB, SEGMENT, PROJECT_FILTER, PREV_SEGMENT]);
+                bindings.extend([
+                    NEW_TASK,
+                    list_tabs(app)[0],
+                    SEGMENT,
+                    TASK_FILTER,
+                    PREV_SEGMENT,
+                ]);
                 if app.filters_active() {
                     bindings.push(CLEAR);
                 }
@@ -577,34 +742,43 @@ fn local(app: &App) -> Vec<Binding> {
             }
         }
         View::AllTasks(_) => {
-            let mut bindings = vec![OPEN, WORKSPACE_FILTER];
+            let mut bindings = vec![OPEN, TASK_FILTER];
             if app.filters_active() {
                 bindings.push(CLEAR);
             }
-            bindings.extend([COLLECTION_TAB, FOLD]);
+            bindings.push(SEGMENT);
+            if app.arrow_bound(true) || app.arrow_bound(false) {
+                bindings.push(FOLD);
+            }
             bindings
         }
-        View::AllFlows(_) => vec![OPEN_FLOW, FLOW_SEGMENT, MOVE],
+        View::AllFlows(_) => vec![OPEN_FLOW, SEGMENT, MOVE],
         View::ProjectFiles => {
-            let mut hints = vec![ARTIFACT_DETAILS, NEXT_TAB];
+            let mut hints = vec![ARTIFACT_DETAILS, list_tabs(app)[0]];
             if app.selected()["source"] == "stored" {
                 hints.push(SAVE_FILE);
             }
             hints
         }
         View::Projects | View::ActiveProjects => {
-            vec![PICKER[0], REGISTER, PROJECT_FILTER_TAB]
+            vec![PICKER_OPEN, REGISTER, SEGMENT]
         }
         View::Decision if app.loc.owner["resolution"] == "answered" => {
             let mut hints = Vec::new();
-            if has_decision_context(app) {
-                hints.push(DECISION[3]);
+            if app.loc.owner["historical"] != true
+                && app.loc.owner["archived"] != true
+                && app.loc.owner["ancestor_historical"] != true
+            {
+                hints.push(REOPEN);
             }
-            hints.push(DECISION[4]);
+            if has_decision_context(app) {
+                hints.push(WHOLE_CONTEXT);
+            }
+            hints.push(DECISION_HISTORY);
             if app.loc.owner["parent"].is_string() {
                 hints.push(OWNER);
             }
-            hints.push(DECISION[5]);
+            hints.push(DECISION_BACK);
             hints
         }
         View::Decision => DECISION
@@ -631,7 +805,7 @@ fn local(app: &App) -> Vec<Binding> {
             if app.rows.len() > 1 {
                 hints.push(MOVE);
             }
-            hints.push(DECISION[5]);
+            hints.push(DECISION_BACK);
             hints
         }
         View::HistoryEvent => {
@@ -649,7 +823,7 @@ fn file_hints(row: &serde_json::Value) -> Vec<Binding> {
     if row["task_id"].is_string() {
         entries.push(OWNER);
     }
-    entries.push(DECISION[5]);
+    entries.push(DECISION_BACK);
     entries
 }
 
@@ -662,7 +836,7 @@ pub(super) fn text_focus(app: &App) -> bool {
         Layer::Search => {
             app.search.as_ref().expect("search layer").focus == super::app::search::Focus::Query
         }
-        Layer::Filter => true,
+        Layer::Commands => true,
         _ => false,
     }
 }
@@ -676,14 +850,19 @@ pub(super) fn can_retry(app: &App) -> bool {
     }
     let view_error = app.retryable_view_error();
     let project_error = app
-        .sidebar_selection()
+        .focused_project()
         .and_then(|index| app.projects.get(index))
         .or(app.loc.project.as_ref())
         .is_some_and(|project| app.project_error(project).is_some());
-    let browse_error =
-        view_error || app.loc.owner["unavailable_notice"].is_string() || project_error;
+    let unreadable_row = matches!(app.loc.view, View::Projects | View::ActiveProjects)
+        && app.selected()["error"].is_object();
+    let browse_error = view_error
+        || app.loc.owner["unavailable_notice"].is_string()
+        || project_error
+        || unreadable_row;
     match app.top_layer() {
         Layer::Browse | Layer::Projects => browse_error || app.preview_failed(),
+        Layer::Unavailable => true,
         Layer::Decision => view_error,
         Layer::Detail if app.loc.view == View::History => view_error,
         Layer::Task => {
@@ -694,7 +873,7 @@ pub(super) fn can_retry(app: &App) -> bool {
                     .is_some_and(|task| task.file.is_none() && !task.error.is_empty())
         }
         Layer::Detail
-        | Layer::Filter
+        | Layer::Commands
         | Layer::Form
         | Layer::Search
         | Layer::MoveResult
@@ -706,8 +885,71 @@ pub(super) fn can_retry(app: &App) -> bool {
     }
 }
 
-pub(super) fn hints(app: &App) -> Vec<Binding> {
+fn raw_hints(app: &App) -> Vec<Binding> {
     let mut entries = local(app);
+    if app.top_layer() == Layer::Browse
+        && let Some(target) = app.target()
+    {
+        if target.archived() {
+            if target.root() {
+                entries.insert(0, RESTORE_TASK);
+            }
+        } else {
+            if !action_items(app).is_empty() {
+                entries.push(WORK_ACTIONS);
+            }
+            if target.decision() {
+                if target.record["resolution"] == "answered" {
+                    entries.insert(1.min(entries.len()), REOPEN);
+                } else if target.record["status"] != "closed" {
+                    entries.insert(1.min(entries.len()), WRITE_ANSWER);
+                }
+            } else {
+                if !entries
+                    .iter()
+                    .any(|binding| binding.action == STATUS.action)
+                {
+                    entries.push(STATUS);
+                }
+                entries.push(ADD_NOTE);
+                if target.root() {
+                    entries.push(APPEND_LOG);
+                }
+            }
+            entries.push(EDIT_TASK);
+        }
+    }
+    if app.top_layer() == Layer::Task
+        && let Some(task) = &app.inspector
+        && task.file.is_none()
+        && task.event_detail.is_none()
+        && task.tab != TaskTab::Work
+    {
+        if !action_items(app).is_empty() {
+            entries.push(WORK_ACTIONS);
+        }
+        if task.tab != TaskTab::Files && task.record["archived"] != true {
+            entries.extend([STATUS, ADD_NOTE, EDIT_TASK]);
+            if task.can_append_log() && task.tab != TaskTab::Log {
+                entries.push(APPEND_LOG);
+            }
+        }
+    }
+    if app.top_layer() == Layer::Decision && !action_items(app).is_empty() {
+        entries.push(WORK_ACTIONS);
+    }
+    if app.top_layer() == Layer::Browse
+        && !app.projects.is_empty()
+        && !app.empty_project()
+        && ![REOPEN.action, RESTORE_TASK.action, REGISTER.action]
+            .iter()
+            .any(|action| entries.iter().any(|binding| binding.action == *action))
+    {
+        entries.push(REGISTER);
+    }
+    if app.top_layer() == Layer::Browse && !app.projects.is_empty() && !app.empty_project() {
+        entries.push(COMMANDS);
+    }
     if can_retry(app) {
         entries.push(RETRY);
     }
@@ -734,7 +976,14 @@ impl Binding {
 
 pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     let layer = app.top_layer();
-    let mut entries = hints(app);
+    if layer == Layer::Browse
+        && app.unavailable_line_selected()
+        && key.modifiers.is_empty()
+        && matches!(key.code, Enter | Right)
+    {
+        return Some(Run(Command::Navigate(Navigation::UnavailableProjects)));
+    }
+    let mut entries = raw_hints(app);
     if !text_focus(app)
         && matches!(
             layer,
@@ -748,12 +997,31 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     {
         entries.push(SEARCH);
     }
+    if matches!(
+        layer,
+        Layer::Browse | Layer::Task | Layer::Decision | Layer::Detail
+    ) {
+        entries.extend([CONTROL_K, COMMANDS]);
+    }
     match layer {
         Layer::Browse => {
+            entries.retain(|entry| !matches!(entry.action, Arrow(_)));
             entries.extend(BROWSE.iter().copied().filter(|binding| {
                 !matches!(app.loc.view, View::AllFlows(_)) || binding.action != Run(Command::More)
             }));
             entries.extend_from_slice(BROWSE_NAVIGATION);
+            if app.arrow_bound(false) {
+                entries.push(LEFT);
+            }
+            if app.arrow_bound(true) {
+                entries.push(FOLD);
+            }
+            entries.extend([SEGMENT, PREV_SEGMENT]);
+            entries.extend(WORK_DIRECT.iter().copied().filter(|entry| {
+                action_items(app)
+                    .iter()
+                    .any(|(binding, disabled)| binding.action == entry.action && disabled.is_none())
+            }));
             if app.loc.view == View::Timeline {
                 entries.push(CLEAR);
             }
@@ -770,14 +1038,21 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
                     TASK_NAVIGATION
                         .iter()
                         .copied()
-                        .filter(|entry| entry.action != ClearFilter || app.filters_active()),
+                        .filter(|entry| entry.action != ClearFilter),
                 );
                 if task.page_entry().is_some() {
                     entries.push(MORE);
                 }
-                if task.tab == TaskTab::Work {
+                entries.extend(WORK_DIRECT.iter().copied().filter(|entry| {
+                    action_items(app).iter().any(|(binding, disabled)| {
+                        binding.action == entry.action && disabled.is_none()
+                    })
+                }));
+                if task.tab != TaskTab::Files {
                     entries.extend(work_bindings(app));
-                    entries.extend_from_slice(WORK_DIRECT);
+                    if task.can_append_log() {
+                        entries.push(APPEND_LOG);
+                    }
                 }
             }
         }
@@ -808,13 +1083,13 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
             }
             entries.extend_from_slice(FORM_NAVIGATION);
             if form.choice_focus() {
-                entries.extend([LEFT, FORM[2]]);
+                entries.extend([LEFT, FORM_CHANGE]);
                 if form.kind == FormKind::TimelineFilter {
                     entries.push(TOGGLE);
                 }
             }
             if form.is_write(super::form::TaskWrite::Status) {
-                entries.push(FORM[0]);
+                entries.push(FORM_SAVE);
             }
             if form.multiline() {
                 if form.plain_enter_newline() {
@@ -826,9 +1101,18 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
                 entries.push(FORM_ENTER);
             }
         }
-        Layer::Filter => {}
+        Layer::Commands => entries.push(bind(Up, "↑", "previous", Move(-1))),
         Layer::Search => {
             entries.push(PREVIOUS_TAB);
+            if matches!(
+                app.search.as_ref().expect("search").focus,
+                super::app::search::Focus::Type
+                    | super::app::search::Focus::Status
+                    | super::app::search::Focus::Field
+            ) {
+                entries.push(CLEAR);
+                entries.push(CHOOSE);
+            }
             entries.push(bind(Up, "↑↓", "results", Move(-1)));
             if !text_focus(app) {
                 entries.push(LEFT);
@@ -838,9 +1122,12 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
         }
         Layer::Review => entries.push(RELOAD),
         Layer::Keys => entries.push(KEYS),
+        Layer::Unavailable => {
+            entries.push(bind(KeyCode::Backspace, "backspace", "back", Escape));
+        }
         Layer::Projects => {
             entries.push(PROJECTS);
-            entries.extend_from_slice(&BROWSE[3..6]);
+            entries.extend_from_slice(&BROWSE[SECTION_TASKS..=SECTION_FILES]);
         }
         Layer::Detail if app.loc.view == View::History => entries.extend([MORE, RETRY]),
         Layer::Detail if app.loc.view == View::File => entries.push(DETAILS),
@@ -856,11 +1143,16 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
         }
         Layer::RemoveLink | Layer::Discard | Layer::MoveResult => {}
     }
+    if matches!(layer, Layer::Task | Layer::Decision | Layer::Detail) {
+        entries.extend_from_slice(&BROWSE[..6]);
+        entries.extend([PROJECTS, NEW_TASK]);
+    }
     if matches!(
         layer,
         Layer::Browse
             | Layer::Task
             | Layer::Projects
+            | Layer::Unavailable
             | Layer::Actions
             | Layer::Keys
             | Layer::Decision
@@ -869,12 +1161,92 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     ) {
         entries.extend_from_slice(MOVEMENT);
     }
-    entries
-        .iter()
-        .find(|entry| entry.matches(key))
-        .map(|entry| entry.action)
+    let find = |key: KeyEvent| {
+        entries
+            .iter()
+            .find(|entry| entry.matches(key))
+            .map(|entry| entry.action)
+    };
+    find(key)
+        .or_else(|| arrow_fallback(app, key).and_then(find))
         .or_else(|| text_focus(app).then_some(Input))
 }
+
+/// The key an unbound arrow stands for: Left is Esc and Right is Enter, except where the
+/// arrows are taken by text, a choice or a confirmation.
+fn arrow_fallback(app: &App, key: KeyEvent) -> Option<KeyEvent> {
+    let free = matches!(
+        app.top_layer(),
+        Layer::Browse
+            | Layer::Task
+            | Layer::Decision
+            | Layer::Detail
+            | Layer::Actions
+            | Layer::Projects
+            | Layer::Keys
+            | Layer::MoveResult
+    );
+    if !free || text_focus(app) || !key.modifiers.is_empty() {
+        return None;
+    }
+    let code = match key.code {
+        Left => Esc,
+        Right => Enter,
+        KeyCode::Backspace
+            if matches!(
+                app.top_layer(),
+                Layer::Task | Layer::Decision | Layer::Detail
+            ) =>
+        {
+            Esc
+        }
+        _ => return None,
+    };
+    Some(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+/// Footer chords with the arrow that stands for the key: `→/enter`, `←/esc`.
+pub(super) fn hints(app: &App) -> Vec<Binding> {
+    let mut entries = raw_hints(app);
+    let arrow = |arrow: KeyCode, key: KeyCode| {
+        let (arrow, key) = (
+            KeyEvent::new(arrow, KeyModifiers::NONE),
+            KeyEvent::new(key, KeyModifiers::NONE),
+        );
+        let action = resolve(app, key);
+        arrow_fallback(app, arrow).is_some() && action.is_some() && resolve(app, arrow) == action
+    };
+    let (right_opens, left_closes) = (arrow(Right, Enter), arrow(Left, Esc));
+    for entry in &mut entries {
+        match (entry.key, entry.chord) {
+            (Enter, "enter") if right_opens => entry.chord = RIGHT_ENTER_CHORD,
+            (Esc, "esc") if left_closes => entry.chord = LEFT_ESC_CHORD,
+            _ => {}
+        }
+    }
+    if app.connection_notice().is_some() {
+        entries.retain(|entry| !is_write(entry.action));
+    }
+    entries
+}
+
+/// Actions that send a write to the daemon; they stay disabled while it is unreachable.
+pub(super) fn is_write(action: Action) -> bool {
+    matches!(
+        action,
+        Menu(_)
+            | Actions
+            | Run(Command::Note
+                | Command::AppendLog
+                | Command::Status
+                | Command::Answer
+                | Command::Reopen
+                | Command::Navigate(Navigation::NewProjectTask | Navigation::Register))
+    )
+}
+
+const RIGHT_ENTER_CHORD: &str = "→/enter";
+const LEFT_ESC_CHORD: &str = "←/esc";
 
 type HelpEntry = (&'static str, &'static str);
 
@@ -883,24 +1255,28 @@ pub(super) const KEYS_HELP: &[(&str, &[HelpEntry])] = &[
         "Views",
         &[
             ("1 2 3", "needs you, decisions, timeline"),
-            ("4 5 6", "all tasks, all flows, all projects"),
-            ("p", "projects"),
-            ("tab", "segments in workspace lists"),
+            ("4 5 6", "tasks, flows, projects or files"),
+            ("p P", "all projects / picker"),
+            ("tab", "next project scope"),
             ("/", "search"),
+            (": ctrl-k", "commands"),
             ("esc", "back"),
+            ("← →", "back / open where unused"),
             ("q", "quit"),
         ],
     ),
     (
         "Lists",
         &[
-            ("↑↓ j k", "move (k outside task Work)"),
+            ("↑↓ j k g G", "move / first / last"),
             ("enter", "open or answer"),
-            ("←→", "fold a branch"),
-            ("tab", "tabs in projects and tasks"),
+            ("r esc", "Unavailable: retry one / back"),
+            ("←→", "tasks: fold, parent, child"),
+            ("tab", "next inspector tab"),
             ("shift-tab", "reverse Tab"),
-            ("v V", "next segment / previous (project)"),
-            ("f", "filter"),
+            ("v V", "next / previous segment"),
+            ("f", "task filter / timeline logs"),
+            ("F", "timeline filters"),
             ("i", "details"),
         ],
     ),
@@ -914,7 +1290,7 @@ pub(super) const KEYS_HELP: &[(&str, &[HelpEntry])] = &[
             ("n", "add a subtask"),
             ("N", "new top-level task"),
             ("L", "append log"),
-            ("k", "link (task Work)"),
+            ("l", "link (actions)"),
             ("m", "move"),
         ],
     ),
@@ -922,9 +1298,9 @@ pub(super) const KEYS_HELP: &[(&str, &[HelpEntry])] = &[
         "More",
         &[
             ("t A", "project tasks, files"),
-            ("R", "register"),
+            ("R", "register, reopen or restore"),
             ("]", "load more"),
-            ("x", "clear filter, remove link, archive"),
+            ("x", "clear filter, archive"),
             ("X", "archived tasks"),
             ("pgup pgdn", "page"),
             ("home end", "first or last"),
@@ -941,7 +1317,7 @@ pub(super) const KEYS_HELP: &[(&str, &[HelpEntry])] = &[
         &[
             ("space", "toggle event group"),
             ("ctrl-s", "save or apply"),
-            ("ctrl-r", "reload"),
+            ("ctrl-r", "reload or reset search"),
             ("ctrl-o", "save mine"),
             ("alt-enter", "new line"),
             ("shift-enter", "new line"),

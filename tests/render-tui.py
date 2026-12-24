@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import runpy
 import shutil
+import signal
 import subprocess
 import tempfile
 
@@ -24,19 +25,273 @@ PALETTES = {
 }
 
 
-def capture(terminal, output, theme, view, width, height, heading, hint=""):
+RAIL_MIN_WIDTH = 110
+NEEDS_YOU_GROUPS = ("DECISIONS", "BLOCKED", "WAITING ON A REPLY", "IN PROGRESS")
+UNREADABLE_PROJECTS = ("garbage", "locked", "moved")
+RAIL_COLUMNS = 40
+STATUS_COLUMNS = 11
+LIST_MARGIN = 2
+BELOW_PREVIEW_MIN_ROWS = 3
+PREVIEW_LABEL_COLUMNS = 12
+RECENT_CLOCK = re.compile(r"^ (\d\d:\d\d) (\S+)")
+HINT_ROW = re.compile(r"^(enter|R) \S")
+
+
+def check_browse_layout(view, screen, width, fixture):
+    lines = screen.splitlines()
+    rail = RAIL_COLUMNS if width >= RAIL_MIN_WIDTH else 0
+    if view == "all-tasks":
+        end = width - rail - LIST_MARGIN
+        statuses = {line[end - STATUS_COLUMNS:end].rstrip() for line in lines}
+        assert {"In progress", "Blocked"} <= statuses, screen
+    if view == "all-projects":
+        check_project_counts(screen, width)
+    check_chrome(view, screen, width, fixture)
+    check_tree_start(view, screen, width)
+    check_below_preview(view, screen, width)
+    check_recent_events(view, screen, width)
+    check_inspector_rows(view, screen, width)
+    check_flow_tab(view, screen, width)
+    check_file_detail(view, screen, width)
+    if width >= RAIL_MIN_WIDTH and view in ("needs-you", "all-tasks"):
+        check_rail(view, screen, width)
+    if width >= RAIL_MIN_WIDTH and view == "needs-you":
+        check_recent_pairs(screen, width)
+    if view in ("needs-you", "project"):
+        scoped = view == "project"
+        badge = lambda name: f"{name}({fixture['attention'][name]})"
+        assert (f"[{badge('BCN')}]" if scoped else "[All Projects]") in lines[0], screen
+        assert all(label in lines[0] for label in (badge("ATL"), badge("ATL2"), badge("BCN"), "HRB")), screen
+        needs_you = fixture["attention"]["BCN"] if scoped else fixture["attention_total"]
+        assert f"1 Needs you {needs_you}" in lines[1], screen
+        assert ("BCN / TASKS" if scoped else "WORKSPACE / NEEDS YOU") in lines[2], screen
+        if rail:
+            body = lines[3:-1]
+            assert all(line[width - rail - 1] == "│" and len(line.rstrip()) <= width for line in body), screen
+            context = "\n".join(line[width - rail:] for line in body)
+            assert "PREVIEW ·" in context and ("BCN STATUS" if scoped else "WORKSPACE STATUS") in context, screen
+            assert ("Active flows" if scoped else "RECENT EVENTS") in context, screen
+        else:
+            assert "PREVIEW" in screen, screen
+
+
+RECENT_FREE_ROWS = 8
+FLOW_ROWS_MIN_HEIGHT = 30
+SUBBAR_HEADING = re.compile(r"^ (\w+) / ([A-Z ]+?)  ·")
+SUBBAR_PATH = re.compile(r"  (/\S*)$")
+SUBBAR_CONTROLS = {
+    "DECISIONS": "Open  Answered  All",
+    "ALL FLOWS": r"Active( \d+)?  Waiting",
+    "ALL PROJECTS": "With open work  All registered",
+    "TASKS": "Open  All  Archived",
+    "ALL TASKS": "Open  All  Archived",
+    "TIMELINE": "logs o",
+}
+INSPECTOR_HEADING = " ┌ TASK "
+CARD_HEADING = " ┌ DECISION "
+RECENT_VIEWS = ("decisions", "project", "all-flows", "project-files", "all-projects")
+FLOW_VIEWS = ("task-flow", "flow-wait", "flow-paused", "flow-closed", "flow-below")
+MINIMUM_SUBTASK_ROWS = 3
+GRID_TITLE_COLUMN = 12
+GRID_ROW = re.compile(r"^  (BCN-[A-Z]-\d+) +(\S)")
+FLOW_EVENT = re.compile(r"^[ ▌]{1,3}(?:R\d+)? +(\d\d:\d\d) (\[[A-Z_]+\]) +(\S)")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+FIRST_TREE_ROW = 4
+TIMELINE_CATEGORY_MIN_WIDTH = 120
+TREE_ROWS_80X24 = 15
+
+
+def check_subbar(row, width, fixture):
+    """E6: the sub-bar's right group, when its view has one, ends two columns before the edge; a project path ends a row without one."""
+    text = row.rstrip()
+    heading = SUBBAR_HEADING.match(text)
+    if text.startswith(INSPECTOR_HEADING):
+        controls = "Work  "
+    elif text.startswith(CARD_HEADING):
+        controls = None
+    else:
+        assert heading, f"E6: unrecognised sub-bar row: {row!r}"
+        name, section = heading.groups()
+        controls = SUBBAR_CONTROLS.get(section)
+        path = SUBBAR_PATH.search(text)
+        if controls is None and path:
+            known = fixture["projects"].get(name)
+            assert known is None or str(known).startswith(path.group(1).rstrip("…")), f"E6: unexpected path in the sub-bar: {row!r}"
+    if controls is not None:
+        assert re.search(controls, text) and len(text) == width - 1, f"E6: right group missing or ends at column {len(text) - 1}, expected {width - 2}: {row!r}"
+
+
+def check_chrome(view, screen, width, fixture):
+    """E6: a right-aligned group ends two columns before the edge; T4: the timeline category is not cut."""
+    rows = screen.splitlines()
+    for index, row in enumerate(rows[:2]):
+        text = row.rstrip()
+        group = (index == 0 and text.endswith("⇥ project")) or (index == 1 and "ori tui · :" in text)
+        if group:
+            assert len(text) == width - 1, f"E6: right group ends at column {len(text) - 1}, expected {width - 2}: {row!r}"
+    check_subbar(rows[2], width, fixture)
+    if view == "timeline":
+        assert not re.search(r"Decision \w*…", screen), "T4: category cut"
+        assert width < TIMELINE_CATEGORY_MIN_WIDTH or "Decision answered" in screen, "T4: category not shown whole"
+
+
+def check_tree_start(view, screen, width):
+    """E10: the first tree row follows the heading rows directly."""
+    if view != "project":
+        return
+    lines = screen.splitlines()
+    first = next(i for i, line in enumerate(lines) if "BCN-T-3 " in line and "▾" in line)
+    assert first == FIRST_TREE_ROW, f"E10: first tree row at {first}"
+    if width == 80:
+        rows = [line for line in lines[first:] if "BCN-" in line and "PREVIEW" not in line]
+        assert len(rows) == TREE_ROWS_80X24 and "↓ 20 more rows" in screen, f"E10: {len(rows)} tree rows"
+
+
+def check_below_preview(view, screen, width):
+    """E3: the below-list preview shows what the view needs, in as many rows as the list leaves free."""
+    if width != 80:
+        return
+    lines = screen.splitlines()
+    top = next((i for i, line in enumerate(lines) if line.startswith(" ── ") and (" PREVIEW · " in line or " FLOW · " in line or " EVENT · " in line)), None)
+    if view in ("all-flows", "timeline", "needs-you", "decisions", "project"):
+        assert top is not None, f"E3: no below-list preview in {view}"
+        body = lines[top + 2:-1]
+        assert lines[top].split("──")[-1].strip("─ ") == "", f"E3: stale text in the heading row: {lines[top]!r}"
+    if view == "all-flows":
+        assert any(row.startswith(" wait ") for row in body), f"E3: no wait row {body}"
+        assert len(body) >= 3, f"E3: {len(body)} fact rows"
+    if view == "timeline":
+        assert any("category" in row for row in body), body
+    if view == "needs-you":
+        assert any("options" in row for row in body), body
+    if view == "project":
+        assert len(lines[top:-1]) >= BELOW_PREVIEW_MIN_ROWS, lines[top:]
+
+
+def check_recent_events(view, screen, width):
+    """T2: the rail shows recent events whenever it has room, and never on the timeline."""
+    if width < RAIL_MIN_WIDTH:
+        return
+    rail = [row.rstrip() for row in rail_rows(screen, width)[3:-1]]
+    present = any("RECENT EVENTS" in row for row in rail)
+    if view == "timeline":
+        assert not present, "T2: recent events on the timeline"
+    if view in RECENT_VIEWS:
+        trailing = 0
+        for row in reversed(rail):
+            if row.strip("│ ") or row.startswith("└"):
+                break
+            trailing += 1
+        assert present or trailing < RECENT_FREE_ROWS, f"T2: {trailing} free rail rows and no recent events"
+
+
+def check_inspector_rows(view, screen, width):
+    """E8 and E4: summary metadata joins parts with one separator; decisions and subtasks share one grid."""
+    lines = screen.splitlines()
+    if view in ("task-work", "task-metadata"):
+        meta = next(line for line in lines if line.startswith("  │") and ("Task · " in line or "Milestone · " in line or "Subtask · " in line or " · " in line))
+        assert "· ·" not in meta and not meta[3:].startswith(" ·"), f"E8: {meta!r}"
+        assert meta[3:].startswith(("Task · ", "Milestone · ", "Defect · ", "Subtask · ", "BCN")), f"E8: {meta!r}"
+    if view == "task-work":
+        rows = [GRID_ROW.match(line) for line in lines]
+        rows = [match for match in rows if match]
+        for match in rows:
+            assert match.start(2) == GRID_TITLE_COLUMN, f"E4: title column {match.start(2)} in {match.string!r}"
+        if width == 80:
+            assert len(rows) >= 2 * MINIMUM_SUBTASK_ROWS, f"E4: {len(rows)} grid rows"
+            subtasks = [m for m in rows if re.search(r"(?:Planned|In progress|Blocked|Closed|Rejected|Paused)\W*$", m.string)]
+            assert len(subtasks) >= MINIMUM_SUBTASK_ROWS, f"E4: {len(subtasks)} subtask rows"
+
+
+def check_flow_tab(view, screen, width):
+    """E1, T3, E7: flow timeline rows share the clock and title columns; the heading carries its count."""
+    if view not in FLOW_VIEWS:
+        return
+    lines = screen.splitlines()
+    assert any(re.match(r"^  Flow timeline  \d+\+?$", line.rstrip()) for line in lines), f"T3: no 'Flow timeline  N' heading"
+    rows = [match for line in lines if (match := FLOW_EVENT.match(line))]
+    if not rows and len(lines) < FLOW_ROWS_MIN_HEIGHT:
+        return
+    assert rows, "E1: no flow timeline rows"
+    assert len({m.start(1) for m in rows}) == 1, f"E1: clock columns {sorted({m.start(1) for m in rows})}"
+    assert len({m.start(3) for m in rows}) == 1, f"E1: title columns {sorted({m.start(3) for m in rows})}"
+    box = [line for line in lines if line.startswith("  │")]
+    for line in box:
+        assert not re.search(r"\S ·$", line.rstrip(" │")), f"E7: line breaks inside a fact: {line!r}"
+
+
+def check_file_detail(view, screen, width):
+    """H7.12: the revision, the MIME type and the full SHA-256 show without the technical details."""
+    if view != "artifact":
+        return
+    joined = "".join(screen.split())
+    assert DIGEST.search(joined), f"H7.12: no full SHA-256 at {width}"
+    assert any(line.lstrip().startswith("Revision ") for line in screen.splitlines()), "H7.12: no revision row"
+
+
+def rail_rows(screen, width):
+    return [line[width - RAIL_COLUMNS:] for line in screen.splitlines()]
+
+
+def preview_body(screen, width):
+    """Rows inside the preview box of the rail, borders stripped."""
+    rail = rail_rows(screen, width)
+    top = next(i for i, row in enumerate(rail) if row.startswith("┌"))
+    bottom = next(i for i in range(top + 1, len(rail)) if rail[i].startswith("└"))
+    return [row[1:-1] for row in rail[top + 1:bottom]]
+
+
+def check_rail(view, screen, width):
+    """E2: label cells keep their words and the hint is one footer row."""
+    body = preview_body(screen, width)
+    for row in body:
+        assert not row[:PREVIEW_LABEL_COLUMNS - 1].rstrip().endswith("…"), f"E2: truncated label in {row!r}"
+        assert "[enter]" not in row and "[a]" not in row and "[w]" not in row and "[R]" not in row, f"E2: bracketed hint {row!r}"
+    hints = [i for i, row in enumerate(body) if HINT_ROW.match(row)]
+    if view in ("needs-you", "all-tasks"):
+        assert len(hints) == 1, f"E2: {len(hints)} hint rows in {body}"
+        assert hints[0] == len(body) - 1, f"E2: the hint row is not the last row: {body}"
+        assert body[hints[0]].startswith("enter ") and len(body[hints[0]].rstrip()) <= len(body[0]), body
+
+
+def check_recent_pairs(screen, width):
+    """E5: the actor line starts in the column of the task ID on the clock line above."""
+    rail = rail_rows(screen, width)
+    pairs = 0
+    for row, following in zip(rail, rail[1:]):
+        if match := RECENT_CLOCK.match(row):
+            actor = len(following) - len(following.lstrip())
+            assert actor == row.index(match[2]), f"E5: actor column {actor} differs from the ID column in {row!r} / {following!r}"
+            pairs += 1
+    assert pairs >= 2, "E5: no recent pairs"
+
+
+def check_project_counts(screen, width):
+    """E9: the project counts share their columns and a count of one reads in the singular."""
+    rail = RAIL_COLUMNS + 1 if width >= RAIL_MIN_WIDTH else 0
+    rows = [line[:width - rail] for line in screen.splitlines() if " open · " in line and " dec · " in line]
+    assert len(rows) >= 3, screen
+    for separator in ("open ·", "dec ·"):
+        assert len({row.index(separator) for row in rows}) == 1, f"E9: {separator!r} columns differ: {[row.index(separator) for row in rows]}"
+    assert len({len(row.rstrip()) for row in rows}) == 1, f"E9: counts are not right-aligned: {[len(row.rstrip()) for row in rows]}"
+    assert not re.search(r"\b1 flows\b", screen), "E9: '1 flows'"
+    assert any(re.search(r"\b1 flow\b", row) for row in rows), "E9: no singular flow count"
+
+
+def capture(terminal, output, theme, view, width, height, heading, hint, observed, ansi=None, *, attention_total):
     stem = f"{theme}-{width}x{height}-{view}"
     loaded = {
         "project-picker": tui["project_picker"],
         "decisions-answered": lambda screen: "▌" in screen,
-        "all-flows": lambda screen: "All flows  Active" in screen,
+        "all-flows": lambda screen: "ALL FLOWS" in screen,
         "offline": lambda screen: "Showing data from" in screen,
-        "project": lambda screen: tui["loaded_project"](screen) and "Next: Verify the light sequence." in screen,
+        "project": lambda screen: tui["loaded_project"](screen) and "Verify the light sequence." in screen,
         "empty-project": lambda screen: "Loading…" not in screen.splitlines()[-1],
-        "all-tasks": lambda screen: "Waiting for the replacement motor." in screen and "blocked " in screen,
-        "decision-toast": lambda screen: "Needs you 15" in screen.splitlines()[0] and "14 decisions ·" in screen,
+        "all-tasks": lambda screen: "replacement motor" in screen and "Blocked" in screen,
+        "decision-toast": lambda screen: f"Needs you {attention_total - 1}" in screen.splitlines()[1] and "── DECISIONS ──" in screen,
     }.get(view)
-    ansi = terminal.decisions_ready() if view == "decisions" else terminal.ready(heading, hint, loaded=loaded)
+    if ansi is None:
+        ansi = terminal.decisions_ready() if view == "decisions" else terminal.ready(heading, hint, loaded=loaded)
     assert theme == "terminal" or "38;2;" in ansi, f"{stem}: tmux did not keep RGB colours"
     screen = tui["plain_capture"](ansi)
     assert "You is" not in screen, screen
@@ -53,6 +308,10 @@ def capture(terminal, output, theme, view, width, height, heading, hint=""):
             assert len({actor for actor in actors if actor.startswith("harbour-")}) == 1, actors
             for verb in ("started", "finished"):
                 assert f"{verb} pass round-3" in screen, screen
+    if theme == "terminal":
+        colors["check_terminal"](view, f"{width}x{height}", ansi, False)
+    else:
+        colors["check_contrast"](theme, view, colors["cells"](ansi), stem, observed)
     (output / (stem + ".txt")).write_text(screen)
     (output / (stem + ".ansi")).write_text(ansi)
     palettes = ("dark", "light") if theme == "terminal" else (theme,)
@@ -68,7 +327,50 @@ def capture(terminal, output, theme, view, width, height, heading, hint=""):
     return screen
 
 
-def render_size(binary, output, directory, stack, theme, width, height):
+LOADING_PORT_PATTERN = re.compile(r"127\.0\.0\.1:(\d+)/")
+DAEMON_EXIT_SECONDS = 10
+
+
+def release_daemon(daemon):
+    if daemon.poll() is None:
+        daemon.send_signal(signal.SIGCONT)
+        daemon.send_signal(signal.SIGINT)
+        daemon.wait(timeout=DAEMON_EXIT_SECONDS)
+    daemon.stderr.close()
+
+
+def record_loading(binary, directory, stack, theme, width, height, record):
+    """The first paint while the daemon does not answer: a private daemon is stopped with SIGSTOP and always continued."""
+    private = directory / "loading"
+    private.mkdir()
+    daemon = subprocess.Popen([str(binary), "--port", "0", "serve"], env=dict(os.environ, ORI_HOME=str(private / "registry")),
+                              stderr=subprocess.PIPE, text=True)
+    stack.callback(release_daemon, daemon)
+    port = int(LOADING_PORT_PATTERN.search(daemon.stderr.readline()).group(1))
+    terminal = tui["Terminal"](stack, private, binary, port)
+    terminal.resize(width, height)
+    daemon.send_signal(signal.SIGSTOP)
+    terminal.launch(theme=theme)
+
+    previous = None
+
+    def stopped():
+        nonlocal previous
+        ansi = terminal.tm("capture-pane", "-p", "-e", "-N")
+        stable = ansi == previous
+        previous = ansi
+        lines = tui["plain_capture"](ansi).splitlines()
+        if stable and "Loading…" in "\n".join(lines) and len(lines) == height and lines[0].strip() and lines[-1].strip():
+            return ansi
+
+    ansi = tui["poll"](stopped, terminal.raw_screen)
+    assert "Loading…" in record("loading", "Loading…", ansi=ansi, terminal=terminal)
+    daemon.send_signal(signal.SIGCONT)
+    terminal.wait("No projects yet")
+    terminal.finish()
+
+
+def render_size(binary, output, directory, stack, theme, width, height, observed):
     empty_cli = tui["start_daemon"](stack, str(binary), directory / "empty-registry", os.environ)
     daemon = stack.enter_context(ExitStack())
     cli, admin, fixture = tui["seed"](str(binary), directory, daemon)
@@ -77,45 +379,71 @@ def render_size(binary, output, directory, stack, theme, width, height):
     empty_project = Path(fixture["projects"]["HRB"])
     missing = empty_project.with_suffix(".missing")
     calm_cli = tui["start_daemon"](stack, str(binary), directory / "calm-registry", os.environ)
+    unavailable_cli = tui["start_daemon"](stack, str(binary), directory / "unavailable-registry", os.environ)
+    unavailable_admin = tui["portal"]["Admin"](unavailable_cli)
+    unavailable_admin.call("project_add", project=str(empty_project), key="HRB")
+    unreadable = []
+    for name in UNREADABLE_PROJECTS:
+        folder = directory / "unreadable" / name
+        folder.mkdir(parents=True)
+        unavailable_admin.call("project_add", project=str(folder), key=name[:3].upper())
+        unreadable.append(folder)
     tui["portal"]["Admin"](calm_cli).call("project_add", project=str(empty_project), key="HRB")
     ids = fixture["ids"]["BCN"]
     project = fixture["projects"]["BCN"]
     root_id = ids["root"]
     session.resize(width, height)
 
-    def record(view, heading, hint="", *, technical=False):
-        screen = capture(session, output, theme, view, width, height, heading, hint)
+    captured = set()
+
+    def record(view, heading, hint="", *, technical=False, ansi=None, terminal=session):
+        assert view not in captured, view
+        captured.add(view)
+        screen = capture(terminal, output, theme, view, width, height, heading, hint, observed, ansi,
+                         attention_total=fixture["attention_total"])
         tui["check_capture"](screen, fixture, width, technical=technical)
         if view == "project" and width == 80:
-            assert "Next: Verify the light sequence.  11 decisions open in this branch" in screen, screen
+            assert "Verify the light sequence." in screen, screen
         if view in ("decision-answered", "decision-conflict"):
             owner = ids["milestone"] if view == "decision-answered" else root_id
-            assert screen.splitlines()[-1].strip() == f"h history · o open {owner} · esc back · ? keys", screen
-        if view == "all-tasks":
-            for chip in ("◐ In progress", "■ Blocked"):
-                assert any(line[width - 15:].rstrip() == chip for line in screen.splitlines()), screen
-        if width == 160 and view in ("needs-you", "project"):
-            rail = screen.splitlines()[2:-1]  # Exclude the top bar, full-width rule and footer.
-            assert rail and all(line[119:120] == "│" and len(line.rstrip()) <= 158 for line in rail), screen
-            heading = "3 Timeline" if view == "needs-you" else "Waiting for your answer"
-            assert any(heading in line and len(line.rstrip()) == 158 for line in rail), screen
+            assert screen.splitlines()[-1].strip() == f"h history · o open {owner} · ←/esc back · ? keys", screen
+        check_browse_layout(view, screen, width, fixture)
         if view == "decision-toast":
             rows = tui["needs_rows"](screen)
             assert rows and all(task != ids["decisions"][0] for task, _ in rows), screen
         if view == "unlink":
             lines = screen.splitlines()
             index = next(i for i, row in enumerate(lines) if "Remove this link?" in row)
-            assert "▌Relates to " + ids["closed_flow"] in lines[index - 1], screen
+            assert f"{ids['root']}  Relates to {ids['closed_flow']}" in lines[index + 2], screen
+            assert "┌ Remove link" in lines[index - 1], screen
             assert lines[-1].strip() == "enter remove link · esc keep · ? keys", screen
         return screen
 
+    record_loading(binary, directory, stack, theme, width, height, record)
     session.launch(theme=theme, port=empty_cli[2])
     session.wait("R register this directory")
     record("empty-workspace", "No projects yet")
     session.launch(theme=theme, port=calm_cli[2])
     record("needs-calm", "Nothing needs you right now")
+    session.launch(theme=theme, port=unavailable_cli[2])
+    session.wait("WORKSPACE / NEEDS YOU")
+    moved = [folder.with_suffix(".missing") for folder in unreadable]
+    for folder, target in zip(unreadable, moved):
+        folder.rename(target)
+    try:
+        session.keys("r")
+        session.wait("Unavailable projects: 3")
+        screen = record("needs-unavailable", "Unavailable projects: 3")
+        assert "! Unavailable projects: 3 · " in screen and "Cannot read" not in screen, screen
+    finally:
+        for folder, target in zip(unreadable, moved):
+            target.rename(folder)
     session.launch(theme=theme)
-    record("needs-you", "Which lamp supplier")
+    needs_you = record("needs-you", "Which lamp supplier")
+    if width >= RAIL_MIN_WIDTH:
+        for group in NEEDS_YOU_GROUPS:
+            assert f"── {group} ──" in needs_you, (group, needs_you)
+        assert "Nothing needs you" not in needs_you, needs_you
     session.keys("2")
     record("decisions", "oldest first")
     session.click(ids["many_options"])
@@ -138,7 +466,7 @@ def render_size(binary, output, directory, stack, theme, width, height):
     session.wait("option 25 of 25")
     session.keys("Escape")
     session.decisions_ready()
-    session.keys("Tab")
+    session.keys("v")
     record("decisions-answered", "newest answer first")
     session.click(ids["answered"])
     record("decision-answered", "Steel survives the salt spray.")
@@ -148,11 +476,53 @@ def render_size(binary, output, directory, stack, theme, width, height):
     record("keys", "Keys", "esc close")
     session.keys("Escape")
     session.wait_row("▌", "Which lamp supplier")
-    session.keys("p")
+    session.keys("P")
     record("project-picker", "All projects")
+    session.keys(*tui["PICKER_LAST_ROW_KEYS"])
+    record("project-picker-register", "Register project…")
     session.keys("Escape")
     session.wait_row("▌", "Which lamp supplier")
+    session.keys("Tab")
+    scoped = record("scoped-needs", "ATL / NEEDS YOU", "enter answer or open")
+    atl = fixture["attention"]["ATL"]
+    assert f"[ATL({atl})]" in scoped.splitlines()[0] and f"1 Needs you {atl}" in scoped.splitlines()[1], scoped
+    session.keys("BTab")
+    session.wait("WORKSPACE / NEEDS YOU")
+    session.keys(":")
+    record("commands", "Commands", "esc")
+    session.type("xzq-unmatched-command")
+    record("commands-empty", "No matching commands")
+    nested = Path(fixture["projects"]["ATL2"]) / "work" / "notes"
+    nested.mkdir(parents=True)
+    orphan = tui["unregistered_ledger"](directory)
+    session.launch(cwd=nested, theme=theme)
+    record("start-subdirectory", "ATL2 / NEEDS YOU")
+    session.launch(cwd=orphan / "inner", theme=theme)
+    record("start-unregistered-root", "This folder is not registered. Press R to register it.")
     session.launch(project=project, theme=theme)
+    session.project_ready()
+    session.keys("/")
+    record("search-empty", "Try a task ID")
+    session.type("xzq-unmatched-search")
+    no_results = "No matches for “xzq-unmatched-search”."
+    screen = record("search-no-results", no_results)
+    assert "Tab to the filters and choose" in screen, screen
+    session.keys("Tab", "Tab", "Tab", "Left")
+    screen = record("search-closed-hidden", "closed hidden")
+    assert no_results in screen and "Tab to the filters and choose" in screen, screen
+    session.keys("Right", "Right")
+    screen = record("search-archived-shown", "archived shown")
+    assert no_results in screen and "Clear the type, status and field filters" in " ".join(screen.replace("│", " ").split()), screen
+    session.keys("C-r")
+    session.keys("Tab", "Tab", "Tab", "Tab", "Space", "Space", "Right", "Space", "Tab")
+    record("search-two-types", "Type: Task, Milestone")
+    session.keys("C-r", "C-u")
+    session.type("foghorn")
+    session.keys("Tab", "Tab", "Tab", "Right", "Right")
+    session.wait_row("Retire the old foghorn", "Archived")
+    record("search-archived-hit", "Retire the old foghorn")
+    session.keys("C-r")
+    session.keys("Escape")
     session.project_ready()
     tui["open_lantern_search"](session, fixture)
     record("search", "/ lantern▏", "enter open")
@@ -167,18 +537,18 @@ def render_size(binary, output, directory, stack, theme, width, height):
     session.project_ready()
     session.keys("3")
     session.ready(tui["TIMELINE_FILTER"], loaded=lambda s: "▌" in s)
-    session.keys("f")
-    session.ready("Filter events", tui["TIMELINE_FILTER_HINT"])
-    session.keys(*(["Tab"] * 6), "Space")
+    session.keys("F")
+    session.ready("Filters", tui["TIMELINE_FILTER_HINT"])
+    session.keys("Tab", "Tab", "Space")
     logs_focused = re.compile(r"▌\[x\] Logs")
     session.frame(logs_focused.search, "Missing focused Logs choice set to On")
-    editor = record("timeline-filter-logs", "Filter events", tui["TIMELINE_FILTER_HINT"])
+    editor = record("timeline-filter-logs", "Filters", tui["TIMELINE_FILTER_HINT"])
     assert logs_focused.search(editor), editor
     session.keys("C-s")
-    summary = "Showing status, notes, decisions, files, flows, structure  logs on"
-    session.ready(summary, loaded=lambda s: "Filter events" not in s and "▌" in s)
+    summary = "logs on"
+    session.ready(summary, loaded=lambda s: "ctrl-s apply" not in s and "▌" in s)
     applied = record("timeline-filter-logs-applied", summary)
-    assert summary in applied and "Filter events" not in applied, applied
+    assert summary in applied and "ctrl-s apply" not in applied, applied
 
     session.launch(project=project, theme=theme)
     record("project", "Release the harbour beacon", "v next segment")
@@ -198,40 +568,57 @@ def render_size(binary, output, directory, stack, theme, width, height):
     record("project-tasks-all", "Archived", "v next segment")
     session.keys("V")
     tui["poll"](segment_selected("Open"), session.screen)
-    session.keys("f")
-    session.wait("Filter ▏")
-    session.type("lantern")
-    session.keys("Enter")
+    session.filter_tasks("lantern")
     filtered = record("project-filter", "ancestors dimmed")
     assert re.search(r"\d+ match, ancestors dimmed", filtered.splitlines()[-1]), filtered
     session.keys("f")
-    record("project-filter-edit", "Filter lantern▏", "enter apply")
+    record("project-filter-edit", "Filters", "ctrl-s apply filters")
     session.keys("Escape")
-    session.gone("Filter lantern▏")
+    session.gone("apply filters")
     session.ready("ancestors dimmed")
     session.keys("x")
     session.ready("Open", loaded=tui["loaded_project"])
-    session.keys("BTab")
+    session.keys("6")
     record("project-files", "Light characteristic chart")
     session.click("Light characteristic chart")
     details = "Location    https://example.test/charts/beacon"
     record("project-file-details", details)
     session.keys("Escape")
     session.ready("Light characteristic chart", loaded=lambda s: details not in s)
-    session.keys("4")
-    session.ready("All tasks  Open", " shown")
+    session.keys("p", "4")
+    session.ready("ALL TASKS", " shown")
     session.keys("f")
     session.wait("apply filters")
     session.keys("Right", "Right", "Right", "Tab", "Right", "Right", "Right", "C-s")
     record("all-tasks", "ancestors dimmed", "")
     session.keys("5")
-    record("all-flows", "Flow running")
+    record("all-flows", "4/8r")
+    session.click(ids["wait_child"], task_row=True)
+    record("flow-wait", "WAIT [")
+    session.keys("Escape")
+    session.wait_row(ids["paused"], "◇ Paused")
+    session.click(ids["paused"], task_row=True)
+    record("flow-paused", "CHECKPOINT: Pier sections 1-4 surveyed.")
+    session.keys("Escape")
+    session.wait_row(ids["paused"], "◇ Paused")
+    for _ in range(4):
+        session.keys("v")
+    session.wait_row(ids["closed_flow"], "✓ Closed")
+    record("flows-closed", "ALL FLOWS")
+    session.click(ids["closed_flow"], task_row=True)
+    record("flow-closed", "OUTCOME: Fog signal tested and accepted.")
+    session.keys("Escape")
+    session.wait_row(ids["closed_flow"], "✓ Closed")
     session.keys("6")
     record("all-projects", "With open work")
+    session.keys(*tui["PICKER_LAST_ROW_KEYS"])
+    record("all-projects-register", "Register project…")
     session.launch(project=empty_project, theme=theme)
     record("empty-project", "No tasks yet", "")
     admin.call("task_link", project=project, task=root_id, relation="relate",
                targets=[ids["closed_flow"]], author=tui["OWNER"])
+    admin.call("task_update", project=project, task=root_id, working_revision="abc123",
+               pr_url="https://example.test/harbour/pull/9", author=tui["OWNER"])
     session.launch(project=project, theme=theme)
     session.project_ready()
     session.keys("N")
@@ -242,6 +629,13 @@ def render_size(binary, output, directory, stack, theme, width, height):
     session.project_ready()
     session.click("Release the harbour beacon")
     record("task-work", "Next step")
+    session.keys("i")
+    metadata = record("task-metadata", "Technical details", technical=True)
+    assert all(value in metadata for value in ("Updated:", "Git: abc123", "PR: https://example.test/harbour/pull/9")), metadata
+    session.keys("i")
+    session.wait("Next step")
+    session.click("Decisions")
+    record("task-decisions", "Which lamp supplier for berth 1?")
     session.click("Files")
     record("task-files", "Read-only here. Agents store and link files over MCP or the CLI.")
     session.click(fixture["artifacts"]["stored"]["name"])
@@ -250,9 +644,16 @@ def render_size(binary, output, directory, stack, theme, width, height):
     record("file-details", "sha256", technical=True)
     session.keys("Escape")
     session.ready("Read-only here. Agents store and link files over MCP or the CLI.",
-                  loaded=lambda s: "sha256" not in s)
+                  loaded=lambda s: "Revisions   2" not in s)
     session.keys("Tab")
     record("task-log", "No log entries yet.")
+    session.keys("L")
+    record("log", "Append log entry", "ctrl-s append log")
+    session.keys("Escape")
+    session.wait("No log entries yet.")
+    admin.call("task_log", project=project, task=root_id, text="Checked the beacon light sequence.",
+               author=tui["portal"]["agent"](0))
+    record("task-log-populated", "Checked the beacon light sequence.")
     session.keys("Tab")
     record("task-flow", "3 of 8 rounds used, 1 in progress")
     session.keys("Tab")
@@ -281,7 +682,7 @@ def render_size(binary, output, directory, stack, theme, width, height):
     record("edit", "set when the task was created", "ctrl-s save")
     session.keys("Escape")
     session.gone(f"Edit {root_id}")
-    session.keys("k")
+    session.keys("a", "l")
     record("link", f"Link {root_id} to another task")
     session.keys("Escape")
     session.gone(f"Link {root_id} to another task")
@@ -319,35 +720,29 @@ def render_size(binary, output, directory, stack, theme, width, height):
     session.launch(project=project, theme=theme)
     session.project_ready()
     session.keys("R")
-    record("register", "Register a project", "ctrl-s register")
+    record("register", "Register project", "ctrl-s register")
     session.keys("C-u")
     session.type("nonexistent-folder")
     session.keys("C-s")
     record("register-refused", "Give the absolute path of an existing directory.", "ctrl-s register")
     session.launch(project=project, theme=theme)
     session.project_ready()
-    session.keys("f")
-    session.wait("Filter ▏")
-    session.type(ids["pass_child"])
-    session.keys("Enter")
+    session.filter_tasks(ids["pass_child"])
     session.wait_row("▌", ids["pass_child"], "Calibrate the lens")
     session.keys("Enter")
     session.wait_row("Work", "Decisions", "Files", "Flow", "Timeline")
     session.keys("BTab")
     session.ready("Branch activity · logs hidden", loaded=lambda s: "▌" in s)
     session.keys("BTab")
-    record("flow-below", f"Budget  shared with {root_id}")
+    record("flow-below", f"Budget shared with {root_id}")
 
     title = f"Verify task writes {theme} {width}"
     description = "Verify the captured edit and move."
     draft = admin.add(project, "task", title, tui["OWNER"], desc=description)
     session.launch(project=project, theme=theme)
     session.project_ready()
-    session.keys("f")
-    session.wait("Filter ▏")
-    session.type(draft)
-    session.keys("Enter")
-    session.wait_row(f"Filter {draft}", "x clear")
+    session.filter_tasks(draft)
+    session.wait_row(f"f filter {draft}", "x clear")
     session.wait_row("▌", draft, title)
     session.keys("Enter")
     session.wait(description)
@@ -384,12 +779,12 @@ def render_size(binary, output, directory, stack, theme, width, height):
     empty_project.rename(missing)
     try:
         session.keys("r")
-        record("project-read-error", "Cannot read the project folder")
+        record("project-read-error", "could not be read:")
     finally:
         missing.rename(empty_project)
     session.keys("r")
     decision = ids["decisions"][0]
-    session.ready("Which lamp supplier", loaded=lambda s: "Cannot read the project folder" not in s)
+    session.ready("Which lamp supplier", loaded=lambda s: "could not be read:" not in s)
     session.click(decision, task_row=True)
     session.wait_row("▌", "Northlight")
     session.keys("Enter")
@@ -435,7 +830,7 @@ def render_size(binary, output, directory, stack, theme, width, height):
     history = record("decision-history", "reopened the decision")
     assert decision_rows(history), history
     assert f"History · {decision}" in history and history.count(decision) == 1, history
-    assert history.splitlines()[-1].strip().split("  ")[0] == "enter view event · i details · ↑↓ move · esc back · ? keys", history
+    assert history.splitlines()[-1].strip().split("  ")[0] == "→/enter view event · i details · ↑↓ move · ←/esc back · ? keys", history
 
     session.keys("i")
     record("decision-history-details", "Technical details", technical=True)
@@ -462,10 +857,7 @@ def render_size(binary, output, directory, stack, theme, width, height):
 
     session.launch(project=project, theme=theme)
     session.project_ready()
-    session.keys("f")
-    session.ready("Filter ▏")
-    session.type(task)
-    session.keys("Enter")
+    session.filter_tasks(task)
     session.wait_row("▌", task, title)
     session.keys("Enter")
     session.wait_row("Work", "Decisions", "Files", "Flow", "Timeline")
@@ -480,13 +872,23 @@ def render_size(binary, output, directory, stack, theme, width, height):
     work = record("task-history-status", "History")
     assert work_history(work), work
     session.finish()
+    return captured
 
 
 def run(binary, output):
+    expected = None
     for theme in tui["THEMES"]:
+        observed = {}
         for width, height in tui["SIZES"]:
             with tempfile.TemporaryDirectory(prefix="ot-render-") as tmp, ExitStack() as stack:
-                render_size(binary, output, Path(tmp).resolve(), stack, theme, width, height)
+                views = render_size(binary, output, Path(tmp).resolve(), stack, theme, width, height, observed)
+                if expected is None:
+                    expected = views
+                assert views == expected, (theme, width, views ^ expected)
+                print(f"{theme} {width}×{height}: {len(views)} states", flush=True)
+        if theme != "terminal":
+            colors["check_observed_pairs"](theme, observed)
+            print(f"{theme}: {len(observed)} role pairs match the S1 ratios", flush=True)
 
 
 if __name__ == "__main__":

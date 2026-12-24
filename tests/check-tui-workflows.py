@@ -18,13 +18,12 @@ def inspect(terminal, project, title, task=None):
     terminal.launch(project=project)
     terminal.wait_row("Open", "All", "Archived", "f filter", footer=" shown · ")
     if task is not None:
-        terminal.keys("f")
-        terminal.wait("Filter ▏")
-        terminal.type(task)
+        terminal.filter_tasks(task)
+        terminal.wait_row(f"f filter {task}", "x clear")
+        terminal.wait_row(task, title[:20], "▌")
         terminal.keys("Enter")
-        terminal.wait_row(f"Filter {task}", "x clear")
-        terminal.wait_row(task, title)
-    terminal.click(title)
+    else:
+        terminal.click(title)
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
 
 
@@ -33,7 +32,7 @@ def inspector(terminal, admin, project, first, peer):
     terminal.wait("Subtasks")
     terminal.click("Verify transport")
     terminal.wait("Transport checks")
-    terminal.keys("k")
+    terminal.keys("a", "l")
     terminal.wait(f"Link {first} to another task")
     terminal.keys("Right")
     terminal.wait("‹ Blocked by ›")
@@ -72,9 +71,8 @@ def inspector(terminal, admin, project, first, peer):
     terminal.wait("Approved transport Ω")
     logs = admin.call("timeline", project=project, task=peer, event=["log"])["items"]
     assert logs[0]["text"] == "Approved transport Ω"
-    terminal.wait("Transport transcript begins")
-    terminal.keys("Home")
-    terminal.keys("Down")
+    terminal.keys("Home","Down")
+    terminal.wait("Transport transcript")
     terminal.keys("i")
     terminal.wait(logs[1]["event_id"])
     terminal.keys("i")
@@ -84,6 +82,7 @@ def inspector(terminal, admin, project, first, peer):
     terminal.wait("Branch activity · logs hidden")
     terminal.keys("Escape")
     terminal.wait("logs on")
+    terminal.keys("Home")
     terminal.wait("Approved transport Ω")
     inspect(terminal, project, "Peer inspection")
     terminal.keys("c")
@@ -129,23 +128,17 @@ def archive(terminal, admin, project, task, child):
     terminal.launch(project=project)
     terminal.ready("Inspect release")
     terminal.wait("Peer inspection")
-    terminal.keys("f")
-    terminal.wait("Filter ▏")
-    terminal.type("Transport checks")
-    terminal.keys("Enter")
-    terminal.wait_row("Filter Transport checks", "x clear")
+    terminal.filter_tasks("Transport checks")
+    terminal.wait_row("f filter Transport checks", "x clear")
     terminal.wait_row(child, "Verify transport")
     terminal.keys("x")
     terminal.wait("Peer inspection")
-    terminal.keys("f")
-    terminal.wait("Filter ▏")
-    terminal.type("Transport checks")
-    terminal.keys("Enter")
-    terminal.wait_row("Filter Transport checks", "x clear")
+    terminal.filter_tasks("Transport checks")
+    terminal.wait_row("f filter Transport checks", "x clear")
     terminal.wait_row(child, "Verify transport")
     terminal.keys("f")
-    terminal.wait("Filter Transport checks▏")
-    terminal.keys("C-u", "Enter")
+    terminal.wait("apply filters")
+    terminal.keys("C-u", "C-s")
     terminal.wait("Peer inspection")
 
 
@@ -169,7 +162,7 @@ def link_and_note(terminal, admin, fixture):
     terminal.keys("Enter")
     terminal.wait(f"Removed the link relates to {other} from {root}.")
     inspect(terminal, project, "Release the harbour beacon", root)
-    terminal.keys("k")
+    terminal.keys("a", "l")
     terminal.wait(f"Link {root} to another task")
     terminal.wait("‹ Blocks ›")
     terminal.keys("Right")
@@ -189,7 +182,7 @@ def link_and_note(terminal, admin, fixture):
     terminal.keys("Escape")
     terminal.gone("Remove this link?")
     terminal.keys("Escape")
-    assert f"Filter {root}" in terminal.wait_row("Filter ", root)
+    assert f"f filter {root}" in terminal.wait_row("f filter ", root)
 
     terminal.click("Release the harbour beacon")
     terminal.wait("Next step")
@@ -218,7 +211,7 @@ def link_and_note(terminal, admin, fixture):
     assert "Remove this link?" not in disabled, disabled
 
     inspect(terminal, project, "Release the harbour beacon", root)
-    terminal.keys("k")
+    terminal.keys("a", "l")
     terminal.wait("Relation")
     terminal.keys("Left", "Tab")
     terminal.type(peer)
@@ -265,22 +258,22 @@ def flows(terminal, admin, fixture):
 
     root = flow("root")
     assert "3 of 8 rounds used, 1 in progress" in root, root
-    assert "1 pass below this task counts against the budget." in root, root
-    assert "Finished passes  newest first" in root and "round-3" in root, root
+    assert "1 pass below this" in root, root
+    assert "Flow timeline" in root and "round-1" in root, root
     waiting = flow("wait_child")
     assert ids["wait_key"] in waiting and "Harbour master confirms the characteristic." in waiting, waiting
     paused = flow("paused")
-    assert "Handoff" in paused and "Pier sections 1-4 surveyed." in paused, paused
+    assert "CHECKPOINT" in paused and "Pier sections 1-4 surveyed." in paused, paused
     closed = flow("closed_flow")
-    assert "Outcome" in closed and "Fog signal tested and accepted." in closed, closed
-    assert "Finished passes" in closed, closed
+    assert "OUTCOME" in closed and "Fog signal tested and accepted." in closed, closed
+    assert "Flow timeline" in closed, closed
     child = flow("pass_child")
-    assert f'Passes here count against the budget of {ids["root"]}.' in child, child
-    assert "↑↓ scroll" in child and child.index("Passes here count") < child.index("Passes in progress"), child
+    assert f'Budget shared with {ids["root"]}' in child, child
+    assert "i details" in child and child.index("Budget shared") < child.index("Flow timeline"), child
     assert ids["open_pass"] in child and "Check the lens focus." in child, child
     assert f'o open {ids["root"]}' in child.splitlines()[-1], child
     terminal.keys("o")
-    terminal.wait_row(ids["root"], "Task")
+    terminal.wait_row("TASK "+ids["root"], " · r")
     terminal.wait("3 of 8 rounds used, 1 in progress")
 
 
@@ -301,7 +294,7 @@ def artifacts(terminal, admin, fixture, directory):
     tui["check_capture"](plain, fixture, 120)
     terminal.keys("i")
     current = admin.call("artifact_show", project=project, task=stored["task"], name=stored["name"])
-    terminal.wait(current["sha256"][:12] + "…")
+    terminal.wait("sha256:" + current["sha256"][:8])
     destination = directory / "verified.bin"
     terminal.keys("s")
     terminal.wait("Save to local path")
@@ -318,13 +311,13 @@ def artifacts(terminal, admin, fixture, directory):
     terminal.keys("Escape")
     terminal.wait("Read-only here. Agents store and link files over MCP or the CLI.")
     terminal.keys("Escape")
-    terminal.wait(f"Filter {root}")
+    terminal.wait(f"f filter {root}")
     terminal.keys("A")
     screen = terminal.wait(files["project"]["name"])
     assert any(all(tab in line for tab in ("Tasks", "Decisions", "Timeline", "Files"))
                for line in screen.splitlines()), screen
-    terminal.keys("Tab")
-    terminal.wait(f"Filter {root}")
+    terminal.keys("4")
+    terminal.wait(f"f filter {root}")
     terminal.keys("A")
     terminal.wait(files["project"]["name"])
     terminal.click(files["project"]["name"])
@@ -556,7 +549,8 @@ def move(terminal, admin, fixture):
     assert moved["title"] == "Commission the lantern" and moved["parent"] == atl_root, moved
     assert event(admin, destination, new_id, "move")["source_id"] == branch
     terminal.keys("Enter")
-    terminal.wait_row(new_id, "Milestone")
+    terminal.wait_row("TASK "+new_id, " · r")
+    terminal.wait("Milestone")
 
 
 def verify(binary, directory, stack):
