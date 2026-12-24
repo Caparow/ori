@@ -1402,9 +1402,25 @@ async function timelinePositions(stem, width, scheme, client) {
   }
 }
 
+// The mock dates its events from the minute it loads (up to ten hours back) and groups them by local day, so its day
+// headings depend on the time of day. Its clock runs from a fixed local time of day on the current date; the portal,
+// served over http, keeps the real clock that stamps the fixture's events.
+const MOCK_LOCAL_MINUTES = 12 * 60;
+const MOCK_CLOCK = `(() => {
+  if (location.protocol !== "file:") return;
+  const Real = Date;
+  const start = new Real();
+  const offset = new Real(start.getFullYear(), start.getMonth(), start.getDate(), 0, ${MOCK_LOCAL_MINUTES}).getTime() - start.getTime();
+  globalThis.Date = class extends Real {
+    constructor(...args) { super(...(args.length ? args : [Real.now() + offset])); }
+    static now() { return Real.now() + offset; }
+  };
+})()`;
+
 let failure;
 try {
   await session.start();
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: MOCK_CLOCK });
   for (const [width, height] of LAYOUTS) {
     for (const scheme of SCHEMES) {
       const fixtureDirectory = join(directory, "fixture-" + width + "-" + scheme);

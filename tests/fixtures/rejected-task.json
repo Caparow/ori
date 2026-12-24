@@ -1,0 +1,68 @@
+{
+  "expected": {
+    "reopen_event": "changed status from Rejected to Planned on",
+    "status_event": "changed status from In progress to Rejected on",
+    "task": "Rejected"
+  },
+  "reopen_event": {
+    "author": {
+      "kind": "owner"
+    },
+    "event_id": "14a32d094ab37a7a4b6d2331f88b3f4c",
+    "new_status": "planned",
+    "patch": {
+      "status": "planned"
+    },
+    "previous_disposition": "rejected",
+    "previous_status": "closed",
+    "project": "/work/harbor",
+    "recorded_at": "2026-12-24T08:31:43.481Z",
+    "revision": 5,
+    "task_id": "PROJECT-T-1",
+    "task_title": "Replace the lamp",
+    "task_type": "task",
+    "type": "status"
+  },
+  "status_event": {
+    "author": {
+      "kind": "owner"
+    },
+    "event_id": "0a0ed788a27766ba0698c60aa2b59265",
+    "new_status": "closed",
+    "patch": {
+      "disposition": "rejected",
+      "status": "closed"
+    },
+    "previous_status": "in-progress",
+    "project": "/work/harbor",
+    "recorded_at": "2026-12-24T08:31:43.462Z",
+    "revision": 4,
+    "task_id": "PROJECT-T-1",
+    "task_title": "Replace the lamp",
+    "task_type": "task",
+    "type": "status"
+  },
+  "task": {
+    "affected": null,
+    "archived": false,
+    "assignee": null,
+    "blocking": null,
+    "blocks": [],
+    "blocks_count": 0,
+    "child_done": 0,
+    "child_total": 0,
+    "desc": "",
+    "disposition": "rejected",
+    "finding_kind": null,
+    "has_children": false,
+    "id": "PROJECT-T-1",
+    "needs_input": false,
+    "parent": null,
+    "project": "/work/harbor",
+    "revision": 4,
+    "severity": null,
+    "status": "closed",
+    "title": "Replace the lamp",
+    "type": "task"
+  }
+}

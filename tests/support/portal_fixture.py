@@ -78,7 +78,7 @@ class Admin:
         return items
 
 
-def import_history(cli, project, directory, start):
+def import_history(cli, project, directory, start, timeline_days):
     """Import requirements and past-dated notes and logs; return the dated event IDs and the undated log ID."""
     root, child = "import-root", "import-child"
     rows = [snapshot["entry"](root, "Import the harbour specification", status="in-progress",
@@ -93,6 +93,11 @@ def import_history(cli, project, directory, start):
             text = f"Imported {record} recorded {days} days before the fixture started."
             rows.append({"record": record, "owner": root, "text": text, "recorded_at": at, "author": agent(0)})
             dated[text] = at
+    if timeline_days:
+        at = instant(start - timedelta(days=1))
+        for number in range(24):
+            rows.append({"record": "note", "owner": root, "recorded_at": at, "author": agent(number % 2),
+                         "text": f"Depth survey {number + 1}. Review the soundings before publishing the chart."})
     undated = "Imported log without a recorded date."
     rows.append({"record": "log", "owner": root, "text": undated, "author": agent(1)})
     source = snapshot["write"](directory / "snapshot", rows)
@@ -102,7 +107,7 @@ def import_history(cli, project, directory, start):
     return dated, undated
 
 
-def seed(admin, cli, directory, start):
+def seed(admin, cli, directory, start, timeline_days):
     paths = {name: directory / name for name in ("BCN", "ATL", "ATL2", "HRB")}
     projects = {name: str(path) for name, path in paths.items()}
     for path in paths.values():
@@ -110,7 +115,7 @@ def seed(admin, cli, directory, start):
     for name, key in (("BCN", "BCN"), ("ATL", "ATL"), ("ATL2", "ATL"), ("HRB", "HRB")):
         admin.call("project_add", project=projects[name], key=key)
     bcn, atl, atl2 = projects["BCN"], projects["ATL"], projects["ATL2"]
-    dated, undated = import_history(cli, bcn, directory, start)
+    dated, undated = import_history(cli, bcn, directory, start, timeline_days)
     imported = {row["title"]: row["id"] for row in
                 admin.call("task_list", project=bcn, view="all", limit=PAGE_LIMIT)["items"]}
     spec = imported["Import the harbour specification"]
@@ -258,6 +263,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--search-vectors", choices=["usearch"])
+    parser.add_argument("--timeline-days", action="store_true")
     args = parser.parse_args()
     binary, directory = args.binary.resolve(strict=True), args.directory.resolve(strict=True)
     options = ["--search-vectors", args.search_vectors] if args.search_vectors else []
@@ -266,6 +272,6 @@ if __name__ == "__main__":
         cli = start_daemon(stack, str(binary), directory / "home", os.environ, *options)
         port = int(cli[2])
         assert port not in RESERVED_PORTS, port
-        print(json.dumps({"port": port, **seed(Admin(cli), cli, directory, started)}), flush=True)
+        print(json.dumps({"port": port, **seed(Admin(cli), cli, directory, started, args.timeline_days)}), flush=True)
         # The suite closes stdin when it finishes with the daemon.
         sys.stdin.read()
