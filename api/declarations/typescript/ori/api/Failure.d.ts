@@ -6,23 +6,27 @@ export declare class Failure implements BaboonGeneratedLatest {
     private readonly _message;
     private readonly _fix;
     private readonly _detail;
-    constructor(code: string, message: string, fix: string, detail: FailureDetail | undefined);
+    private readonly _cause;
+    constructor(code: string, message: string, fix: string, detail: FailureDetail | undefined, cause: string | undefined);
     get code(): string;
     get message(): string;
     get fix(): string;
     get detail(): FailureDetail | undefined;
+    get cause(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         code?: string;
         message?: string;
         fix?: string;
         detail?: FailureDetail | undefined;
+        cause?: string | undefined;
     }): Failure;
     static fromPlain(obj: {
         code: string;
         message: string;
         fix: string;
         detail: FailureDetail | undefined;
+        cause: string | undefined;
     }): Failure;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

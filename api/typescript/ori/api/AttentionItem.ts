@@ -8,23 +8,29 @@ export class AttentionItem implements BaboonGeneratedLatest {
     private readonly _type: string;
     private readonly _title: string;
     private readonly _status: string;
+    private readonly _severity: string | undefined;
     private readonly _root: TaskRef;
     private readonly _ancestors: Array<TaskRef> | undefined;
     private readonly _ancestorsOmitted: bigint | undefined;
     private readonly _reason: string | undefined;
     private readonly _recordedAt: string | undefined;
+    private readonly _flowState: string | undefined;
+    private readonly _waitKey: string | undefined;
 
-    constructor(project: string, id: string, type_: string, title: string, status: string, root: TaskRef, ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, reason: string | undefined, recordedAt: string | undefined) {
+    constructor(project: string, id: string, type_: string, title: string, status: string, severity: string | undefined, root: TaskRef, ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, reason: string | undefined, recordedAt: string | undefined, flowState: string | undefined, waitKey: string | undefined) {
         this._project = project
         this._id = id
         this._type = type_
         this._title = title
         this._status = status
+        this._severity = severity
         this._root = root
         this._ancestors = ancestors
         this._ancestorsOmitted = ancestorsOmitted
         this._reason = reason
         this._recordedAt = recordedAt
+        this._flowState = flowState
+        this._waitKey = waitKey
     }
 
     public get project(): string {
@@ -42,6 +48,9 @@ export class AttentionItem implements BaboonGeneratedLatest {
     public get status(): string {
         return this._status;
     }
+    public get severity(): string | undefined {
+        return this._severity;
+    }
     public get root(): TaskRef {
         return this._root;
     }
@@ -57,6 +66,12 @@ export class AttentionItem implements BaboonGeneratedLatest {
     public get recordedAt(): string | undefined {
         return this._recordedAt;
     }
+    public get flowState(): string | undefined {
+        return this._flowState;
+    }
+    public get waitKey(): string | undefined {
+        return this._waitKey;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
@@ -65,41 +80,50 @@ export class AttentionItem implements BaboonGeneratedLatest {
             type: this._type,
             title: this._title,
             status: this._status,
+            severity: this._severity !== undefined ? this._severity : undefined,
             root: this._root,
             ancestors: this._ancestors !== undefined ? this._ancestors : undefined,
             ancestorsOmitted: this._ancestorsOmitted !== undefined ? this._ancestorsOmitted : undefined,
             reason: this._reason !== undefined ? this._reason : undefined,
-            recordedAt: this._recordedAt !== undefined ? this._recordedAt : undefined
+            recordedAt: this._recordedAt !== undefined ? this._recordedAt : undefined,
+            flowState: this._flowState !== undefined ? this._flowState : undefined,
+            waitKey: this._waitKey !== undefined ? this._waitKey : undefined
         };
     }
 
-    public with(overrides: {project?: string; id?: string; type?: string; title?: string; status?: string; root?: TaskRef; ancestors?: Array<TaskRef> | undefined; ancestorsOmitted?: bigint | undefined; reason?: string | undefined; recordedAt?: string | undefined}): AttentionItem {
+    public with(overrides: {project?: string; id?: string; type?: string; title?: string; status?: string; severity?: string | undefined; root?: TaskRef; ancestors?: Array<TaskRef> | undefined; ancestorsOmitted?: bigint | undefined; reason?: string | undefined; recordedAt?: string | undefined; flowState?: string | undefined; waitKey?: string | undefined}): AttentionItem {
         return new AttentionItem(
             'project' in overrides ? overrides.project! : this._project,
             'id' in overrides ? overrides.id! : this._id,
             'type' in overrides ? overrides.type! : this._type,
             'title' in overrides ? overrides.title! : this._title,
             'status' in overrides ? overrides.status! : this._status,
+            'severity' in overrides ? overrides.severity! : this._severity,
             'root' in overrides ? overrides.root! : this._root,
             'ancestors' in overrides ? overrides.ancestors! : this._ancestors,
             'ancestorsOmitted' in overrides ? overrides.ancestorsOmitted! : this._ancestorsOmitted,
             'reason' in overrides ? overrides.reason! : this._reason,
-            'recordedAt' in overrides ? overrides.recordedAt! : this._recordedAt
+            'recordedAt' in overrides ? overrides.recordedAt! : this._recordedAt,
+            'flowState' in overrides ? overrides.flowState! : this._flowState,
+            'waitKey' in overrides ? overrides.waitKey! : this._waitKey
         );
     }
 
-    public static fromPlain(obj: {project: string; id: string; type: string; title: string; status: string; root: TaskRef; ancestors: Array<TaskRef> | undefined; ancestorsOmitted: bigint | undefined; reason: string | undefined; recordedAt: string | undefined}): AttentionItem {
+    public static fromPlain(obj: {project: string; id: string; type: string; title: string; status: string; severity: string | undefined; root: TaskRef; ancestors: Array<TaskRef> | undefined; ancestorsOmitted: bigint | undefined; reason: string | undefined; recordedAt: string | undefined; flowState: string | undefined; waitKey: string | undefined}): AttentionItem {
         return new AttentionItem(
             obj.project,
             obj.id,
             obj.type,
             obj.title,
             obj.status,
+            obj.severity,
             obj.root,
             obj.ancestors,
             obj.ancestorsOmitted,
             obj.reason,
-            obj.recordedAt
+            obj.recordedAt,
+            obj.flowState,
+            obj.waitKey
         );
     }
 
@@ -147,11 +171,14 @@ export class AttentionItem_JsonCodec {
             "type": value.type_,
             "title": value.title,
             "status": value.status,
+            "severity": value.severity === undefined ? null : value.severity,
             "root": TaskRef_JsonCodec.instance.encode(BaboonCodecContext.Default, value.root),
             "ancestors": value.ancestors === undefined ? null : Array.from(value.ancestors).map(item => TaskRef_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "ancestorsOmitted": value.ancestorsOmitted === undefined ? null : value.ancestorsOmitted.toString(),
             "reason": value.reason === undefined ? null : value.reason,
             "recordedAt": value.recordedAt === undefined ? null : value.recordedAt,
+            "flowState": value.flowState === undefined ? null : value.flowState,
+            "waitKey": value.waitKey === undefined ? null : value.waitKey,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): AttentionItem {
@@ -166,11 +193,14 @@ export class AttentionItem_JsonCodec {
             obj["type"] as string,
             obj["title"] as string,
             obj["status"] as string,
+            obj["severity"] === undefined || obj["severity"] === null ? undefined : obj["severity"] === undefined || obj["severity"] === null ? undefined : obj["severity"] as string,
             TaskRef_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["root"]),
             obj["ancestors"] === undefined || obj["ancestors"] === null ? undefined : obj["ancestors"] === undefined || obj["ancestors"] === null ? undefined : (obj["ancestors"] as unknown[]).map(item => TaskRef_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             obj["ancestorsOmitted"] === undefined || obj["ancestorsOmitted"] === null ? undefined : obj["ancestorsOmitted"] === undefined || obj["ancestorsOmitted"] === null ? undefined : BaboonInt64.read(obj["ancestorsOmitted"], "i64/u64"),
             obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] as string,
             obj["recordedAt"] === undefined || obj["recordedAt"] === null ? undefined : obj["recordedAt"] === undefined || obj["recordedAt"] === null ? undefined : obj["recordedAt"] as string,
+            obj["flowState"] === undefined || obj["flowState"] === null ? undefined : obj["flowState"] === undefined || obj["flowState"] === null ? undefined : obj["flowState"] as string,
+            obj["waitKey"] === undefined || obj["waitKey"] === null ? undefined : obj["waitKey"] === undefined || obj["waitKey"] === null ? undefined : obj["waitKey"] as string,
         )
     }
 
@@ -261,6 +291,22 @@ export class AttentionItem_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.severity === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.severity);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 TaskRef_UEBACodec.instance.encode(ctx, value.root, buffer);
                 const after = buffer.position();
                 const length = after - before;
@@ -335,6 +381,38 @@ export class AttentionItem_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.flowState === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.flowState);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.waitKey === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.waitKey);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -343,6 +421,12 @@ export class AttentionItem_UEBACodec {
             BinTools.writeString(writer, value.type_);
             BinTools.writeString(writer, value.title);
             BinTools.writeString(writer, value.status);
+            if (value.severity === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.severity);
+            }
             TaskRef_UEBACodec.instance.encode(ctx, value.root, writer);
             if (value.ancestors === undefined) {
                 BinTools.writeByte(writer, 0);
@@ -371,6 +455,18 @@ export class AttentionItem_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.recordedAt);
             }
+            if (value.flowState === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.flowState);
+            }
+            if (value.waitKey === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.waitKey);
+            }
         }
     }
     
@@ -379,29 +475,35 @@ export class AttentionItem_UEBACodec {
             return AttentionItem_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 10);
-        if (ctx.useIndices && indexCount !== 10) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 13);
+        if (ctx.useIndices && indexCount !== 13) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = BinTools.readString(reader);
         const id = BinTools.readString(reader);
         const type_ = BinTools.readString(reader);
         const title = BinTools.readString(reader);
         const status = BinTools.readString(reader);
+        const severity = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const root = TaskRef_UEBACodec.instance.decode(ctx, reader);
         const ancestors = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => TaskRef_UEBACodec.instance.decode(ctx, reader)));
         const ancestorsOmitted = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const reason = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const recordedAt = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const flowState = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const waitKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new AttentionItem(
             project,
             id,
             type_,
             title,
             status,
+            severity,
             root,
             ancestors,
             ancestorsOmitted,
             reason,
             recordedAt,
+            flowState,
+            waitKey,
         );
     }
 

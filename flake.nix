@@ -21,7 +21,7 @@
         version = "0.2.2";
         src = pkgs.lib.fileset.toSource {
           root = ./.;
-          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./api/Cargo.toml ./api/lib.rs ./api/openapi ./api/rust ./api/browser.mjs ./models ./notices ];
+          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./api/Cargo.toml ./api/lib.rs ./api/openapi ./api/rust ./api/browser.mjs ./models ./notices ./tests/fixtures ];
         };
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = [ pkgs.makeWrapper pkgs.pkg-config ];

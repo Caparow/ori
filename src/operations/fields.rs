@@ -66,7 +66,7 @@ fields! {
     REASON => ("reason", Text, "Reason."),
     ANSWER => ("answer", Answer, "One-based option index or literal answer."),
     FLOW_ANSWER => ("answer", Text, "Reply to the flow wait only."),
-    TO_PROJECT => ("to_project", Path, "Destination project directory."),
+    TO_PROJECT => ("to_project", Path, "Destination project directory: the registered project directory itself; a subdirectory is not resolved to its project."),
     RELATION => ("relation", Enum(&RELATIONS), "Link relation."),
     TARGETS => ("targets", List, "Target task IDs."),
     CURSOR => ("cursor", Text, "Page token."),

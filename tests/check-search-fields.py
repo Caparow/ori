@@ -103,6 +103,8 @@ def check(binary, directory):
             for field, text in values.items():
                 rows = exact(text, task=task, owner_only=True, field=[field])
                 assert rows and all((h["field"], h["task"]) == (field, task) for h in rows), (field, rows)
+                if task == child:
+                    assert all(h["flow_state"] == "closed" and h["wait_key"] is None for h in rows), rows
                 assert not exact(text, task=decoy, owner_only=True, field=[field]), (task, field)
                 wrong = "log" if field == "title" else "title"
                 assert not exact(text, task=task, owner_only=True, field=[wrong]), (field, text)
@@ -143,6 +145,27 @@ def check(binary, directory):
             for key in args:
                 assert not exact(marker, **{**args, key: negative[key]}), (marker, key)
         assert not exact("ArchivedProbe", active_only=True)
+        closed = call("task_add", type="task", title="ClosedProbe", desc="Body", status="closed", author=owner)["id"]
+        ready("ClosedProbe")
+        visible = dict(active_only=False, archived=False)
+        assert [h["task"] for h in exact("ClosedProbe", **visible)] == [closed]
+        assert not exact("ArchivedProbe", **visible)
+        assert [h["task"] for h in exact("ArchivedProbe", active_only=False, archived=True)] == [archived]
+        project_owned, = exact("LocationProbe", **visible)
+        assert project_owned["field"] == "location" and "task" not in project_owned, project_owned
+        assert not exact("LocationProbe", active_only=False, archived=True)
+        flagged = exact("ArchivedProbe", active_only=False, archived=True, verbose=True)
+        assert flagged and all(h["task_archived"] is True for h in flagged), flagged
+        flagged = exact("ClosedProbe", active_only=False, archived=False, verbose=True)
+        assert flagged and all(h["task_archived"] is False for h in flagged), flagged
+        flagged = exact("Shared", task=root, verbose=True)
+        assert flagged and all(h["task_archived"] is False for h in flagged), flagged
+        flagged = exact("LocationProbe", active_only=False, archived=False, verbose=True)
+        assert flagged and all(h["task_archived"] is None for h in flagged), flagged
+        for archived_filter in (True, False):
+            tied = exact("Probe", active_only=False, archived=archived_filter, verbose=True, limit=100)
+            owned = [h for h in tied if h.get("task")]
+            assert owned and all(h["task_archived"] is archived_filter for h in owned), (archived_filter, owned)
         assert not exact("LocationProbe", task=root)
         assert not exact("LocationProbe", type=["task"])
         assert not exact("LocationProbe", field=["file"])
@@ -170,7 +193,7 @@ def check(binary, directory):
         assert set(compact) == {"items", "next_cursor", "partial", "unavailable_count"}
         hit, = compact["items"]
         assert hit == dict(type="task", field="description", task=scan, hit=hit["hit"], line=1,
-                           truncated=True, text="🙂abaaba\n"), hit
+                           flow_state=None, wait_key=None, truncated=True, text="🙂abaaba\n"), hit
         assert exact("abaaba", context=0)[0]["text"] == "abaaba"
         other = directory / "other"
         other.mkdir()

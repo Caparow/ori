@@ -2,13 +2,17 @@ import { type BaboonGeneratedLatest } from '../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../BaboonSharedRuntime';
 export declare class TaskCounts implements BaboonGeneratedLatest {
     private readonly _children;
+    private readonly _childDone;
+    private readonly _childTotal;
     private readonly _decisions;
     private readonly _notes;
     private readonly _logs;
     private readonly _artifacts;
     private readonly _links;
-    constructor(children: bigint, decisions: bigint, notes: bigint, logs: bigint, artifacts: bigint, links: bigint);
+    constructor(children: bigint, childDone: bigint, childTotal: bigint, decisions: bigint, notes: bigint, logs: bigint, artifacts: bigint, links: bigint);
     get children(): bigint;
+    get childDone(): bigint;
+    get childTotal(): bigint;
     get decisions(): bigint;
     get notes(): bigint;
     get logs(): bigint;
@@ -17,6 +21,8 @@ export declare class TaskCounts implements BaboonGeneratedLatest {
     toJSON(): Record<string, unknown>;
     with(overrides: {
         children?: bigint;
+        childDone?: bigint;
+        childTotal?: bigint;
         decisions?: bigint;
         notes?: bigint;
         logs?: bigint;
@@ -25,6 +31,8 @@ export declare class TaskCounts implements BaboonGeneratedLatest {
     }): TaskCounts;
     static fromPlain(obj: {
         children: bigint;
+        childDone: bigint;
+        childTotal: bigint;
         decisions: bigint;
         notes: bigint;
         logs: bigint;

@@ -112,7 +112,13 @@ def check(binary):
         replacement, = page(event=["artifact_replace"], task=task)["items"]
         assert replacement["author"] == actor
         assert replacement["artifact_change"]["previous_revision"] == publication["artifact_change"]["revision"]
+        assert artifact["revision"] == stored["revision"], artifact
+        assert publication["revision"] == publication["artifact_change"]["revision"], publication
+        assert replacement["revision"] == replacement["artifact_change"]["revision"] != publication["revision"], replacement
+        assert replacement["revision"] == call("artifact_show", task=task, name=path.name)["revision"], replacement
         call("flow_start", task=task, author=owner)
+        started, = page(event=["flow_start"], task=task)["items"]
+        assert started["revision"] == call("task_show", task=task)["revision"], started
         call("flow_pause", task=task, checkpoint="Waiting for evidence", next="Read report", author=actor)
         call("flow_resume", task=task, author=actor)
         call("flow_close", task=task, outcome="Accepted report", author=owner)

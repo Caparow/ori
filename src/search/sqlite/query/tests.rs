@@ -17,6 +17,8 @@ impl SourceReader for Connection {
             let owner: i64 = r.get(2)?;
             if owner != 0 {
                 task = Some(TaskSummary {
+                    flow_state: None,
+                    wait_key: None,
                     id: if owner == 1 { "A".into() } else { "B".into() },
                     title: "fixture".into(),
                     revision: "r".into(),
@@ -113,6 +115,79 @@ fn active_only_keeps_project_owned_sources() -> Result<()> {
     let mut owners: Vec<_> = hits.iter().map(|hit| hit.task.as_deref()).collect();
     owners.sort_unstable();
     assert_eq!(owners, [None, Some("A")]);
+    Ok(())
+}
+
+#[test]
+fn archived_filter_treats_project_owned_sources_as_not_archived() -> Result<()> {
+    for (archived, expected) in [
+        (false, vec![None, Some("A"), Some("B")]),
+        (true, vec![Some("B")]),
+    ] {
+        let (db, q, c) = scope(json!({"text":"red","archived":archived}))?;
+        db.execute_batch(
+            "INSERT INTO entries VALUES('b',1,0,'task',0),('b',2,0,'task',1),('b',3,0,'task',1);
+             INSERT INTO entry_details VALUES('b',1,'planned'),('b',2,'closed'),('b',3,'closed');
+             INSERT INTO search_owners(project,owner,archived,flow_state)
+               VALUES('b',1,0,'none'),('b',2,0,'none'),('b',3,1,'none');
+             INSERT INTO sources(project,family,source_key,part,owner,kind,revision,state)
+               SELECT project,'entry',CAST(owner AS TEXT),'id',owner,'entry','r','pending'
+               FROM entries WHERE project='b';",
+        )?;
+        q.select(&db, "b", None)?;
+        insert(&db, "b", 0, "project", "name", "red")?;
+        for (owner, key) in [(1, "open"), (2, "closed"), (3, "archived")] {
+            insert(&db, "b", owner, key, "title", "red")?;
+        }
+        let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
+        let mut owners: Vec<_> = hits.iter().map(|hit| hit.task.as_deref()).collect();
+        owners.sort_unstable();
+        assert_eq!(owners, expected, "archived={archived}");
+    }
+    Ok(())
+}
+
+#[test]
+fn verbose_hits_report_task_archived() -> Result<()> {
+    let (db, q, c) = scope(json!({"text":"red"}))?;
+    db.execute_batch(
+        "INSERT INTO entries VALUES('b',1,0,'task',0),('b',2,0,'task',1),('b',3,0,'task',1);
+         INSERT INTO entry_details VALUES('b',1,'planned'),('b',2,'closed'),('b',3,'closed');
+         INSERT INTO search_owners(project,owner,archived,flow_state)
+           VALUES('b',1,0,'none'),('b',2,0,'none'),('b',3,1,'none');
+         INSERT INTO sources(project,family,source_key,part,owner,kind,revision,state)
+           SELECT project,'entry',CAST(owner AS TEXT),'id',owner,'entry','r','pending'
+           FROM entries WHERE project='b';",
+    )?;
+    q.select(&db, "b", None)?;
+    insert(&db, "b", 0, "project", "name", "red")?;
+    for (owner, key) in [(1, "open"), (2, "closed"), (3, "archived")] {
+        insert(&db, "b", owner, key, "title", "red")?;
+    }
+    let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
+    let mut flags: Vec<_> = hits
+        .iter()
+        .map(|hit| {
+            let details = hit.details.as_ref().unwrap();
+            (details.source_key.clone(), details.task_archived)
+        })
+        .collect();
+    flags.sort();
+    let key = |name: &str| {
+        format!(
+            "[\"entry\",\"{name}\",\"{}\"]",
+            if name == "project" { "name" } else { "title" }
+        )
+    };
+    assert_eq!(
+        flags,
+        [
+            (key("archived"), Some(true)),
+            (key("closed"), Some(false)),
+            (key("open"), Some(false)),
+            (key("project"), None),
+        ]
+    );
     Ok(())
 }
 

@@ -307,6 +307,16 @@
           "status" : {
             "type" : "string"
           },
+          "severity" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "root" : {
             "$ref" : "#/components/schemas/ori_api_TaskRef"
           },
@@ -345,6 +355,26 @@
             ]
           },
           "recordedAt" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "flowState" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "waitKey" : {
             "oneOf" : [
               {
                 "type" : "string"
@@ -708,6 +738,7 @@
           "inProgress",
           "needsInput",
           "runningFlows",
+          "attention",
           "states",
           "projects",
           "activeProjects"
@@ -734,6 +765,21 @@
             "format" : "int64"
           },
           "runningFlows" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "waitingFlows" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "attention" : {
             "type" : "string",
             "format" : "int64"
           },
@@ -1128,6 +1174,16 @@
             ]
           },
           "previousStatus" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "previousDisposition" : {
             "oneOf" : [
               {
                 "type" : "string"
@@ -1750,6 +1806,16 @@
                 "type" : "null"
               }
             ]
+          },
+          "cause" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },
@@ -2337,6 +2403,16 @@
               }
             ]
           },
+          "defaultKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "lastActivityAt" : {
             "oneOf" : [
               {
@@ -2413,6 +2489,28 @@
             ]
           },
           "runningFlows" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "waitingFlows" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "attention" : {
             "oneOf" : [
               {
                 "type" : "string",
@@ -2550,6 +2648,16 @@
             "oneOf" : [
               {
                 "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "taskArchived" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
               },
               {
                 "type" : "null"
@@ -2756,6 +2864,26 @@
                 "type" : "null"
               }
             ]
+          },
+          "flowState" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "waitKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },
@@ -2763,6 +2891,8 @@
         "type" : "object",
         "required" : [
           "children",
+          "childDone",
+          "childTotal",
           "decisions",
           "notes",
           "logs",
@@ -2771,6 +2901,14 @@
         ],
         "properties" : {
           "children" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "childDone" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "childTotal" : {
             "type" : "string",
             "format" : "int64"
           },
@@ -3657,6 +3795,8 @@
           "revision",
           "archived",
           "hasChildren",
+          "childDone",
+          "childTotal",
           "needsInput"
         ],
         "properties" : {
@@ -3694,6 +3834,14 @@
           },
           "hasChildren" : {
             "type" : "boolean"
+          },
+          "childDone" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "childTotal" : {
+            "type" : "string",
+            "format" : "int64"
           },
           "desc" : {
             "oneOf" : [
@@ -3819,6 +3967,26 @@
                 "items" : {
                   "$ref" : "#/components/schemas/ori_api_Continuation"
                 }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "flowState" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "waitKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
               },
               {
                 "type" : "null"

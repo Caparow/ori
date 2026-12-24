@@ -2,7 +2,7 @@ use super::*;
 use crate::{error::ErrorCode, records::digest};
 use std::sync::{Arc, Mutex, Weak};
 
-// One project, current task titles and descriptions, one exact match per field.
+// One project, current task titles, descriptions and notes, one exact match per source.
 pub(crate) struct Memory {
     source: Weak<dyn SearchSource>,
     project: String,
@@ -13,6 +13,7 @@ pub(crate) struct Memory {
 struct Index {
     checkpoint: Checkpoint,
     rows: BTreeMap<i64, Source>,
+    entries: BTreeMap<i64, Entry>,
 }
 
 fn pin(project: &str, row: &Source) -> String {
@@ -54,18 +55,24 @@ impl Memory {
         assert!(batch.done, "fixture exceeded one batch");
         if batch.reset {
             index.rows.clear();
+            index.entries.clear();
         }
         for change in batch.changes.into_iter().filter(|c| c.family == "entry") {
             let owner = change.key.parse::<i64>().unwrap();
-            index.rows.remove(&(2 * owner));
-            index.rows.remove(&(2 * owner + 1));
-            for row in change
+            index.rows.retain(|_, row| row.owner != owner);
+            index.entries.remove(&owner);
+            if let Some(entry) = change.entry {
+                index.entries.insert(owner, entry);
+            }
+            for (offset, row) in change
                 .sources
                 .into_iter()
-                .filter(|r| !r.history && matches!(r.field, "description" | "title"))
+                .filter(|r| !r.history && matches!(r.field, "description" | "title" | "note"))
+                .enumerate()
             {
                 assert!(row.text.len() <= MAX_BYTES);
-                let id = 2 * owner + i64::from(row.field == "description");
+                assert!(offset < MAX_ROWS);
+                let id = owner * MAX_ROWS as i64 + offset as i64;
                 index.rows.insert(id, row);
                 assert!(index.rows.len() <= MAX_ROWS);
             }
@@ -124,6 +131,8 @@ impl SearchEngine for Memory {
             .by_ref()
             .take(limit)
             .map(|row| Hit {
+                flow_state: index.entries[&row.owner].flow_state.clone(),
+                wait_key: index.entries[&row.owner].wait_key.clone(),
                 r#type: "task".into(),
                 field: row.field.into(),
                 text: row.text.clone(),

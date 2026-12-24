@@ -124,8 +124,8 @@ def check(binary, root):
         project.mkdir()
         cli = start(stack, binary, root / "registry", os.environ)
 
-        def run(*args, **opts):
-            return subprocess.run([*cli, *args], cwd=project, text=True, capture_output=True, timeout=15, **opts)
+        def run(*args, cwd=project, **opts):
+            return subprocess.run([*cli, *args], cwd=cwd, text=True, capture_output=True, timeout=15, **opts)
 
         def output(*args, **opts):
             result = run(*args, **opts)
@@ -154,6 +154,29 @@ def check(binary, root):
             assert missing.stderr.startswith("unregistered_project:") and "ori project add PATH" in missing.stderr, missing
         raw = json.loads(output("task", "add", "--type", "task", "--title", "Publish checks", "--json"))
         task = raw["id"]
+        for ancestor in (root, *root.parents):
+            assert not (ancestor / ".ori" / "ledger.db").exists(), f"test root is inside a project: {ancestor}"
+        sub = project / "src" / "deep"
+        sub.mkdir(parents=True)
+        listed = output("task", "list", cwd=sub)
+        assert task in listed and "Publish checks" in listed, listed
+        assert json.loads(output("project", "status", "--json", cwd=sub))["project"] == str(project)
+        assert output("--project", str(sub), "task", "list") == output("task", "list")
+        assert json.loads(output("mcp", "call", "project_status", "{}", cwd=sub))["project"] == str(project)
+        nothing = output("search", "query", "--mode", "exact", "zzq-none", cwd=sub)
+        assert "No matches in work." in nothing.splitlines() and "deep" not in nothing, nothing
+        outside = run("--project", str(root), "project", "status")
+        assert outside.returncode == 2 and not outside.stdout, outside
+        assert outside.stderr.startswith("unregistered_project:") and "ori project add PATH" in outside.stderr, outside
+        imported = run("project", "import", str(root / "snapshot"), cwd=sub)
+        assert imported.returncode == 2 and not imported.stdout, imported
+        assert imported.stderr.startswith("unregistered_project:"), imported
+        inner = project / "inner"
+        (inner / ".ori").mkdir(parents=True)
+        (inner / ".ori" / "ledger.db").write_bytes(b"")
+        refused = run("task", "add", "--type", "task", "--title", "X", cwd=inner)
+        assert refused.returncode == 2 and not refused.stdout, refused
+        assert refused.stderr.startswith("unregistered_project:") and "inner" in refused.stderr, refused
         other = json.loads(output("task", "add", "--type", "task", "--title", "Subtree witness", "--json"))["id"]
         deadline = time.monotonic() + 10
         while other not in output("search", "query", "--mode", "exact", "Subtree witness"):

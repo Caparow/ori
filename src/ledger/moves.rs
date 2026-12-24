@@ -227,8 +227,12 @@ impl Ledger {
     ) -> Result<Value> {
         let source = project_data(Path::new(src));
         let target = project_data(Path::new(dst));
-        let mut a = database::open(&source, Role::Project, true, false)?;
-        let mut b = database::open(&target, Role::Project, true, false)?;
+        let mut a = database::open(&source, Role::Project, true, false).map_err(|error| {
+            crate::error::OriError::project_storage(error, src, crate::error::Access::Write)
+        })?;
+        let mut b = database::open(&target, Role::Project, true, false).map_err(|error| {
+            crate::error::OriError::project_storage(error, dst, crate::error::Access::Write)
+        })?;
         let committed: bool = home.query_row(
             "SELECT committed FROM subtree_moves WHERE id=?",
             [id],

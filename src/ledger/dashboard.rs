@@ -28,7 +28,9 @@ struct TaskCounts {
     in_progress: u64,
     needs_input: u64,
     running_flows: u64,
+    waiting_flows: u64,
     open_decisions: u64,
+    attention: u64,
     states: BTreeMap<String, u64>,
 }
 
@@ -43,10 +45,12 @@ struct Attention {
 impl Attention {
     fn read(db: &Connection, project: &str, limit: usize) -> Result<Self> {
         let mut result = Self::default();
+        let [flow_state, wait_key] = work::FLOW_COLUMNS;
+        let flow_join = work::CURRENT_FLOW_JOIN;
         // Carry the root through the active tree once. A closed or archived ancestor
         // removes its entire branch from the queue, including any unanswered questions.
-        let (roots, needing, open_decisions, running_flows, states, rows):
-            (u64, u64, u64, u64, String, String) = db.prepare_cached("
+        let (roots, needing, open_decisions, running_flows, waiting_flows, states, rows):
+            (u64, u64, u64, u64, u64, String, String) = db.prepare_cached(&format!("
             WITH RECURSIVE active(id,parent,root,kind,status) AS MATERIALIZED (
                 SELECT n.id,n.parent,n.id,n.kind,n.current_status FROM work_nodes n
                 WHERE n.parent=0 AND NOT n.archived AND n.current_status<>'closed'
@@ -71,18 +75,25 @@ impl Attention {
                    (SELECT coalesce(sum(needing),0) FROM counted),
                    (SELECT count(*) FROM task_questions q JOIN active a ON a.id=q.owner WHERE q.answer IS NULL),
                    (SELECT count(*) FROM work_flows f JOIN active a ON a.id=f.owner WHERE f.current=1 AND f.state='running'),
+                   (SELECT count(*) FROM work_flows f WHERE f.current=1 AND f.state='waiting'
+                    AND NOT EXISTS(SELECT 1 FROM active a WHERE a.id=f.owner AND a.kind<>'decision' AND a.status='blocked')),
                    (SELECT json_group_object(status,n) FROM counted),
-                   (SELECT json_group_array(json_object('section',s.section,'id',i.public_id,'title',substr(json_extract(n.data,'$.title'),1,512),'type',n.kind,'status',n.current_status,'root',json_object('id',r.public_id,'title',substr(json_extract(root.data,'$.title'),1,512))) ORDER BY s.id)
-                    FROM selected s JOIN work_nodes n ON n.id=s.id JOIN task_ids i ON i.owner=s.id
-                    JOIN work_nodes root ON root.id=s.root JOIN task_ids r ON r.owner=s.root)")?.query_row([limit], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
+                   (SELECT json_group_array(json_object('section',s.section,'id',i.public_id,'title',substr(json_extract(n.data,'$.title'),1,512),'type',n.kind,'status',n.current_status,
+                    'flow_state',{flow_state},'wait_key',{wait_key},
+                    'severity',{severity},'root',json_object('id',r.public_id,'title',substr(json_extract(root.data,'$.title'),1,512))) ORDER BY s.id)
+                    FROM selected s JOIN work_nodes n ON n.id=s.id {flow_join} JOIN task_ids i ON i.owner=s.id
+                    JOIN work_nodes root ON root.id=s.root JOIN task_ids r ON r.owner=s.root)", severity = work::severity("n.data")))?.query_row([limit], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
         let states: BTreeMap<String, u64> = serde_json::from_str(&states)?;
+        let blocked = states.get("blocked").copied().unwrap_or(0);
         result.counts = TaskCounts {
             open_tasks: roots,
-            blocked: states.get("blocked").copied().unwrap_or(0),
+            blocked,
             in_progress: states.get("in-progress").copied().unwrap_or(0),
             needs_input: needing,
             open_decisions,
             running_flows,
+            waiting_flows,
+            attention: open_decisions + blocked + waiting_flows,
             states,
         };
         for mut row in serde_json::from_str::<Vec<Value>>(&rows)? {
@@ -113,6 +124,8 @@ impl Attention {
         self.counts.needs_input += other.counts.needs_input;
         self.counts.open_decisions += other.counts.open_decisions;
         self.counts.running_flows += other.counts.running_flows;
+        self.counts.waiting_flows += other.counts.waiting_flows;
+        self.counts.attention += other.counts.attention;
         for (status, count) in other.counts.states {
             *self.counts.states.entry(status).or_default() += count;
         }
@@ -375,11 +388,15 @@ fn matches(
             super::work::text_matches(active, filter.exclude_decisions)
         )
     };
+    let progress = super::work::child_progress("p.id");
+    let severity = super::work::severity("data");
+    let summary = super::work::summary_columns("n");
+    let flow_join = work::CURRENT_FLOW_JOIN;
     let mut stmt=db.prepare_cached(&format!("WITH RECURSIVE {cte} page AS MATERIALIZED (
        SELECT id,kind,substr(json_extract(data,'$.title'),1,512) title,archived,revision,{parent},label,
        {children} has_children,substr(json_extract(data,'$.desc'),1,512) description,
        (SELECT status FROM entry_status WHERE entry_id=work_nodes.id) status,(kind<>'decision' AND id IN (SELECT id FROM entries_needing_input)) needs_input,{sort},
-       substr(json_extract(data,'$.next'),1,512) next
+       substr(json_extract(data,'$.next'),1,512) next,{severity} severity
        FROM {source} WHERE {condition}
        AND (?2='all' OR (?2='archived' AND archived=1) OR (({active}) AND (?2='current' OR (?2='findings' AND kind IN ('defect','backlog_item')))))
        {text}
@@ -388,7 +405,8 @@ fn matches(
        AND (?6='' OR EXISTS(SELECT 1 FROM work_flows WHERE owner=work_nodes.id AND current=1 AND state=?6))
        ORDER BY {order} LIMIT ?4)
        SELECT p.id,p.kind,p.title,p.archived,p.revision,p.parent,p.label,p.has_children,p.description,p.status,p.needs_input,p.sort_key,
-       task_ids.public_id,parent_id.public_id,p.next FROM page p JOIN task_ids ON task_ids.owner=p.id
+       task_ids.public_id,parent_id.public_id,p.next,p.severity,{progress},{summary} FROM page p JOIN task_ids ON task_ids.owner=p.id
+       JOIN work_nodes n ON n.id=p.id {flow_join}
        LEFT JOIN task_ids parent_id ON parent_id.owner=p.parent
        ORDER BY p.{order}"))?;
     let mut rows = stmt.query(params![
@@ -409,11 +427,14 @@ fn matches(
 
 fn read_match(project: &str, r: &rusqlite::Row<'_>) -> Result<RecordMatch> {
     let kind: String = r.get(1)?;
+    let mut item = json!({"project":project,"id":r.get::<_,String>(12)?,"parent":r.get::<_,Option<String>>(13)?,"type":kind,"has_children":r.get::<_,bool>(7)?,"title":r.get::<_,String>(2)?,
+                "desc":r.get::<_,Option<String>>(8)?,"status":r.get::<_,String>(9)?,"needs_input":r.get::<_,bool>(10)?,"archived":r.get::<_,bool>(3)?,"revision":r.get::<_,i64>(4)?,
+                "next":r.get::<_,Option<String>>(14)?,"severity":r.get::<_,Option<String>>(15)?,
+                "child_done":r.get::<_,i64>(16)?,"child_total":r.get::<_,i64>(17)?});
+    super::work::read_summary_columns(r, 18, &mut item)?;
     Ok(RecordMatch {
         sort: r.get(11)?,
-        item: json!({"project":project,"id":r.get::<_,String>(12)?,"parent":r.get::<_,Option<String>>(13)?,"type":kind,"has_children":r.get::<_,bool>(7)?,"title":r.get::<_,String>(2)?,
-                "desc":r.get::<_,Option<String>>(8)?,"status":r.get::<_,String>(9)?,"needs_input":r.get::<_,bool>(10)?,"archived":r.get::<_,bool>(3)?,"revision":r.get::<_,i64>(4)?,
-                "next":r.get::<_,Option<String>>(14)?}),
+        item,
     })
 }
 
@@ -434,14 +455,18 @@ fn current_roots(
     } else {
         "0"
     };
+    let progress = super::work::child_progress("p.id");
+    let severity = super::work::severity("n.data");
+    let summary = super::work::summary_columns("n");
+    let flow_join = work::CURRENT_FLOW_JOIN;
     let sql = format!("WITH {}, page AS MATERIALIZED (
         SELECT o.id,o.status,o.sort_key FROM ordered_roots o JOIN work_nodes n ON n.id=o.id
         WHERE n.archived=0 AND o.status<>'closed' AND o.sort_key{comparison}?1
         ORDER BY o.sort_key LIMIT ?2)
         SELECT p.id,n.kind,substr(json_extract(n.data,'$.title'),1,512),n.archived,n.revision,n.parent,n.label,
            EXISTS(SELECT 1 FROM work_nodes child WHERE child.parent=p.id),substr(json_extract(n.data,'$.desc'),1,512),p.status,{needs_input},p.sort_key,i.public_id,NULL,
-           substr(json_extract(n.data,'$.next'),1,512)
-        FROM page p JOIN work_nodes n ON n.id=p.id JOIN task_ids i ON i.owner=p.id ORDER BY p.sort_key",task_order::ROOTS);
+           substr(json_extract(n.data,'$.next'),1,512),{severity},{progress},{summary}
+        FROM page p JOIN work_nodes n ON n.id=p.id {flow_join} JOIN task_ids i ON i.owner=p.id ORDER BY p.sort_key",task_order::ROOTS);
     let mut stmt = db.prepare_cached(&sql)?;
     let mut rows = stmt.query(params![after.sort, count])?;
     let mut found = Vec::new();
@@ -733,7 +758,14 @@ impl Ledger {
                     }
                     Err(e) if scope.is_some() => return Err(e),
                     Err(e) => {
-                        projects.push(json!({"project":project,"error":crate::error::OriError::project_read(e)}));
+                        let default_key =
+                            Some(work::tasks::default_key(project)).filter(|key| !key.is_empty());
+                        projects.push(json!({
+                            "project": project,
+                            "key": null,
+                            "default_key": default_key,
+                            "error": crate::error::OriError::project_read(e)
+                        }));
                         versions.push(json!([project, null]));
                     }
                 }

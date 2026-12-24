@@ -154,6 +154,8 @@ pub struct Unavailable {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Hit {
+    pub flow_state: Option<String>,
+    pub wait_key: Option<String>,
     pub r#type: String,
     pub field: String,
     pub text: String,
@@ -180,6 +182,7 @@ pub struct HitDetails {
     pub task_id: Option<String>,
     pub task_title: Option<String>,
     pub task_status: Option<String>,
+    pub task_archived: Option<bool>,
     pub task_type: Option<String>,
     pub source_id: i64,
     pub source_key: String,

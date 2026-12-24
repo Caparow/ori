@@ -87,7 +87,7 @@ impl Store {
         self.run(move |ledger| {
             let project = project
                 .as_deref()
-                .map(Ledger::canonical_project)
+                .map(|path| ledger.resolve_project(path))
                 .transpose()?;
             let initial = ledger.generation_snapshot(project.as_deref())?;
             Ok((project, initial))

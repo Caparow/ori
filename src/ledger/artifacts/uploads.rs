@@ -71,6 +71,7 @@ fn forget_uploads(db: &Transaction<'_>) -> Result<()> {
 }
 impl Ledger {
     pub(crate) fn discard_unfinished_upload(&self, project: &str, handle: &str) -> Result<()> {
+        let project = &self.resolve_project(project)?;
         let base = self.base(project)?;
         let pending = self.stage_native(project, |db| {
             let removed = db.execute(

@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import os
 import runpy
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -62,11 +63,13 @@ def check(binary, root):
         until(lambda:search(text="Updated Unicode question",project=str(first),mode="exact")["items"],bool)
         mcp.call("search_read",first,hit=pinned["hit"],error="conflict")
         marker = "excerpthit"
+        mcp.call("flow_start", first, task=task_id, author={"kind":"owner"})
         bounded = "developer’s " + "z "*31 + marker + " " + "renée "*41
         mcp.call("task_note", first, task=task_id, author={"kind":"owner"}, text=bounded)
         cut = until(lambda:search(text=marker,project=str(first),mode="exact")["items"], bool)[0]
         assert cut["source_label"] == "Note" and cut["snippet"] == bounded[bounded.index(marker)-32:bounded.index(marker)+len(marker)+32], cut
         assert cut["snippet_truncated_start"] and cut["snippet_truncated_end"], cut
+        assert cut["flow_state"] == "running" and cut["wait_key"] is None, cut
         h, = cut["highlights"]
         assert cut["snippet"].encode()[h["start_byte"]:h["end_byte"]].decode() == marker
         raw=mcp.call("search_read",first,hit=cut["hit"],offset=cut["start_byte"])
@@ -106,9 +109,11 @@ def check(binary, root):
         file = next(r for r in result["items"] if r["source_kind"] == "file")
         assert file["line"] == 83 and file["task_id"] == task_id and file["project"] == str(second)
         assert file["task_title"] == "Transfers" and file["task_status"] == "planned", file
+        assert file["flow_state"] is None and file["wait_key"] is None, file
         mcp.call("artifact_link", second, author={"kind":"owner"}, name="workspacehandbook", location="https://example.org/workspacehandbook")
         project_hits = until(lambda: search(text="workspacehandbook", mode="exact", project=str(second))["items"], bool)
         assert all(hit["project"] == str(second) and hit["task_id"] is None
+                   and hit["flow_state"] is None and hit["wait_key"] is None
                    and hit["task_title"] is None and hit["task_status"] is None for hit in project_hits), project_hits
         assert report.read_bytes()[file["start_byte"]:file["end_byte"]] == b"ECONNRESET"
         assert json.loads(invoke(cli, first, "search", "query","ECONNRESET","--json", "--verbose", "--mode", "exact"))["items"][0]["source_kind"] == "decision"
@@ -155,6 +160,19 @@ def check(binary, root):
         missing = until(lambda: line_page("exact", verbose=True),
                         lambda r: r["coverage"][0]["states"].get("missing") == 1 and not r["partial"])
         assert missing["coverage"][0]["unavailable_count"] == 1
+        for narrowing in ({"type": ["decision"]}, {"status": ["closed"]}, {"type": ["task"], "status": ["in-progress"]}):
+            narrowed = line_page("exact", **narrowing)
+            assert narrowed["unavailable_count"] == 1 and narrowed["coverage"][0]["unavailable_count"] == 1, (narrowing, narrowed)
+        third = root / "third"
+        third.mkdir()
+        invoke(cli, third, "project", "add", "--key", "THIRD")
+        shutil.rmtree(third)
+        everywhere = search(text=line_marker, mode="exact", all=True)
+        by_project = {row["project"]: row for row in everywhere["coverage"]}
+        assert everywhere["partial"] and everywhere["unavailable_count"] == 2, everywhere
+        assert by_project[str(third)]["unavailable_count"] == 1 and by_project[str(second)]["unavailable_count"] == 1, by_project
+        filtered = search(text=line_marker, mode="exact", all=True, type=["decision"])
+        assert filtered["unavailable_count"] == 2, filtered
         # Whole-word search returns one hit per passage, even with repeated occurrences.
         for index in range(4):
             mcp.call("task_note", second, task=task_id, author={"kind":"owner"}, text=f"{line_marker} {index}")

@@ -223,20 +223,26 @@ impl SourceReader for Ledger {
             let task = if let Some(entry) = change.entry {
                 Some(TaskSummary {
                     id: entry.label,
+                    flow_state: entry.flow_state,
+                    wait_key: entry.wait_key,
                     title: entry.title,
                     revision: change.sources[0].revision.clone(),
                 })
             } else if owner == 0 {
                 None
             } else {
-                let mut lookup = db.prepare_cached(
-                    "SELECT t.public_id,json_extract(n.data,'$.title'),n.revision
-                     FROM work_nodes n JOIN task_ids t ON t.owner=n.id WHERE n.id=?",
-                )?;
+                let [state, key] = work::FLOW_COLUMNS;
+                let flow_join = work::CURRENT_FLOW_JOIN;
+                let mut lookup = db.prepare_cached(&format!(
+                    "SELECT t.public_id,json_extract(n.data,'$.title'),n.revision,{state},{key}
+                     FROM work_nodes n JOIN task_ids t ON t.owner=n.id {flow_join} WHERE n.id=?"
+                ))?;
                 Some(
                     lookup
                         .query_row([owner], |r| {
                             Ok(TaskSummary {
+                                flow_state: r.get(3)?,
+                                wait_key: r.get(4)?,
                                 id: r.get(0)?,
                                 title: r.get(1)?,
                                 revision: r.get::<_, i64>(2)?.to_string(),

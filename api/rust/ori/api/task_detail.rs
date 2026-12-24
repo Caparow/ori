@@ -1209,7 +1209,7 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskDetail {
                 value.counts.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
-                if !(length == 49) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length == 65) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 
             }
             {

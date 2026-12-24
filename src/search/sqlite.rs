@@ -280,7 +280,7 @@ fn apply(db: &Connection, project: &str, c: Prepared, vectors: bool) -> Result<(
             db.prepare_cached("INSERT INTO search_owners VALUES(?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(project,owner) DO UPDATE SET archived=?3,assignee=?4,blocking=?5,severity=?6,finding_status=?7,decision_state=?8,flow_state=?9
                 WHERE (archived,assignee,blocking,severity,finding_status,decision_state,flow_state) IS NOT (?3,?4,?5,?6,?7,?8,?9)")?
-                .execute(params![project,c.key,e.archived,e.assignee,e.blocking,e.severity,e.finding_status,e.decision_state,e.flow_state])?;
+                .execute(params![project,c.key,e.archived,e.assignee,e.blocking,e.severity,e.finding_status,e.decision_state,e.flow_state.as_deref().unwrap_or("absent")])?;
         } else {
             db.execute(
                 "DELETE FROM entries WHERE project=? AND owner=?",

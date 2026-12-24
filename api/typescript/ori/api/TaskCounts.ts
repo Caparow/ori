@@ -3,14 +3,18 @@ import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailu
 
 export class TaskCounts implements BaboonGeneratedLatest {
     private readonly _children: bigint;
+    private readonly _childDone: bigint;
+    private readonly _childTotal: bigint;
     private readonly _decisions: bigint;
     private readonly _notes: bigint;
     private readonly _logs: bigint;
     private readonly _artifacts: bigint;
     private readonly _links: bigint;
 
-    constructor(children: bigint, decisions: bigint, notes: bigint, logs: bigint, artifacts: bigint, links: bigint) {
+    constructor(children: bigint, childDone: bigint, childTotal: bigint, decisions: bigint, notes: bigint, logs: bigint, artifacts: bigint, links: bigint) {
         this._children = children
+        this._childDone = childDone
+        this._childTotal = childTotal
         this._decisions = decisions
         this._notes = notes
         this._logs = logs
@@ -20,6 +24,12 @@ export class TaskCounts implements BaboonGeneratedLatest {
 
     public get children(): bigint {
         return this._children;
+    }
+    public get childDone(): bigint {
+        return this._childDone;
+    }
+    public get childTotal(): bigint {
+        return this._childTotal;
     }
     public get decisions(): bigint {
         return this._decisions;
@@ -40,6 +50,8 @@ export class TaskCounts implements BaboonGeneratedLatest {
     public toJSON(): Record<string, unknown> {
         return {
             children: this._children,
+            childDone: this._childDone,
+            childTotal: this._childTotal,
             decisions: this._decisions,
             notes: this._notes,
             logs: this._logs,
@@ -48,9 +60,11 @@ export class TaskCounts implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {children?: bigint; decisions?: bigint; notes?: bigint; logs?: bigint; artifacts?: bigint; links?: bigint}): TaskCounts {
+    public with(overrides: {children?: bigint; childDone?: bigint; childTotal?: bigint; decisions?: bigint; notes?: bigint; logs?: bigint; artifacts?: bigint; links?: bigint}): TaskCounts {
         return new TaskCounts(
             'children' in overrides ? overrides.children! : this._children,
+            'childDone' in overrides ? overrides.childDone! : this._childDone,
+            'childTotal' in overrides ? overrides.childTotal! : this._childTotal,
             'decisions' in overrides ? overrides.decisions! : this._decisions,
             'notes' in overrides ? overrides.notes! : this._notes,
             'logs' in overrides ? overrides.logs! : this._logs,
@@ -59,9 +73,11 @@ export class TaskCounts implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {children: bigint; decisions: bigint; notes: bigint; logs: bigint; artifacts: bigint; links: bigint}): TaskCounts {
+    public static fromPlain(obj: {children: bigint; childDone: bigint; childTotal: bigint; decisions: bigint; notes: bigint; logs: bigint; artifacts: bigint; links: bigint}): TaskCounts {
         return new TaskCounts(
             obj.children,
+            obj.childDone,
+            obj.childTotal,
             obj.decisions,
             obj.notes,
             obj.logs,
@@ -110,6 +126,8 @@ export class TaskCounts_JsonCodec {
     
         return {
             "children": value.children.toString(),
+            "childDone": value.childDone.toString(),
+            "childTotal": value.childTotal.toString(),
             "decisions": value.decisions.toString(),
             "notes": value.notes.toString(),
             "logs": value.logs.toString(),
@@ -125,6 +143,8 @@ export class TaskCounts_JsonCodec {
         const obj = json as Record<string, unknown>;
         return new TaskCounts (
             BaboonInt64.read(obj["children"], "i64/u64"),
+            BaboonInt64.read(obj["childDone"], "i64/u64"),
+            BaboonInt64.read(obj["childTotal"], "i64/u64"),
             BaboonInt64.read(obj["decisions"], "i64/u64"),
             BaboonInt64.read(obj["notes"], "i64/u64"),
             BaboonInt64.read(obj["logs"], "i64/u64"),
@@ -165,6 +185,24 @@ export class TaskCounts_UEBACodec {
                 const before = buffer.position();
                 
                 BinTools.writeI64(buffer, value.children);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length === 8)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                
+            }
+            {
+                const before = buffer.position();
+                
+                BinTools.writeI64(buffer, value.childDone);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length === 8)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                
+            }
+            {
+                const before = buffer.position();
+                
+                BinTools.writeI64(buffer, value.childTotal);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 8)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
@@ -219,6 +257,8 @@ export class TaskCounts_UEBACodec {
         } else {
             BinTools.writeByte(writer, 0x00)
             BinTools.writeI64(writer, value.children);
+            BinTools.writeI64(writer, value.childDone);
+            BinTools.writeI64(writer, value.childTotal);
             BinTools.writeI64(writer, value.decisions);
             BinTools.writeI64(writer, value.notes);
             BinTools.writeI64(writer, value.logs);
@@ -235,6 +275,8 @@ export class TaskCounts_UEBACodec {
         const indexCount = BinTools.consumeIndex(reader, 0);
         if (ctx.useIndices && indexCount !== 0) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const children = BinTools.readI64(reader);
+        const childDone = BinTools.readI64(reader);
+        const childTotal = BinTools.readI64(reader);
         const decisions = BinTools.readI64(reader);
         const notes = BinTools.readI64(reader);
         const logs = BinTools.readI64(reader);
@@ -242,6 +284,8 @@ export class TaskCounts_UEBACodec {
         const links = BinTools.readI64(reader);
         return new TaskCounts(
             children,
+            childDone,
+            childTotal,
             decisions,
             notes,
             logs,

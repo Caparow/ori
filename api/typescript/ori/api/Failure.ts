@@ -7,12 +7,14 @@ export class Failure implements BaboonGeneratedLatest {
     private readonly _message: string;
     private readonly _fix: string;
     private readonly _detail: FailureDetail | undefined;
+    private readonly _cause: string | undefined;
 
-    constructor(code: string, message: string, fix: string, detail: FailureDetail | undefined) {
+    constructor(code: string, message: string, fix: string, detail: FailureDetail | undefined, cause: string | undefined) {
         this._code = code
         this._message = message
         this._fix = fix
         this._detail = detail
+        this._cause = cause
     }
 
     public get code(): string {
@@ -27,31 +29,37 @@ export class Failure implements BaboonGeneratedLatest {
     public get detail(): FailureDetail | undefined {
         return this._detail;
     }
+    public get cause(): string | undefined {
+        return this._cause;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
             code: this._code,
             message: this._message,
             fix: this._fix,
-            detail: this._detail !== undefined ? this._detail : undefined
+            detail: this._detail !== undefined ? this._detail : undefined,
+            cause: this._cause !== undefined ? this._cause : undefined
         };
     }
 
-    public with(overrides: {code?: string; message?: string; fix?: string; detail?: FailureDetail | undefined}): Failure {
+    public with(overrides: {code?: string; message?: string; fix?: string; detail?: FailureDetail | undefined; cause?: string | undefined}): Failure {
         return new Failure(
             'code' in overrides ? overrides.code! : this._code,
             'message' in overrides ? overrides.message! : this._message,
             'fix' in overrides ? overrides.fix! : this._fix,
-            'detail' in overrides ? overrides.detail! : this._detail
+            'detail' in overrides ? overrides.detail! : this._detail,
+            'cause' in overrides ? overrides.cause! : this._cause
         );
     }
 
-    public static fromPlain(obj: {code: string; message: string; fix: string; detail: FailureDetail | undefined}): Failure {
+    public static fromPlain(obj: {code: string; message: string; fix: string; detail: FailureDetail | undefined; cause: string | undefined}): Failure {
         return new Failure(
             obj.code,
             obj.message,
             obj.fix,
-            obj.detail
+            obj.detail,
+            obj.cause
         );
     }
 
@@ -98,6 +106,7 @@ export class Failure_JsonCodec {
             "message": value.message,
             "fix": value.fix,
             "detail": value.detail === undefined ? null : FailureDetail_JsonCodec.instance.encode(BaboonCodecContext.Default, value.detail),
+            "cause": value.cause === undefined ? null : value.cause,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): Failure {
@@ -111,6 +120,7 @@ export class Failure_JsonCodec {
             obj["message"] as string,
             obj["fix"] as string,
             obj["detail"] === undefined || obj["detail"] === null ? undefined : obj["detail"] === undefined || obj["detail"] === null ? undefined : FailureDetail_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["detail"]),
+            obj["cause"] === undefined || obj["cause"] === null ? undefined : obj["cause"] === undefined || obj["cause"] === null ? undefined : obj["cause"] as string,
         )
     }
 
@@ -191,6 +201,22 @@ export class Failure_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.cause === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.cause);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -203,6 +229,12 @@ export class Failure_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 FailureDetail_UEBACodec.instance.encode(ctx, value.detail, writer);
             }
+            if (value.cause === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.cause);
+            }
         }
     }
     
@@ -211,17 +243,19 @@ export class Failure_UEBACodec {
             return Failure_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 4);
-        if (ctx.useIndices && indexCount !== 4) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 5);
+        if (ctx.useIndices && indexCount !== 5) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const code = BinTools.readString(reader);
         const message = BinTools.readString(reader);
         const fix = BinTools.readString(reader);
         const detail = (BinTools.readByte(reader) === 0 ? undefined : FailureDetail_UEBACodec.instance.decode(ctx, reader));
+        const cause = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new Failure(
             code,
             message,
             fix,
             detail,
+            cause,
         );
     }
 

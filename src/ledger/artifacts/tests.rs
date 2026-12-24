@@ -115,6 +115,40 @@ fn cancellation_preserves_receipts_and_completed_uploads() -> Result<()> {
 }
 
 #[test]
+fn an_aborted_upload_from_a_subdirectory_is_discarded() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    let sub = project.join("src/deep");
+    fs::create_dir_all(&sub)?;
+    let ledger = Ledger::open(root.join("home"))?;
+    let project = ledger.register(project.to_str().unwrap())?;
+    let project = project.trim();
+    let sub = sub.to_str().unwrap();
+    let receipt = ledger.native_call(
+        project,
+        "artifact_upload_begin",
+        &json!({"name":"partial","filename":"file"}),
+    )?;
+    let id = string(&receipt, "upload")?;
+    ledger.upload_chunk(sub, id, 0, b"data")?;
+    let base = ledger.base(project)?;
+    assert_eq!(Files::stage_size(&base, id)?, Some(4));
+    ledger.discard_unfinished_upload(sub, id)?;
+    assert_eq!(Files::stage_size(&base, id)?, None);
+    ledger.read_native(project, |db| {
+        let rows: i64 = db.query_row(
+            "SELECT count(*) FROM artifact_uploads WHERE upload=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(rows, 0);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
 fn archive_blocks_new_attachment_mutations_but_allows_final_receipt_replay() -> Result<()> {
     let f = tempfile::tempdir()?;
     let path = f.path().join("p");

@@ -22,6 +22,108 @@ async fn ready(store: &Store, query: &Value) -> Result<Value> {
     }
 }
 
+#[tokio::test]
+async fn search_rows_carry_the_state_and_wait_key_of_their_flow() -> Result<()> {
+    check_flow_hits(false).await
+}
+
+#[tokio::test]
+async fn memory_search_rows_carry_the_state_and_wait_key_of_their_flow() -> Result<()> {
+    check_flow_hits(true).await
+}
+
+async fn check_flow_hits(memory: bool) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    std::fs::create_dir(&project)?;
+    let store = Store::with_search(
+        crate::ledger::Ledger::open(root.join("home"))?,
+        |source, home| {
+            if memory {
+                std::sync::Arc::new(super::memory_tests::Memory::new(
+                    source,
+                    project.to_str().unwrap().into(),
+                ))
+            } else {
+                super::sqlite::create(source, home, Default::default())
+            }
+        },
+    );
+    call(&store, "project_add", json!({"project":project})).await?;
+    let author = json!({"kind":"owner"});
+    for title in ["Marker running", "Marker plain"] {
+        let task = call(
+            &store,
+            "task_add",
+            json!({"project":project,"type":"task","title":title,"author":author}),
+        )
+        .await?;
+        if title == "Marker running" {
+            call(
+                &store,
+                "flow_start",
+                json!({"project":project,"task":task["id"],"author":author}),
+            )
+            .await?;
+        }
+        call(
+            &store,
+            "task_note",
+            json!({"project":project,"task":task["id"],"text":format!("Note {title}"),"author":author}),
+        )
+        .await?;
+    }
+    if !memory {
+        let task = call(
+            &store,
+            "task_add",
+            json!({"project":project,"type":"task","title":"Waiting","author":author}),
+        )
+        .await?;
+        for (name, mut args) in [
+            ("task_log", json!({"text":"Log probe"})),
+            ("flow_start", json!({})),
+            ("flow_await", json!({"reason":"Reply","wait_key":"reply"})),
+        ] {
+            args["project"] = json!(project);
+            args["task"] = task["id"].clone();
+            args["author"] = author.clone();
+            call(&store, name, args).await?;
+        }
+    }
+    store.start_search()?;
+    for (field, text) in [("note", "Note Marker"), ("title", "Marker")] {
+        let page = ready(
+            &store,
+            &json!({"project":project,"text":text,"mode":"exact","field":[field],"limit":10}),
+        )
+        .await?;
+        let hits = page["items"].as_array().unwrap();
+        assert_eq!(hits.len(), 2, "{page}");
+        for (suffix, state) in [("running", json!("running")), ("plain", Value::Null)] {
+            let expected = format!("{text} {suffix}");
+            let hit = hits
+                .iter()
+                .find(|h| h["text"] == expected)
+                .unwrap_or_else(|| panic!("{page}"));
+            assert_eq!(hit.get("flow_state"), Some(&state), "{hit}");
+            assert_eq!(hit.get("wait_key"), Some(&Value::Null), "{hit}");
+        }
+    }
+    if !memory {
+        let page = ready(
+            &store,
+            &json!({"project":project,"text":"Log probe","mode":"exact","field":["log"]}),
+        )
+        .await?;
+        let hit = &page["items"][0];
+        assert_eq!(hit["flow_state"], "waiting", "{page}");
+        assert_eq!(hit["wait_key"], "reply", "{page}");
+    }
+    Ok(())
+}
+
 pub(crate) async fn exercise<G>(
     store: &Store,
     project: &str,

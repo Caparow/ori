@@ -94,6 +94,14 @@ fn event(
             patch.remove(k);
         }
     }
+    let change = &value["artifact_change"];
+    let file_revision = [&change["revision"], &change["previous_revision"]]
+        .into_iter()
+        .find(|revision| !revision.is_null())
+        .cloned();
+    if let Some(revision) = file_revision {
+        value["revision"] = revision;
+    }
     value.as_object_mut().unwrap().retain(|_, v| !v.is_null());
     Ok((value, row.get(10)?))
 }

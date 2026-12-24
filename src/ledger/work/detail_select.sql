@@ -1,3 +1,4 @@
+-- Fragment, not standalone SQL: the head of the task detail query assembled in work.rs.
 WITH RECURSIVE ancestry(id,parent,historical) AS (
     SELECT id,parent,archived OR current_status='closed' FROM work_nodes WHERE id=?1
     UNION ALL SELECT n.id,n.parent,n.archived OR n.current_status='closed' FROM ancestry a JOIN work_nodes n ON n.id=a.parent
@@ -6,7 +7,8 @@ WITH RECURSIVE ancestry(id,parent,historical) AS (
 ), branch(id) AS (
     SELECT ?1 UNION ALL SELECT c.id FROM branch b CROSS JOIN work_nodes c ON c.parent=b.id
 ), children AS (
-    SELECT count(*) total,count(*) FILTER (WHERE kind='decision') decisions FROM work_nodes WHERE parent=?1
+    SELECT count(*) total,count(*) FILTER (WHERE kind='decision') decisions
+    FROM work_nodes WHERE parent=?1
 ), pending AS (
     SELECT i.public_id,substr(json_extract(n.data,'$.title'),1,512) title,
         CASE json_extract(n.data,'$.author.kind') WHEN 'owner' THEN json_object('kind','owner')
@@ -33,6 +35,4 @@ SELECT (SELECT substr(json_extract(data,'$.title'),1,512) FROM work_nodes WHERE 
     CASE WHEN NOT EXISTS(SELECT 1 FROM ancestry WHERE historical) THEN
         (SELECT count(*) FROM active a JOIN task_questions q ON q.owner=a.id WHERE q.answer IS NULL) ELSE 0 END,
     (SELECT count(*) FROM branch b CROSS JOIN artifact_names f ON f.owner=b.id),
-    (SELECT count(*) FROM branch b CROSS JOIN task_questions q ON q.owner=b.id)
-FROM work_nodes n CROSS JOIN children JOIN ancestry a ON a.parent=0 JOIN work_nodes root ON root.id=a.id
-JOIN task_ids root_id ON root_id.owner=root.id WHERE n.id=?1
+    (SELECT count(*) FROM branch b CROSS JOIN task_questions q ON q.owner=b.id),

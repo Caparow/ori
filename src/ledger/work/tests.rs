@@ -96,9 +96,29 @@ fn task_detail_uses_the_parent_index_for_pending_descendants() -> Result<()> {
         [root],
         |row| row.get(0),
     )?;
-    let mut detail = db.prepare(include_str!("detail.sql"))?;
+    let mut detail = db.prepare(&DETAIL_SQL)?;
     assert!(detail.query_row([owner], |row| row.get::<_, bool>(5))?);
     assert_eq!(detail.get_status(rusqlite::StatementStatus::AutoIndex), 0);
+    let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {}", *DETAIL_SQL))?;
+    let steps = plan
+        .query_map([owner], |row| row.get::<_, String>(3))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert!(
+        steps.iter().any(|step| step.contains("work_event_owner")),
+        "{steps:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn summary_columns_select_the_number_the_reader_consumes() -> Result<()> {
+    let db = fixture()?;
+    let statement = db.prepare(&format!(
+        "SELECT {} FROM work_nodes n {}",
+        records::summary_columns("n"),
+        records::CURRENT_FLOW_JOIN
+    ))?;
+    assert_eq!(statement.column_count(), records::SUMMARY_COLUMNS);
     Ok(())
 }
 
@@ -408,6 +428,57 @@ fn task_rows_list_severity_assignee_and_the_first_block_targets() -> Result<()> 
     Ok(())
 }
 
+fn last_event(db: &Connection) -> Result<Value> {
+    Ok(serde_json::from_str(&db.query_row(
+        "SELECT event FROM work_events ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get::<_, String>(0),
+    )?)?)
+}
+
+#[test]
+fn reopening_a_rejected_task_records_the_previous_disposition() -> Result<()> {
+    let mut db = fixture()?;
+    let owner = json!({"kind":"owner"});
+    for (disposition, expected) in [("rejected", "rejected"), ("completed", "completed")] {
+        let task = add(&mut db, "task", None, disposition)?;
+        invoke(
+            &mut db,
+            "task_update",
+            json!({"task":task,"status":"closed","disposition":disposition,"author":owner}),
+        )?;
+        assert!(last_event(&db)?.get("previous_disposition").is_none());
+        invoke(
+            &mut db,
+            "task_update",
+            json!({"task":task,"status":"planned","author":owner}),
+        )?;
+        let event = last_event(&db)?;
+        assert_eq!(event["previous_status"], "closed", "{event}");
+        assert_eq!(event["previous_disposition"], expected, "{event}");
+    }
+    let task = add(&mut db, "task", None, "plain")?;
+    invoke(
+        &mut db,
+        "task_update",
+        json!({"task":task,"status":"in-progress","author":owner}),
+    )?;
+    assert!(last_event(&db)?.get("previous_disposition").is_none());
+    let task = add(&mut db, "task", None, "closed without disposition")?;
+    invoke(
+        &mut db,
+        "task_update",
+        json!({"task":task,"status":"closed","author":owner}),
+    )?;
+    invoke(
+        &mut db,
+        "task_update",
+        json!({"task":task,"status":"planned","author":owner}),
+    )?;
+    assert!(last_event(&db)?.get("previous_disposition").is_none());
+    Ok(())
+}
+
 #[test]
 fn tree_context_adds_each_ancestor_of_the_matches_once() -> Result<()> {
     let mut db = fixture()?;
@@ -609,6 +680,39 @@ fn decision_previews_carry_bounded_bodies_and_the_latest_answer_time() -> Result
     let second = preview(&mut db)?;
     assert_eq!(second["answered_at"], answered_at(&mut db)?);
     assert!(second["answered_at"].as_str() > first["answered_at"].as_str());
+    Ok(())
+}
+
+#[test]
+fn decisions_order_open_oldest_then_newest_answer() -> Result<()> {
+    let mut db = fixture()?;
+    let root = add(&mut db, "task", None, "Root")?;
+    let ids = ["A", "B", "C", "D", "E"]
+        .map(|title| add(&mut db, "decision", Some(&root), title).unwrap());
+    for index in [2, 0, 3] {
+        invoke(
+            &mut db,
+            "task_answer",
+            json!({"task":ids[index],"answer":"Yes","author":{"kind":"owner"}}),
+        )?;
+    }
+    let mut args = json!({"task":root,"state":"any","limit":2});
+    let mut order = Vec::new();
+    loop {
+        let page = invoke(&mut db, "task_decisions", args.clone())?;
+        order.extend(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["title"].as_str().unwrap().to_owned()),
+        );
+        if page["next_cursor"].is_null() {
+            break;
+        }
+        args["cursor"] = page["next_cursor"].clone();
+    }
+    assert_eq!(order, ["B", "E", "D", "A", "C"]);
     Ok(())
 }
 

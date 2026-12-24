@@ -565,7 +565,8 @@ impl Output {
             props.insert("items".into(),json!({"type":"array","items":{"type":"object","required":["type","field","text","hit"],"properties":{
                 "type":{"type":"string"},"field":{"type":"string"},"text":{"type":"string"},"project":{"type":"string"},"task":{"type":"string"},"artifact":{"type":"string"},
                 "line":{"type":"integer"},"page":{"type":["integer","null"]},"semantic_only":{"type":"boolean"},"truncated":{"type":"boolean"},
-                "hit":{"type":"string"},"task_id":nullable,"task_title":nullable,"task_status":nullable,"task_type":nullable,"source_label":{"type":"string"},"snippet_truncated_start":{"type":"boolean"},"snippet_truncated_end":{"type":"boolean"},
+                "flow_state":nullable,"wait_key":nullable,
+                "hit":{"type":"string"},"task_id":nullable,"task_title":nullable,"task_status":nullable,"task_archived":{"type":["boolean","null"]},"task_type":nullable,"source_label":{"type":"string"},"snippet_truncated_start":{"type":"boolean"},"snippet_truncated_end":{"type":"boolean"},
                 "highlights":{"type":"array","description":"Half-open UTF-8 byte ranges relative to snippet.","items":{"type":"object","required":["start_byte","end_byte"],"properties":{"start_byte":{"type":"integer"},"end_byte":{"type":"integer"}}}}
             }}}));
         }

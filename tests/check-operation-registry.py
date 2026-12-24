@@ -54,9 +54,15 @@ def schema(binary, tools):
     portal_read_fields = 800
     recap_tool = 1_800  # Recap (1,759 bytes), separator and timeline description (+31).
     branch_counts = 300  # task_show totals for all decisions, open decisions and current files.
+    search_hit_flow_fields = 78  # Nullable flow_state and wait_key on search_query hit items.
     assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
                             + flow_outputs + artifact_outputs + navigation_and_detail
-                            + portal_read_fields + recap_tool + branch_counts), len(encoded)
+                            + portal_read_fields + recap_tool + branch_counts
+                            + search_hit_flow_fields), len(encoded)
+    hit = tools["search_query"]["outputSchema"]["properties"]["items"]["items"]["properties"]
+    assert hit["task_archived"] == {"type": ["boolean", "null"]}, hit.keys()
+    for field in ("flow_state", "wait_key"):
+        assert hit[field] == {"type": ["string", "null"]}, hit
     for name in ("task_add","task_update"):
         assert "free_response" not in tools[name]["inputSchema"]["properties"]
     assert "archived" not in tools["task_list"]["inputSchema"]["properties"]
@@ -413,7 +419,10 @@ def verify(binary,root):
         assert task.title == expected["title"] and task.status == expected["status"]
         assert task.revision == expected["revision"]
         assert task.needsInput == expected["needs_input"]
-        assert task.counts.model_dump() == expected["counts"]
+        counts = task.counts.model_dump()
+        counts["child_done"] = counts.pop("childDone")
+        counts["child_total"] = counts.pop("childTotal")
+        assert counts == expected["counts"], (counts, expected["counts"])
         assert task.branchCounts.openDecisions == expected["branch_counts"]["open_decisions"]
         assert call("project_status",all=True,priorities=True)["priority_items"]
         scoped = note("project_status", priorities=True)

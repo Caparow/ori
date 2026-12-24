@@ -3,6 +3,8 @@
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TaskCounts {
     pub children: i64,
+    pub child_done: i64,
+    pub child_total: i64,
     pub decisions: i64,
     pub notes: i64,
     pub logs: i64,
@@ -48,6 +50,8 @@ impl TaskCounts {
     pub fn encode_json(&self, _ctx: &crate::baboon_runtime::BaboonCodecContext) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
         let mut obj = serde_json::Map::new();
         obj.insert("children".to_string(), serde_json::Value::String((self.children).to_string()));
+        obj.insert("childDone".to_string(), serde_json::Value::String((self.child_done).to_string()));
+        obj.insert("childTotal".to_string(), serde_json::Value::String((self.child_total).to_string()));
         obj.insert("decisions".to_string(), serde_json::Value::String((self.decisions).to_string()));
         obj.insert("notes".to_string(), serde_json::Value::String((self.notes).to_string()));
         obj.insert("logs".to_string(), serde_json::Value::String((self.logs).to_string()));
@@ -61,6 +65,8 @@ impl TaskCounts {
         let obj = crate::baboon_runtime::json_tools::expect_object(wire, "TaskCounts")?;
         Ok(Self {
             children: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "children", "TaskCounts")?, "TaskCounts")?,
+            child_done: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "childDone", "TaskCounts")?, "TaskCounts")?,
+            child_total: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "childTotal", "TaskCounts")?, "TaskCounts")?,
             decisions: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "decisions", "TaskCounts")?, "TaskCounts")?,
             notes: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "notes", "TaskCounts")?, "TaskCounts")?,
             logs: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "logs", "TaskCounts")?, "TaskCounts")?,
@@ -86,6 +92,24 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskCounts {
                 let before = buffer.len();
                 
                 value.children.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length == 8) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                
+            }
+            {
+                let before = buffer.len();
+                
+                value.child_done.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length == 8) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                
+            }
+            {
+                let before = buffer.len();
+                
+                value.child_total.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 8) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
@@ -140,6 +164,8 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskCounts {
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
             value.children.encode_ueba(ctx, writer)?;
+            value.child_done.encode_ueba(ctx, writer)?;
+            value.child_total.encode_ueba(ctx, writer)?;
             value.decisions.encode_ueba(ctx, writer)?;
             value.notes.encode_ueba(ctx, writer)?;
             value.logs.encode_ueba(ctx, writer)?;
@@ -157,6 +183,8 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskCounts {
             if index.len() != <Self as crate::baboon_runtime::BaboonBinCodecIndexed>::index_elements_count(ctx) as usize { return Err("Unexpected UEBA index count".into()); }
         }
         let children = crate::baboon_runtime::bin_tools::read_i64(reader)?;
+        let child_done = crate::baboon_runtime::bin_tools::read_i64(reader)?;
+        let child_total = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let decisions = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let notes = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let logs = crate::baboon_runtime::bin_tools::read_i64(reader)?;
@@ -164,6 +192,8 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskCounts {
         let links = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         Ok(TaskCounts {
             children,
+            child_done,
+            child_total,
             decisions,
             notes,
             logs,

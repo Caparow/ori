@@ -16,6 +16,7 @@ export declare class SearchHit implements BaboonGeneratedLatest {
     private readonly _taskId;
     private readonly _taskTitle;
     private readonly _taskStatus;
+    private readonly _taskArchived;
     private readonly _taskType;
     private readonly _sourceId;
     private readonly _sourceKey;
@@ -35,7 +36,9 @@ export declare class SearchHit implements BaboonGeneratedLatest {
     private readonly _score;
     private readonly _matchedBy;
     private readonly _highlights;
-    constructor(type_: string, field: string, text: string, hit: string, line: bigint, project: string | undefined, task: string | undefined, artifact: string | undefined, truncated: boolean | undefined, semanticOnly: boolean | undefined, page: bigint | undefined, taskId: string | undefined, taskTitle: string | undefined, taskStatus: string | undefined, taskType: string | undefined, sourceId: bigint | undefined, sourceKey: string | undefined, sourceFamily: string | undefined, sourceKind: string | undefined, sourceLabel: string | undefined, snippetTruncatedStart: boolean | undefined, snippetTruncatedEnd: boolean | undefined, label: string | undefined, location: string | undefined, revision: string | undefined, digest: string | undefined, snippet: string | undefined, snippetStartByte: bigint | undefined, startByte: bigint | undefined, endByte: bigint | undefined, score: number | undefined, matchedBy: Array<string> | undefined, highlights: Array<Highlight> | undefined);
+    private readonly _flowState;
+    private readonly _waitKey;
+    constructor(type_: string, field: string, text: string, hit: string, line: bigint, project: string | undefined, task: string | undefined, artifact: string | undefined, truncated: boolean | undefined, semanticOnly: boolean | undefined, page: bigint | undefined, taskId: string | undefined, taskTitle: string | undefined, taskStatus: string | undefined, taskArchived: boolean | undefined, taskType: string | undefined, sourceId: bigint | undefined, sourceKey: string | undefined, sourceFamily: string | undefined, sourceKind: string | undefined, sourceLabel: string | undefined, snippetTruncatedStart: boolean | undefined, snippetTruncatedEnd: boolean | undefined, label: string | undefined, location: string | undefined, revision: string | undefined, digest: string | undefined, snippet: string | undefined, snippetStartByte: bigint | undefined, startByte: bigint | undefined, endByte: bigint | undefined, score: number | undefined, matchedBy: Array<string> | undefined, highlights: Array<Highlight> | undefined, flowState: string | undefined, waitKey: string | undefined);
     get type_(): string;
     get field(): string;
     get text(): string;
@@ -50,6 +53,7 @@ export declare class SearchHit implements BaboonGeneratedLatest {
     get taskId(): string | undefined;
     get taskTitle(): string | undefined;
     get taskStatus(): string | undefined;
+    get taskArchived(): boolean | undefined;
     get taskType(): string | undefined;
     get sourceId(): bigint | undefined;
     get sourceKey(): string | undefined;
@@ -69,6 +73,8 @@ export declare class SearchHit implements BaboonGeneratedLatest {
     get score(): number | undefined;
     get matchedBy(): Array<string> | undefined;
     get highlights(): Array<Highlight> | undefined;
+    get flowState(): string | undefined;
+    get waitKey(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         type?: string;
@@ -85,6 +91,7 @@ export declare class SearchHit implements BaboonGeneratedLatest {
         taskId?: string | undefined;
         taskTitle?: string | undefined;
         taskStatus?: string | undefined;
+        taskArchived?: boolean | undefined;
         taskType?: string | undefined;
         sourceId?: bigint | undefined;
         sourceKey?: string | undefined;
@@ -104,6 +111,8 @@ export declare class SearchHit implements BaboonGeneratedLatest {
         score?: number | undefined;
         matchedBy?: Array<string> | undefined;
         highlights?: Array<Highlight> | undefined;
+        flowState?: string | undefined;
+        waitKey?: string | undefined;
     }): SearchHit;
     static fromPlain(obj: {
         type: string;
@@ -120,6 +129,7 @@ export declare class SearchHit implements BaboonGeneratedLatest {
         taskId: string | undefined;
         taskTitle: string | undefined;
         taskStatus: string | undefined;
+        taskArchived: boolean | undefined;
         taskType: string | undefined;
         sourceId: bigint | undefined;
         sourceKey: string | undefined;
@@ -139,6 +149,8 @@ export declare class SearchHit implements BaboonGeneratedLatest {
         score: number | undefined;
         matchedBy: Array<string> | undefined;
         highlights: Array<Highlight> | undefined;
+        flowState: string | undefined;
+        waitKey: string | undefined;
     }): SearchHit;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

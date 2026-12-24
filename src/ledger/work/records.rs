@@ -6,6 +6,47 @@ pub(super) const PREVIEW_ITEMS: usize = 3;
 pub(super) const PREVIEW_CHARS: usize = 120;
 const LISTED_BLOCKS: usize = 3;
 const HISTORY_PAGE_BYTES: usize = 64 * 1024;
+/// Number of columns `summary_columns` selects and `read_summary_columns` reads, in that order.
+pub(in crate::ledger) const SUMMARY_COLUMNS: usize = 9;
+/// Position of the first summary column in the `list` query.
+const FIRST_SUMMARY_COLUMN: usize = 13;
+
+pub(in crate::ledger) const CURRENT_FLOW_JOIN: &str =
+    "LEFT JOIN work_flows f ON f.owner=n.id AND f.current=1";
+pub(in crate::ledger) const FLOW_COLUMNS: [&str; 2] =
+    ["f.state", "json_extract(f.data,'$.wait.key')"];
+
+pub(in crate::ledger) fn summary_columns(node: &str) -> String {
+    let [state, key] = FLOW_COLUMNS;
+    format!(
+        "json_extract({node}.data,'$.finding.kind'),json_extract({node}.data,'$.finding.blocking'),
+        json_quote(json_extract({node}.data,'$.finding.affected')),substr(json_extract({node}.data,'$.assignee'),1,512),
+        (SELECT json_group_array(public_id) FROM (SELECT t.public_id FROM task_links l JOIN task_ids t ON t.owner=l.target
+            WHERE l.source={node}.id AND l.relation='block' ORDER BY l.target LIMIT {LISTED_BLOCKS})),
+        (SELECT count(*) FROM task_links WHERE source={node}.id AND relation='block'),
+        json_extract({node}.data,'$.disposition'),{state},{key}"
+    )
+}
+pub(in crate::ledger) fn read_summary_columns(
+    r: &rusqlite::Row<'_>,
+    first: usize,
+    item: &mut Value,
+) -> Result<()> {
+    ensure!(
+        r.as_ref().column_count() >= first + SUMMARY_COLUMNS,
+        "summary columns missing from the row"
+    );
+    item["finding_kind"] = r.get::<_, Option<String>>(first)?.into();
+    item["blocking"] = r.get::<_, Option<bool>>(first + 1)?.into();
+    item["affected"] = serde_json::from_str(&r.get::<_, String>(first + 2)?)?;
+    item["assignee"] = r.get::<_, Option<String>>(first + 3)?.into();
+    item["blocks"] = serde_json::from_str(&r.get::<_, String>(first + 4)?)?;
+    item["blocks_count"] = r.get::<_, i64>(first + 5)?.into();
+    item["disposition"] = r.get::<_, Option<String>>(first + 6)?.into();
+    item["flow_state"] = r.get::<_, Option<String>>(first + 7)?.into();
+    item["wait_key"] = r.get::<_, Option<String>>(first + 8)?.into();
+    Ok(())
+}
 pub(super) fn preview_text(value: &str) -> String {
     let mut chars = value.chars();
     let mut text: String = chars.by_ref().take(PREVIEW_CHARS).collect();
@@ -401,18 +442,17 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     } else {
         (String::new(), conditions, "0")
     };
+    let progress = super::child_progress("n.id");
+    let severity = super::severity("n.data");
+    let summary = summary_columns("n");
     let sql=format!("WITH RECURSIVE {roots}{cte}{scope_ctes}{context_ctes} SELECT {sort_key},i.public_id,n.archived,n.revision,json_extract(n.data,'$.title'),
-        json_extract(n.data,'$.finding.kind'),json_extract(n.data,'$.finding.blocking'),json_quote(json_extract(n.data,'$.finding.affected')),n.id,
+        n.id,
         {children},s.status,substr(json_extract(n.data,'$.desc'),1,512),
         CASE WHEN n.kind<>'decision' AND EXISTS(SELECT 1 FROM task_questions WHERE answer IS NULL)
              THEN n.id IN (SELECT id FROM {pending_entries}) ELSE 0 END,p.public_id,n.kind,
-        json_extract(n.data,'$.finding.severity'),substr(json_extract(n.data,'$.assignee'),1,512),
-        (SELECT json_group_array(public_id) FROM (SELECT t.public_id FROM task_links l JOIN task_ids t ON t.owner=l.target
-            WHERE l.source=n.id AND l.relation='block' ORDER BY l.target LIMIT {LISTED_BLOCKS})),
-        (SELECT count(*) FROM task_links WHERE source=n.id AND relation='block'),{is_context},
-        json_extract(n.data,'$.disposition')
+        {severity},{summary},{is_context},{progress}
         FROM {source} JOIN task_ids i ON i.owner=n.id LEFT JOIN task_ids p ON p.owner={parent}
-        JOIN entry_status s ON s.entry_id=n.id WHERE {scope_filter} AND {selection}
+        JOIN entry_status s ON s.entry_id=n.id {CURRENT_FLOW_JOIN} WHERE {scope_filter} AND {selection}
         ORDER BY {order} LIMIT ?8");
     let mut q = db.prepare(&sql)?;
     let mut rows = q.query(params![
@@ -436,17 +476,16 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     let mut bytes = 0;
     let mut more = false;
     while let Some(r) = rows.next()? {
-        let mut value = json!({"project":project,"id":r.get::<_,String>(1)?,"parent":r.get::<_,Option<String>>(13)?,"type":r.get::<_,String>(14)?,
-            "has_children":r.get::<_,bool>(9)?,"archived":r.get::<_,bool>(2)?,"revision":r.get::<_,i64>(3)?,
-            "title":r.get::<_,String>(4)?,"status":r.get::<_,String>(10)?,"desc":r.get::<_,String>(11)?,"needs_input":r.get::<_,bool>(12)?,"finding_kind":r.get::<_,Option<String>>(5)?,
-            "blocking":r.get::<_,Option<bool>>(6)?,"affected":serde_json::from_str::<Value>(&r.get::<_,String>(7)?)?,
-            "severity":r.get::<_,Option<String>>(15)?,"assignee":r.get::<_,Option<String>>(16)?,
-            "blocks":serde_json::from_str::<Value>(&r.get::<_,String>(17)?)?,"blocks_count":r.get::<_,i64>(18)?,
-            "disposition":r.get::<_,Option<String>>(20)?});
-        if r.get::<_, bool>(19)? {
+        let mut value = json!({"project":project,"id":r.get::<_,String>(1)?,"parent":r.get::<_,Option<String>>(10)?,"type":r.get::<_,String>(11)?,
+            "child_done":r.get::<_,i64>(FIRST_SUMMARY_COLUMN + SUMMARY_COLUMNS + 1)?,"child_total":r.get::<_,i64>(FIRST_SUMMARY_COLUMN + SUMMARY_COLUMNS + 2)?,
+            "has_children":r.get::<_,bool>(6)?,"archived":r.get::<_,bool>(2)?,"revision":r.get::<_,i64>(3)?,
+            "title":r.get::<_,String>(4)?,"status":r.get::<_,String>(7)?,"desc":r.get::<_,String>(8)?,"needs_input":r.get::<_,bool>(9)?,
+            "severity":r.get::<_,Option<String>>(12)?});
+        read_summary_columns(r, FIRST_SUMMARY_COLUMN, &mut value)?;
+        if r.get::<_, bool>(FIRST_SUMMARY_COLUMN + SUMMARY_COLUMNS)? {
             value["context"] = true.into();
         }
-        let item = bounded_as(project, r.get(8)?, value, "summary", r.get(3)?)?;
+        let item = bounded_as(project, r.get(5)?, value, "summary", r.get(3)?)?;
         let size = serde_json::to_vec(&item)?.len();
         if items.len() == limit || (!items.is_empty() && bytes + size > 64 * 1024) {
             more = true;
@@ -756,6 +795,9 @@ pub(super) fn mutate(
             if let Some(next) = patch["status"].as_str()
                 && previous != next
             {
+                if previous == "closed" && before["disposition"].is_string() {
+                    e["previous_disposition"] = before["disposition"].clone();
+                }
                 e["previous_status"] = previous;
                 e["new_status"] = next.into();
                 e["description"] = patch["reason"].clone();

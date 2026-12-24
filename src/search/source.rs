@@ -13,6 +13,8 @@ impl std::fmt::Display for StaleSource {
 impl std::error::Error for StaleSource {}
 
 pub struct TaskSummary {
+    pub flow_state: Option<String>,
+    pub wait_key: Option<String>,
     pub id: String,
     pub title: String,
     pub revision: String,
@@ -122,7 +124,8 @@ pub struct Entry {
     pub severity: Option<String>,
     pub finding_status: Option<String>,
     pub decision_state: Option<&'static str>,
-    pub flow_state: String,
+    pub flow_state: Option<String>,
+    pub wait_key: Option<String>,
 }
 
 #[derive(Clone, Default)]

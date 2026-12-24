@@ -21,6 +21,17 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
+/// Source states that still await indexing; every other state except `ready` is unavailable.
+const PENDING_STATES: [&str; 2] = ["pending", "indexing_text"];
+
+/// The files of one project (bound as `?`) that can no longer be read, regardless of result filters.
+fn unavailable_file_filter() -> String {
+    format!(
+        "f.project=? AND f.disk_path<>'' AND f.state NOT IN ('ready','{}')",
+        PENDING_STATES.join("','")
+    )
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Cursor {
     fingerprint: String,
@@ -45,11 +56,14 @@ fn decode(cursor: &str) -> Result<Cursor> {
 }
 
 struct Source {
+    flow_state: Option<String>,
+    wait_key: Option<String>,
     id: i64,
     project: String,
     task_id: Option<String>,
     task_title: Option<String>,
     task_status: Option<String>,
+    task_archived: Option<bool>,
     task_type: Option<String>,
     key: String,
     family: String,
@@ -71,12 +85,13 @@ impl Source {
         let resolved = reader.resolve(row)?;
         let part = resolved.part;
         let identity = &row.identity;
-        let (status,kind,pages,revision,history) = db.prepare_cached(
-            "SELECT d.status,e.kind,s.pages,o.revision,m.history FROM sources s LEFT JOIN entries e USING(project,owner)
+        let (status,kind,pages,revision,history,archived) = db.prepare_cached(
+            "SELECT d.status,e.kind,s.pages,o.revision,m.history,a.archived FROM sources s LEFT JOIN entries e USING(project,owner)
+             LEFT JOIN search_owners a ON a.project=s.project AND a.owner=s.owner
              JOIN search_parts m ON m.source_id=s.id
              LEFT JOIN sources o ON o.project=s.project AND o.family='entry' AND o.source_key=CAST(s.owner AS TEXT) AND o.part='id'
              LEFT JOIN entry_details d ON d.project=s.project AND d.owner=s.owner WHERE s.id=?")?
-            .query_row([row.id],|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?)))?;
+            .query_row([row.id],|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<bool>>(5)?)))?;
         ensure!(
             resolved.task.map(|task| &task.revision) == revision.as_ref()
                 && history == part.history,
@@ -84,10 +99,13 @@ impl Source {
         );
         Ok(Self {
             id: row.id,
+            flow_state: resolved.task.and_then(|t| t.flow_state.clone()),
+            wait_key: resolved.task.and_then(|t| t.wait_key.clone()),
             project: row.project.clone(),
             task_id: resolved.task.map(|task| task.id.clone()),
             task_title: resolved.task.map(|task| task.title.clone()),
             task_status: status,
+            task_archived: archived,
             task_type: kind,
             field: part.field.into(),
             artifact: part.artifact.clone(),
@@ -171,6 +189,7 @@ impl Source {
                 task_id: self.task_id.clone(),
                 task_title: self.task_title.clone(),
                 task_status: self.task_status.clone(),
+                task_archived: self.task_archived,
                 task_type: self.task_type.clone(),
                 source_id: self.id,
                 source_key: self.key.clone(),
@@ -193,6 +212,8 @@ impl Source {
             }
         });
         Hit {
+            flow_state: self.flow_state.clone(),
+            wait_key: self.wait_key.clone(),
             r#type: self.task_type.as_deref().unwrap_or("artifact").into(),
             field: self.field.clone(),
             text: snippet.to_owned(),
@@ -308,11 +329,18 @@ impl super::Engine {
             }
             let states=db.prepare("SELECT s.state,count(*) FROM sources f INDEXED BY source_file_check CROSS JOIN eligible s ON s.id=f.id WHERE f.project=? AND f.disk_path<>'' GROUP BY s.state")?
                 .query_map([&project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_,_>>>()?;
-            let pending_files = states.get("pending").copied().unwrap_or(0)
-                + states.get("indexing_text").copied().unwrap_or(0);
-            let unavailable_files = states.values().sum::<i64>()
-                - pending_files
-                - states.get("ready").copied().unwrap_or(0);
+            let pending_files = PENDING_STATES
+                .iter()
+                .map(|state| states.get(*state).copied().unwrap_or(0))
+                .sum::<i64>();
+            let unavailable_files = db.query_row(
+                &format!(
+                    "SELECT count(*) FROM sources f INDEXED BY source_file_check WHERE {}",
+                    unavailable_file_filter()
+                ),
+                [&project],
+                |r| r.get::<_, i64>(0),
+            )? + i64::from(live_error.is_some());
             unavailable_count += unavailable_files;
             let semantic_pending = if semantic {
                 db.query_row("SELECT count(*) FROM semantic_jobs j JOIN eligible s ON s.id=j.source_id WHERE project=?",[&project],|r|r.get::<_,i64>(0))?
@@ -355,7 +383,7 @@ impl super::Engine {
             let details = if q.verbose {
                 let mut unavailable = Vec::new();
                 if unavailable_files > 0 {
-                    let mut stmt = db.prepare("SELECT s.id,s.state FROM sources f INDEXED BY source_file_check CROSS JOIN eligible s ON s.id=f.id WHERE f.project=? AND f.disk_path<>'' AND s.state NOT IN ('ready','pending','indexing_text') ORDER BY s.id LIMIT 32")?;
+                    let mut stmt = db.prepare(&format!("SELECT f.id,f.state FROM sources f INDEXED BY source_file_check WHERE {} ORDER BY f.id LIMIT 32", unavailable_file_filter()))?;
                     let mut rows = stmt.query([&project])?;
                     while let Some(r) = rows.next()? {
                         let row = Indexed::load(&db, r.get(0)?)?;

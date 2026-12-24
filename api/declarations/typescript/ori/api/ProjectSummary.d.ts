@@ -4,6 +4,7 @@ import { Failure } from './Failure';
 export declare class ProjectSummary implements BaboonGeneratedLatest {
     private readonly _project;
     private readonly _key;
+    private readonly _defaultKey;
     private readonly _lastActivityAt;
     private readonly _error;
     private readonly _openTasks;
@@ -12,10 +13,13 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
     private readonly _inProgress;
     private readonly _needsInput;
     private readonly _runningFlows;
+    private readonly _waitingFlows;
+    private readonly _attention;
     private readonly _states;
-    constructor(project: string, key: string | undefined, lastActivityAt: string | undefined, error: Failure | undefined, openTasks: bigint | undefined, openDecisions: bigint | undefined, blocked: bigint | undefined, inProgress: bigint | undefined, needsInput: bigint | undefined, runningFlows: bigint | undefined, states: Record<string, bigint> | undefined);
+    constructor(project: string, key: string | undefined, defaultKey: string | undefined, lastActivityAt: string | undefined, error: Failure | undefined, openTasks: bigint | undefined, openDecisions: bigint | undefined, blocked: bigint | undefined, inProgress: bigint | undefined, needsInput: bigint | undefined, runningFlows: bigint | undefined, waitingFlows: bigint | undefined, attention: bigint | undefined, states: Record<string, bigint> | undefined);
     get project(): string;
     get key(): string | undefined;
+    get defaultKey(): string | undefined;
     get lastActivityAt(): string | undefined;
     get error(): Failure | undefined;
     get openTasks(): bigint | undefined;
@@ -24,11 +28,14 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
     get inProgress(): bigint | undefined;
     get needsInput(): bigint | undefined;
     get runningFlows(): bigint | undefined;
+    get waitingFlows(): bigint | undefined;
+    get attention(): bigint | undefined;
     get states(): Record<string, bigint> | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         project?: string;
         key?: string | undefined;
+        defaultKey?: string | undefined;
         lastActivityAt?: string | undefined;
         error?: Failure | undefined;
         openTasks?: bigint | undefined;
@@ -37,11 +44,14 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
         inProgress?: bigint | undefined;
         needsInput?: bigint | undefined;
         runningFlows?: bigint | undefined;
+        waitingFlows?: bigint | undefined;
+        attention?: bigint | undefined;
         states?: Record<string, bigint> | undefined;
     }): ProjectSummary;
     static fromPlain(obj: {
         project: string;
         key: string | undefined;
+        defaultKey: string | undefined;
         lastActivityAt: string | undefined;
         error: Failure | undefined;
         openTasks: bigint | undefined;
@@ -50,6 +60,8 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
         inProgress: bigint | undefined;
         needsInput: bigint | undefined;
         runningFlows: bigint | undefined;
+        waitingFlows: bigint | undefined;
+        attention: bigint | undefined;
         states: Record<string, bigint> | undefined;
     }): ProjectSummary;
     static readonly BaboonDomainVersion = "1.0.0";

@@ -73,7 +73,7 @@ impl Ledger {
         offset: u64,
         data: &[u8],
     ) -> Result<()> {
-        let project = Self::canonical_project(project)?;
+        let project = self.resolve_project(project)?;
         let base = self.transfer_base(&project)?;
         receive_chunk(self, &base, &project, handle, offset, data, None)?;
         Ok(())

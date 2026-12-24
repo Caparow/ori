@@ -57,11 +57,13 @@ impl SearchQuery {
             part |= column.starts_with("m.");
             owner |= !column.starts_with("m.") && column != "s.kind";
         }
-        for (column, choice) in [
-            ("o.archived", self.archived),
-            ("o.blocking", self.blocking),
-            ("m.history", self.history),
-        ] {
+        if let Some(value) = self.archived {
+            let negation = if value { "" } else { "NOT " };
+            clauses.push(format!(
+                "{negation}EXISTS(SELECT 1 FROM search_owners a WHERE a.project=s.project AND a.owner=s.owner AND a.archived=1)"
+            ));
+        }
+        for (column, choice) in [("o.blocking", self.blocking), ("m.history", self.history)] {
             if let Some(value) = choice {
                 clauses.push(format!("{column}={}", i32::from(value)));
                 part |= column == "m.history";

@@ -137,6 +137,83 @@ fn pages(store: &Ledger, mut args: Value) -> Result<Vec<Vec<Value>>> {
 }
 
 #[test]
+fn child_progress_ignores_projection_and_page_boundaries() -> Result<()> {
+    let f = Fixture::new()?;
+    let store = f.start()?;
+    f.add(&store)?;
+    let tree = Tree::create(&store, &f.project, SIMPLE)?;
+    let root = &tree.ids["A"];
+    let add = |status: &str| {
+        store.native_call(
+            &f.project,
+            "task_add",
+            &json!({"author":{"kind":"owner"},"type":"task","title":"child",
+                    "parent":root,"status":status}),
+        )
+    };
+    add("closed")?;
+    let check = |total: i64, done: i64| -> Result<()> {
+        let detail = store.native_call(&f.project, "task_show", &json!({"task":root}))?;
+        assert_eq!(detail["counts"]["child_total"], total);
+        assert_eq!(detail["counts"]["child_done"], done);
+        for all in [true, false] {
+            for args in [
+                json!({"limit":1,"root":true}),
+                json!({"limit":1,"exclude_decisions":true,"text":"A"}),
+            ] {
+                let page = list(&store, &tree.scope(args, all))?;
+                let row = &page["items"][0];
+                assert_eq!(row["id"], *root);
+                assert_eq!(row["child_total"], total);
+                assert_eq!(row["child_done"], done);
+            }
+        }
+        Ok(())
+    };
+    check(2, 1)?;
+    store.native_call(
+        &f.project,
+        "task_update",
+        &json!({"author":{"kind":"owner"},"task":tree.ids["C"],"status":"closed","disposition":"rejected"}),
+    )?;
+    check(2, 2)?;
+    for _ in 0..50 {
+        add("planned")?;
+    }
+    check(52, 2)?;
+    store.read_project(&f.project, true, |db| {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT {} FROM work_nodes n",
+            work::child_progress("n.id")
+        );
+        let plan = db
+            .prepare(&sql)?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("work_order (parent=?)")),
+            "{plan:?}"
+        );
+        Ok(())
+    })?;
+    store.native_call(
+        &f.project,
+        "task_answer",
+        &json!({"author":{"kind":"owner"},"task":tree.ids["Q"],"answer":"approved"}),
+    )?;
+    store.native_call(
+        &f.project,
+        "task_archive",
+        &json!({"author":{"kind":"owner"},"task":root,"archive_disposition":"cancelled"}),
+    )?;
+    let archived = store.native_call(&f.project, "task_show", &json!({"task":root}))?;
+    assert_eq!(archived["counts"]["child_total"], 0);
+    assert_eq!(archived["counts"]["child_done"], 0);
+    Ok(())
+}
+
+#[test]
 fn projected_scopes_filters_and_ancestry() -> Result<()> {
     let f = Fixture::new()?;
     let store = f.start()?;

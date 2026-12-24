@@ -21,6 +21,7 @@ export class Event implements BaboonGeneratedLatest {
     private readonly _reason: string | undefined;
     private readonly _status: string | undefined;
     private readonly _previousStatus: string | undefined;
+    private readonly _previousDisposition: string | undefined;
     private readonly _newStatus: string | undefined;
     private readonly _artifact: Artifact | undefined;
     private readonly _originalOwner: string | undefined;
@@ -33,7 +34,7 @@ export class Event implements BaboonGeneratedLatest {
     private readonly _next: string | undefined;
     private readonly _payload: EventData | undefined;
 
-    constructor(type_: string, id: bigint | undefined, eventId: string | undefined, project: string | undefined, taskId: string | undefined, taskTitle: string | undefined, taskType: string | undefined, author: Author | undefined, revision: bigint | undefined, recordedAt: string | undefined, recordedDate: string | undefined, description: string | undefined, reason: string | undefined, status: string | undefined, previousStatus: string | undefined, newStatus: string | undefined, artifact: Artifact | undefined, originalOwner: string | undefined, evidence: string | undefined, workingRevision: string | undefined, truncated: boolean | undefined, cursor: string | undefined, continuations: Array<Continuation> | undefined, title: string | undefined, next: string | undefined, payload: EventData | undefined) {
+    constructor(type_: string, id: bigint | undefined, eventId: string | undefined, project: string | undefined, taskId: string | undefined, taskTitle: string | undefined, taskType: string | undefined, author: Author | undefined, revision: bigint | undefined, recordedAt: string | undefined, recordedDate: string | undefined, description: string | undefined, reason: string | undefined, status: string | undefined, previousStatus: string | undefined, previousDisposition: string | undefined, newStatus: string | undefined, artifact: Artifact | undefined, originalOwner: string | undefined, evidence: string | undefined, workingRevision: string | undefined, truncated: boolean | undefined, cursor: string | undefined, continuations: Array<Continuation> | undefined, title: string | undefined, next: string | undefined, payload: EventData | undefined) {
         this._type = type_
         this._id = id
         this._eventId = eventId
@@ -49,6 +50,7 @@ export class Event implements BaboonGeneratedLatest {
         this._reason = reason
         this._status = status
         this._previousStatus = previousStatus
+        this._previousDisposition = previousDisposition
         this._newStatus = newStatus
         this._artifact = artifact
         this._originalOwner = originalOwner
@@ -107,6 +109,9 @@ export class Event implements BaboonGeneratedLatest {
     public get previousStatus(): string | undefined {
         return this._previousStatus;
     }
+    public get previousDisposition(): string | undefined {
+        return this._previousDisposition;
+    }
     public get newStatus(): string | undefined {
         return this._newStatus;
     }
@@ -158,6 +163,7 @@ export class Event implements BaboonGeneratedLatest {
             reason: this._reason !== undefined ? this._reason : undefined,
             status: this._status !== undefined ? this._status : undefined,
             previousStatus: this._previousStatus !== undefined ? this._previousStatus : undefined,
+            previousDisposition: this._previousDisposition !== undefined ? this._previousDisposition : undefined,
             newStatus: this._newStatus !== undefined ? this._newStatus : undefined,
             artifact: this._artifact !== undefined ? this._artifact : undefined,
             originalOwner: this._originalOwner !== undefined ? this._originalOwner : undefined,
@@ -172,7 +178,7 @@ export class Event implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {type?: string; id?: bigint | undefined; eventId?: string | undefined; project?: string | undefined; taskId?: string | undefined; taskTitle?: string | undefined; taskType?: string | undefined; author?: Author | undefined; revision?: bigint | undefined; recordedAt?: string | undefined; recordedDate?: string | undefined; description?: string | undefined; reason?: string | undefined; status?: string | undefined; previousStatus?: string | undefined; newStatus?: string | undefined; artifact?: Artifact | undefined; originalOwner?: string | undefined; evidence?: string | undefined; workingRevision?: string | undefined; truncated?: boolean | undefined; cursor?: string | undefined; continuations?: Array<Continuation> | undefined; title?: string | undefined; next?: string | undefined; payload?: EventData | undefined}): Event {
+    public with(overrides: {type?: string; id?: bigint | undefined; eventId?: string | undefined; project?: string | undefined; taskId?: string | undefined; taskTitle?: string | undefined; taskType?: string | undefined; author?: Author | undefined; revision?: bigint | undefined; recordedAt?: string | undefined; recordedDate?: string | undefined; description?: string | undefined; reason?: string | undefined; status?: string | undefined; previousStatus?: string | undefined; previousDisposition?: string | undefined; newStatus?: string | undefined; artifact?: Artifact | undefined; originalOwner?: string | undefined; evidence?: string | undefined; workingRevision?: string | undefined; truncated?: boolean | undefined; cursor?: string | undefined; continuations?: Array<Continuation> | undefined; title?: string | undefined; next?: string | undefined; payload?: EventData | undefined}): Event {
         return new Event(
             'type' in overrides ? overrides.type! : this._type,
             'id' in overrides ? overrides.id! : this._id,
@@ -189,6 +195,7 @@ export class Event implements BaboonGeneratedLatest {
             'reason' in overrides ? overrides.reason! : this._reason,
             'status' in overrides ? overrides.status! : this._status,
             'previousStatus' in overrides ? overrides.previousStatus! : this._previousStatus,
+            'previousDisposition' in overrides ? overrides.previousDisposition! : this._previousDisposition,
             'newStatus' in overrides ? overrides.newStatus! : this._newStatus,
             'artifact' in overrides ? overrides.artifact! : this._artifact,
             'originalOwner' in overrides ? overrides.originalOwner! : this._originalOwner,
@@ -203,7 +210,7 @@ export class Event implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {type: string; id: bigint | undefined; eventId: string | undefined; project: string | undefined; taskId: string | undefined; taskTitle: string | undefined; taskType: string | undefined; author: Author | undefined; revision: bigint | undefined; recordedAt: string | undefined; recordedDate: string | undefined; description: string | undefined; reason: string | undefined; status: string | undefined; previousStatus: string | undefined; newStatus: string | undefined; artifact: Artifact | undefined; originalOwner: string | undefined; evidence: string | undefined; workingRevision: string | undefined; truncated: boolean | undefined; cursor: string | undefined; continuations: Array<Continuation> | undefined; title: string | undefined; next: string | undefined; payload: EventData | undefined}): Event {
+    public static fromPlain(obj: {type: string; id: bigint | undefined; eventId: string | undefined; project: string | undefined; taskId: string | undefined; taskTitle: string | undefined; taskType: string | undefined; author: Author | undefined; revision: bigint | undefined; recordedAt: string | undefined; recordedDate: string | undefined; description: string | undefined; reason: string | undefined; status: string | undefined; previousStatus: string | undefined; previousDisposition: string | undefined; newStatus: string | undefined; artifact: Artifact | undefined; originalOwner: string | undefined; evidence: string | undefined; workingRevision: string | undefined; truncated: boolean | undefined; cursor: string | undefined; continuations: Array<Continuation> | undefined; title: string | undefined; next: string | undefined; payload: EventData | undefined}): Event {
         return new Event(
             obj.type,
             obj.id,
@@ -220,6 +227,7 @@ export class Event implements BaboonGeneratedLatest {
             obj.reason,
             obj.status,
             obj.previousStatus,
+            obj.previousDisposition,
             obj.newStatus,
             obj.artifact,
             obj.originalOwner,
@@ -288,6 +296,7 @@ export class Event_JsonCodec {
             "reason": value.reason === undefined ? null : value.reason,
             "status": value.status === undefined ? null : value.status,
             "previousStatus": value.previousStatus === undefined ? null : value.previousStatus,
+            "previousDisposition": value.previousDisposition === undefined ? null : value.previousDisposition,
             "newStatus": value.newStatus === undefined ? null : value.newStatus,
             "artifact": value.artifact === undefined ? null : Artifact_JsonCodec.instance.encode(BaboonCodecContext.Default, value.artifact),
             "originalOwner": value.originalOwner === undefined ? null : value.originalOwner,
@@ -323,6 +332,7 @@ export class Event_JsonCodec {
             obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] as string,
             obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] as string,
             obj["previousStatus"] === undefined || obj["previousStatus"] === null ? undefined : obj["previousStatus"] === undefined || obj["previousStatus"] === null ? undefined : obj["previousStatus"] as string,
+            obj["previousDisposition"] === undefined || obj["previousDisposition"] === null ? undefined : obj["previousDisposition"] === undefined || obj["previousDisposition"] === null ? undefined : obj["previousDisposition"] as string,
             obj["newStatus"] === undefined || obj["newStatus"] === null ? undefined : obj["newStatus"] === undefined || obj["newStatus"] === null ? undefined : obj["newStatus"] as string,
             obj["artifact"] === undefined || obj["artifact"] === null ? undefined : obj["artifact"] === undefined || obj["artifact"] === null ? undefined : Artifact_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["artifact"]),
             obj["originalOwner"] === undefined || obj["originalOwner"] === null ? undefined : obj["originalOwner"] === undefined || obj["originalOwner"] === null ? undefined : obj["originalOwner"] as string,
@@ -604,6 +614,22 @@ export class Event_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.previousDisposition === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.previousDisposition);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 if (value.newStatus === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
@@ -867,6 +893,12 @@ export class Event_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.previousStatus);
             }
+            if (value.previousDisposition === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.previousDisposition);
+            }
             if (value.newStatus === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -944,8 +976,8 @@ export class Event_UEBACodec {
             return Event_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 26);
-        if (ctx.useIndices && indexCount !== 26) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 27);
+        if (ctx.useIndices && indexCount !== 27) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const type_ = BinTools.readString(reader);
         const id = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const eventId = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -961,6 +993,7 @@ export class Event_UEBACodec {
         const reason = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const status = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const previousStatus = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const previousDisposition = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const newStatus = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const artifact = (BinTools.readByte(reader) === 0 ? undefined : Artifact_UEBACodec.instance.decode(ctx, reader));
         const originalOwner = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -988,6 +1021,7 @@ export class Event_UEBACodec {
             reason,
             status,
             previousStatus,
+            previousDisposition,
             newStatus,
             artifact,
             originalOwner,

@@ -36,7 +36,7 @@ fn tool(op: &Operation) -> Tool {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Use project_list to find projects or project_add to register one.\nUse an absolute project path, or all=true for workspace reads.\nTo start or resume work or after a context compaction, call recap first; use project_status for attention lists and timeline for the latest events.\nUse task_list or search_query to find work.\nRead task_show before editing; use if_revision to guard writes.\nAlways pass author as agent with session when acting as an agent.\nUse owner only for an action by the owner.\nA numeric decision answer selects a one-based option; a string records literal text.\nFollow next_cursor using the same filters; task_read opens pinned fields and events.\nUse search_read with a hit token to read the source.")
+            .with_instructions("Use project_list to find projects or project_add to register one.\nUse an absolute path inside a registered project, or all=true for workspace reads.\nTo start or resume work or after a context compaction, call recap first; use project_status for attention lists and timeline for the latest events.\nUse task_list or search_query to find work.\nRead task_show before editing; use if_revision to guard writes.\nAlways pass author as agent with session when acting as an agent.\nUse owner only for an action by the owner.\nA numeric decision answer selects a one-based option; a string records literal text.\nFollow next_cursor using the same filters; task_read opens pinned fields and events.\nUse search_read with a hit token to read the source.")
     }
     async fn list_tools(
         &self,

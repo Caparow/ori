@@ -371,6 +371,9 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("task_move", { project, task: otherTask.id, parent:task, author:agent });
     const activity = await run("project_status", {project});
     assert.equal(activity.recent[0].id,otherTask.id);
+    const counts = (await run("task_show", scope)).counts;
+    assert.equal(Number(counts.child_total), 1);
+    assert.equal(Number(counts.child_done), 0);
     const local = await run("timeline", {project, event:["move"]});
     assert.equal(local.items[0].id,otherTask.id);
     const changes = await run("task_history", {project, task:otherTask.id});
@@ -386,6 +389,7 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("flow_budget_adopt", { ...write, used: 0, cap: 3 });
     await run("flow_start", write);
     await run("flow_pass_reserve", { ...write, key: "round", assignment: "read" });
+    assert.equal(Number((await run("flow_pass_reserve", { ...write, key: "round", assignment: "read" })).used), 1);
     await run("flow_pass_finish", { ...write, key: "round", outcome: "verified" });
     await run("flow_pass_assert_idle", scope);
     await run("flow_pause", { ...write, checkpoint: "x".repeat(24000) });
@@ -396,7 +400,24 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("flow_await", { ...write, reason: "reason", wait_key: "waiting" });
     await run("flow_list", { all: true });
     await run("flow_resume", { ...write, answer: "ok", wait_key: "waiting" });
+    await run("flow_await", { ...write, reason: "second reply", wait_key: "again" });
+    await run("flow_resume", { ...write, answer: "approved", wait_key: "again" });
     await run("flow_close", { ...write, outcome: "finished" });
+    const transitions = ["flow_start", "flow_pass_reserve", "flow_pass_finish", "flow_pause",
+      "flow_resume", "flow_await", "flow_resume", "flow_await", "flow_resume", "flow_close"];
+    const events = [];
+    let cursor = null;
+    do {
+      const page = await run("timeline", { ...scope, event: [...new Set(transitions)], limit: 3,
+        ...(cursor ? { cursor } : {}) });
+      events.push(...page.items);
+      cursor = page.next_cursor;
+    } while (cursor);
+    assert.deepEqual(events.map(event => event.type).reverse(), transitions);
+    const pause = events.find(event => event.type === "flow_pause");
+    assert(pause.truncated);
+    const detail = await call("task_read", { ...scope, cursor: pause.cursor, limit: 65536 });
+    assert.equal(JSON.parse(detail.text).checkpoint, "x".repeat(24000));
     const content = Buffer.from("File text");
     const sha256 = createHash("sha256").update(content).digest("hex");
     const bytes_base64 = content.toString("base64");
@@ -431,7 +452,21 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
       await sleep(30);
     }
     const found = await run("search_query", query);
+    const detailed = await run("search_query", { ...query, verbose: true });
+    assert.equal(detailed.items[0].task_archived, false);
     await run("search_read", { project, hit: found.items[0].hit, limit: 4 });
+    const blocked = { project, author: owner, status: "blocked" };
+    const defect = await run("task_add", { ...blocked, type: "defect", title: "Urgent", severity: "critical" });
+    const regular = await run("task_add", { ...blocked, type: "task", title: "Dependency" });
+    for (const rows of [
+      (await run("project_status", { project })).blocked,
+      (await run("task_list", { project })).items,
+      (await call("task_list", { all: true, root: true })).items,
+      (await run("task_list", { all: true, status: "blocked" })).items,
+    ]) {
+      assert.equal(rows.find(row => row.id === defect.id).severity, "critical");
+      assert.equal(rows.find(row => row.id === regular.id).severity, null);
+    }
     assert.deepEqual(checked, new Set(mcp.catalog));
     if (checkAuthors) assert.equal(authored.size, 22);
     if (peer) assert.equal(index, baseline.length);

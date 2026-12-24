@@ -523,10 +523,15 @@ pub(crate) fn empty_search_feedback(
             (unavailable < coverage.len()).then(|| "No matches in readable projects.".into())
         );
     }
-    let Some(project) = request.get("project").and_then(Value::as_str) else {
+    if request.get("project").is_none() {
         return Ok(Some("No matches in registered projects.".into()));
-    };
-    let project = project_name(project);
+    }
+    let project = project_name(
+        coverage
+            .first()
+            .and_then(|row| row["project"].as_str())
+            .context("missing search coverage project")?,
+    );
     let scope = match request.get("task").and_then(Value::as_str) {
         Some(task) if request.get("owner_only") == Some(&Value::Bool(true)) => {
             format!("{task} in {project}")

@@ -1,5 +1,6 @@
 """Check attention and decision ownership through project and workspace requests."""
 from contextlib import ExitStack
+from json import dumps, loads
 import os
 from pathlib import Path
 import runpy
@@ -24,7 +25,38 @@ if (events.note !== "Note added" || events.log !== "Log entry" || actions.task_r
     || authorLabel({kind:"agent"}) !== "Unknown"
     || timestamp("2026-09-01T10:00:00Z", Date.UTC(2026,8,1,10)) !== "1 Sep 2026 10:00 (just now)"
     || !taskView.tabs.includes("Timeline") || !timelineTypes.includes("status") || timelineTypes.includes("paused")) process.exit(1);
+const rows = [
+  [{type:"task",status:"closed",disposition:"rejected"}, "rejected"],
+  [{type:"task",status:"closed",disposition:"completed"}, "closed"],
+  [{type:"task",status:"planned",disposition:"rejected"}, "planned"],
+  [{type:"decision",status:"closed",disposition:"rejected"}, "answered"],
+  [{type:"decision",status:"open"}, "open"],
+  [{type:"decision",status:"closed",resolution:"dropped"}, "dropped"],
+];
+for (const [row, expected] of rows) {
+  if (displayStatus(row) !== expected) { console.error(JSON.stringify(row), displayStatus(row)); process.exit(1); }
+}
+if (displayStatus({type:"task"}) !== undefined || flows.waiting !== "Waiting"
+    || eventVerbs.status !== "changed status of" || decisionEventVerbs.created !== "asked"
+    || ownerEventVerbs.flow_await !== "are waiting for a reply on"
+    || timelineGroups.map(group => group.key).join() !== "status,notes,logs,decisions,files,flows,lifecycle"
+    || createdGroups.decision !== "decisions") process.exit(1);
 """,check=True)
+        fixture = loads((Path(__file__).with_name("fixtures") / "rejected-task.json").read_text())
+        subprocess.run(["node","--input-type=module"],input=module + ("""
+const fixture = %s;
+const label = row => { const key = displayStatus(row); return status[key] ?? decisions[key] ?? closures[key] ?? key; };
+const failures = [];
+const check = (name, actual, expected) => { if (actual !== expected) failures.push([name, actual, expected]); };
+check("task", label(fixture.task), fixture.expected.task);
+for (const name of ["status_event", "reopen_event"]) {
+  const event = fixture[name];
+  const from = label({type: event.task_type, status: event.previous_status, disposition: event.previous_disposition});
+  const to = label({type: event.task_type, status: event.new_status, disposition: event.patch.disposition});
+  check(name, "changed status from " + from + " to " + to + " on", fixture.expected[name]);
+}
+if (failures.length) { console.error(JSON.stringify(failures)); process.exit(1); }
+""" % dumps(fixture)).encode(),check=True)
         owner = {"kind": "owner"}
         agent = {"kind": "agent", "agent": "fixture", "session": "setup"}
 
@@ -69,7 +101,7 @@ if (events.note !== "Note added" || events.log !== "Log entry" || actions.task_r
         question = mcp.call("task_show",project,task=decision)
         tree = mcp.call("task_list", project, parent=active)["items"]
         assert detail["parent_title"] == "Check build" and detail["root"] == {"id":root,"title":"Release"}, detail
-        assert detail["counts"] == {"children":1,"decisions":1,"notes":0,"logs":0,"artifacts":0,"links":0}, detail
+        assert detail["counts"] == {"children":1,"child_done":0,"child_total":0,"decisions":1,"notes":0,"logs":0,"artifacts":0,"links":0}, detail
         assert detail["pending_decision"]["id"] == decision and detail["pending_decision"]["asker"] == agent
         assert detail["updated_at"] and ancestor["pending_decision"] is None
         mcp.call("task_note",project,task=root,author=owner,text="Count my note")
@@ -77,7 +109,7 @@ if (events.note !== "Note added" || events.log !== "Log entry" || actions.task_r
         mcp.call("artifact_link",project,author={"kind":"owner"}, task=root,name="report",location="https://example.org/report")
         mcp.call("task_link",project,author={"kind":"owner"}, task=root,targets=[active],relation="relate")
         counts=mcp.call("task_show",project,task=root)["counts"]
-        assert counts == {"children":1,"decisions":0,"notes":1,"logs":1,"artifacts":1,"links":1},counts
+        assert counts == {"children":1,"child_done":0,"child_total":1,"decisions":0,"notes":1,"logs":1,"artifacts":1,"links":1},counts
         assert mcp.call("task_show",project,task=active)["counts"]["links"]==1
         assert detail["needs_input"] and ancestor["needs_input"] and not question["needs_input"]
         assert not next(r for r in tree if r["id"]==decision)["needs_input"]
@@ -182,6 +214,8 @@ if (events.note !== "Note added" || events.log !== "Log entry" || actions.task_r
                        for row in affected), (op, affected)
             if op == "project_status":
                 assert page["counts_complete"] is False
+                assert all(row["key"] is None and row["default_key"] == Path(row["project"]).name.upper()
+                           for row in affected), affected
                 assert "No tasks currently need attention" not in reply["content"][0]["text"]
                 assert "Check" in reply["content"][0]["text"]
         for verbose in (True, False):
@@ -219,8 +253,36 @@ def verify_decision_order(binary, directory):
         assert page["more"]["decisions_open"] and page["counts"]["open_decisions"] == 20, page["counts"]
 
 
+def verify_single_count(binary, directory):
+    """A task counts once in attention: in the first of Decisions, Blocked, Waiting on a reply that applies."""
+    with ExitStack() as stack:
+        cli = support["start"](stack, str(binary), directory / "registry", os.environ)
+        mcp = support["Mcp"](cli)
+        owner = {"kind": "owner"}
+        project = directory / "single"
+        project.mkdir()
+        support["invoke"](cli, project, "project", "add")
+        blocked = mcp.call("task_add", project, type="task", title="Blocked and waiting", status="blocked", author=owner)["id"]
+        waiting = mcp.call("task_add", project, type="task", title="Only waiting", status="in-progress", author=owner)["id"]
+        mcp.call("task_add", project, type="decision", parent=waiting, title="Which?", author=owner)
+        for task in (blocked, waiting):
+            mcp.call("flow_start", project, task=task, author=owner)
+            mcp.call("flow_await", project, task=task, author=owner, reason="Need a reply", wait_key=task)
+        for page in (mcp.call("project_status", project),
+                     mcp.send("tools/call", {"name": "project_status", "arguments": {"all": True}})["structuredContent"]):
+            counts = page["counts"]
+            assert (counts["open_decisions"], counts["blocked"], counts["attention"]) == (1, 1, 3), counts
+            for section, task in (("blocked", blocked), ("needs_input", waiting), ("in_progress", waiting)):
+                row, = page[section]
+                assert (row["id"], row["flow_state"], row["wait_key"]) == (task, "waiting", task), row
+        row = mcp.send("tools/call", {"name": "project_status", "arguments": {"all": True}})["structuredContent"]["projects"][0]
+        assert row["attention"] == 3, row
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         verify(Path(sys.argv[1]).resolve(strict=True), Path(tmp).resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        verify_single_count(Path(sys.argv[1]).resolve(strict=True), Path(tmp).resolve())
     with tempfile.TemporaryDirectory() as tmp:
         verify_decision_order(Path(sys.argv[1]).resolve(strict=True), Path(tmp).resolve())

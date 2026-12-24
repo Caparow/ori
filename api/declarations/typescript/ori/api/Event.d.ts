@@ -20,6 +20,7 @@ export declare class Event implements BaboonGeneratedLatest {
     private readonly _reason;
     private readonly _status;
     private readonly _previousStatus;
+    private readonly _previousDisposition;
     private readonly _newStatus;
     private readonly _artifact;
     private readonly _originalOwner;
@@ -31,7 +32,7 @@ export declare class Event implements BaboonGeneratedLatest {
     private readonly _title;
     private readonly _next;
     private readonly _payload;
-    constructor(type_: string, id: bigint | undefined, eventId: string | undefined, project: string | undefined, taskId: string | undefined, taskTitle: string | undefined, taskType: string | undefined, author: Author | undefined, revision: bigint | undefined, recordedAt: string | undefined, recordedDate: string | undefined, description: string | undefined, reason: string | undefined, status: string | undefined, previousStatus: string | undefined, newStatus: string | undefined, artifact: Artifact | undefined, originalOwner: string | undefined, evidence: string | undefined, workingRevision: string | undefined, truncated: boolean | undefined, cursor: string | undefined, continuations: Array<Continuation> | undefined, title: string | undefined, next: string | undefined, payload: EventData | undefined);
+    constructor(type_: string, id: bigint | undefined, eventId: string | undefined, project: string | undefined, taskId: string | undefined, taskTitle: string | undefined, taskType: string | undefined, author: Author | undefined, revision: bigint | undefined, recordedAt: string | undefined, recordedDate: string | undefined, description: string | undefined, reason: string | undefined, status: string | undefined, previousStatus: string | undefined, previousDisposition: string | undefined, newStatus: string | undefined, artifact: Artifact | undefined, originalOwner: string | undefined, evidence: string | undefined, workingRevision: string | undefined, truncated: boolean | undefined, cursor: string | undefined, continuations: Array<Continuation> | undefined, title: string | undefined, next: string | undefined, payload: EventData | undefined);
     get type_(): string;
     get id(): bigint | undefined;
     get eventId(): string | undefined;
@@ -47,6 +48,7 @@ export declare class Event implements BaboonGeneratedLatest {
     get reason(): string | undefined;
     get status(): string | undefined;
     get previousStatus(): string | undefined;
+    get previousDisposition(): string | undefined;
     get newStatus(): string | undefined;
     get artifact(): Artifact | undefined;
     get originalOwner(): string | undefined;
@@ -75,6 +77,7 @@ export declare class Event implements BaboonGeneratedLatest {
         reason?: string | undefined;
         status?: string | undefined;
         previousStatus?: string | undefined;
+        previousDisposition?: string | undefined;
         newStatus?: string | undefined;
         artifact?: Artifact | undefined;
         originalOwner?: string | undefined;
@@ -103,6 +106,7 @@ export declare class Event implements BaboonGeneratedLatest {
         reason: string | undefined;
         status: string | undefined;
         previousStatus: string | undefined;
+        previousDisposition: string | undefined;
         newStatus: string | undefined;
         artifact: Artifact | undefined;
         originalOwner: string | undefined;

@@ -7,6 +7,8 @@ export declare class DashboardCounts implements BaboonGeneratedLatest {
     private readonly _inProgress;
     private readonly _needsInput;
     private readonly _runningFlows;
+    private readonly _waitingFlows;
+    private readonly _attention;
     private readonly _states;
     private readonly _projects;
     private readonly _activeProjects;
@@ -14,13 +16,15 @@ export declare class DashboardCounts implements BaboonGeneratedLatest {
     private readonly _archivedTasks;
     private readonly _artifacts;
     private readonly _flows;
-    constructor(openTasks: bigint, openDecisions: bigint, blocked: bigint, inProgress: bigint, needsInput: bigint, runningFlows: bigint, states: Record<string, bigint>, projects: bigint, activeProjects: bigint, allTasks: bigint | undefined, archivedTasks: bigint | undefined, artifacts: bigint | undefined, flows: bigint | undefined);
+    constructor(openTasks: bigint, openDecisions: bigint, blocked: bigint, inProgress: bigint, needsInput: bigint, runningFlows: bigint, waitingFlows: bigint | undefined, attention: bigint, states: Record<string, bigint>, projects: bigint, activeProjects: bigint, allTasks: bigint | undefined, archivedTasks: bigint | undefined, artifacts: bigint | undefined, flows: bigint | undefined);
     get openTasks(): bigint;
     get openDecisions(): bigint;
     get blocked(): bigint;
     get inProgress(): bigint;
     get needsInput(): bigint;
     get runningFlows(): bigint;
+    get waitingFlows(): bigint | undefined;
+    get attention(): bigint;
     get states(): Record<string, bigint>;
     get projects(): bigint;
     get activeProjects(): bigint;
@@ -36,6 +40,8 @@ export declare class DashboardCounts implements BaboonGeneratedLatest {
         inProgress?: bigint;
         needsInput?: bigint;
         runningFlows?: bigint;
+        waitingFlows?: bigint | undefined;
+        attention?: bigint;
         states?: Record<string, bigint>;
         projects?: bigint;
         activeProjects?: bigint;
@@ -51,6 +57,8 @@ export declare class DashboardCounts implements BaboonGeneratedLatest {
         inProgress: bigint;
         needsInput: bigint;
         runningFlows: bigint;
+        waitingFlows: bigint | undefined;
+        attention: bigint;
         states: Record<string, bigint>;
         projects: bigint;
         activeProjects: bigint;

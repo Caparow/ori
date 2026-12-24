@@ -354,7 +354,6 @@ pub async fn run(native: Native) -> Result<()> {
     let show_cursor = matches!(tool, "flow_list" | "search_query")
         || ((args.contains_key("limit") || args.contains_key("cursor"))
             && !matches!(op.result, Output::Timeline));
-    let project_path_for_detail = project.clone();
     let mut search_feedback = None;
     let value = match native.action {
         Action::Help(_) | Action::Import(_) | Action::Status => unreachable!(),
@@ -433,7 +432,9 @@ pub async fn run(native: Native) -> Result<()> {
         }
     };
     if !native.json && tool == "task_add" && value["type"] == "decision" {
-        let project = project_path_for_detail.context("missing decision project")?;
+        let project = value["project"]
+            .as_str()
+            .context("missing decision project")?;
         let detail = call_tool(
             peer.peer(),
             "task_show",

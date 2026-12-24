@@ -11,6 +11,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     private readonly _revision;
     private readonly _archived;
     private readonly _hasChildren;
+    private readonly _childDone;
+    private readonly _childTotal;
     private readonly _desc;
     private readonly _needsInput;
     private readonly _next;
@@ -24,7 +26,9 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     private readonly _disposition;
     private readonly _context;
     private readonly _continuations;
-    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, status: string, revision: bigint, archived: boolean, hasChildren: boolean, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined);
+    private readonly _flowState;
+    private readonly _waitKey;
+    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined);
     get project(): string;
     get id(): string;
     get parent(): string | undefined;
@@ -34,6 +38,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     get revision(): bigint;
     get archived(): boolean;
     get hasChildren(): boolean;
+    get childDone(): bigint;
+    get childTotal(): bigint;
     get desc(): string | undefined;
     get needsInput(): boolean;
     get next(): string | undefined;
@@ -47,6 +53,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     get disposition(): string | undefined;
     get context(): boolean | undefined;
     get continuations(): Array<Continuation> | undefined;
+    get flowState(): string | undefined;
+    get waitKey(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         project?: string;
@@ -58,6 +66,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         revision?: bigint;
         archived?: boolean;
         hasChildren?: boolean;
+        childDone?: bigint;
+        childTotal?: bigint;
         desc?: string | undefined;
         needsInput?: boolean;
         next?: string | undefined;
@@ -71,6 +81,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         disposition?: string | undefined;
         context?: boolean | undefined;
         continuations?: Array<Continuation> | undefined;
+        flowState?: string | undefined;
+        waitKey?: string | undefined;
     }): TaskSummary;
     static fromPlain(obj: {
         project: string;
@@ -82,6 +94,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         revision: bigint;
         archived: boolean;
         hasChildren: boolean;
+        childDone: bigint;
+        childTotal: bigint;
         desc: string | undefined;
         needsInput: boolean;
         next: string | undefined;
@@ -95,6 +109,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         disposition: string | undefined;
         context: boolean | undefined;
         continuations: Array<Continuation> | undefined;
+        flowState: string | undefined;
+        waitKey: string | undefined;
     }): TaskSummary;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

@@ -326,8 +326,11 @@ impl Event {
 }
 
 fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Entry>> {
-    let mut stmt=db.prepare_cached("SELECT n.id,n.parent,n.kind,t.public_id,n.revision,n.archived,n.data,q.options,q.answer
-        FROM work_nodes n JOIN task_ids t ON t.owner=n.id LEFT JOIN task_questions q ON q.owner=n.id WHERE n.id=?")?;
+    let [flow_state, wait_key] = work::FLOW_COLUMNS;
+    let flow_join = work::CURRENT_FLOW_JOIN;
+    let mut stmt=db.prepare_cached(&format!("SELECT n.id,n.parent,n.kind,t.public_id,n.revision,n.archived,n.data,q.options,q.answer,{flow_state},{wait_key}
+        FROM work_nodes n JOIN task_ids t ON t.owner=n.id LEFT JOIN task_questions q ON q.owner=n.id
+        {flow_join} WHERE n.id=?"))?;
     let mut rows = stmt.query([key])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
@@ -405,7 +408,7 @@ fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Ent
         s.author(out, &note["author"]);
     }
     statuses(db, &base, out)?;
-    let flow_state = flows(db, &base, &events, out)?;
+    flows(db, &base, &events, out)?;
     Ok(Some(Entry {
         parent: row.get(1)?,
         kind,
@@ -418,7 +421,8 @@ fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Ent
         severity: string(&finding["severity"]),
         finding_status: string(&finding["status"]),
         decision_state: decision.then_some(if answer.is_some() { "answered" } else { "open" }),
-        flow_state,
+        flow_state: row.get(9)?,
+        wait_key: row.get(10)?,
     }))
 }
 
@@ -564,23 +568,17 @@ fn statuses(db: &Connection, base: &Source, out: &mut Vec<Source>) -> Result<()>
     Ok(())
 }
 
-fn flows(
-    db: &Connection,
-    base: &Source,
-    events: &[Event],
-    out: &mut Vec<Source>,
-) -> Result<String> {
-    let mut state = String::from("absent");
+fn flows(db: &Connection, base: &Source, events: &[Event], out: &mut Vec<Source>) -> Result<()> {
     // Imported pass rows have a budget but may have no corresponding event.
     let budget = db
         .prepare_cached("SELECT deadline FROM work_budgets WHERE owner=?")?
         .query_row([base.owner], |r| r.get::<_, Option<String>>(0))
         .optional()?;
     if budget.is_none() && !events.iter().any(|e| e.kind().starts_with("flow_")) {
-        return Ok(state);
+        return Ok(());
     }
     let mut stmt = db.prepare_cached(
-        "SELECT id,current,state,rev,data FROM work_flows WHERE owner=? ORDER BY id DESC",
+        "SELECT id,current,rev,data FROM work_flows WHERE owner=? ORDER BY id DESC",
     )?;
     let mut rows = stmt.query([base.owner])?;
     let mut transitions = events
@@ -590,14 +588,11 @@ fn flows(
         .peekable();
     while let Some(row) = rows.next()? {
         let current: bool = row.get(1)?;
-        if current {
-            state = row.get(2)?;
-        }
-        let data: Value = serde_json::from_str(row.get_ref(4)?.as_str()?)?;
+        let data: Value = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
         let mut s = Source {
             kind: "flow",
             part: format!("flow:{}:", row.get::<_, i64>(0)?),
-            revision: row.get::<_, i64>(3)?.to_string(),
+            revision: row.get::<_, i64>(2)?.to_string(),
             recorded_at: transitions.peek().and_then(|e| e.recorded_at),
             history: !current,
             ..base.clone()
@@ -677,5 +672,5 @@ fn flows(
             s.push(out, "outcome", &result);
         }
     }
-    Ok(state)
+    Ok(())
 }

@@ -221,6 +221,9 @@ const COLUMNS: &str = "q.owner,i.public_id,p.public_id,substr(json_extract(n.dat
         AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) END,
     substr(json_extract(n.data,'$.desc'),1,512),
     q.options,substr(q.answer,1,512)";
+/// Answered decisions list newest answer first; open ones keep creation order.
+const ANSWERED_ORDER: &str = "(SELECT id FROM work_events WHERE owner=q.owner
+    AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) DESC";
 const LISTED_OPTIONS: usize = 20;
 const OPTION_CHARS: usize = 512;
 const FROM: &str =
@@ -340,7 +343,7 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value
     };
     let visible = if scoped_history { "1" } else { VISIBLE };
     let sql = format!(
-        "SELECT {COLUMNS} FROM {FROM} WHERE {scope} {filter} AND {visible} AND (?4 IS NULL OR instr(ori_fold(json_extract(n.data,'$.title')),ori_fold(?4))>0 OR instr(ori_fold(i.public_id),ori_fold(?4))>0) ORDER BY q.answer IS NOT NULL,q.owner LIMIT ?2 OFFSET ?3"
+        "SELECT {COLUMNS} FROM {FROM} WHERE {scope} {filter} AND {visible} AND (?4 IS NULL OR instr(ori_fold(json_extract(n.data,'$.title')),ori_fold(?4))>0 OR instr(ori_fold(i.public_id),ori_fold(?4))>0) ORDER BY q.answer IS NOT NULL,CASE WHEN q.answer IS NULL THEN q.owner END,{ANSWERED_ORDER},q.owner LIMIT ?2 OFFSET ?3"
     );
     let mut q = db.prepare_cached(&sql)?;
     let mut rows = q.query(params![owner, limit + 1, offset, args["text"].as_str()])?;

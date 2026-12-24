@@ -6,6 +6,7 @@ pub struct Failure {
     pub message: String,
     pub fix: String,
     pub detail: Option<FailureDetail>,
+    pub cause: Option<String>,
 }
 
 
@@ -52,6 +53,10 @@ impl Failure {
             None => serde_json::Value::Null,
             Some(v) => (*v).encode_json(ctx)?,
         });
+        obj.insert("cause".to_string(), match &self.cause {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -66,13 +71,17 @@ impl Failure {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(FailureDetail::decode_json(ctx, v)?),
             },
+            cause: match obj.get("cause") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Failure: {}", e)))?),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for Failure {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        4
+        5
     }
 }
 
@@ -128,6 +137,22 @@ impl crate::baboon_runtime::BaboonBinEncode for Failure {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.cause {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
@@ -135,6 +160,13 @@ impl crate::baboon_runtime::BaboonBinEncode for Failure {
             value.message.encode_ueba(ctx, writer)?;
             value.fix.encode_ueba(ctx, writer)?;
             match &value.detail {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
+            match &value.cause {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
                 Some(v) => {
                     crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
@@ -159,11 +191,16 @@ impl crate::baboon_runtime::BaboonBinDecode for Failure {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(FailureDetail::decode_ueba(ctx, reader)?) }
         };
+        let cause = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
+        };
         Ok(Failure {
             code,
             message,
             fix,
             detail,
+            cause,
         })
     }
 }

@@ -82,7 +82,7 @@ def check(binary, root):
         origin = f"http://127.0.0.1:{cli[2]}"
         status, refusal = post(origin, "SearchService/searchQuery",
                                dict(project=str(project), text="phrase", mode="semantic"))
-        assert status == 400 and refusal == {**error, "detail": None}, refusal
+        assert status == 400 and refusal == {**error, "detail": None, "cause": None}, refusal
         current = settings(cli)
         assert current.semanticSearch is False and current.semanticFix == error["fix"]
         first = metadata()

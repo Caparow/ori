@@ -7,11 +7,14 @@ pub struct AttentionItem {
     pub r#type: String,
     pub title: String,
     pub status: String,
+    pub severity: Option<String>,
     pub root: TaskRef,
     pub ancestors: Option<Vec<TaskRef>>,
     pub ancestors_omitted: Option<i64>,
     pub reason: Option<String>,
     pub recorded_at: Option<String>,
+    pub flow_state: Option<String>,
+    pub wait_key: Option<String>,
 }
 
 
@@ -56,6 +59,10 @@ impl AttentionItem {
         obj.insert("type".to_string(), serde_json::to_value(&self.r#type).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("title".to_string(), serde_json::to_value(&self.title).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("status".to_string(), serde_json::to_value(&self.status).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+        obj.insert("severity".to_string(), match &self.severity {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
         obj.insert("root".to_string(), self.root.encode_json(ctx)?);
         obj.insert("ancestors".to_string(), match &self.ancestors {
             None => serde_json::Value::Null,
@@ -79,6 +86,14 @@ impl AttentionItem {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
+        obj.insert("flowState".to_string(), match &self.flow_state {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
+        obj.insert("waitKey".to_string(), match &self.wait_key {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -91,6 +106,10 @@ impl AttentionItem {
             r#type: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "type", "AttentionItem")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("AttentionItem: {}", e)))?,
             title: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "title", "AttentionItem")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("AttentionItem: {}", e)))?,
             status: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "status", "AttentionItem")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("AttentionItem: {}", e)))?,
+            severity: match obj.get("severity") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("AttentionItem: {}", e)))?),
+            },
             root: TaskRef::decode_json(ctx, crate::baboon_runtime::json_tools::field(obj, "root", "AttentionItem")?)?,
             ancestors: match obj.get("ancestors") {
                 None | Some(serde_json::Value::Null) => None,
@@ -114,13 +133,21 @@ impl AttentionItem {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("AttentionItem: {}", e)))?),
             },
+            flow_state: match obj.get("flowState") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("AttentionItem: {}", e)))?),
+            },
+            wait_key: match obj.get("waitKey") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("AttentionItem: {}", e)))?),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for AttentionItem {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        10
+        13
     }
 }
 
@@ -174,6 +201,22 @@ impl crate::baboon_runtime::BaboonBinEncode for AttentionItem {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
                 value.status.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.severity {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
                 let after = buffer.len();
                 let length = after - before;
                 if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
@@ -257,6 +300,38 @@ impl crate::baboon_runtime::BaboonBinEncode for AttentionItem {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.flow_state {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.wait_key {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
@@ -265,6 +340,13 @@ impl crate::baboon_runtime::BaboonBinEncode for AttentionItem {
             value.r#type.encode_ueba(ctx, writer)?;
             value.title.encode_ueba(ctx, writer)?;
             value.status.encode_ueba(ctx, writer)?;
+            match &value.severity {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
             value.root.encode_ueba(ctx, writer)?;
             match &value.ancestors {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
@@ -297,6 +379,20 @@ impl crate::baboon_runtime::BaboonBinEncode for AttentionItem {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
+            match &value.flow_state {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
+            match &value.wait_key {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
         }
         Ok(())
     }
@@ -313,6 +409,10 @@ impl crate::baboon_runtime::BaboonBinDecode for AttentionItem {
         let r#type = crate::baboon_runtime::bin_tools::read_string(reader)?;
         let title = crate::baboon_runtime::bin_tools::read_string(reader)?;
         let status = crate::baboon_runtime::bin_tools::read_string(reader)?;
+        let severity = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
+        };
         let root = TaskRef::decode_ueba(ctx, reader)?;
         let ancestors = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
@@ -333,17 +433,28 @@ impl crate::baboon_runtime::BaboonBinDecode for AttentionItem {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
+        let flow_state = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
+        };
+        let wait_key = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
+        };
         Ok(AttentionItem {
             project,
             id,
             r#type,
             title,
             status,
+            severity,
             root,
             ancestors,
             ancestors_omitted,
             reason,
             recorded_at,
+            flow_state,
+            wait_key,
         })
     }
 }

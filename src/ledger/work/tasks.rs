@@ -13,15 +13,20 @@ pub(in crate::ledger) fn check_key(db: &Connection, key: Option<&str>) -> Result
     Ok(())
 }
 
-pub(in crate::ledger) fn init(db: &Connection, project: &str, key: Option<&str>) -> Result<()> {
-    let derived: String = Path::new(project)
+/// The key a project registered without an explicit key receives, from its folder name.
+pub(in crate::ledger) fn default_key(project: &str) -> String {
+    Path::new(project)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
-        .collect();
+        .collect()
+}
+
+pub(in crate::ledger) fn init(db: &Connection, project: &str, key: Option<&str>) -> Result<()> {
+    let derived = default_key(project);
     let key = key.unwrap_or(&derived);
     crate::ledger::metadata::check_key_size(key)?;
     ensure!(
@@ -167,14 +172,15 @@ pub(super) fn get(db: &Connection, project: &str, owner: i64) -> Result<Value> {
         .as_array()
         .context("invalid stored task notes")?
         .len();
-    let pending = db.prepare_cached(include_str!("detail.sql"))?.query_row([owner],|r| {
+    let pending = db.prepare_cached(&DETAIL_SQL)?.query_row([owner],|r| {
         item["parent_title"] = r.get::<_,Option<String>>(0)?.into();
         item["root"] = json!({"id":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?});
         item["updated_at"] = r.get::<_,Option<String>>(3)?.into();
         item["historical"] = r.get::<_,bool>(4)?.into();
         item["needs_input"] = r.get::<_,bool>(5)?.into();
         item["counts"] = json!({"children":r.get::<_,i64>(7)?,"decisions":r.get::<_,i64>(8)?,"notes":notes,
-            "logs":r.get::<_,i64>(9)?,"artifacts":r.get::<_,i64>(10)?,"links":r.get::<_,i64>(11)?});
+            "logs":r.get::<_,i64>(9)?,"artifacts":r.get::<_,i64>(10)?,"links":r.get::<_,i64>(11)?,
+            "child_done":r.get::<_,i64>(15)?,"child_total":r.get::<_,i64>(16)?});
         item["branch_counts"] = json!({"open_decisions":r.get::<_,i64>(12)?,"artifacts":r.get::<_,i64>(13)?,"decisions":r.get::<_,i64>(14)?});
         r.get::<_,Option<String>>(6)
     })?;

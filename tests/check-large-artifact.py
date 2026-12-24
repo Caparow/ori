@@ -18,6 +18,7 @@ import time
 import zipfile
 import runpy
 
+PS = "/bin/ps" if sys.platform == "darwin" else "ps"
 SIZE = 431865141
 CHUNK = 1024 * 1024
 MARKER = b"ori-large-fixture-private-byte-sentinel-" + bytes(range(24))
@@ -57,10 +58,15 @@ def run(binary, directory):
     daemon = subprocess.Popen([binary, "--port", "0", "serve"], stderr=subprocess.PIPE, text=True, env=env)
     stop = threading.Event()
     rss = []
+    sample_errors = []
     def sample():
         while not stop.wait(.3):
-            value = subprocess.run(["ps","-o","rss=","-p",str(daemon.pid)],text=True,capture_output=True).stdout.strip()
-            if value:rss.append(int(value))
+            try:
+                result = subprocess.run([PS,"-o","rss=","-p",str(daemon.pid)],text=True,capture_output=True)
+                if result.returncode == 0:rss.append(int(result.stdout))
+                elif daemon.poll() is None:raise AssertionError(result)
+            except Exception as error:
+                sample_errors.append(error);return
     worker = threading.Thread(target=sample)
     worker.start()
     try:
@@ -124,7 +130,8 @@ def run(binary, directory):
         timed("restore_register_seconds",lambda:call(relocated,"project", "add"))
         restored=json.loads(call(relocated,"artifact","show","--name","evidence","--json"))
         assert Path(restored["path"]).is_relative_to(relocated) and file_hash(Path(restored["path"]))==expected
-        print(json.dumps(dict(size=SIZE,sha256=expected,peak_daemon_rss_kib=max(rss,default=0),
+        assert not sample_errors and rss,("The daemon's memory was not sampled",sample_errors)
+        print(json.dumps(dict(size=SIZE,sha256=expected,peak_daemon_rss_kib=max(rss),
                               cli_to_visible_commit_ms_median=round(statistics.median(observed),3),
                               cli_round_trip_ms_median=round(statistics.median(completed),3),**times),indent=2),flush=True)
     finally:

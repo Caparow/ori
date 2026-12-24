@@ -35,21 +35,22 @@ def tui_flows(binary, temp, stack, port, project, ready, expected):
     terminal.wait(ready)
     terminal.keys("5")
     terminal.wait_row("▌", expected[-1], "Flow 39")
-    terminal.keys("Tab", "Tab")
+    terminal.keys("v", "v")
     terminal.wait("No flows in this state.")
-    terminal.keys("Tab")
+    terminal.keys("v")
     terminal.wait_row("▌", expected[-1], "Flow 39")
-    terminal.keys("Tab")
+    terminal.keys("v")
     terminal.wait("No flows in this state.")
-    terminal.keys("Tab")
+    terminal.keys("v")
     terminal.wait_row("▌", expected[-1], "Flow 39")
-    terminal.wait_row("All flows", f"All {len(expected)}")
+    header = terminal.wait_row("FLOWS", "All")
+    assert "ALL FLOWS" not in header, header
     terminal.wait(f"{len(expected)} shown, all loaded")
     for key, task, title in (("Home", expected[-1], "Flow 39"), ("End", expected[0], "Flow 0")):
         terminal.keys(key)
-        terminal.wait_row("▌", task, title, "Flow paused")
+        terminal.wait_row("▌", task, title, "◇ Paused")
         screen = terminal.ready(title)
-        assert screen and "project / … / " in terminal.screen(), terminal.screen()
+        assert screen and f"FLOW · {task}" in terminal.screen(), terminal.screen()
         tui["check_capture"](terminal.screen(), {"known": {"eventIds": [], "sha256": [], "sessions": []}}, 80)
 
 
@@ -177,6 +178,32 @@ def verify(binary, temp, case):
                 assert row["since"] == last["recorded_at"], (task, row, last)
             status = call("flow_status", task=sub)
             assert status["budget"]["open"] == 1 and status["since"] == rows[sub]["since"]
+            expected_passes = {root: 0, sub: 1, waiting: 0}
+            for task, count in expected_passes.items():
+                assert len(call("flow_status", task=task)["open_passes"]) == count
+            tui = runpy.run_path(str(Path(__file__).with_name("check-tui.py")))
+            terminal = tui["Terminal"](stack, temp, binary, cli[2])
+            terminal.resize(120, 36)
+            terminal.launch(project=project)
+            terminal.wait("Check flow history")
+            terminal.keys("5")
+            terminal.wait("FLOW ·")
+            seen = set()
+            for _ in range(3):
+                screen = terminal.frame(lambda s: any("▌" in row.split("│")[0] and
+                    any(task in row.split("│")[0] for task in expected_passes)
+                    for row in s.splitlines()), "Selected flow unavailable")
+                selected = next(row.split("│")[0] for row in screen.splitlines()
+                                if "▌" in row.split("│")[0])
+                task = next(task for task in expected_passes if task in selected.split())
+                count = expected_passes[task]
+                terminal.frame(lambda s: f"FLOW · {task}" in s and
+                               any(line.split("│")[-2].strip().split() == ["passes", str(count), "open"]
+                                   for line in s.splitlines() if line.count("│") >= 3),
+                               f"Missing {count} selected open passes for {task}")
+                seen.add(task)
+                if len(seen) < 3: terminal.keys("Down")
+            assert seen == set(expected_passes), seen
             idle = call("flow_pass_assert_idle", task=root, error="open_passes")
             assert idle["detail"] == {"passes":[{"key":"review", "task_id":sub}], "total":1}
         if case == "paging":

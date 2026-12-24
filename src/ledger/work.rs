@@ -6,7 +6,10 @@ mod records;
 pub(super) mod snapshot;
 pub(in crate::ledger) mod tasks;
 pub(super) mod transfer;
-pub(super) use records::{log_reply, text_matches, tree_context};
+pub(super) use records::{
+    CURRENT_FLOW_JOIN, FLOW_COLUMNS, log_reply, read_summary_columns, summary_columns,
+    text_matches, tree_context,
+};
 pub(super) mod status;
 
 use super::database::work_events;
@@ -15,6 +18,27 @@ use crate::vocabulary::Author;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+
+pub(super) fn severity(data: &str) -> String {
+    format!("json_extract({data},'$.finding.severity')")
+}
+
+/// Two integer columns: closed children and all children, excluding archived ones and decisions.
+pub(super) fn child_progress(owner: &str) -> String {
+    include_str!("work/child_progress.sql")
+        .trim()
+        .replace("{owner}", owner)
+}
+
+/// The task detail query: the select list, the child-progress columns, then the FROM clause.
+pub(super) static DETAIL_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    [
+        include_str!("work/detail_select.sql"),
+        &child_progress("?1"),
+        include_str!("work/detail_from.sql"),
+    ]
+    .join("\n")
+});
 
 pub(super) fn init(db: &Connection) -> Result<()> {
     let work_events = work_events();

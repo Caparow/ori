@@ -21,6 +21,29 @@ const REGISTRATION_FIX: &str = "Give the absolute path of an existing directory.
 pub(crate) fn project_data(project: &Path) -> PathBuf {
     project.join(".ori")
 }
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Containing<'a> {
+    Registered(&'a str),
+    UnregisteredRoot(PathBuf),
+    Outside,
+}
+pub(crate) fn containing_project<'a>(
+    directory: &Path,
+    projects: &'a [String],
+) -> std::io::Result<Containing<'a>> {
+    for dir in directory.ancestors() {
+        if let Some(project) = projects.iter().find(|p| Path::new(p.as_str()) == dir) {
+            return Ok(Containing::Registered(project));
+        }
+        match fs::symlink_metadata(project_data(dir).join(database::NAME)) {
+            Ok(_) => return Ok(Containing::UnregisteredRoot(dir.to_owned())),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Containing::Outside)
+}
 #[cfg(test)]
 mod projection_tests;
 #[cfg(test)]
@@ -185,13 +208,61 @@ impl Ledger {
         let path = match path.canonicalize() {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                anyhow::bail!("unregistered_project: {project}");
+                return Err(crate::error::OriError::new(
+                    crate::error::ErrorCode::UnregisteredProject,
+                    project,
+                )
+                .into());
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(crate::error::OriError::project_storage(
+                    error.into(),
+                    project,
+                    crate::error::Access::Read,
+                ));
+            }
         };
         path.into_os_string()
             .into_string()
             .map_err(|_| anyhow::anyhow!("invalid_argument: non-UTF-8 project path"))
+    }
+
+    pub(crate) fn canonical_registered(
+        &self,
+        project: &str,
+        projects: &[String],
+    ) -> Result<String> {
+        Self::canonical_project(project).map_err(|error| {
+            let unregistered = error
+                .downcast_ref::<crate::error::OriError>()
+                .is_some_and(|typed| typed.code == crate::error::ErrorCode::UnregisteredProject);
+            match containing_project(Path::new(project), projects) {
+                Ok(Containing::Registered(root)) if unregistered && !Path::new(root).exists() => {
+                    crate::error::OriError::project_missing(root, "the project folder is missing")
+                        .into()
+                }
+                _ => error,
+            }
+        })
+    }
+
+    pub(crate) fn resolve_project(&self, project: &str) -> Result<String> {
+        let projects = self.projects()?;
+        let canonical = self.canonical_registered(project, &projects)?;
+        let containing = containing_project(Path::new(&canonical), &projects).map_err(|error| {
+            crate::error::OriError::project_storage(
+                error.into(),
+                project,
+                crate::error::Access::Read,
+            )
+        })?;
+        match containing {
+            Containing::Registered(root) => Ok(root.to_owned()),
+            Containing::UnregisteredRoot(dir) => {
+                anyhow::bail!("unregistered_project: {}", dir.display())
+            }
+            Containing::Outside => anyhow::bail!("unregistered_project: {project}"),
+        }
     }
 
     pub(crate) fn generation_snapshot(&self, filter: Option<&str>) -> Result<serde_json::Value> {
@@ -222,14 +293,32 @@ impl Ledger {
         self.checked_base(id).map(|(path, _)| path)
     }
     fn checked_base(&self, id: &str) -> Result<(PathBuf, Option<connections::Reader>)> {
+        self.locate_base(id).map_err(|error| {
+            crate::error::OriError::project_storage(error, id, crate::error::Access::Read)
+        })
+    }
+    fn locate_base(&self, id: &str) -> Result<(PathBuf, Option<connections::Reader>)> {
         let path = Path::new(id);
         ensure!(
-            path.is_absolute() && path.canonicalize()? == path,
+            path.is_absolute()
+                && path.canonicalize().map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        crate::error::OriError::project_missing(id, "the project folder is missing")
+                            .into()
+                    }
+                    _ => anyhow::Error::from(error),
+                })? == path,
             "registered project path has been redirected"
         );
         let data = self.project_directory(path)?;
-        directory(&data, false)?;
-        let metadata = fs::symlink_metadata(data.join(database::NAME))?;
+        let metadata = directory(&data, false)
+            .and_then(|()| Ok(fs::symlink_metadata(data.join(database::NAME))?))
+            .map_err(|error| match error.downcast_ref::<std::io::Error>() {
+                Some(io) if io.kind() == std::io::ErrorKind::NotFound => {
+                    crate::error::OriError::project_missing(id, "the ledger is missing").into()
+                }
+                _ => error,
+            })?;
         let identity = (metadata.dev(), metadata.ino());
         let mut reader = None;
         if self
@@ -288,10 +377,20 @@ impl Ledger {
             "invalid_argument: ORI_HOME overlaps the project ledger"
         );
         directory(&data, true).map_err(|error| {
-            crate::error::OriError::invalid_input(
+            let error = crate::error::OriError::project_storage(
                 error,
-                "Ensure .ori is a physical directory in the project.",
-            )
+                &project.display().to_string(),
+                crate::error::Access::Read,
+            );
+            if error.is::<crate::error::OriError>() {
+                error
+            } else {
+                crate::error::OriError::invalid_input(
+                    error,
+                    "Ensure .ori is a physical directory in the project.",
+                )
+                .into()
+            }
         })?;
         Ok(data)
     }
@@ -510,6 +609,9 @@ impl Ledger {
                 Ok(out)
             })
         })
+        .map_err(|error| {
+            crate::error::OriError::project_storage(error, id, crate::error::Access::Read)
+        })
     }
     pub(super) fn stage_native<T>(
         &self,
@@ -517,6 +619,16 @@ impl Ledger {
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         let minimum = self.known(id)?;
+        self.stage_unmapped(id, minimum, f).map_err(|error| {
+            crate::error::OriError::project_storage(error, id, crate::error::Access::Write)
+        })
+    }
+    fn stage_unmapped<T>(
+        &self,
+        id: &str,
+        minimum: i64,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
         let base = self.base(id)?;
         self.with_move_recovery(f, |f| {
             let writer = self.writers.get(&base, Role::Project)?;
@@ -540,6 +652,16 @@ impl Ledger {
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         let minimum = self.known(id)?;
+        self.write_unmapped(id, minimum, f).map_err(|error| {
+            crate::error::OriError::project_storage(error, id, crate::error::Access::Write)
+        })
+    }
+    fn write_unmapped<T>(
+        &self,
+        id: &str,
+        minimum: i64,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
         let base = self.base(id)?;
         self.with_move_recovery(f, |f| {
             let writer = self.writers.get(&base, Role::Project)?;

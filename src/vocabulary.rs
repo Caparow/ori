@@ -132,26 +132,29 @@ pub(crate) fn counted(count: u64, singular: &str) -> String {
     format!("{count} {singular}{}", if count == 1 { "" } else { "s" })
 }
 
-const STATUS: &[(&str, &str, &str)] = &[
-    ("planned", "Planned", "○"),
-    ("in-progress", "In progress", "◐"),
-    ("blocked", "Blocked", "■"),
-    ("paused", "Paused", "‖"),
-    ("closed", "Closed", "✓"),
+const STATUS: &[(&str, &str, &str, Motion)] = &[
+    ("planned", "Planned", "○", Motion::Still),
+    ("in-progress", "In progress", "◐", Motion::Still),
+    ("blocked", "Blocked", "■", Motion::Glow),
+    ("paused", "Paused", "◇", Motion::Glow),
+    ("closed", "Closed", "✓", Motion::Still),
 ];
-const DECISION_STATES: &[(&str, &str, &str)] =
-    &[("open", "Open", "?"), ("answered", "Answered", "✓")];
+const DECISION_STATES: &[(&str, &str, &str, Motion)] = &[
+    ("open", "Open", "?", Motion::Still),
+    ("answered", "Answered", "✓", Motion::Still),
+];
 
 // Shown in place of "closed" for the matching close disposition; not a status.
-const CLOSURE_STATES: &[(&str, &str, &str)] = &[("rejected", "Rejected", "✕")];
+const CLOSURE_STATES: &[(&str, &str, &str, Motion)] =
+    &[("rejected", "Rejected", "✕", Motion::Still)];
 
 pub(crate) fn status_label(status: &str) -> &str {
     STATUS
         .iter()
         .chain(DECISION_STATES)
         .chain(CLOSURE_STATES)
-        .find(|(key, _, _)| *key == status)
-        .map_or(status, |(_, label, _)| label)
+        .find(|(key, _, _, _)| *key == status)
+        .map_or(status, |(_, label, _, _)| label)
 }
 
 pub(crate) fn status_glyph(status: &str) -> &str {
@@ -159,8 +162,57 @@ pub(crate) fn status_glyph(status: &str) -> &str {
         .iter()
         .chain(DECISION_STATES)
         .chain(CLOSURE_STATES)
-        .find(|(key, _, _)| *key == status)
-        .map_or("", |(_, _, glyph)| glyph)
+        .find(|(key, _, _, _)| *key == status)
+        .map_or("", |(_, _, glyph, _)| glyph)
+}
+
+/// How a state's glyph moves in a terminal: a stopped state that needs someone glows, the live
+/// state spins, resting and ended states stay still.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Motion {
+    Still,
+    Spin,
+    Glow,
+}
+
+/// The frames of the spinning glyph of a running flow; its still form is `●`.
+pub(crate) const SPIN_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+
+const FLOW_GLYPHS: &[(&str, &str, Motion)] = &[
+    ("absent", "◌", Motion::Still),
+    ("running", "●", Motion::Spin),
+    ("waiting", "◐", Motion::Glow),
+    ("paused", "◇", Motion::Glow),
+    ("closed", "✓", Motion::Still),
+];
+
+pub(crate) fn status_motion(status: &str) -> Motion {
+    STATUS
+        .iter()
+        .chain(DECISION_STATES)
+        .chain(CLOSURE_STATES)
+        .find(|(key, _, _, _)| *key == status)
+        .map_or(Motion::Still, |(_, _, _, motion)| *motion)
+}
+
+pub(crate) fn flow_state(row: &Value) -> &str {
+    row["flow_state"].as_str().unwrap_or("absent")
+}
+
+fn flow_entry(state: &str) -> &'static (&'static str, &'static str, Motion) {
+    FLOW_GLYPHS
+        .iter()
+        .find(|(key, _, _)| *key == state)
+        .unwrap_or_else(|| panic!("unknown flow state {state:?}"))
+}
+
+/// The still glyph of a flow state; a task without a flow has the state `absent`.
+pub(crate) fn flow_glyph(state: &str) -> &'static str {
+    flow_entry(state).1
+}
+
+pub(crate) fn flow_motion(state: &str) -> Motion {
+    flow_entry(state).2
 }
 const EVENTS: &[(&str, &str)] = &[
     ("created", "Task created"),
@@ -182,18 +234,148 @@ const EVENTS: &[(&str, &str)] = &[
     ("flow_budget_adopt", "Round budget set"),
     ("flow_pass_reserve", "Pass reserved"),
     ("flow_pass_finish", "Pass finished"),
-    ("artifact_add", "Artifact added"),
-    ("artifact_link", "Artifact linked"),
-    ("artifact_replace", "Artifact replaced"),
-    ("artifact_remove", "Artifact removed"),
+    ("artifact_add", "File added"),
+    ("artifact_link", "File linked"),
+    ("artifact_replace", "File replaced"),
+    ("artifact_remove", "File removed"),
     ("task_link", "Tasks linked"),
     ("task_unlink", "Tasks unlinked"),
     ("flow_retired", "Flow retired"),
     ("branch_archive", "Branch archived"),
-    ("branch_reopen", "Branch reopened"),
+    ("branch_reopen", "Branch restored"),
     ("archive", "Task archived"),
-    ("reopen", "Task reopened"),
+    ("reopen", "Task restored"),
 ];
+
+/// Verb of a timeline sentence per event type (book S30). `status` is used only when the
+/// event carries no `new_status`; otherwise the sentence is built from the status words.
+pub(crate) const EVENT_VERBS: &[(&str, &str)] = &[
+    ("created", "created"),
+    ("updated", "edited"),
+    ("note", "added a note to"),
+    ("log", "logged progress on"),
+    ("status", "changed status of"),
+    ("task_answer", "answered"),
+    ("task_reopen", "reopened the decision"),
+    ("archive", "archived"),
+    ("branch_archive", "archived"),
+    ("reopen", "restored"),
+    ("branch_reopen", "restored"),
+    ("move", "moved"),
+    ("import", "imported"),
+    ("task_link", "linked"),
+    ("task_unlink", "unlinked"),
+    ("artifact_add", "stored"),
+    ("artifact_replace", "replaced"),
+    ("artifact_link", "linked"),
+    ("artifact_remove", "removed"),
+    ("flow_start", "started a flow on"),
+    ("flow_pause", "paused the flow on"),
+    ("flow_await", "is waiting for a reply on"),
+    ("flow_resume", "resumed the flow on"),
+    ("flow_close", "closed the flow on"),
+    ("flow_retired", "retired the flow on"),
+    ("flow_budget_adopt", "set a budget on"),
+    ("flow_pass_reserve", "started pass"),
+    ("flow_pass_finish", "finished pass"),
+];
+
+/// Overrides of `EVENT_VERBS` when the task of the event is a decision.
+pub(crate) const DECISION_EVENT_VERBS: &[(&str, &str)] = &[("created", "asked")];
+
+/// Overrides of `EVENT_VERBS` when the actor is the owner, who reads as "You" (book S10).
+pub(crate) const OWNER_EVENT_VERBS: &[(&str, &str)] =
+    &[("flow_await", "are waiting for a reply on")];
+
+pub(crate) struct TimelineGroup {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub events: &'static [&'static str],
+    pub default: bool,
+}
+
+/// Timeline filter groups in the order of book S29.
+pub(crate) const TIMELINE_GROUPS: &[TimelineGroup] = &[
+    TimelineGroup {
+        key: "status",
+        label: "Status",
+        events: &["status"],
+        default: true,
+    },
+    TimelineGroup {
+        key: "notes",
+        label: "Notes",
+        events: &["note"],
+        default: true,
+    },
+    TimelineGroup {
+        key: "logs",
+        label: "Logs",
+        events: &["log"],
+        default: false,
+    },
+    TimelineGroup {
+        key: "decisions",
+        label: "Decisions",
+        events: &["created", "task_answer", "task_reopen"],
+        default: true,
+    },
+    TimelineGroup {
+        key: "files",
+        label: "Files",
+        events: &[
+            "artifact_add",
+            "artifact_replace",
+            "artifact_link",
+            "artifact_remove",
+        ],
+        default: true,
+    },
+    TimelineGroup {
+        key: "flows",
+        label: "Flows",
+        events: &[
+            "flow_start",
+            "flow_pause",
+            "flow_await",
+            "flow_resume",
+            "flow_close",
+            "flow_retired",
+            "flow_budget_adopt",
+            "flow_pass_reserve",
+            "flow_pass_finish",
+        ],
+        default: true,
+    },
+    TimelineGroup {
+        key: "lifecycle",
+        label: "Lifecycle",
+        events: &[
+            "created",
+            "updated",
+            "archive",
+            "reopen",
+            "branch_archive",
+            "branch_reopen",
+            "move",
+            "task_link",
+            "task_unlink",
+            "import",
+        ],
+        default: true,
+    },
+];
+
+/// Group of a `created` event: a decision's creation is in Decisions, any other in Lifecycle.
+pub(crate) struct CreatedGroups {
+    pub decision: &'static str,
+    pub otherwise: &'static str,
+}
+
+pub(crate) const CREATED_GROUPS: CreatedGroups = CreatedGroups {
+    decision: "decisions",
+    otherwise: "lifecycle",
+};
 
 const KINDS: &[(&str, &str)] = &[
     ("task", "Task"),
@@ -217,11 +399,11 @@ const RELATIONS: &[(&str, &str)] = &[
     ("duplicate", "Duplicates"),
     ("relate", "Relates to"),
 ];
-const FLOWS: &[(&str, &str)] = &[
+pub(crate) const FLOWS: &[(&str, &str)] = &[
     ("absent", "No flow"),
     ("running", "Running"),
     ("paused", "Paused"),
-    ("waiting", "Awaiting input"),
+    ("waiting", "Waiting"),
     ("closed", "Closed"),
 ];
 pub(crate) const ATTENTION_SECTIONS: [(&str, &str, &str); 4] = [
@@ -313,20 +495,27 @@ pub(crate) fn module() -> String {
                 .collect(),
         )
     }
-    let states: Vec<_> = STATUS.iter().map(|&(key, label, _)| (key, label)).collect();
+    let states: Vec<_> = STATUS
+        .iter()
+        .map(|&(key, label, _, _)| (key, label))
+        .collect();
     let decisions: Vec<_> = DECISION_STATES
         .iter()
-        .map(|&(key, label, _)| (key, label))
+        .map(|&(key, label, _, _)| (key, label))
         .collect();
     let closures: Vec<_> = CLOSURE_STATES
         .iter()
-        .map(|&(key, label, _)| (key, label))
+        .map(|&(key, label, _, _)| (key, label))
         .collect();
     let glyphs: Vec<_> = STATUS
         .iter()
         .chain(DECISION_STATES)
         .chain(CLOSURE_STATES)
-        .map(|&(key, _, glyph)| (key, glyph))
+        .map(|&(key, _, glyph, _)| (key, glyph))
+        .collect();
+    let flow_glyphs: Vec<_> = FLOW_GLYPHS
+        .iter()
+        .map(|&(key, glyph, _)| (key, glyph))
         .collect();
     let mut module = String::new();
     let op = crate::operations::lookup("timeline").expect("registered timeline");
@@ -338,7 +527,18 @@ pub(crate) fn module() -> String {
     for (name, values) in [
         ("status", states.as_slice()),
         ("statusGlyphs", glyphs.as_slice()),
+        ("flowGlyphs", flow_glyphs.as_slice()),
         ("events", EVENTS),
+        ("eventVerbs", EVENT_VERBS),
+        ("decisionEventVerbs", DECISION_EVENT_VERBS),
+        ("ownerEventVerbs", OWNER_EVENT_VERBS),
+        (
+            "createdGroups",
+            &[
+                ("decision", CREATED_GROUPS.decision),
+                ("other", CREATED_GROUPS.otherwise),
+            ],
+        ),
         ("decisions", decisions.as_slice()),
         ("closures", closures.as_slice()),
         ("kinds", KINDS),
@@ -359,7 +559,26 @@ pub(crate) fn module() -> String {
         json!(ARCHIVE_DISPOSITIONS)
     ));
     module.push_str(&format!("export const taskView = {};\n", json!(TASK_VIEW)));
-    module.push_str(r#"export function authorLabel(value) {
+    module.push_str(&format!(
+        "export const spinFrames = {};\n",
+        json!(SPIN_FRAMES)
+    ));
+    let groups: Vec<_> = TIMELINE_GROUPS
+        .iter()
+        .map(|group| {
+            json!({"key": group.key, "label": group.label, "events": group.events, "default": group.default})
+        })
+        .collect();
+    module.push_str(&format!(
+        "export const timelineGroups = {};\n",
+        json!(groups)
+    ));
+    module.push_str(r#"export function displayStatus(row) {
+  if (typeof row.status !== "string") return undefined;
+  if (row.type === "decision") return row.resolution ?? (row.status === "closed" ? "answered" : "open");
+  return row.status === "closed" && row.disposition === "rejected" ? "rejected" : row.status;
+}
+export function authorLabel(value) {
   if (!value) return "Unknown";
   if (value.kind === "owner") return "Owner";
   if (typeof value.agent === "string" && typeof value.session === "string") return value.agent + " (session " + value.session + ")";
@@ -414,7 +633,122 @@ mod tests {
         assert_eq!(display_status(&reopened), Some("planned"));
         let decision = json!({"type":"decision","status":"closed","disposition":"rejected"});
         assert_eq!(display_status(&decision), Some("answered"));
-        assert!(STATUS.iter().all(|(key, _, _)| *key != "rejected"));
+        assert!(STATUS.iter().all(|(key, _, _, _)| *key != "rejected"));
+    }
+
+    fn exported(name: &str) -> Value {
+        let module = module();
+        let prefix = format!("export const {name} = ");
+        let line = module
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("module exports no {name}"));
+        serde_json::from_str(line.strip_suffix(';').expect("terminated export")).unwrap()
+    }
+
+    #[test]
+    fn module_exports_event_verbs_and_timeline_groups() {
+        let verbs = exported("eventVerbs");
+        assert_eq!(verbs["note"], "added a note to");
+        assert_eq!(verbs["flow_await"], "is waiting for a reply on");
+        assert_eq!(verbs["status"], "changed status of");
+        assert_eq!(exported("decisionEventVerbs"), json!({"created": "asked"}));
+        assert_eq!(
+            exported("ownerEventVerbs"),
+            json!({"flow_await": "are waiting for a reply on"})
+        );
+        assert_eq!(
+            exported("createdGroups"),
+            json!({"decision": "decisions", "other": "lifecycle"})
+        );
+        let groups = exported("timelineGroups");
+        let groups = groups.as_array().unwrap();
+        let keys: Vec<_> = groups.iter().map(|g| g["key"].as_str().unwrap()).collect();
+        assert_eq!(
+            keys,
+            [
+                "status",
+                "notes",
+                "logs",
+                "decisions",
+                "files",
+                "flows",
+                "lifecycle"
+            ]
+        );
+        let defaults: Vec<_> = groups.iter().map(|g| g["default"] == true).collect();
+        assert_eq!(defaults, [true, true, false, true, true, true, true]);
+        let in_groups = |event: &str| {
+            groups
+                .iter()
+                .filter(|g| g["events"].as_array().unwrap().iter().any(|e| e == event))
+                .count()
+        };
+        for event in exported("timelineTypes").as_array().unwrap() {
+            let event = event.as_str().unwrap();
+            let expected = if event == "created" { 2 } else { 1 };
+            assert_eq!(in_groups(event), expected, "{event}");
+            assert!(verbs.get(event).is_some(), "{event} has no verb");
+        }
+    }
+
+    #[test]
+    fn rejected_fixture_reads_as_rejected() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/rejected-task.json")).unwrap();
+        let label = |row: Value| status_label(display_status(&row).unwrap()).to_owned();
+        assert_eq!(label(fixture["task"].clone()), fixture["expected"]["task"]);
+        for name in ["status_event", "reopen_event"] {
+            let event = &fixture[name];
+            let from = label(json!({
+                "type": event["task_type"],
+                "status": event["previous_status"],
+                "disposition": event["previous_disposition"],
+            }));
+            let to = label(json!({
+                "type": event["task_type"],
+                "status": event["new_status"],
+                "disposition": event["patch"]["disposition"],
+            }));
+            assert_eq!(
+                format!("changed status from {from} to {to} on"),
+                fixture["expected"][name]
+            );
+        }
+    }
+
+    #[test]
+    fn module_exports_flow_glyphs_and_spin_frames() {
+        let glyphs = exported("flowGlyphs");
+        let expected: Value = FLOW_GLYPHS
+            .iter()
+            .map(|&(state, glyph, _)| (state, json!(glyph)))
+            .collect();
+        assert_eq!(glyphs, expected);
+        for (state, _) in FLOWS {
+            assert_eq!(glyphs[state], flow_glyph(state), "{state}");
+        }
+        assert_eq!(exported("spinFrames"), json!(SPIN_FRAMES));
+    }
+
+    #[test]
+    fn flow_waiting_reads_waiting() {
+        assert_eq!(exported("flows")["waiting"], "Waiting");
+    }
+
+    #[test]
+    fn event_labels_follow_the_book_words() {
+        for (event, label) in [
+            ("artifact_add", "File added"),
+            ("artifact_link", "File linked"),
+            ("artifact_replace", "File replaced"),
+            ("artifact_remove", "File removed"),
+            ("reopen", "Task restored"),
+            ("branch_reopen", "Branch restored"),
+        ] {
+            assert_eq!(event_label(event), label, "{event}");
+            assert_eq!(exported("events")[event], label, "{event}");
+        }
     }
 
     #[test]

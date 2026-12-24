@@ -66,7 +66,7 @@ def bounds(cli, mcp, project):
                                dict(project=str(project), ifRevision=False if value is None else value, **change))
         assert status == 400 and refusal["code"] == "invalid_argument" and refusal["fix"], refusal
         if value == -1:
-            assert refusal == {**result, "detail": None}
+            assert refusal == {**result, "detail": None, "cause": None}
         elif value is None:
             assert "expected a number or string, got boolean" in refusal["message"], refusal
         else:

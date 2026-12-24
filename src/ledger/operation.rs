@@ -60,10 +60,11 @@ impl Ledger {
         mut args: Map<String, Value>,
         search: &dyn SearchEngine,
     ) -> Result<Value> {
-        for key in ["project", "to_project"] {
-            if let Some(Value::String(path)) = args.get_mut(key) {
-                *path = Self::canonical_project(path)?;
-            }
+        if let Some(Value::String(path)) = args.get_mut("project") {
+            *path = self.resolve_project(path)?;
+        }
+        if let Some(Value::String(path)) = args.get_mut("to_project") {
+            *path = self.canonical_registered(path, &self.projects()?)?;
         }
         let project = args
             .get("project")

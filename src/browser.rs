@@ -152,7 +152,7 @@ const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const STYLESHEET: &str = "text/css; charset=utf-8";
 
 /// Portal assets: served path, content type and body.
-static ASSETS: [(&str, &str, &str); 16] = [
+static ASSETS: [(&str, &str, &str); 18] = [
     (
         "/api/browser.mjs",
         JAVASCRIPT,
@@ -163,9 +163,15 @@ static ASSETS: [(&str, &str, &str); 16] = [
         "image/svg+xml",
         include_str!("admin/favicon.svg"),
     ),
+    (
+        "/admin/commands.js",
+        JAVASCRIPT,
+        include_str!("admin/commands.js"),
+    ),
     ("/admin/app.js", JAVASCRIPT, include_str!("admin/app.js")),
     ("/admin/api.js", JAVASCRIPT, include_str!("admin/api.js")),
     ("/admin/dom.js", JAVASCRIPT, include_str!("admin/dom.js")),
+    ("/admin/rail.js", JAVASCRIPT, include_str!("admin/rail.js")),
     ("/admin/tree.js", JAVASCRIPT, include_str!("admin/tree.js")),
     (
         "/admin/project.js",
@@ -291,7 +297,11 @@ pub async fn serve(port: u16, search: crate::search::SearchOptions) -> Result<()
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, JAVASCRIPT)],
-                    crate::vocabulary::module(),
+                    format!(
+                        "export const daemonVersion = \"{}\";\n{}",
+                        env!("CARGO_PKG_VERSION"),
+                        crate::vocabulary::module()
+                    ),
                 )
             }),
         )

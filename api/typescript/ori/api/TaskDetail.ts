@@ -1316,7 +1316,7 @@ export class TaskDetail_UEBACodec {
                 TaskCounts_UEBACodec.instance.encode(ctx, value.counts, buffer);
                 const after = buffer.position();
                 const length = after - before;
-                if (!(length === 49)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length === 65)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 
             }
             {

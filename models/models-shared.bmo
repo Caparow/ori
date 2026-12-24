@@ -19,6 +19,7 @@ data Failure {
   message: str
   fix: str
   detail: opt[FailureDetail]
+  cause: opt[str]
 }
 
 data PassReference {
@@ -92,6 +93,8 @@ data PendingDecision {
 
 data TaskCounts {
   children: i64
+  childDone: i64
+  childTotal: i64
   decisions: i64
   notes: i64
   logs: i64
@@ -131,6 +134,8 @@ data TaskSummary {
   revision: i64
   archived: bit
   hasChildren: bit
+  childDone: i64
+  childTotal: i64
   desc: opt[str]
   needsInput: bit
   next: opt[str]
@@ -144,6 +149,8 @@ data TaskSummary {
   disposition: opt[str]
   context: opt[bit]
   continuations: opt[lst[Continuation]]
+  flowState: opt[str]
+  waitKey: opt[str]
 }
 
 data DecisionSummary {
@@ -232,11 +239,14 @@ data AttentionItem {
   type: str
   title: str
   status: str
+  severity: opt[str]
   root: TaskRef
   ancestors: opt[lst[TaskRef]]
   ancestorsOmitted: opt[i64]
   reason: opt[str]
   recordedAt: opt[str]
+  flowState: opt[str]
+  waitKey: opt[str]
 }
 
 data DashboardCounts {
@@ -246,6 +256,8 @@ data DashboardCounts {
   inProgress: i64
   needsInput: i64
   runningFlows: i64
+  waitingFlows: opt[i64]
+  attention: i64
   states: map[str,i64]
   projects: i64
   activeProjects: i64
@@ -258,6 +270,7 @@ data DashboardCounts {
 data ProjectSummary {
   project: str
   key: opt[str]
+  defaultKey: opt[str]
   lastActivityAt: opt[str]
   error: opt[Failure]
   openTasks: opt[i64]
@@ -266,6 +279,8 @@ data ProjectSummary {
   inProgress: opt[i64]
   needsInput: opt[i64]
   runningFlows: opt[i64]
+  waitingFlows: opt[i64]
+  attention: opt[i64]
   states: opt[map[str,i64]]
 }
 
@@ -478,6 +493,7 @@ data Event {
   reason: opt[str]
   status: opt[str]
   previousStatus: opt[str]
+  previousDisposition: opt[str]
   newStatus: opt[str]
   artifact: opt[Artifact]
   originalOwner: opt[str]
@@ -536,6 +552,7 @@ data SearchHit {
   taskId: opt[str]
   taskTitle: opt[str]
   taskStatus: opt[str]
+  taskArchived: opt[bit]
   taskType: opt[str]
   sourceId: opt[i64]
   sourceKey: opt[str]
@@ -555,4 +572,6 @@ data SearchHit {
   score: opt[f64]
   matchedBy: opt[lst[str]]
   highlights: opt[lst[Highlight]]
+  flowState: opt[str]
+  waitKey: opt[str]
 }
