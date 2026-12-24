@@ -1,15 +1,19 @@
+import { TREE_PROBLEMS_SOURCE } from "./support/browse.mjs";
+import { dotColours, press, queryCollapse, returnsToRow, rovingStop } from "./support/tree-scenarios.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, readRequest, methodPath, clippedByAncestor, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { stopProcess } from "./support/browser.mjs";
+import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, STAGE_MAX_WIDTH, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
+import { adminApi, readRequest, methodPath, clippedByAncestor, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-workspace-")));
 const session = portalSession(directory);
 const { evaluate, wait, navigate, reload, forEachLayout, checkScreen, previewsActivate, captureRequests } = session;
 const js = JSON.stringify;
-const PHONE_WIDTH = 390;
 const OWNER = Object.freeze({ kind: "owner" });
 const TASKS = "#view [data-view=tasks]";
 const FLOWS = "#view [data-view=flows]";
@@ -22,7 +26,12 @@ const LOAD = TASKS + ' [data-focus="workspace-load-more"]';
 const SEARCH = TASKS + ' [data-focus="workspace-task-text"]';
 const FLOW_ROW = FLOWS + " .qrow";
 const PROJECT_ROW = PROJECTS + " .workspace-project-row";
-const FIX = "Check the project folder, restore access and refresh.";
+const HEAD = " .workspace-group-head";
+const COUNT = HEAD + " .workspace-group-count";
+const UNFILTERED_EMPTY = "No tasks in this segment";
+const UNFILTERED_EMPTY_HINT = "Switch the archive segment or create a new task.";
+const COLLAPSED_KEY = "workspace.collapsed";
+const FIX = "Check the project folder and restore access, or restore the .ori folder and its ledger from a consistent backup, then retry.";
 const ORDER = Object.freeze({ waiting: 0, running: 1, paused: 2, closed: 3 });
 const SEGMENTS = Object.freeze(["active", "waiting", "running", "paused", "closed", "all"]);
 let seeded;
@@ -35,7 +44,12 @@ const exists = (selector) => evaluate("Boolean(document.querySelector(" + js(sel
 const ready = (selector) => wait(() => exists(selector), selector);
 const text = (selector) => prop(selector, "innerText");
 const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
-const click = (selector) => evaluate("document.querySelector(" + js(selector) + ").click()");
+async function click(selector) {
+  const result = await session.cdp("Runtime.evaluate", {
+    expression: "document.querySelector(" + js(selector) + ").click()", userGesture: true,
+  });
+  assert(!result.exceptionDetails, result.exceptionDetails?.exception.description);
+}
 const withProject = (selector, project) => selector + "[data-project=" + js(project) + "]";
 const group = (project) => withProject(GROUP, project);
 const taskRow = (project, id) => group(project) + TREE_ROW + "[data-task-id=" + js(id) + "]";
@@ -60,8 +74,8 @@ async function fill(selector, next, event) {
 
 async function panelWidth(view) {
   const width = await evaluate("Math.round(document.querySelector('#view [data-view=" + view + "] .panel').getBoundingClientRect().width)");
-  assert(width <= 1036, view + " panel width " + width);
-  if (await evaluate("innerWidth") >= 1440) assert.equal(width, 1036, view + " panel is 1036 px wide at 1440, as in the mock");
+  assert(width <= STAGE_MAX_WIDTH, view + " panel width " + width);
+  if (await evaluate("innerWidth") === DESKTOP_VIEWPORT_WIDTH) assert.equal(width, 1148, view + " fills the stage");
 }
 
 async function screen(known) {
@@ -80,7 +94,7 @@ async function taskGroups(base, fixture, status) {
   await navigate(address(base, "tasks"));
   await ready(GROUP);
   const sub = await text("#view [data-view=tasks] .page-head .sub");
-  assert(sub.includes("Every project's tree, in the same order as on its project page"), sub);
+  assert(sub.includes("Hierarchical task ledger across all readable projects"), sub);
   assert.doesNotMatch(sub, /open top-level/i, "All tasks subtitle omits physical open top-level count");
   const { BCN, ATL, ATL2 } = fixture.projects;
   while (await exists(LOAD)) await loadMore();
@@ -90,14 +104,17 @@ async function taskGroups(base, fixture, status) {
   const presentIds = new Set(await evaluate(`[...document.querySelectorAll(${js(GROUP + TREE_ROW)})].map(e=>e.dataset.taskId)`));
   assert.deepEqual(decisionIds.filter((id) => presentIds.has(id)), [], "Zero decisions in All tasks");
   const groups = await evaluate(`[...document.querySelectorAll(${js(GROUP)})].map(e=>({
-    project:e.dataset.project, shown:e.querySelector('.workspace-group-head .faint').innerText,
-    matches:e.querySelectorAll('[role=treeitem]:not(.context)').length, open:e.querySelector('.workspace-open-project').innerText
+    project:e.dataset.project, name:e.querySelector('.workspace-group-head b').textContent,
+    count:e.querySelector('.workspace-group-count').textContent,
+    matches:e.querySelectorAll('[role=treeitem]:not(.context)').length, open:e.querySelector('.workspace-open-project').title,
+    inRows:e.querySelectorAll('.tree-project').length
   }))`);
   const want = status.projects.filter((row) => [BCN, ATL, ATL2].includes(row.project)).map((row) => row.project);
   assert.deepEqual(groups.map((entry) => entry.project), want, "One group per project in daemon order");
   for (const entry of groups) {
-    assert.equal(entry.shown, entry.matches + " shown");
-    assert.equal(entry.open, "Open project");
+    assert.equal(entry.count, entry.matches === 1 ? "1 task" : entry.matches + " tasks", "A complete unfiltered group counts its tasks");
+    assert.equal(entry.open, entry.project);
+    assert.equal(entry.inRows, 0, "Rows carry no project label");
   }
   assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(GROUP + ' [data-task-id="ATL-T-1"]')})]
     .map(e=>[e.closest('[data-project]').dataset.project,e.querySelector('.title').textContent]).sort()`),
@@ -141,26 +158,33 @@ async function filteredPaging(base, api) {
   await navigate(address(base, "tasks", { wtype: "task" }));
   await ready(LOAD);
   const branch = await evaluate(`(()=>{
-    const candidates=document.querySelectorAll(${js(GROUP + TREE_ROW + '[aria-expanded=true] + [role=treeitem]:not(.context)')});
-    const child=[...candidates].find(e=>Number(e.getAttribute('aria-level'))>Number(e.previousElementSibling.getAttribute('aria-level')));
-    if(!child)return null;
-    return {project:child.closest('.workspace-task-group').dataset.project,
-      parent:child.previousElementSibling.dataset.taskId,task:child.dataset.taskId};
+    const rows=[...document.querySelectorAll(${js(GROUP + TREE_ROW + ":not([hidden])")})];
+    const index=rows.findIndex((child,i)=>i && !child.classList.contains("context") &&
+      rows[i-1].ariaExpanded==="true" && Number(child.ariaLevel)===Number(rows[i-1].ariaLevel)+1);
+    if(index<0)return null;
+    return {project:rows[index].closest('.workspace-task-group').dataset.project,
+      parent:rows[index-1].dataset.taskId,task:rows[index].dataset.taskId};
   })()`);
   assert(branch, "A matching child under an expanded parent on page one");
   const match = taskRow(branch.project, branch.task);
   const disc = taskRow(branch.project, branch.parent) + " button.disc";
-  const collapse = async () => {
-    assert(await exists(disc));
-    assert(await exists(match + ":not([hidden])"));
-    await click(disc);
-    await ready(match + "[hidden]");
-  };
-  await collapse();
+  assert(await exists(disc));
+  assert(await exists(match + ":not([hidden])"));
+  await click(disc);
+  await ready(match + "[hidden]");
   await loadMore();
-  await collapse();
-  await api("task_note", { project: branch.project, task: branch.task, text: "Check progress", author: OWNER });
+  assert(await exists(match + "[hidden]"), "A branch collapsed under a filter stays collapsed after Load more");
+  await replaced(() => api("task_note", { project: branch.project, task: branch.task, text: "Check progress", author: OWNER }));
+  assert(await exists(match + "[hidden]"), "A branch collapsed under a filter stays collapsed after an owner write");
+  await fill(SEARCH, " ", "input");
   await ready(match + ":not([hidden])");
+}
+
+/** Wait until the rows are rendered again after action, which changes the ledger. */
+async function replaced(action) {
+  await evaluate("window.replacedMark=document.querySelector(" + js(GROUP + " .tree-rows") + ")");
+  await action();
+  await wait(() => evaluate("!window.replacedMark.isConnected"), "A live refresh renders the groups again");
 }
 
 async function filteredReload(base, fixture) {
@@ -239,16 +263,17 @@ async function filters(base, fixture) {
     getComputedStyle(document.querySelector(${js(match + " .title")})).color`), "An ancestor of a match is dimmed");
   assert.equal(await prop(match, "hidden"), false);
   const groupCount = await evaluate(`document.querySelectorAll(${js(group(project) + TREE_ROW + ":not(.context)")}).length`);
-  assert.equal(await text(group(project) + " .workspace-group-head .faint"), groupCount + " shown");
+  assert.equal(await text(group(project) + COUNT), groupCount + " matching", "A context filter counts the matching rows");
 
   await setFilter("wtype", "task", () => ready(context + ":not(.context)"), "type", "task",
     () => fill(focus("wtype"), "task", "change"));
-  const description = context + " .desc";
-  const roots = await setFilter("wroot", "1", () => ready(context + ":not([aria-expanded]) .desc"),
+  assert.equal(await text(focus("wroot")), "Top-level only");
+  const roots = await setFilter("wroot", "1", () => ready(context + ":not([aria-expanded])"),
     "root", true, () => click(focus("wroot")));
-  assert.match(await prop(description, "textContent"), /^Verify the light sequence\./);
-  const wide = await prop(TASKS + " .workspace-tasks-panel", "clientWidth") > 680;
-  assert.equal(await prop(description, "checkVisibility()"), wide, "Descriptions appear only above 680px");
+  await click(context + " .title");
+  await contains(MODAL, "Verify the light sequence.");
+  await session.clickByName("button", "Close");
+  await wait(async () => !await exists(MODAL), "Root detail returns to filters");
   assert.equal(roots.type, "task");
   assert.equal(Object.hasOwn(roots, "tree_context"), false);
   assert.equal(await evaluate(`[...document.querySelectorAll(${js(GROUP + TREE_ROW)})].every(e=>e.getAttribute('aria-level')==='1'&&!e.hasAttribute('aria-expanded'))`), true);
@@ -270,6 +295,9 @@ async function filters(base, fixture) {
     await exists(taskRow(project, ids.root)) && !await exists(taskRow(project, ids.blocks_many)), "Text filter results"),
   "text", "Ship the beacon firmware", () => fill(SEARCH, "Ship the beacon firmware", "input"));
   assert.equal(await exists(taskRow(project, ids.blocks_many)), false);
+  await navigate(base + "?" + new URLSearchParams({ view: "project", project, tab: "tasks" }));
+  await ready('[data-focus="tree-subfilter:proot"]');
+  assert.equal(await text('[data-focus="tree-subfilter:proot"]'), "Top-level only");
   await screen(fixture.known);
 }
 
@@ -362,10 +390,10 @@ async function flowPages(base, flows, fixture) {
   assert.deepEqual(segmentCounts, SEGMENTS.map((key) => [key, forState(key).length]));
 
   const visible = () => evaluate(`[...document.querySelectorAll(${js(FLOW_ROW)})].map(e=>[
-    e.dataset.project,e.dataset.taskId,e.querySelector('.fstate').dataset.state,e.querySelector('time')?.dateTime??null])`);
+    e.dataset.project,e.dataset.taskId,e.querySelector('.fstate').dataset.state])`);
   const expected = (key) => forState(key).sort((a, b) =>
     ORDER[a.state] - ORDER[b.state] || (b.since ? Date.parse(b.since) : -Infinity) - (a.since ? Date.parse(a.since) : -Infinity))
-    .map((row) => [row.project, row.task_id, row.state, row.since]);
+    .map((row) => [row.project, row.task_id, row.state]);
   assert(forState("running").length > 1 && new Set(forState("running").map((row) => row.since)).size > 1,
     "The fixture can distinguish newest-first ordering within a state");
   assert.deepEqual(await visible(), expected("active"), "Flow state order and newest since first within a state");
@@ -373,15 +401,17 @@ async function flowPages(base, flows, fixture) {
 
   const { root, pass_child: child, paused, wait_child: waiting, closed_flow: closed } = fixture.ids.BCN;
   const project = fixture.projects.BCN;
-  assert.match(await text(flowRow(project, waiting) + " .reason"), /Waiting for harbour-master-reply: Harbour master confirms the characteristic\./);
-  assert.match(await text(flowRow(project, paused) + " .reason"), /Handoff: Pier sections 1-4 surveyed\./);
-  assert.equal(await text(flowRow(project, child) + " .ctx"), "BCN / Release the harbour beacon / Commission the lantern");
-  assert.match(await text(flowRow(project, root) + " .side-meta"), /since\s/);
+  assert.match(await text(flowRow(project, waiting) + " .ctx"), /Waiting for harbour-master-reply: Harbour master confirms the characteristic\./);
+  assert.match(await text(flowRow(project, paused) + " .ctx"), /Handoff: Pier sections 1-4 surveyed\./);
+  assert.equal(await text(flowRow(project, child) + " .ctx"), "BCN");
+  assert.match(await attr(flowRow(project, root), "title"), /^Since /);
   const budget = flowRow(project, root) + " .workspace-flow-budget";
   assert.equal(await attr(budget + " .meter", "data-size"), "mini");
   const due = await evaluate(`new Date(${js(fixture.dates.deadline)}).toLocaleDateString('en-GB',{day:'numeric',month:'short'})`);
-  assert.equal(await text(budget + " .budget-text"), "3 of 8 rounds, 1 in progress, due " + due);
-  assert.equal(await text(flowRow(project, child) + " .workspace-flow-budget"), "Counts against the budget of " + root);
+  assert.equal(await text(budget + " .budget-text"), "4/8 rounds");
+  const budgetTitle = await attr(budget + " .budget-text", "title");
+  assert(budgetTitle.includes("3 of 8 rounds used, 1 in progress") && budgetTitle.includes(due), budgetTitle);
+  assert.equal(await text(flowRow(project, child) + " .workspace-flow-budget"), "↳ " + root);
 
   const request = await captureRequests(async () => {
     await click(focus("fstate", "closed"));
@@ -391,7 +421,7 @@ async function flowPages(base, flows, fixture) {
     "A segment change reuses the overview and makes no operation request");
   assert.equal(await query("fstate"), "closed");
   assert.deepEqual(await visible(), expected("closed"));
-  assert.equal(await text(flowRow(project, closed) + " .reason"), "Outcome: Fog signal tested and accepted.");
+  assert((await text(flowRow(project, closed) + " .ctx")).endsWith("Outcome: Fog signal tested and accepted."));
   for (const key of ["waiting", "running", "paused", "all"]) {
     await click(focus("fstate", key));
     await wait(async () => await attr(focus("fstate", key), "aria-pressed") === "true", "Flow segment " + key);
@@ -429,25 +459,21 @@ async function projectPages(base, fixture, flows, register, api) {
   assert.deepEqual(await visible(), status.projects.map((row) => row.project));
   for (const row of status.projects) {
     const selector = withProject(PROJECT_ROW, row.project);
-    assert.match(await text(selector + " .workspace-project-name"), new RegExp("Key " + row.key));
+    assert.equal(await text(selector + " .workspace-project-name .faint"), row.key);
     assert.equal(await text(selector + " .workspace-project-name .id"), row.project);
+    const counts = selector + " .workspace-project-counts";
+    const states = await attr(counts, "title");
     for (const [state, amount] of Object.entries(row.states)) {
-      assert((await text(selector + " .workspace-project-counts")).toLowerCase().includes(amount + " " + state.replace("-", " ")));
+      assert(states.includes(amount + " " + state.replace("-", " ")));
     }
     const active = flows.filter((flow) => flow.project === row.project && flow.state !== "closed").length;
-    if (active) assert.match(await text(selector + " .workspace-project-counts"), new RegExp(active + " active flow"));
-    const states = ["planned", "in-progress", "blocked", "paused"].filter((state) => row.states[state] > 0)
-      .map((state) => row.states[state] + " " + state.replace("-", " ")).join(", ");
-    if (states) {
-      assert.equal(await text(selector + " .workspace-project-counts"),
-        states + (active ? "; " + active + (active === 1 ? " active flow" : " active flows") : ""),
-        "Counts read planned, in progress, blocked, paused, then active flows");
-    }
-    if (row.open_decisions) assert.match(await text(selector + " .need"), new RegExp(row.open_decisions + " open decision"));
+    assert((await text(counts)).includes(row.open_tasks + " open"));
+    assert((await text(counts)).includes(active + " flow"));
+    assert((await text(counts)).includes(" · " + row.open_decisions + " dec · "));
     if (row.last_activity_at) assert.equal(await attr(selector + " time", "datetime"), row.last_activity_at);
   }
   assert.equal(await text(harbour + " .workspace-project-side"), "No changes yet");
-  assert.equal(await text(harbour + " .workspace-project-counts"), "No tasks yet");
+  assert.match(await text(harbour + " .workspace-project-counts"), /0 open/);
   await screen(fixture.known);
 
   await click(withProject(PROJECT_ROW, fixture.projects.BCN) + " a");
@@ -461,7 +487,7 @@ async function projectPages(base, fixture, flows, register, api) {
   await checkScreen(fixture.known);
   if (!register) {
     await session.clickByName("button", "Close");
-    await wait(async () => !await exists(MODAL), "Close Register a project");
+    await wait(async () => !await exists(MODAL), "Close Register project");
     return;
   }
 
@@ -487,10 +513,22 @@ async function errorsAndRetry(base, fixture) {
     await rename(project, parked);
     try {
       await navigate(address(base, view));
-      await contains(row + " .readerr", "Cannot read the project folder");
-      assert((await text(row + " .readerr")).includes(FIX), view + " shows the daemon fix");
+      if (view === "projects") {
+        await contains(row + " .workspace-project-error", "Cannot read the project: ");
+        assert.equal(await exists(row + " .readerr"), false, "The Projects row states the failure in one line, with no banner");
+        assert.equal(await exists(row + " button"), false, "The Projects row has no Retry; the project page holds it");
+        assert.equal(await text(row + " .chip"), "Unreadable");
+        assert(await exists(withProject(PROJECT_ROW, fixture.projects.BCN)), "Other projects stay visible");
+        await checkScreen(fixture.known);
+        continue;
+      }
+      await contains(row + " .readerr", "could not be read: ");
+      const banner = await text(row + " .readerr");
+      assert.match(banner.replaceAll(project, "PROJECT_DIRECTORY"), /could not be read: [^.]*\.\s+[A-Z]/, view + " joins the cause into one sentence: " + banner);
+      assert(!banner.includes("Cannot read the project: "), view + " states the failure once: " + banner);
+      assert(banner.includes(FIX), view + " shows the daemon fix");
       assert.equal(await text(row + " .readerr button"), "Retry");
-      assert(await exists(withProject(view === "tasks" ? GROUP : PROJECT_ROW, fixture.projects.BCN)), "Other projects stay visible");
+      assert(await exists(withProject(GROUP, fixture.projects.BCN)), "Other projects stay visible");
       await checkScreen(fixture.known);
     } finally {
       await rename(parked, project);
@@ -501,6 +539,104 @@ async function errorsAndRetry(base, fixture) {
     await contains("#toasts", "ATL2 is readable again.");
     await screen(fixture.known);
   }
+  await navigate(address(base, "projects"));
+  await ready(withProject(PROJECT_ROW, project) + " time");
+  assert.equal(await exists(withProject(PROJECT_ROW, project) + " .workspace-project-error"), false, "A readable project row has no error line");
+  await screen(fixture.known);
+}
+
+/** Every status chip prints the glyph the daemon serves for its status; Paused reads ◇. */
+async function chipGlyphs(base, fixture) {
+  await navigate(address(base, "tasks", { wfilter: "all" }));
+  await ready(taskRow(fixture.projects.BCN, fixture.ids.BCN.paused));
+  const chips = await evaluate(`import("/admin/vocabulary.js").then((vocabulary) =>
+    [...document.querySelectorAll("#view .chip[data-status]")].map((chip) => ({ status: chip.dataset.status,
+      glyph: chip.querySelector(".chip-glyph")?.textContent ?? null, served: vocabulary.statusGlyphs[chip.dataset.status] })))`);
+  assert(chips.length > 0, "Status chips are on the page");
+  for (const chip of chips) if (chip.status !== "blocked" || chip.glyph !== null) assert.equal(chip.glyph, chip.served, "The " + chip.status + " chip prints the served glyph");
+}
+
+/** Running pulses a halo; Waiting and Paused glow by opacity; Inactive and Closed stay still; reduced motion stops all. */
+async function dotMotion(base, fixture) {
+  await navigate(address(base, "tasks", { wfilter: "all" }));
+  await ready(taskRow(fixture.projects.BCN, fixture.ids.BCN.paused));
+  const animations = () => evaluate(`Object.fromEntries(["running", "waiting", "paused", "inactive", "closed"].map((state) => {
+    const dot = document.querySelector('#view .flow-dot[data-state=' + state + ']');
+    return [state, dot === null ? null : getComputedStyle(dot).animationName];
+  }))`);
+  const moving = await animations();
+  assert.notEqual(moving.running, "none", "Running animates");
+  assert.notEqual(moving.waiting, "none", "Waiting animates");
+  assert.equal(moving.paused, moving.waiting, "Waiting and Paused share one animation");
+  assert.notEqual(moving.waiting, moving.running, "Running differs from the glow of Waiting and Paused");
+  assert.deepEqual([moving.inactive, moving.closed], ["none", "none"], "Inactive and Closed stay still");
+  await session.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try {
+    assert.deepEqual(await animations(), { running: "none", waiting: "none", paused: "none", inactive: "none", closed: "none" });
+  } finally {
+    await session.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  }
+}
+
+/** Task rows draw their flow mark from the task's own flow_state, not from the flow list. */
+async function marksFromServedState(base, fixture, api) {
+  const marks = () => evaluate(`Array.from(document.querySelectorAll('#view .row .flow-dot'), (dot) => dot.closest('.row').dataset.taskId + ' ' + dot.dataset.state).sort()`);
+  const tasksUrl = address(base, "tasks", { wfilter: "all" });
+  await navigate(tasksUrl);
+  await ready(taskRow(fixture.projects.BCN, fixture.ids.BCN.paused));
+  const served = await marks();
+  for (const state of ["running", "waiting", "paused"]) assert(served.some((mark) => mark.endsWith(" " + state)), state + " mark present " + js(served));
+  const empty = await api.wire("flow_list", { all: true, limit: 1 });
+  empty.items = [];
+  empty.nextCursor = null;
+  const override = await session.interceptRequests("*/api/FlowService/flowList*", () =>
+    ({ fulfill: { status: 200, headers: { "Content-Type": "application/json" }, body: js(empty) } }));
+  try {
+    await navigate(tasksUrl);
+    await ready(taskRow(fixture.projects.BCN, fixture.ids.BCN.paused));
+    assert.deepEqual(await marks(), served, "Row marks do not depend on the flow list");
+  } finally {
+    await override.remove();
+  }
+}
+
+const UNAVAILABLE_NOTE = "Unavailable projects: 1";
+
+/** Totals keep their numbers and carry the count of unreadable projects beside them. */
+async function unavailableTotals(base, fixture) {
+  const project = fixture.projects.ATL2;
+  const parked = project + "-unreadable";
+  const own = { needs: "#view .needs-unavailable", decisions: "#view .decision-unavailable", flows: "#view .flow-unavailable",
+    projects: "#view .project-unavailable" };
+  await rename(project, parked);
+  try {
+    for (const view of ["tasks", "needs", "decisions", "timeline", "flows", "projects"]) {
+      await navigate(address(base, view));
+      if (own[view]) await contains(own[view], UNAVAILABLE_NOTE);
+      else await ready("#view .readerr");
+      assert.equal(await text("#sidebar .side-unavailable"), "", view + " shows its own unreadable statement, so the sidebar shows no count");
+      assert.equal(await evaluate("document.body.innerText.split('Unavailable projects').length - 1"), own[view] ? 1 : 0, view + " states the count once");
+      assert.match(await text('#sidebar [data-focus="view:decisions"] span:last-child'), /^\d+$/, "The sidebar keeps its number");
+    }
+    await navigate(address(base, "project", { project: fixture.projects.BCN }));
+    await contains("#sidebar .side-unavailable", UNAVAILABLE_NOTE);
+    await navigate(address(base, "project", { project: project }));
+    await ready("#view .project-callout");
+    assert.equal(await text("#sidebar .side-unavailable"), "", "An unreadable project's own page shows no sidebar count");
+    await navigate(address(base, "projects"));
+    await ready(withProject(".workspace-project-row", project));
+    const listed = await evaluate("document.querySelectorAll('.workspace-project-row').length");
+    assert.equal(await text(focus("pfilter", "open") + " .tabcount"), String(listed - 1),
+      "An unreadable project stays listed and is not counted under With open work");
+    await navigate(address(base, "needs"));
+    await ready("#view [data-count=decisions]");
+    assert.match(await text("#view [data-count=decisions]"), /^\d+$/, "The Open decisions metric keeps its number");
+  } finally {
+    await rename(parked, project);
+  }
+  await navigate(address(base, "needs"));
+  await ready("#view [data-count=decisions]");
+  assert.equal(await exists(".unavailable-projects"), false, "A readable workspace shows no unavailable count");
 }
 
 async function liveRows(base, api, fixture, label) {
@@ -511,7 +647,7 @@ async function liveRows(base, api, fixture, label) {
   const result = await api("task_add", { project, type: "task", title: label, author: OWNER });
   const selector = taskRow(project, result.id);
   await contains(selector, label);
-  assert.equal(await text(group(project) + " .workspace-group-head .faint"), "1 shown");
+  assert.equal(await text(group(project) + COUNT), "1 shown", "A text query counts rows shown");
   await ownerWrites(api, project, since);
   await screen(fixture.known);
 
@@ -520,7 +656,7 @@ async function liveRows(base, api, fixture, label) {
   const flow = flowRow(project, result.id);
   assert.equal(await exists(flow), false);
   await api("flow_start", { project, task: result.id, author: OWNER });
-  await contains(flow + " .fstate", "Flow running");
+  await contains(flow + " .fstate", "Running");
   assert.equal(await text(flow + " .t"), label);
   await screen(fixture.known);
 
@@ -535,7 +671,7 @@ async function liveRows(base, api, fixture, label) {
   }, "Live refresh updates the project row's last change");
   const latest = await api("project_status", { all: true, limit: 100 });
   const planned = latest.projects.find((entry) => entry.project === project).states.planned;
-  assert.match(await text(row + " .workspace-project-counts"), new RegExp(planned + " planned"));
+  assert.match(await attr(row + " .workspace-project-counts", "title"), new RegExp(planned + " planned"));
   await ownerWrites(api, project, since);
   await screen(fixture.known);
 }
@@ -566,7 +702,11 @@ async function workspaceTreeColumns(base, fixture, longId) {
       return target.filter((e)=>e&&e.checkVisibility()).map((e)=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}));
     })`);
     assert(controls.length > 0, "Visible outer controls in " + container);
-    for (const c of controls) near(c.h, 32, container + " height " + c.tag + "." + c.cls, 1);
+    const touch = await evaluate("innerWidth <= " + TOUCH_VIEWPORT_WIDTH);
+    for (const c of controls) {
+      if (touch) assert(c.h >= TOUCH_HEIGHT - 1, container + " touch target " + c.tag + "." + c.cls + ": " + c.h);
+      else near(c.h, 32, container + " height " + c.tag + "." + c.cls, 1);
+    }
   };
   const measureRows = () => evaluate(`[...document.querySelectorAll(${js(GROUP + TREE_ROW)})].filter((e)=>!e.hidden).map((e)=>{
     const box=(s)=>{const n=e.querySelector(s);if(!n||!n.checkVisibility())return null;const r=n.getBoundingClientRect();
@@ -576,7 +716,7 @@ async function workspaceTreeColumns(base, fixture, longId) {
       idBox:box('.id'),titleBox:box('.title'),chip:box('.chip'),main:box('.rowmain'),
       idClipped:(${clippedByAncestor})(idEl),
       chipClipped:(${clippedByAncestor})(chipEl),
-      guides:[...e.querySelectorAll('.guide')].filter((g)=>g.checkVisibility()).map((g)=>g.getBoundingClientRect().right)};})`);
+      glyph:e.querySelector('.disc').textContent,expanded:e.getAttribute('aria-expanded'),disc:box('.disc'),row:e.getBoundingClientRect().left};})`);
 
   await navigate(address(base, "tasks"));
   await ready(GROUP);
@@ -602,9 +742,10 @@ async function workspaceTreeColumns(base, fixture, longId) {
   const panelWidth = await evaluate("document.querySelector('#view .workspace-tasks-panel')?.getBoundingClientRect().width ?? 0");
   assert(panelWidth > 0, "Workspace tasks panel visible");
   const rows = await measureRows();
+  assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
   const rootAfter = rows.find((r) => r.project === BCN && r.id === fixture.ids.BCN.root);
-  assert(rootAfter.titleBox.left > rootBefore.titleBox.left,
-    "Earlier BCN row widens when longer ID arrives on page 2: " + rootBefore.titleBox.left + " -> " + rootAfter.titleBox.left);
+  assert(rootAfter.titleBox.left >= rootBefore.titleBox.left,
+    "Earlier BCN row keeps its minimum width or widens when longer ID arrives on page 2: " + rootBefore.titleBox.left + " -> " + rootAfter.titleBox.left);
   const bcnMax = Math.max(...rows.filter((r) => r.project === BCN).map((r) => r.id.length));
   const atlMax = Math.max(...rows.filter((r) => r.project === ATL).map((r) => r.id.length));
   assert(bcnMax > atlMax, "Two projects have different max ID lengths: " + bcnMax + " vs " + atlMax);
@@ -613,10 +754,10 @@ async function workspaceTreeColumns(base, fixture, longId) {
     assert(r.titleBox && r.titleBox.width > 0, r.id + " positive title width");
     assert.equal(r.idClipped, false, r.id + " ID unclipped");
     assert.equal(r.chipClipped, false, r.id + " chip unclipped");
-    if (panelWidth <= 680) {
-      assert(r.chip.top >= r.main.bottom - 0.5, r.id + " chip below row 1 at <=680px");
+    assert.equal(r.glyph, r.expanded === null ? "·" : r.expanded === "true" ? "▾" : "▸");
+    if (panelWidth <= 480) {
+      assert(r.chip.top >= r.main.bottom - 0.5, r.id + " chip below row 1 at <=480px");
       near(r.chip.left, r.idBox.left, r.id + " narrow chip left === ID left", 1);
-      for (const gr of r.guides) assert(gr <= r.chip.left + 0.5, r.id + " guide strictly left of chip");
     }
   }
   for (const level of new Set(rows.map((r) => r.level))) {
@@ -625,30 +766,16 @@ async function workspaceTreeColumns(base, fixture, longId) {
     same(atLevel.map((r) => r.titleBox.left), "Cross-group title left at level " + level, 1);
     same(atLevel.map((r) => r.chip.left), "Cross-group chip left at level " + level, 1);
   }
-  if (panelWidth > 680) {
+  if (panelWidth > 480) {
     same(rows.map((r) => r.chip.left), "Global chip left across all groups and depths", 1);
-    const cols = await evaluate(`(()=>{
-      const task=document.querySelector('#view .tree-cols .col-task');
-      const status=document.querySelector('#view .tree-cols .col-status');
-      if(!task||!status||!task.checkVisibility()||!status.checkVisibility())return null;
-      const tr=task.getBoundingClientRect(), sr=status.getBoundingClientRect();
-      return {taskLeft:tr.left+parseFloat(getComputedStyle(task).paddingLeft),statusLeft:sr.left};
-    })()`);
-    assert(cols, "Workspace tree column headers visible above 680px");
-    const l1 = rows.find((r) => r.level === 1);
-    near(cols.taskLeft, l1.idBox.left, "Workspace col-task left === level-1 ID left", 1);
-    near(cols.statusLeft, l1.chip.left, "Workspace col-status left === chip left", 1);
-  } else {
-    assert.equal(await evaluate("Boolean(document.querySelector('#view .tree-cols')?.checkVisibility())"), false,
-      "Workspace tree headers hidden at <= 680px");
   }
-
+  assert.equal(await exists(TASKS + " .tree-cols"), false);
   // Amendment 6: workspace group header and footer count loaded matches excluding context rows, unchanged on collapse.
-  const bcnHeadBefore = await text(group(BCN) + " .workspace-group-head .faint");
+  const bcnHeadBefore = await text(group(BCN) + COUNT);
   const footBefore = await text(TASKS + " .more-row");
   await click(taskRow(BCN, fixture.ids.BCN.root) + " button.disc");
   await wait(async () => await attr(taskRow(BCN, fixture.ids.BCN.root), "aria-expanded") === "false", "BCN root collapsed");
-  assert.equal(await text(group(BCN) + " .workspace-group-head .faint"), bcnHeadBefore, "Group header count unchanged on collapse");
+  assert.equal(await text(group(BCN) + COUNT), bcnHeadBefore, "Group header count unchanged on collapse");
   assert.equal(await text(TASKS + " .more-row"), footBefore, "Workspace footer count unchanged on collapse");
   const child = taskRow(BCN, fixture.ids.BCN.milestone);
   await evaluate(`history.replaceState({...history.state,selection:${js({ project: BCN, id: fixture.ids.BCN.milestone })}},'')`);
@@ -692,6 +819,393 @@ async function workspaceTreeColumns(base, fixture, longId) {
   assert.equal(await query("wq"), null);
 }
 
+const collapsedGroups = () => evaluate(`JSON.parse(sessionStorage.getItem("ori.portal") ?? "{}")[${js(COLLAPSED_KEY)}] ?? null`);
+const toggleOf = (project) => group(project) + " button[data-focus=" + js("workspace-group:" + project) + "]";
+const forgetCollapsed = () => evaluate(`(()=>{const raw=JSON.parse(sessionStorage.getItem("ori.portal") ?? "{}");
+  delete raw[${js(COLLAPSED_KEY)}];sessionStorage.setItem("ori.portal",JSON.stringify(raw))})()`);
+const focused = () => evaluate("document.activeElement?.dataset.focus ?? null");
+
+/** The group header collapses its tree without rendering again; the state is per project and kept in the session. */
+async function groupCollapse(base, fixture, api) {
+  const { BCN, ATL, ATL2 } = fixture.projects;
+  await navigate(base);
+  await forgetCollapsed();
+  await navigate(address(base, "tasks"));
+  await ready(GROUP);
+  while (await exists(LOAD)) await loadMore();
+  await ready(taskRow(ATL2, "ATL-T-1"));
+  const name = await text(group(BCN) + HEAD + " b");
+  const button = toggleOf(BCN);
+  assert.equal(await prop(button, "tagName"), "BUTTON");
+  assert.equal(await attr(button, "aria-expanded"), "true");
+  assert.equal(await text(button), "▾");
+  assert.equal(await attr(button, "aria-label"), "Collapse " + name);
+  const controls = await attr(button, "aria-controls");
+  assert.equal(await attr(group(BCN) + " > .tree", "id"), controls, "aria-controls names the tree");
+  assert.equal(await prop(group(BCN) + " > .tree", "hidden"), false);
+
+  const hiddenTrees = () => evaluate(`[...document.querySelectorAll(${js(GROUP)})].filter(e=>e.querySelector(':scope > .tree').hidden).map(e=>e.dataset.project)`);
+  await evaluate(`window.groupButton=document.querySelector(${js(button)});groupButton.focus({preventScroll:true})`);
+  await press(session, "Enter");
+  await wait(async () => await attr(button, "aria-expanded") === "false", "Enter collapses the group");
+  assert.equal(await evaluate(`window.groupButton===document.querySelector(${js(button)})&&document.activeElement===groupButton`), true,
+    "The button stays in place with focus");
+  assert.equal(await prop(group(BCN) + " > .tree", "hidden"), true);
+  assert.equal(await text(button), "▸");
+  assert.equal(await attr(button, "aria-label"), "Expand " + name);
+  assert.deepEqual(await collapsedGroups(), [BCN]);
+  assert(await exists(group(BCN) + " > .tree [role=treeitem]"), "A collapsed group keeps its rows in the document");
+  assert(await evaluate(`document.querySelector(${js(group(BCN) + COUNT)}).checkVisibility()&&
+    document.querySelector(${js(group(BCN) + " .workspace-open-project")}).checkVisibility()`), "Count and link stay visible");
+  await press(session, " ");
+  await wait(async () => await attr(button, "aria-expanded") === "true", "Space expands the group");
+  assert.equal(await evaluate("document.activeElement===groupButton"), true);
+  assert.deepEqual(await collapsedGroups(), []);
+
+  await click(toggleOf(ATL));
+  assert.deepEqual(await collapsedGroups(), [ATL]);
+  await click(toggleOf(ATL2));
+  assert.deepEqual([...await collapsedGroups()].sort(), [ATL, ATL2].sort());
+  assert.deepEqual((await hiddenTrees()).sort(), [ATL, ATL2].sort());
+  await click(toggleOf(ATL));
+  assert.deepEqual(await collapsedGroups(), [ATL2], "ATL and ATL2 collapse independently");
+  assert.deepEqual(await hiddenTrees(), [ATL2]);
+
+  const expectedOrder = await evaluate(`[...document.querySelectorAll(${js(GROUP)})].flatMap(g=>[
+    g.querySelector('button.disc').dataset.focus,g.querySelector('.workspace-open-project').dataset.focus,
+    ...g.querySelector(':scope > .tree').hidden?[]:[g.querySelector('[role=treeitem][tabindex="0"]').dataset.focus]])`);
+  assert.equal(expectedOrder.length, 8, "Three header buttons, three links and two tree stops: " + js(expectedOrder));
+  await evaluate(`document.querySelector(${js(GROUP + " button.disc")}).focus({preventScroll:true})`);
+  const order = [];
+  for (let step = 0; step < expectedOrder.length; step += 1) {
+    order.push(await focused());
+    await press(session, "Tab");
+  }
+  assert.deepEqual(order, expectedOrder, "Tab visits each header button, link and tree stop; a collapsed tree has none");
+
+  const selectedBefore = fixture.ids.BCN.root;
+  await evaluate(`document.querySelector(${js(taskRow(BCN, selectedBefore))}).focus({preventScroll:true})`);
+  await press(session, " ");
+  await click(toggleOf(BCN));
+  assert.equal(await attr(taskRow(BCN, selectedBefore), "aria-selected"), "true", "A selection inside a hidden group is kept");
+  await click(toggleOf(BCN));
+
+  await click(toggleOf(BCN));
+  for (const change of [() => click(focus("wfilter", "all")), () => evaluate("history.back()"), () => reload()]) {
+    await change();
+    await ready(group(ATL2) + TREE_ROW);
+    assert.deepEqual((await hiddenTrees()).sort(), [BCN, ATL2].sort(), "Filters, Back and reload keep the collapsed groups");
+  }
+  await fill(SEARCH, "Calibrate the lens", "input");
+  await wait(async () => !await exists(group(ATL2)) && await exists(taskRow(BCN, fixture.ids.BCN.pass_child)), "A text query applies");
+  assert.equal(await prop(group(BCN) + " > .tree", "hidden"), true, "A query does not reopen a collapsed group");
+  await click(TASKS + " .tree-tools .input-clear");
+  await ready(group(ATL2) + TREE_ROW);
+
+  await evaluate(`document.querySelector(${js(toggleOf(BCN))}).focus({preventScroll:true})`);
+  await replaced(() => api("task_note", { project: BCN, task: fixture.ids.BCN.pass_child, text: "Refresh with collapsed groups", author: OWNER }));
+  assert.equal(await focused(), "workspace-group:" + BCN, "Focus stays on the button after a refresh");
+  assert.deepEqual((await hiddenTrees()).sort(), [BCN, ATL2].sort(), "A refresh keeps the collapsed groups");
+
+  for (const invalid of ['"text"', '{"a":true}', "7"]) {
+    await evaluate(`(()=>{const raw=JSON.parse(sessionStorage.getItem("ori.portal"));raw[${js(COLLAPSED_KEY)}]=JSON.parse(${js(invalid)});
+      sessionStorage.setItem("ori.portal",JSON.stringify(raw))})()`);
+    await reload();
+    await ready(group(ATL2) + TREE_ROW);
+    assert.deepEqual(await hiddenTrees(), [], "Stored " + invalid + " reads as empty");
+  }
+  await forgetCollapsed();
+}
+
+async function groupCounts(base, fixture) {
+  const { BCN } = fixture.projects;
+  const counts = () => evaluate(`[...document.querySelectorAll(${js(GROUP)})].map(e=>({project:e.dataset.project,
+    text:e.querySelector('.workspace-group-count').textContent,rows:e.querySelectorAll('[role=treeitem]:not(.context)').length}))`);
+  await navigate(address(base, "tasks", { wq: "Calibrate the lens" }));
+  await wait(async () => (await counts()).length === 1, "One group matches the query");
+  assert.deepEqual(await counts(), [{ project: BCN, text: "3 shown", rows: 3 }], "One match and two ancestors read 3 shown, never matching");
+  await navigate(address(base, "tasks", { wstatus: "blocked" }));
+  await ready(GROUP + TREE_ROW);
+  const blocked = await counts();
+  assert(blocked.length > 1 && blocked.every((entry) => entry.text === entry.rows + " matching"), js(blocked));
+}
+
+/** A group that cannot be read keeps its header, shows the read error and is listed under every filter. */
+async function unreadableHeader(base, fixture) {
+  const project = fixture.projects.ATL2;
+  const parked = project + "-unreadable";
+  await rename(project, parked);
+  try {
+    await navigate(address(base, "tasks", { wq: "no task has this title" }));
+    await contains(TASKS, NO_MATCHES);
+    const head = group(project) + HEAD;
+    await ready(head);
+    assert.equal(await text(head + " .disc"), "!");
+    assert.equal(await prop(head + " .disc", "tagName"), "SPAN", "An unreadable group has no collapse button");
+    assert.equal(await text(group(project) + COUNT), "Unreadable");
+    assert(await evaluate(`(()=>{const probe=document.createElement("span");probe.style.color="var(--blocked)";document.body.append(probe);
+      const colour=getComputedStyle(probe).color;probe.remove();
+      return getComputedStyle(document.querySelector(${js(group(project) + COUNT)})).color===colour})()`), "unreadable uses --blocked");
+    assert.equal(await text(group(project) + " .readerr button"), "Retry");
+    assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
+  } finally {
+    await rename(parked, project);
+  }
+}
+
+/** Saves a screenshot of the page when ORI_SHOTS names a directory. */
+async function shot(name) {
+  if (!process.env.ORI_SHOTS) return;
+  await evaluate("document.fonts.ready.then(()=>new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r))))");
+  const { data } = await session.cdp("Page.captureScreenshot", { format: "png" });
+  await writeFile(join(process.env.ORI_SHOTS, name), Buffer.from(data, "base64"));
+}
+
+/** A long unbreakable path in a project's read error does not push the badges of the project list out of the sidebar. */
+async function sidebarBadges() {
+  const long = await ledger("sidebar_badges_with_a_long_unbroken_directory_name", { SBA: 1, SBB: 1 });
+  const ledgerDirectory = join(long.paths.SBA, ".ori");
+  const parked = ledgerDirectory + "-parked";
+  await rename(ledgerDirectory, parked);
+  try {
+    await navigate(address(long.base, "tasks"));
+    await ready("#sidebar .proj-entry .count-you.err");
+    const entry = '#sidebar .proj-entry:has(.count-you.err)';
+    const status = await long.api("project_status", { all: true });
+    const unreadableProject = status.projects.find((row) => row.project === long.paths.SBA);
+    assert.equal(unreadableProject.key, null);
+    assert.equal(unreadableProject.default_key, "SIDEBARBADGESWITHALONGUNBROKENDIRECTORYNAMESBA");
+    for (const width of [820, 1440]) {
+      await session.cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      const unreadable = await evaluate(`(()=>{
+        const row=document.querySelector(${js(entry)}), side=document.querySelector("#sidebar").getBoundingClientRect();
+        const mark=row.querySelector(".err").getBoundingClientRect();
+        return { children: row.children.length, text: row.innerText, markText: row.querySelector(".mark").textContent,
+          inside: mark.left >= side.left && mark.right <= side.right, buttons: row.querySelectorAll("button").length };
+      })()`);
+      assert.equal(unreadable.children, 1, width + ": the entry is one line, no message box");
+      assert.equal(unreadable.buttons, 0, width + ": no Retry in the sidebar");
+      assert(!unreadable.text.includes("Cannot read") && !unreadable.text.includes("Retry"), width + ": " + unreadable.text);
+      assert.equal(unreadable.markText, unreadableProject.default_key.slice(0, 2));
+      assert(unreadable.inside, width + ": the ! mark stays inside the sidebar");
+    }
+    await shot("sidebar-unreadable.png");
+    await navigate(address(long.base, "projects"));
+    const row = withProject(PROJECT_ROW, long.paths.SBA);
+    await ready(row);
+    assert.equal(await exists(row + " .workspace-project-name .faint"), false);
+    await navigate(address(long.base, "tasks", { search: "" }));
+    await ready(".search-suggestions button");
+    const suggestions = await evaluate("[...document.querySelectorAll('.search-suggestions button')].map(button => button.textContent)");
+    assert.deepEqual(suggestions, ["SBB"], "an unreadable project is not suggested for search");
+    await navigate(address(long.base, "tasks"));
+    await evaluate(`document.querySelector(${js(entry + " .proj")}).click()`);
+    await ready("#view .project-callout");
+    const callout = await text("#view .project-callout");
+    assert(callout.includes(FIX) && callout.includes("Cannot read the project: ") && callout.includes("Retry"), callout);
+    await shot("project-unreadable.png");
+    await navigate(address(long.base, "needs"));
+    await ready("#view .readerr");
+    assert((await text("#view .readerr")).includes("Retry"), "The Needs banner carries Retry");
+    await shot("needs-unreadable.png");
+    await navigate(address(long.base, "tasks"));
+    assert.deepEqual(await evaluate(`(()=>{
+      const side=document.querySelector("#sidebar").getBoundingClientRect(), list=document.querySelector("#sidebar .projects");
+      return { overflow: list.scrollWidth - list.clientWidth,
+        clipped: [...document.querySelectorAll("#sidebar .proj-entry .count-you")].filter((badge) => badge.getBoundingClientRect().right > side.right).length };
+    })()`), { overflow: 0, clipped: 0 }, "Sidebar project badges stay inside the panel beside an unreadable project");
+  } finally {
+    await rename(parked, ledgerDirectory);
+    await long.stop();
+  }
+}
+
+const NO_MATCHES = "No task in any project matches these filters.";
+
+/** Start a daemon with its own state directory; register and fill projects with fill(api, directory). */
+async function ledger(name, projects) {
+  const home = join(directory, name + "-home");
+  await mkdir(home);
+  const daemon = spawn(binary, ["--port", "0", "serve"], { env: { ...process.env, ORI_HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+  let log = "";
+  daemon.stderr.on("data", (chunk) => log += chunk);
+  const base = await wait(() => {
+    assert.equal(daemon.exitCode, null, log);
+    return log.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
+  }, name + " daemon listens");
+  const api = adminApi(new URL(base).port);
+  const paths = {};
+  for (const [key, pairs] of Object.entries(projects)) {
+    paths[key] = join(directory, name + "-" + key);
+    await mkdir(paths[key]);
+    await api("project_add", { project: paths[key], key });
+    for (let n = 1; n <= pairs; n += 1) {
+      const parent = (await api("task_add", { project: paths[key], type: "task", title: "Inspect mooring ring " + n, author: OWNER })).id;
+      await api("task_add", { project: paths[key], type: "sub_task", title: "Grease mooring ring " + n, parent, author: OWNER });
+    }
+  }
+  return { base, api, paths, stop: () => stopProcess(daemon, "SIGTERM") };
+}
+
+async function emptyLedger() {
+  const empty = await ledger("empty", { EMA: 0, EMB: 0 });
+  try {
+    await navigate(address(empty.base, "tasks"));
+    await contains(TASKS, UNFILTERED_EMPTY);
+    await contains(TASKS, UNFILTERED_EMPTY_HINT);
+    assert.equal(await exists(TASKS + " .empty-tree button"), false, "The unfiltered sentence has no Clear filters");
+    assert.equal(await exists(GROUP), false);
+    for (const params of [{ wfilter: "all" }, { wfilter: "archived" }]) {
+      await navigate(address(empty.base, "tasks", params));
+      await contains(TASKS, UNFILTERED_EMPTY);
+      await contains(TASKS, UNFILTERED_EMPTY_HINT);
+      assert.equal(await exists(TASKS + " .empty-tree button"), false, "No filter is set: " + js(params));
+    }
+    for (const params of [{ wstatus: "blocked" }, { wq: "nothing" }, { wroot: "1" }]) {
+      await navigate(address(empty.base, "tasks", params));
+      await contains(TASKS, NO_MATCHES);
+      assert.equal(await text(TASKS + " .empty-tree button"), "Clear filters", js(params));
+    }
+  } finally {
+    await empty.stop();
+  }
+}
+
+async function pagedLedger() {
+  const paged = await ledger("paged", { PGA: 20, PGB: 40 });
+  try {
+    const [first, second] = [paged.paths.PGA, paged.paths.PGB];
+    const counts = () => evaluate(`Object.fromEntries([...document.querySelectorAll(${js(GROUP)})].map(e=>[e.dataset.project,
+      e.querySelector('.workspace-group-count').textContent]))`);
+    await navigate(address(paged.base, "tasks"));
+    await ready(LOAD);
+    const loaded = (await paged.api("task_list", { all: true, view: "current", exclude_decisions: true, limit: 50 })).items;
+    const last = loaded.at(-1).project;
+    const expected = {};
+    for (const project of new Set(loaded.map((row) => row.project))) {
+      const rows = loaded.filter((row) => row.project === project).length;
+      expected[project] = project === last ? rows + " shown" : rows + " tasks";
+    }
+    assert.deepEqual(await counts(), expected, "Only the group of the last loaded row is incomplete");
+    assert.equal(Object.values(expected).filter((value) => value.endsWith(" shown")).length, 1);
+    assert(Object.keys(expected).length === 2, "The first page spans both projects: " + js(expected));
+    while (await exists(LOAD)) await loadMore();
+    assert.deepEqual(await counts(), { [first]: "40 tasks", [second]: "80 tasks" }, "Complete groups count their tasks");
+
+    await navigate(address(paged.base, "tasks", { wroot: "1" }));
+    await ready(LOAD);
+    const incomplete = await counts();
+    assert.equal(Object.keys(incomplete).length, 2, "Roots-only pages interleave the projects");
+    assert(Object.values(incomplete).every((value) => value.endsWith(" shown")), "Every group is incomplete: " + js(incomplete));
+    while (await exists(LOAD)) await loadMore();
+    assert.deepEqual(await counts(), { [first]: "20 matching", [second]: "40 matching" });
+
+    await navigate(address(paged.base, "tasks", { wq: "mooring ring" }));
+    await ready(LOAD);
+    while (await exists(LOAD)) await loadMore();
+    assert.deepEqual(await counts(), { [first]: "40 shown", [second]: "80 shown" }, "A text query counts rows shown");
+
+    await navigate(address(paged.base, "tasks"));
+    await navigate(address(paged.base, "tasks", { wq: "mooring ring" }));
+    await ready(LOAD);
+    const pairs = await evaluate(`(()=>{const rows=[...document.querySelectorAll(${js(GROUP + TREE_ROW + ":not([hidden])")})];
+      return rows.flatMap((row,i)=>rows[i+1]&&row.ariaExpanded==='true'&&+rows[i+1].ariaLevel===+row.ariaLevel+1?
+        [{parent:row.dataset.taskId,child:rows[i+1].dataset.taskId,project:row.closest('.workspace-task-group').dataset.project}]:[])})()`);
+    assert(pairs.length >= 2, "Two branches on page one");
+    const [one, two] = pairs;
+    await queryCollapse({
+      session, evaluate, wait, rows: GROUP + TREE_ROW, row: (id) => TASKS + " [role=treeitem][data-task-id=" + js(id) + "]",
+      exists, click, text: "mooring ring", editedText: "mooring rin", setText: (value) => fill(SEARCH, value, "input"),
+      branch: one.parent, child: one.child, other: two.parent, otherChild: two.child,
+      write: () => paged.api("task_note", { project: one.project, task: one.child, text: "Check mooring", author: OWNER }),
+      loadMore,
+    });
+  } finally {
+    await paged.stop();
+  }
+}
+
+const SEGMENT_WIDTHS = Object.freeze([320, 390, TOUCH_VIEWPORT_WIDTH - 1, TOUCH_VIEWPORT_WIDTH, TOUCH_VIEWPORT_WIDTH + 1, 820, 1440]);
+const SEGMENT_HEIGHT = 40;
+const SEGMENT_MIN = 32;
+
+/** Flows segments: the count stands under the label at every width; at 520px and below spare width is shared evenly. */
+/** The segments of the Flows and Projects views read as the mock's: the count under the label, 40px tall, spanning the row on a phone. */
+async function segmentLayout(base, view, expectedCount) {
+  const page = "#view [data-view=" + view + "]";
+  await navigate(address(base, view));
+  await ready(page + " > .seg button");
+  for (const width of SEGMENT_WIDTHS) await session.atViewport(width, async () => {
+    const seg = await evaluate(`(()=>{const segment=document.querySelector(${js(page + " > .seg")}),buttons=[...segment.querySelectorAll("button")];
+      const widths=buttons.map((b)=>b.getBoundingClientRect().width),tops=buttons.map((b)=>Math.round(b.getBoundingClientRect().top));
+      const flex=buttons.map((b)=>b.style.flex);buttons.forEach((b)=>{b.style.flex="0 0 auto";b.style.minWidth="0px"});
+      const natural=buttons.map((b)=>b.getBoundingClientRect().width);buttons.forEach((b,i)=>{b.style.flex=flex[i];b.style.minWidth=""});
+      const stacked=buttons.map((b)=>{const range=document.createRange();range.selectNodeContents(b.firstChild);
+        return b.querySelector(".tabcount").getBoundingClientRect().top-range.getBoundingClientRect().bottom});
+      return {count:buttons.length,stacked,height:segment.getBoundingClientRect().height,widths,natural,tops,overflow:buttons.map((b)=>b.scrollWidth-b.clientWidth),
+        segment:segment.scrollWidth-segment.clientWidth,page:document.documentElement.scrollWidth-innerWidth}})()`);
+    assert.equal(seg.count, expectedCount, expectedCount + " " + view + " segments at " + width);
+    assert.equal(new Set(seg.tops).size, 1, "One line at " + width + js(seg));
+    assert(seg.overflow.every((v) => v <= 0) && seg.segment <= 0 && seg.page <= 0, "No overflow at " + width + js(seg));
+    assert(seg.stacked.every((v) => v >= -1), "The count stands under the label at " + width + js(seg));
+    assert(Math.abs(seg.height - SEGMENT_HEIGHT) <= 1.5 || width <= TOUCH_VIEWPORT_WIDTH, "Segment height is the stacked 40px at " + width + js(seg));
+    assert(seg.widths.every((v) => v >= SEGMENT_MIN), "Segments are at least 32px wide at " + width + js(seg));
+    if (width <= TOUCH_VIEWPORT_WIDTH) {
+      const insets = await evaluate(`[...document.querySelectorAll(${js(page + " > .seg button")})].map((b)=>{
+        const range=document.createRange();range.selectNodeContents(b.firstChild);
+        const label=range.getBoundingClientRect(),count=b.querySelector(".tabcount").getBoundingClientRect(),box=b.getBoundingClientRect();
+        return {top:Math.min(label.top,count.top)-box.top,bottom:box.bottom-Math.max(label.bottom,count.bottom)}})`);
+      assert(insets.every(({ top, bottom }) => Math.abs(top - bottom) <= 0.5), "Label and count are centred in the button at " + width + js(insets));
+      const spare = seg.widths.map((v, i) => v - seg.natural[i]).filter((_, i) => seg.widths[i] > SEGMENT_MIN + 0.5);
+      assert(Math.max(...spare) - Math.min(...spare) <= 1, "Spare width is shared evenly at " + width + js(spare));
+    }
+  });
+}
+
+const PHONE_PROJECT_FACTS_GAP = 8;
+
+/** On a phone a project row stacks its counts PHONE_PROJECT_FACTS_GAP px under the name block, as the mock does. */
+async function projectRowStack(base) {
+  await session.atViewport(TOUCH_VIEWPORT_WIDTH, async () => {
+    await navigate(address(base, "projects"));
+    await ready(PROJECT_ROW + " .workspace-project-counts");
+    const gap = await evaluate(`(()=>{const row=document.querySelector(${js(PROJECT_ROW)} + ":has(.workspace-project-counts)");
+      return row.querySelector(".workspace-project-facts").getBoundingClientRect().top-row.querySelector(".workspace-project-name").getBoundingClientRect().bottom})()`);
+    assert(Math.abs(gap - PHONE_PROJECT_FACTS_GAP) <= 0.5, "The counts stand " + PHONE_PROJECT_FACTS_GAP + "px under the name block: " + gap);
+  });
+}
+
+/** An unreadable project's row states the cause, then the Unreadable chip on a phone; wide, the chip stands on the first line. */
+async function unreadableProjectRow(base, fixture) {
+  const project = fixture.projects.ATL2;
+  const parked = project + "-unreadable";
+  await rename(project, parked);
+  try {
+    for (const width of [DESKTOP_VIEWPORT_WIDTH, TOUCH_VIEWPORT_WIDTH]) await session.atViewport(width, async () => {
+      await navigate(address(base, "projects"));
+      const row = withProject(PROJECT_ROW, project);
+      await ready(row + " .workspace-project-error");
+      const boxes = await evaluate(`(()=>{const row=document.querySelector(${js(row)});const box=(selector)=>row.querySelector(selector).getBoundingClientRect();
+        return {name:box(".workspace-project-name b").top,message:{top:box(".workspace-project-error").top,bottom:box(".workspace-project-error").bottom},chip:box(".chip[data-status=blocked]").top}})()`);
+      if (width === DESKTOP_VIEWPORT_WIDTH) assert(boxes.chip < boxes.message.top && boxes.name < boxes.message.top, "Wide, the chip shares the first line and the cause follows" + js(boxes));
+      else assert(boxes.message.bottom <= boxes.chip + 1, "On a phone the cause precedes the chip" + js(boxes));
+    });
+  } finally {
+    await rename(parked, project);
+  }
+}
+
+async function treeBehaviour(base, fixture) {
+  const { BCN, ATL2 } = fixture.projects;
+  await navigate(address(base, "tasks", { wfilter: "all" }));
+  await ready(GROUP + TREE_ROW);
+  while (await exists(LOAD)) await loadMore();
+  const scope = (project) => ({ session, evaluate, wait, rows: GROUP + TREE_ROW, row: (id) => taskRow(project, id) });
+  await dotColours(scope(BCN));
+  await rovingStop(scope(BCN), fixture.ids.BCN.root, fixture.ids.BCN.milestone);
+  await returnsToRow(scope(ATL2), "ATL-T-1");
+}
+
 try {
   seeded = await startFixture(binary, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
   const { fixture } = seeded;
@@ -699,10 +1213,30 @@ try {
   const api = adminApi(fixture.port);
   const longId = await seedExtraTasks(api, fixture);
   await session.start();
+  const status = await api.wire("project_status", { all: true, limit: 100 });
+  status.counts.attention = String(Number(status.counts.attention) + 1);
+  const projectRow = status.projects.find(row => !row.error);
+  projectRow.attention = String(Number(projectRow.attention) + 1);
+  status.counts.waitingFlows = String(Number(status.counts.waitingFlows) + 2);
+  projectRow.waitingFlows = String(Number(projectRow.waitingFlows) + 2);
+  const override = await session.interceptRequests("*/api/ProjectService/projectStatus", ({ postData }) =>
+    readRequest(postData).all ? { fulfill: { status: 200, headers: { "Content-Type": "application/json" }, body: js(status) } } : "continue");
+  try {
+    await navigate(base);
+    const total = '#sidebar [data-focus="view:needs"] .count-you';
+    await ready(total);
+    assert.deepEqual([await text(total), await text('.proj-entry[data-project=' + js(projectRow.project) + '] .count-you')],
+      [String(status.counts.attention), String(projectRow.attention)]);
+    const projectBadge = '.proj-entry[data-project=' + js(projectRow.project) + '] .count-you';
+    assert((await attr(total, "title")).includes(status.counts.waitingFlows + " waiting flows"));
+    assert((await attr(projectBadge, "title")).includes(projectRow.waitingFlows + " waiting flows"));
+  } finally {
+    await override.remove();
+  }
   let layout = 0;
   await forEachLayout(async ({ width, scheme }) => {
     layout += 1;
-    if (width === PHONE_WIDTH) {
+    if (width === PHONE_DEVICE_WIDTH) {
       await phonePages(base, fixture);
       await workspaceTreeColumns(base, fixture, longId);
       assert.deepEqual(session.errors, []);
@@ -712,14 +1246,33 @@ try {
     const flows = (await api("flow_list", { all: true })).items;
     await taskGroups(base, fixture, status);
     await workspaceTreeColumns(base, fixture, longId);
+    if (layout === 1) {
+      await emptyLedger();
+      await pagedLedger();
+      await sidebarBadges();
+    }
     await filteredPaging(base, api);
+    await groupCollapse(base, fixture, api);
+    await groupCounts(base, fixture);
+    await treeBehaviour(base, fixture);
     await filteredReload(base, fixture);
     await filters(base, fixture);
     await taskHistory(base, fixture);
     await plainTaskHistory(base);
     await reloadScroll(base);
     await flowPages(base, flows, fixture);
+    if (layout === 1) {
+      await segmentLayout(base, "flows", 6);
+      await segmentLayout(base, "projects", 2);
+      await unreadableProjectRow(base, fixture);
+      await projectRowStack(base);
+    }
+    await unreadableHeader(base, fixture);
     await errorsAndRetry(base, fixture);
+    await chipGlyphs(base, fixture);
+    await dotMotion(base, fixture);
+    await marksFromServedState(base, fixture, api);
+    await unavailableTotals(base, fixture);
     // Submitting changes the fixture's registered count. Exercise the same form on every layout and submit on the last.
     await projectPages(base, fixture, flows, layout === 4, api);
     await liveRows(base, api, fixture, "Workspace live task " + width + " " + scheme);

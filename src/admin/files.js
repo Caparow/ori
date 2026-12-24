@@ -1,5 +1,7 @@
 // Read-only file lists and artifact details.
-import { actor, ancestorPath, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, time, zoneLabel } from "/admin/dom.js";
+import { actor, ancestorPath, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, time, zoneLabel } from "/admin/dom.js";
+
+const HASH_DIGITS = 8;
 
 const LIST = "artifact_list";
 const SHOW = "artifact_show";
@@ -56,7 +58,7 @@ function actions(ui, scope, file) {
 function versionRows(ui, scope, file, detailed) {
   return file.versions.map((version) => {
     const hash = version.sha256 === null ? "—" :
-      el("code", { title: version.sha256 }, detailed ? null : "sha256 ", version.sha256.slice(0, 12) + "…");
+      el("code", { title: version.sha256 }, detailed ? null : "sha256:", version.sha256.slice(0, HASH_DIGITS) + "…");
     const link = version.source === "stored"
       ? download(ui, scope, { ...version, name: file.name }, "Download r" + version.revision, "link-btn") : null;
     const revision = "r" + version.revision;
@@ -79,9 +81,11 @@ function versions(ui, scope, file, detailed) {
       el("tbody", {}, rows)), more);
 }
 
-function versionsDisclosure(ui, scope, file) {
+function versionsDisclosure(ui, scope, file, key, restoreDownload) {
   const content = el("div", {});
   const details = disclosure(file.version_count + " revisions", content);
+  const summary = details.firstElementChild;
+  summary.dataset.focus = "file-versions:" + key;
   let loading = false;
   let loaded = false;
   details.addEventListener("toggle", async () => {
@@ -90,6 +94,10 @@ function versionsDisclosure(ui, scope, file) {
     try {
       const all = await ui.api.call(SHOW, { ...argsFor(scope), name: file.name, versions: true });
       content.replaceChildren(versions(ui, scope, all, false));
+      if (restoreDownload && summary === details.ownerDocument.activeElement) {
+        const link = [...content.querySelectorAll("a")].find((item) => item.href === restoreDownload);
+        link?.focus({ preventScroll: true });
+      }
       loaded = true;
     } catch (error) {
       if (!ui.api.isError(error, null)) throw error;
@@ -101,33 +109,73 @@ function versionsDisclosure(ui, scope, file) {
   return details;
 }
 
-function renderRow(ui, project, file) {
+function renderRow(ui, project, file, withTask, restoreDownload) {
   const scope = { project, task: file.task_id ?? null };
-  const openOwner = () => ui.dialogs.openTask({ project, id: scope.task });
-  const kind = file.source === "stored" ? (file.name.includes(".") ? file.name.split(".").at(-1).slice(0, 3) : "FILE") :
-    file.url ? "URL" : "LNK";
-  const where = file.source === "stored" ? ["stored by Ori, ", size(file.size, ui.clock.locale)] :
-    file.url ? ["link to ", file.url] : ["linked path ", el("span", { class: "id", title: file.location }, file.location),
-      file.size === null ? null : [", ", size(file.size, ui.clock.locale)]];
-  return el("div", { class: "file-row", "data-file": file.name },
-    el("span", { class: "file-icon", "aria-hidden": "true" }, kind),
-    el("button", { type: "button", class: "file-name", title: "Show details of " + file.name,
-      "data-focus": "artifact:" + JSON.stringify([project, scope.task, file.name]),
-      onClick: () => ui.dialogs.openArtifact({ ...scope, name: file.name }) }, file.name),
-    el("div", { class: "file-actions" }, actions(ui, scope, file)),
-    el("div", { class: "file-info" },
-      scope.task === null ? "Project file, " : ["On ", el("button", { type: "button", class: "link-btn",
-        onClick: openOwner }, scope.task), ", "], where,
-      file.author || file.recorded_at ? [", updated by ", actor(file.author), " ", stamp(ui, file.recorded_at)] : null),
-    file.version_count > 1 ? versionsDisclosure(ui, scope, file) : null);
+  const key = JSON.stringify([project, scope.task, file.name]);
+  const action = actions(ui, scope, file);
+  action.dataset.focus = "file-action:" + file.source + ":" + key;
+  const open = () => ui.dialogs.openArtifact({ ...scope, name: file.name });
+  const stored = file.source === "stored";
+  const source = stored ? (file.sha256 ? "sha256:" + file.sha256.slice(0, HASH_DIGITS) + "…" : "Stored by Ori") : file.url || file.location;
+  return el("div", { class: "file-row", "data-file": file.name,
+    onClick: (event) => { if (!event.target.closest("button,a,details")) open(); } },
+    el("div", { class: "file-main" },
+      el("span", { class: "file-icon", "data-storage": file.source, "aria-hidden": "true" }, stored ? "▤" : "↗"),
+      el("button", { type: "button", class: "file-name", title: "Show details of " + file.name,
+        "data-focus": "artifact:" + key,
+        onClick: open }, file.name),
+      el("div", { class: "file-info" }, actor(file.author), " ", el("span", { class: "id", title: source, "data-prefix": stored }, source))),
+    withTask ? el("span", { class: "file-owner" }, scope.task === null ? "Project" :
+      el("button", { type: "button", class: "link-btn", "data-focus": "file-owner:" + key,
+        onClick: () => ui.dialogs.openTask({ project, id: scope.task }) }, scope.task)) : null,
+    el("span", { class: "file-kind", "data-storage": file.source }, stored ? "Stored" : "Linked"),
+    el("button", { type: "button", class: "id", "data-revision": file.revision, "data-focus": "file-controls:" + key,
+      "aria-label": "Actions and revisions for " + file.name, "aria-expanded": "false",
+      onClick: (event) => {
+        const control = event.currentTarget;
+        const panel = control.parentElement.querySelector(".file-actions");
+        panel.hidden = !panel.hidden;
+        control.setAttribute("aria-expanded", String(!panel.hidden));
+      } }, "r" + file.revision),
+    el("span", {}, stamp(ui, file.recorded_at)),
+    el("span", { class: "file-size" }, file.size === null ? "—" : size(file.size, ui.clock.locale)),
+    el("div", { class: "file-actions", hidden: true }, action,
+      file.version_count > 1 ? versionsDisclosure(ui, scope, file, key, restoreDownload) : null));
 }
 
 export function fileList(ui, scope) {
-  const root = el("div", { "data-component": "file-list", "data-project": scope.project });
+  const withTask = scope.task === null;
+  const root = el("div", { class: "file-table", "data-component": "file-list", "data-project": scope.project, "data-owner": String(withTask) });
+  const panel = el("div", { class: "panel" });
+  const header = el("div", { class: "file-header" }, ["File", ...withTask ? ["Task"] : [], "Storage", "Rev", "Updated", "Size"]
+    .map((text) => el("span", {}, text)));
+  let previous = new Map();
   function render(items) {
-    root.replaceChildren(...(items.length ? items.map((file) => renderRow(ui, scope.project, file)) :
-      [el("p", { class: "file-empty muted" }, "No files or links yet.")]),
-    ...(scope.task === null ? [] : [el("p", { class: "file-read-only muted" }, READ_ONLY)]));
+    if (panel.parentElement !== root) root.replaceChildren(el("p", { class: "file-read-only muted" }, READ_ONLY), panel);
+    const current = new Map();
+    const active = root.ownerDocument.activeElement;
+    let restoreSummary = null;
+    for (const file of items) {
+      const key = JSON.stringify([file.task_id, file.name]);
+      const existing = previous.get(key);
+      if (existing && existing.revision === file.revision) {
+        current.set(key, existing);
+        continue;
+      }
+      const focusedDownload = existing?.row.contains(active) && active.matches(".file-revision a") ? active.href : null;
+      const row = renderRow(ui, scope.project, file, withTask, focusedDownload);
+      current.set(key, { revision: file.revision, row });
+      if (existing && existing.row.querySelector("[data-revision]").ariaExpanded === "true") {
+        row.querySelector("[data-revision]").click();
+        const details = row.querySelector("details");
+        if (details && existing.row.querySelector("details[open]")) details.open = true;
+      }
+      if (focusedDownload) restoreSummary = row.querySelector("summary");
+    }
+    previous = current;
+    arrangeChildren(panel, items.length ? [header, ...[...current.values()].map(({ row }) => row)]
+      : [el("p", { class: "file-empty muted" }, "No files or links yet.")]);
+    if (restoreSummary) restoreSummary.focus({ preventScroll: true });
   }
   async function load() {
     const items = [];
@@ -164,14 +212,13 @@ export async function openArtifactDialog(ui, host, ref) {
   ]);
   const [initial, initialOwner] = await read();
   const popup = el("div", { "data-dialog": "artifact", "data-artifact": ref.name, class: "dlg-frame file-dialog" });
-  const sub = el("div", { class: "file-dialog-sub" });
-  const heading = dialogHead(ref.name, sub, () => ui.dialogs.close(), { focusTitle: true });
+  const heading = dialogHead(ref.name, null, () => ui.dialogs.close(), { focusTitle: true });
   const path = el("div", { class: "file-path" });
   const controls = el("div", { class: "file-actions" });
   const body = el("div", { class: "dlg-body" });
-  heading.prepend(path);
-  heading.querySelector(".close-x").before(controls);
-  popup.append(heading, body);
+  heading.querySelector("h2").before(path);
+  const close = el("button", { type: "button", class: "btn", onClick: () => ui.dialogs.close() }, "Close");
+  popup.append(heading, body, el("div", { class: "dlg-foot" }, close, controls));
   let current = null;
   let generation = 0;
 
@@ -206,20 +253,24 @@ export async function openArtifactDialog(ui, host, ref) {
       zone.hidden = ![...popup.querySelectorAll("time")].some((node) => node.checkVisibility());
     };
     path.replaceChildren(ui.projects.name(ref.project), el("span", { class: "faint" }, "/"),
-      owner === null ? "Project files" : ancestorPath([...owner.ancestors, owner], owner.ancestors_omitted, open));
-    sub.replaceChildren(el("span", { class: "file-kind" }, label(file)),
-      el("span", {}, owner === null ? "Project file" : "On " + owner.id),
-      el("span", {}, "Updated by ", actor(latest.author), " ", stamp(ui, latest.recorded_at)), zone);
-    controls.replaceChildren(actions(ui, ref, file));
-    const facts = el("dl", { class: "file-facts" },
-      el("dt", {}, "Kind"), el("dd", {}, file.source === "stored" ? "Ori keeps a copy in the project's ledger storage." :
-        file.url ? "A link; Ori does not fetch or keep the target." : "A path on this machine; Ori reads it but keeps no copy."),
-      file.size === null ? null : [el("dt", {}, "Size"), el("dd", {}, size(file.size, ui.clock.locale))],
-      file.source === "stored" ? null : [el("dt", {}, "Location"), el("dd", { title: file.location }, el("code", {}, file.url ?? file.location))],
-      el("dt", {}, "Owner"), el("dd", {}, owner === null ? "The project " + ui.projects.name(ref.project) :
+      owner === null ? "Project" : ancestorPath([...owner.ancestors, owner].map(({ id }) => ({ id, title: id })), owner.ancestors_omitted, open),
+      zone);
+    const action = file.source === "stored" ? download(ui, ref, file, "Save copy", "btn you") : actions(ui, ref, file);
+    action.dataset.focus = "artifact-action";
+    arrangeChildren(controls, [action]);
+    const facts = factsGrid([
+      ["Source", label(file)], ["Revision", el("span", { class: "id", "data-revision": file.revision }, "r" + file.revision)], ["Size", size(file.size, ui.clock.locale)],
+      ["Author", actor(latest.author)],
+      ["Owner", owner === null ? "The project " + ui.projects.name(ref.project) :
         el("button", { type: "button", class: "link-btn", onClick: () => open(owner) },
-          el("span", { class: "id" }, owner.id), " ", owner.title)),
-      el("dt", {}, "Updated"), el("dd", {}, actor(latest.author), " ", stamp(ui, latest.recorded_at)));
+          "On ", el("span", { class: "id" }, owner.id), " ", owner.title)],
+      ["Updated", stamp(ui, latest.recorded_at)],
+    ]);
+    const source = file.source === "stored"
+      ? el("p", { class: "file-digest" }, "SHA-256 ", el("code", { class: "file-sha256" }, file.sha256))
+      : el("div", { class: "file-location" },
+        file.url ? "External link. Ori does not fetch or keep the target." : "Local path. Ori reads the file but keeps no copy.",
+        el("code", { title: file.location }, file.url ?? file.location));
     const revisions = disclosure(["Revisions and checksums ",
       el("span", { class: "faint" }, file.versions.length, file.more ? "+" : null)], [
       el("dl", { class: "file-facts" }, el("dt", {}, "Current revision"), el("dd", {}, "r" + file.revision),
@@ -228,7 +279,7 @@ export async function openArtifactDialog(ui, host, ref) {
     ]);
     revisions.open = body.querySelector("details")?.open === true;
     revisions.addEventListener("toggle", updateZone);
-    body.replaceChildren(facts, revisions, el("p", { class: "file-read-only muted" }, READ_ONLY));
+    body.replaceChildren(facts, source, revisions, el("p", { class: "file-read-only muted" }, READ_ONLY));
     generation += 1;
     if (file.source === "stored" && (TEXT.test(file.name) || MARKDOWN.test(file.name))) {
       const box = el("div", { class: "file-preview" }, "Loading preview…");

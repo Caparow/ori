@@ -1,4 +1,4 @@
-import { actor, ancestorPath, arrangeChildren, dialogHead, disclosure, el, ico, menu, renderMarkdown, LAYER, operationError, projectReadErrors,
+import { actor, arrangeChildren, disclosure, el, ico, renderMarkdown, LAYER, operationError, projectReadErrors, unavailableMark,
   bindSubmitShortcut, statusChip, submissionKey, time, zoneLabel } from "/admin/dom.js";
 
 const OPEN = "open";
@@ -13,7 +13,6 @@ const WRITTEN = 0;
 const DESC_FIELD = "/desc";
 const OPTIONS_FIELD = "/options";
 const SHOW_TASK = "task_show";
-const HISTORY = "task_history";
 const ANSWER = "task_answer";
 const ANSWER_ATTEMPTS = 3;
 const DECISION = "decision";
@@ -29,21 +28,14 @@ export function decisionKey(row) {
   return row.project + "\n" + row.id;
 }
 
-export function updateMoreDecisions(panel, link, total, shown) {
-  const extra = total - shown;
-  if (extra <= 0) {
-    const focused = panel.ownerDocument.activeElement === link;
-    link.remove();
-    if (focused) {
-      const heading = total === 0 ? panel.closest(LAYER).querySelector("h1") : panel.parentNode.querySelector("h2, h3");
-      heading.setAttribute("tabindex", "-1");
-      heading.focus();
-    }
-    return;
+export function updateMoreDecisions(link, total, shown) {
+  if (!total && link.ownerDocument.activeElement === link) {
+    const heading = link.closest(LAYER).querySelector("h1");
+    heading.setAttribute("tabindex", "-1");
+    heading.focus();
   }
-  link.dataset.more = extra;
-  link.textContent = "Show " + extra + " more in Decisions";
-  if (panel.lastChild !== link) panel.append(link);
+  link.dataset.more = Math.max(0, total - shown);
+  link.textContent = "All decisions →";
 }
 
 function when(value, ui) {
@@ -71,14 +63,25 @@ async function fullField(ui, row, detail, field) {
 async function readDecision(ui, ref) {
   const args = taskArgs(ref);
   const task = await ui.api.call(SHOW_TASK, args);
+  return decisionDetail(ui, ref, task, null);
+}
+
+export async function decisionDetail(ui, ref, task, preview) {
   if (task.type !== DECISION) throw ui.api.notFound("No decision " + ref.id);
+  const args = taskArgs(ref);
   const row = { ...task, project: ref.project, asker: task.author, options_total: task.options.length, answered_at: null };
   const optionsCut = task.continuations.some((item) => item.field === OPTIONS_FIELD);
   if (optionsCut || task.resolution === ANSWERED) {
     // The list projection has the total option count and the latest answer's recorded time.
-    const { items } = await ui.api.call(LIST, { ...args, direct: true, state: "any", limit: 1 });
-    const [preview] = items;
-    if (preview === undefined || preview.id !== ref.id) throw ui.api.notFound("No decision " + ref.id);
+    let cursor = null;
+    while (!preview) {
+      const page = await ui.api.call(LIST, { ...args, direct: true, state: "any", limit: PAGE_SIZE,
+        ...cursor === null ? {} : { cursor } });
+      preview = page.items.find((item) => item.id === ref.id);
+      cursor = page.next_cursor;
+      if (cursor === null) break;
+    }
+    if (!preview) throw ui.api.notFound("No decision " + ref.id);
     if (preview.revision !== task.revision) return { row: preview, ancestors: task.ancestors, omitted: task.ancestors_omitted };
     if (optionsCut) row.options = preview.options;
     row.options_total = preview.options_total;
@@ -111,10 +114,19 @@ function answerLine(ui, row, lost) {
       el("span", { class: "muted" }, type), el("span", { class: "muted" }, "by"), actor(row.answerer),
       el("span", { class: "muted" }, when(row.answered_at, ui))),
     row.reason ? el("div", { class: "answer-line why" }, "“", row.reason, "”") : null,
+    answeredOptions(row),
   ];
 }
 
-function createDecisionCard(ui, initial, { context, open, onConflict }) {
+function answeredOptions(row) {
+  const labels = row.options.map((label, index) => [index + 1, label]);
+  if (row.chosen_option !== null && row.chosen_option > labels.length) labels.push([row.chosen_option, row.answer]);
+  if (!labels.length) return null;
+  return el("ol", { class: "answer-options" }, labels.map(([number, label]) => el("li", { "data-option-number": number },
+    el("span", { class: "option-label" }, label), number === row.chosen_option ? el("span", { class: "chosen" }, "Chosen") : null)));
+}
+
+function createDecisionCard(ui, initial, { context, open, onConflict, retain }) {
   const card = el("article", { class: "dcard", "data-component": "decision-card",
     "data-project": initial.project, "data-task-id": initial.id, "data-list": open ? null : "items" });
   const titleId = "decision-title-" + card.ownerDocument.defaultView.crypto.randomUUID();
@@ -130,6 +142,8 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
   let lost = null;
   let busy = false;
   let missed = null;
+  let kept = false;
+  let reopening = null;
 
   const showDialog = () => ui.dialogs.openDecision({ project: row.project, id: row.id });
   const report = (error) => {
@@ -152,7 +166,6 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
   }
 
   function renderHead() {
-    const answered = row.resolution === ANSWERED;
     const id = el("span", { class: "id" }, row.id);
     const desc = row.desc ? Array.from(row.desc) : [];
     const cut = expandedDesc === null && (desc.length > TEXT_LIMIT || open && desc.length === TEXT_LIMIT);
@@ -164,30 +177,80 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
     head.replaceChildren(el("div", { class: "who-line" },
       open ? el("button", { type: "button", class: "decision-open", "aria-label": "Open decision " + row.id,
         "data-focus": "decision:" + JSON.stringify([row.project, row.id]), onClick: showDialog }, id) : id,
-      actor(row.asker), el("span", {}, "asked ", when(row.created_at, ui)),
-      answered ? statusChip(ui.vocabulary, row, { fit: true }) : null),
+      contextLine(ui, row, context)),
+    el("div", { class: "decision-state" }, statusChip(ui.vocabulary, row, { fit: true }),
+      open ? el("button", { type: "button", class: "btn small", "data-focus": "decision-inspect:" + decisionKey(row),
+        onClick: showDialog }, "Inspect") : null),
+    el("div", { class: "decision-asked" }, "Asked by ", actor(row.asker), " · ", when(row.created_at, ui)),
     el("h3", { id: titleId }, row.title));
-    const path = contextLine(ui, row, context);
-    if (path !== null) head.append(path);
     if (desc.length || expandedDesc !== null) {
       const prose = renderMarkdown(expandedDesc ?? desc.slice(0, TEXT_LIMIT).join(""));
       if (cut) {
         const tail = prose.lastElementChild;
         (tail?.matches("p") ? tail : prose).append("… ",
-          el("button", { type: "button", class: "link-btn", onClick: expandContext }, "Show the full context"));
+          el("button", { type: "button", class: "link-btn", "data-focus": "decision-context:" + decisionKey(row),
+            onClick: expandContext }, "Show the full context"));
       }
       head.append(el("div", { class: "dd", tabindex: "-1" }, prose));
     }
   }
 
+  function closeReopenReview() {
+    if (panel.contains(card.ownerDocument.activeElement)) actions.querySelector("[data-focus^='decision-reopen:']")?.focus();
+    if (reopening.form.closest(LAYER) !== null) reopening.draft.discard();
+    reopening.form.remove();
+    reopening = null;
+  }
+
+  function reopenReview() {
+    if (reopening !== null) {
+      reopening.reason.focus();
+      return;
+    }
+    const reason = el("textarea", { rows: 1, name: "reason", "aria-label": "Reason (optional, recorded in history)",
+      placeholder: "Optional reason (recorded in history)" });
+    const errors = el("div", { class: "decision-errors" });
+    const submit = el("button", { type: "submit", class: "btn you", "data-write": true }, "Reopen decision");
+    const cancel = el("button", { type: "button", class: "btn", "data-panel-cancel": "", onClick: closeReopenReview }, "Cancel");
+    const form = el("form", { class: "decision-form confirm", "data-reopen-review": true },
+      el("b", { role: "status" }, "Reopen " + row.id + "? The recorded answer stays in the history."),
+      reason, errors, el("div", { class: "row-btns" }, submit, cancel));
+    bindSubmitShortcut(form);
+    const key = submissionKey(form);
+    reopening = { form, reason, draft: ui.drafts.track(form) };
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (await reopenDecision(ui, row, submit, errors, key, reason.value.trim()) && reopening?.form === form) closeReopenReview();
+    });
+    panel.append(form);
+    reason.focus();
+  }
+
+  function customAnswer() {
+    return el("button", { type: "button", class: "btn", "data-write": true, "data-option": WRITTEN,
+      onClick: (event) => pick(WRITTEN, "", event.currentTarget) }, "Write custom answer");
+  }
+
   function renderActions() {
     if (selected === null && row.resolution === ANSWERED) {
       panel.querySelector("[data-options-changed]")?.remove();
-      actions.replaceChildren(el("div", {}, answerLine(ui, row, lost)));
+      const reopen = el("button", { class: "btn small", type: "button", "data-write": true,
+        "data-focus": "decision-reopen:" + decisionKey(row), onClick: reopenReview }, "Reopen decision");
+      actions.replaceChildren(el("div", {}, el("div", { class: "decision-answer" }, answerLine(ui, row, lost)),
+        !open || row.archived || row.ancestor_historical ? null : reopen,
+        !kept ? null : el("button", { type: "button", class: "btn small", "data-focus": "decision-dismiss:" + decisionKey(row), onClick: () => {
+          kept = false;
+          ui.live.reloadView();
+        } }, "Dismiss card")));
       return;
     }
     if (selected === null && (row.archived || row.ancestor_historical)) {
       actions.replaceChildren();
+      return;
+    }
+    if (row.options_total === 0) {
+      actions.replaceChildren();
+      if (selected === null) pick(WRITTEN, "", null);
       return;
     }
     const available = expandedOptions ?? row.options.slice(0, OPTION_LIMIT);
@@ -198,28 +261,35 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
       actions.querySelector('[data-option="' + (available.length + 1) + '"]').focus();
     });
     function option(index, label, detail, className) {
-      return el("button", { type: "button", class: className, "data-option": index,
+      return el("button", { type: "button", class: className, "data-write": true, "data-option": index,
         "aria-pressed": String(selected?.index === index), onClick: (event) => pick(index, label, event.currentTarget) },
-      label, detail);
+        label, detail, el("span", { class: "opt-state" }, "Selected"));
     }
     actions.replaceChildren(el("div", { class: "opts", role: "group", "aria-label": "Answer options for " + row.id },
       available.map((label, index) => option(index + 1, label,
-        index === 0 ? el("span", { class: "rec" }, "Recommended") : null, "opt")),
-      extra > 0 ? el("button", { type: "button", class: "opt write", onClick: expandOptions },
+        index === 0 ? el("span", { class: "rec", title: "Recommended", "aria-label": "Recommended" }, el("span", {}, "Recommended")) : null, "opt")),
+      extra > 0 ? el("button", { type: "button", class: "opt write", "data-focus": "decision-options:" + decisionKey(row),
+        onClick: expandOptions },
         "Show " + extra + " more options") : null,
-      option(WRITTEN, row.free_response ? "Write an answer" : "Write a different answer", null, "opt write")));
+      selected !== null ? null : el("div", { class: "decision-entry" },
+        el("button", { type: "button", class: "btn you", disabled: true }, "Record answer"),
+        customAnswer())));
   }
 
   function pick(index, label, button) {
     if (busy || selected?.index === index) return;
-    if (selected !== null) selected.draft.discard();
+    const previousAnswer = selected?.answerBox.value ?? "";
+    const previousReason = selected?.reason.value ?? "";
+    const dirty = ui.drafts.dirty(panel);
     const written = index === WRITTEN;
     const answerBox = el("textarea", { rows: 2, required: true, name: "answer",
       placeholder: "Type the answer the agent should act on" });
-    const reason = el("textarea", { rows: 2, name: "reason",
-      placeholder: written ? "Context or rationale for this answer" : "Why this option" });
+    const reason = el("textarea", { rows: 1, name: "reason", "aria-label": "Reason (optional, shown to the agent)",
+      placeholder: "Optional reason (recorded in history)" });
+    answerBox.value = previousAnswer;
+    reason.value = previousReason;
     const errors = el("div", { class: "decision-errors" });
-    const submit = el("button", { type: "submit", class: "btn you" }, "Record answer");
+    const submit = el("button", { type: "submit", class: "btn you", "data-write": true }, "Record answer");
     const cancel = el("button", { type: "button", class: "btn", "data-panel-cancel": "", onClick: () => {
       if (busy) return;
       selected.draft.discard();
@@ -228,19 +298,36 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
       const control = actions.querySelector('[data-option="' + index + '"]');
       if (control !== null) control.focus();
     } }, "Cancel");
-    const confirmation = el("b", {}, label);
-    const form = el("form", { class: "confirm" },
-      written ? el("label", {}, "Your answer", answerBox) : el("div", {}, confirmation, " will be recorded as your answer."),
-      el("label", {}, "Reason (optional, shown to the agent)", reason), errors,
-      el("div", { class: "row-btns" }, cancel, submit));
+    const entry = el("label", {}, "Your answer", answerBox);
+    const toggle = el("button", { type: "button", class: "btn", "data-toggle-written": "", onClick: () => {
+      if (busy) return;
+      entry.hidden = !entry.hidden;
+      answerBox.disabled = entry.hidden;
+      submit.disabled = entry.hidden || !answerBox.value.trim();
+      toggle.textContent = entry.hidden ? "Write custom answer" : "Back to options";
+      if (entry.hidden) actions.querySelector("[data-option]").focus();
+      else answerBox.focus();
+    } }, "Back to options");
+    const truncated = Array.from(label).length === OPTION_PREVIEW_CHARS;
+    const confirmation = el("b", { role: "status", class: truncated ? null : "sr" }, label);
+    const form = el("form", { class: button === null ? "decision-form" : "decision-form confirm" },
+      written ? entry : truncated ? el("div", {}, confirmation, " will be recorded as your answer.") : confirmation,
+      reason, errors,
+      el("div", { class: "row-btns" }, submit, written ? (row.options_total ? toggle : null) : customAnswer(), button === null ? null : cancel));
+    if (written) {
+      submit.disabled = !answerBox.value.trim();
+      answerBox.addEventListener("input", () => { submit.disabled = !answerBox.value.trim(); });
+    }
     bindSubmitShortcut(form);
-    selected = { index, label, confirmation, written, submit, errors, text: () => answerBox.value.trim(),
+    selected = { index, label, answerBox, reason, confirmation, written, submit, errors, text: () => answerBox.value.trim(),
       why: () => reason.value.trim(), draft: ui.drafts.track(form) };
+    if (dirty) selected.draft.markDirty();
+    actions.querySelector(".decision-entry")?.remove();
     panel.replaceChildren(form);
     for (const option of actions.querySelectorAll("[data-option]")) {
       option.setAttribute("aria-pressed", String(option === button));
     }
-    (written ? answerBox : reason).focus();
+    if (button !== null) (written ? answerBox : reason).focus();
     if (!written) {
       selected.options = expandedOptions ?? optionValues(row);
       checkOptions(selected, row, selected.options);
@@ -300,6 +387,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
           return;
         }
         missed = null;
+        kept = Boolean(retain);
         const inLayer = form.closest(LAYER) !== null;
         if (inLayer) {
           selected.draft.clear();
@@ -419,7 +507,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
     const notice = el("div", { class: "refusal decision-conflict", role: "alert", tabindex: "-1",
       "data-options-changed": true }, "The options changed. Choose an answer again.");
     if (reason) notice.append(el("div", {}, reason));
-    panel.replaceChildren(notice);
+    panel.prepend(notice);
     notice.focus();
     return false;
   }
@@ -443,8 +531,13 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
       expandedDesc = null;
       expandedOptions = null;
     }
-    if (next.resolution !== ANSWERED) lost = null;
+    if (next.resolution !== ANSWERED) { lost = null; kept = false; }
+    if (selected?.written && !row.options_total && (next.options_total || next.archived || next.ancestor_historical) && !ui.drafts.dirty(panel)) {
+      selected.draft.discard();
+      removePanel();
+    }
     row = next;
+    if (reopening !== null && next.resolution !== ANSWERED) closeReopenReview();
     renderHead();
     if (selected === null || selected.written) renderActions();
     else checkOptions(selected, row, optionValues(row));
@@ -458,7 +551,29 @@ function createDecisionCard(ui, initial, { context, open, onConflict }) {
   }
 
   update(initial);
-  return { el: card, key: decisionKey(initial), update, dirty: () => ui.drafts.dirty(card), conflict: () => lost !== null };
+  return { el: card, key: decisionKey(initial), update, reopen: reopenReview, dirty: () => ui.drafts.dirty(card), kept: () => kept || (retain && busy), conflict: () => lost !== null };
+}
+
+async function reopenDecision(ui, row, button, errors, key, why) {
+  if (button.ariaBusy === "true") return false;
+  button.ariaBusy = "true";
+  button.ariaDisabled = "true";
+  errors.replaceChildren();
+  const request = { ...taskArgs(row), author: { kind: "owner" }, if_revision: row.revision, ...why ? { reason: why } : {} };
+  try {
+    await ui.api.call("task_reopen", { ...request, request_key: key.forRequest("task_reopen", request) });
+    key.clear();
+    ui.toast("Reopened " + row.id + ".");
+    await ui.live.refresh();
+    return true;
+  } catch (error) {
+    if (!ui.api.isError(error, null)) throw error;
+    errors.replaceChildren(operationError("Ori did not reopen " + row.id + ".", error));
+    return false;
+  } finally {
+    button.removeAttribute("aria-busy");
+    button.removeAttribute("aria-disabled");
+  }
 }
 
 export function decisionCard(ui, row, options) {
@@ -486,7 +601,8 @@ export function keepCards(container, previous, rows, make) {
   let successor = null;
   for (const [key, handle] of previous) {
     if (next.has(key)) continue;
-    if (handle.dirty() || handle.conflict()) {
+    if (handle.dirty() || handle.conflict() || handle.kept()) {
+      if (handle.kept()) ordered.splice([...container.children].indexOf(handle.el), 0, handle);
       next.set(key, handle);
       continue;
     }
@@ -518,6 +634,7 @@ export function mountDecisions(ui, root, route) {
   const project = route.project;
   const view = el("section", { class: "decisions-view", "data-view": project === null ? "decisions" : null });
   const errors = el("div", { class: "decision-read-errors" });
+  const unavailable = el("div", { class: "decision-unavailable" });
   const list = el("div", { class: "decision-list" });
   const more = el("div", { class: "decision-more" });
   let currentScope = scopeOf(route);
@@ -535,10 +652,32 @@ export function mountDecisions(ui, root, route) {
       if (next !== button) next.focus();
     }
   };
-  const openCount = el("span", { class: "tabcount", hidden: true });
+  const filter = el("input", { type: "search", class: "ctrl-input", placeholder: "Filter decision ID or question",
+    "aria-label": "Filter decisions", onInput: () => {
+      clear.hidden = !filter.value && currentScope === OPEN;
+      pages = 1;
+      sequence += 1;
+      ui.live.reloadView();
+    } });
+  const counts = new Map(Object.keys(SCOPES).map((key) => [key, el("span", { class: "tabcount", hidden: true })]));
+  function showCount(scope, count, partial) {
+    const badge = counts.get(scope);
+    badge.hidden = count === null;
+    badge.textContent = count === null ? "" : String(count) + (partial ? "+" : "");
+    badge.title = partial ? count + " loaded, more available" : "";
+  }
   const buttons = Object.entries(SCOPES).map(([scope, label]) => el("button", { type: "button",
     "data-scope": scope, "data-focus": "decision-scope:" + scope, "aria-pressed": String(scope === currentScope),
-    onClick: (event) => choose(scope, event.currentTarget) }, label, scope === OPEN ? openCount : null));
+    onClick: (event) => choose(scope, event.currentTarget) }, label, counts.get(scope)));
+  const clear = el("button", { type: "button", "data-clear-filters": true, hidden: currentScope === OPEN, class: "link-btn",
+    onClick: () => {
+      filter.value = "";
+      if (currentScope !== OPEN) choose(OPEN, clear);
+      else {
+        filter.dispatchEvent(new filter.ownerDocument.defaultView.Event("input", { bubbles: true }));
+        filter.focus();
+      }
+    } }, "Clear filters");
   const load = el("button", { type: "button", class: "btn", "data-focus": "decision-load-more", onClick: () => {
     if (load.getAttribute("aria-disabled") === "true") return;
     load.setAttribute("aria-disabled", "true");
@@ -550,10 +689,10 @@ export function mountDecisions(ui, root, route) {
   more.append(load);
   if (project === null) {
     view.append(el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Decisions"),
-      el("div", { class: "sub" }, el("span", {}, "Every question agents asked, across projects. Answer in place."),
+      el("div", { class: "sub" }, el("span", {}, "Answer agent questions inline or reopen past decisions"),
         zoneLabel(ui.clock)))), errors);
   }
-  view.append(el("div", { class: "seg decision-segments", role: "group", "aria-label": "Show" }, buttons), list, more);
+  view.append(el("div", { class: "decision-tools" }, el("div", { class: "seg decision-segments", role: "group", "aria-label": "Show" }, buttons), filter, clear), unavailable, list, more);
   root.replaceChildren(view);
 
   function scopeOf(next) {
@@ -565,8 +704,10 @@ export function mountDecisions(ui, root, route) {
       const scope = scopeOf(next);
       if (scope === currentScope) return true;
       currentScope = scope;
+      clear.hidden = !filter.value && currentScope === OPEN;
       restore = true;
       sequence += 1;
+      for (const key of [ANSWERED, ALL]) counts.get(key).hidden = true;
       groups.clear();
       list.replaceChildren();
       more.hidden = true;
@@ -581,7 +722,7 @@ export function mountDecisions(ui, root, route) {
       }
       const version = sequence;
       const args = { ...(project === null ? { all: true } : { project }), state: currentScope === ALL ? "any" : currentScope,
-        limit: PAGE_SIZE };
+        limit: PAGE_SIZE, ...filter.value.trim() ? { text: filter.value.trim() } : {} };
       const rows = [];
       let cursor = null;
       // A change between two pages makes the cursor stale: the load restarts from the first page.
@@ -592,10 +733,7 @@ export function mountDecisions(ui, root, route) {
         try {
           do {
             const page = await ui.api.call(LIST, cursor === null ? args : { ...args, cursor });
-            const oldest = (row) => row.created_at ?? "\uffff";
-            const ordered = page.items.sort((a, b) =>
-              Number(a.resolution === ANSWERED) - Number(b.resolution === ANSWERED) || oldest(a).localeCompare(oldest(b)));
-            rows.push(...ordered);
+            rows.push(...page.items);
             cursor = page.next_cursor;
             read += 1;
           } while (cursor !== null && read < pages && version === sequence && !disposed);
@@ -610,8 +748,25 @@ export function mountDecisions(ui, root, route) {
       const totalOpen = project === null ? change.overview.status.counts.open_decisions
         : projectEntry && !projectEntry.error && typeof projectEntry.open_decisions === "number"
           ? projectEntry.open_decisions : null;
-      openCount.hidden = totalOpen === null;
-      openCount.textContent = totalOpen === null ? "" : String(totalOpen);
+      const filtered = Boolean(filter.value.trim());
+      const loaded = (state) => rows.filter((row) => row.resolution === state).length;
+      const morePages = cursor !== null;
+      const all = currentScope === ALL;
+      const open = filtered ? loaded(OPEN) : totalOpen;
+      showCount(OPEN, filtered && currentScope === ANSWERED ? null : open, filtered && morePages);
+      if (all || currentScope === ANSWERED) showCount(ANSWERED, loaded(ANSWERED), morePages);
+      if (all) showCount(ALL, rows.length, morePages);
+      else if (!filtered && open !== null) {
+        if (currentScope === OPEN) {
+          const page = await ui.api.call(LIST, { ...args, state: ANSWERED });
+          if (disposed || version !== sequence || !change.canApply()) return;
+          showCount(ANSWERED, page.items.length, page.next_cursor !== null);
+          showCount(ALL, open + page.items.length, page.next_cursor !== null);
+        } else showCount(ALL, open + rows.length, morePages);
+      } else {
+        showCount(ALL, null, false);
+        if (currentScope === OPEN) showCount(ANSWERED, null, false);
+      }
       const paths = project === null ? projects.map((row) => row.project) : [project];
       for (const path of groups.keys()) if (!paths.includes(path)) paths.push(path);
       const sections = [];
@@ -620,29 +775,28 @@ export function mountDecisions(ui, root, route) {
         let group = groups.get(path);
         if (group === undefined) {
           if (!mine.length) continue;
-          const heading = project === null ? el("h2", {}) : null;
           const panel = el("div", { class: "panel", "data-list": "items" });
-          group = { heading, panel, handles: new Map(),
-            section: el("section", { class: "decision-group", "data-project": path }, heading, panel) };
+          group = { panel, handles: new Map(),
+            section: el("section", { class: "decision-group", "data-project": path }, panel) };
           groups.set(path, group);
         }
         group.handles = keepCards(group.panel, group.handles, mine,
-          (row) => decisionCard(ui, row, { context: false, open: true, onConflict: null }));
+          (row) => decisionCard(ui, row, { context: project === null, open: true, onConflict: null }));
         if (group.handles.size === 0) {
           groups.delete(path);
           continue;
         }
-        if (group.heading !== null) {
-          const entry = projects.find((item) => item.project === path);
-          const count = currentScope === OPEN && entry && !entry.error && typeof entry.open_decisions === "number"
-            ? entry.open_decisions : null;
-          group.heading.replaceChildren(ui.projects.name(path),
-            ...(count === null ? [] : [el("small", { class: "faint" }, String(count))]));
-        }
+        const entry = projects.find((item) => item.project === path);
+        const name = ui.projects.name(path);
+        group.section.setAttribute("aria-label", currentScope === OPEN && entry && !entry.error
+          ? name + " · " + entry.open_decisions + " open decisions" : name);
         sections.push(group.section);
       }
-      if (project === null) errors.replaceChildren(...projectReadErrors(ui, projects, () => projects));
-      arrangeChildren(list, sections.length ? sections : [el("p", { class: "muted decision-empty" }, currentScope === ANSWERED
+      if (project === null) {
+        errors.replaceChildren(...projectReadErrors(ui, projects, () => projects));
+        unavailable.replaceChildren(...unavailableMark(projects));
+      }
+      arrangeChildren(list, sections.length ? sections : [el("p", { class: "muted decision-empty" }, filter.value ? "No matching decisions." : currentScope === ANSWERED
         ? "No answered decisions yet." : "No open decisions. Agents ask here when they need you.")]);
       more.hidden = cursor === null;
     },
@@ -653,120 +807,36 @@ export function mountDecisions(ui, root, route) {
   };
 }
 
-export async function openDecisionDialog(ui, host, ref) {
-  const initial = await readDecision(ui, ref);
-  const args = taskArgs(ref);
-  const popup = el("div", { "data-dialog": DECISION, "data-decision": ref.id, class: "dlg-frame decision-dialog" });
-  const deferred = el("div", { class: "decision-deferred" });
-  const entries = el("ul", { class: "decision-history" });
-  let current = initial;
-  let previewed = false;
-  const path = el("div", { class: "decision-breadcrumb" });
-  const heading = dialogHead(initial.row.title, zoneLabel(ui.clock), () => ui.dialogs.close(),
-    { hideTitle: true, focusTitle: true });
-  const close = heading.querySelector(".close-x");
-  const bar = el("div", { class: "decision-bar" }, close);
-  heading.querySelector(".dlg-title").append(path, bar);
-  const key = submissionKey(popup);
+export function decisionInspector(ui, initial, changed) {
   const errors = el("div", { class: "decision-errors" });
-  heading.append(errors);
-  async function reopen(event) {
-    const button = event.currentTarget;
-    if (button.disabled) return;
-    button.disabled = true;
-    errors.replaceChildren();
-    const request = { ...args, author: { kind: "owner" }, if_revision: current.row.revision };
-    try {
-      await ui.api.call("task_reopen", { ...request, request_key: key.forRequest("task_reopen", request) });
-      key.clear();
-      ui.toast("Reopened " + ref.id + ".");
-      await ui.live.refresh();
-    } catch (error) {
-      if (!ui.api.isError(error, null)) throw error;
-      errors.replaceChildren(operationError("Ori did not reopen " + ref.id + ".", error));
-    } finally {
-      button.disabled = false;
-    }
-  }
-  const content = createDecisionCard(ui, initial.row, { context: false, open: false, onConflict: renderHistory });
+  const entries = el("ul", { class: "decision-history" });
   const historyDetails = disclosure([ico("chevronRight"), "History"], entries);
   historyDetails.className = "decision-disclosure";
-  popup.append(heading, el("div", { class: "dlg-body" }, deferred, content.el, historyDetails));
-
+  const card = createDecisionCard(ui, initial, { context: false, open: false, onConflict(row) {
+    renderHistory(row);
+    changed(row);
+  } });
+  let current = initial;
   function renderHistory(row) {
-    current.row = row;
-    const project = ui.projects.name(ref.project);
-    if (current.ancestors.length) {
-      path.replaceChildren(project, el("span", { class: "faint" }, "/"),
-        ancestorPath(current.ancestors, current.omitted, (item) => ui.dialogs.openTask({ project: ref.project, id: item.id })));
-    } else path.textContent = project + " / Project decisions";
-    const answered = row.resolution === ANSWERED;
-    const reason = row.archived || row.ancestor_historical ? "Archived branch is read-only" : null;
-    const trigger = el("button", { type: "button", class: "btn small" }, ico("more"), "Actions");
-    const action = (label, kind, disabled) => ({ label, disabled, onSelect() {
-      trigger.focus();
-      ui.dialogs.openForm(kind, { ...args, path: null });
-    } });
-    const focused = bar.contains(popup.ownerDocument.activeElement);
-    bar.replaceChildren(...answered && reason === null ? [
-      el("button", { type: "button", class: "btn small", onClick: reopen }, ico("reopen"), "Reopen"),
-    ] : [], menu(trigger, [
-      action("Edit question & options", "edit", reason ?? (answered ? "Reopen the decision before editing" : null)),
-      action("Move to another parent or project", "move", reason),
-    ]), close);
-    if (focused) trigger.focus();
+    current = row;
     const entry = (by, at, text) => el("li", {}, actor(by), when(at, ui), el("span", { class: "what" }, text));
     entries.replaceChildren(entry(row.asker, row.created_at, "Asked with " + (row.options_total || "no") + " options"));
     if (row.resolution === ANSWERED) entries.append(entry(row.answerer, row.answered_at, "Answered " + row.answer));
   }
-  renderHistory(initial.row);
-  heading.querySelector("[data-zone]").hidden = initial.row.created_at === null && initial.row.answered_at === null;
-  host.show(popup, { size: DECISION });
-
+  renderHistory(initial);
   return {
-    update() {
-      return true;
+    error: errors, el: card.el, history: historyDetails,
+    update(row) {
+      if (current.revision === row.revision) return;
+      card.update(row);
+      renderHistory(row);
     },
-    async refresh(change) {
-      if (change.initial) return;
-      let next;
-      try {
-        next = await readDecision(ui, ref);
-      } catch (error) {
-        if (!ui.api.isError(error, "not_found")) throw error;
-        if (change.canApply()) await ui.dialogs.missingTask(popup);
-        return;
-      }
-      if (!change.canApply()) return;
-      if (next.row.revision !== current.row.revision || change.reload) {
-        current = next;
-        heading.querySelector("h2").textContent = next.row.title;
-        heading.querySelector("[data-zone]").hidden = next.row.created_at === null && next.row.answered_at === null;
-        content.update(next.row);
-        renderHistory(next.row);
-      }
-      previewed = false;
-      const focusDraft = change.reload && deferred.contains(popup.ownerDocument.activeElement);
-      deferred.replaceChildren();
-      if (change.reload) {
-        if (focusDraft) popup.querySelector(".confirm textarea")?.focus();
-        ui.toast("Reloaded " + ref.id + "." + (ui.drafts.dirty(popup) ? " Your draft was kept." : ""));
-      }
-    },
-    async defer(reload) {
-      const { events } = await ui.api.call(HISTORY, { ...args, limit: 1 });
-      if (!popup.isConnected || !ui.drafts.dirty(popup)) return;
-      const [latest] = events;
-      if (latest === undefined || latest.revision <= current.row.revision) return;
-      const by = latest.author;
-      if (!previewed) {
-        deferred.replaceChildren(el("div", { class: "reload-line", "data-deferred": true, role: "status" },
-          el("span", {}, el("b", {}, actor(by), " changed this task"), " while you were typing. Your draft is kept."),
-          el("button", { type: "button", class: "btn small", onClick: reload }, "Reload")));
-        previewed = true;
-      } else {
-        deferred.querySelector(".actor").replaceWith(actor(by));
-      }
+    reopen: card.reopen,
+    write() {
+      const field = card.el.querySelector('[name="answer"]');
+      if (field?.disabled) card.el.querySelector("[data-toggle-written]").click();
+      else if (field !== null) field.focus();
+      else card.el.querySelector('[data-option="0"]').click();
     },
   };
 }

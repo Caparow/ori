@@ -1,18 +1,22 @@
 // Run with Node 22+ and Chrome or Chromium: node tests/check-admin-layout.mjs ./result/bin/ori
-// Project page and task tree (M3a): tree geometry and markers, selection guides, live marker removal, roles and
+// Project page and task tree (M3a): tree geometry and markers, row selection, live marker removal, roles and
 // keyboard, filter, Open/All/Archived, Load more, stored and remembered state, Back/Forward, project header and tab
-// counts, the empty project, the Waiting for your answer rail, task tags and the Files tab.
+// counts, the empty project, access to pending decisions, task tags and the Files tab.
+import { TREE_PROBLEMS_SOURCE } from "./support/browse.mjs";
+import { dotColours, queryCollapse, returnsToRow, rovingStop } from "./support/tree-scenarios.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { adminApi, readRequest, clippedByAncestor, portalSession, startFixture } from "./support/portal.mjs";
+import { PHONE_VIEWPORT_WIDTH, RAIL_GAP, RAIL_NARROW_COLUMN, RAIL_NARROW_GAP, RAIL_NARROW_WIDTH, RAIL_STACK_WIDTH, STAGE_MAX_WIDTH,
+  STAGE_WIDE_VIEWPORT, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
+import { adminApi, readRequest, clippedByAncestor, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const STEP = 16;
-const HALF_STEP = 8;
 const TOLERANCE = 0.5;
-const PHONE_WIDTH = 760;
+const PHONE_WIDTH = PHONE_VIEWPORT_WIDTH;
+const TOUCH_WIDTH = TOUCH_VIEWPORT_WIDTH;
 const LIVE_MS = 2000;
 const POLL_MS = 50;
 const SCROLL_Y = 600;
@@ -21,6 +25,7 @@ const HOLD_MS = 700;
 const MODIFIERS = Object.freeze(["altKey", "metaKey", "ctrlKey"]);
 const IMPORT_COMMAND = "ori project import SNAPSHOT";
 const OWNER = Object.freeze({ kind: "owner" });
+const LAYOUT_AGENT = Object.freeze({ kind: "agent", agent: "Layout surveyor", session: "layout-suite" });
 const KEYS = Object.freeze({
   ArrowDown: ["ArrowDown", 40],
   ArrowUp: ["ArrowUp", 38],
@@ -34,7 +39,7 @@ const js = JSON.stringify;
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-layout-")));
 const session = portalSession(directory);
-const { wait, evaluate, cdp, errors, forEachLayout, checkScreen, navigate } = session;
+const { wait, evaluate, cdp, errors, forEachLayout, checkScreen, navigate, viewport } = session;
 let started = null;
 
 const query = () => evaluate("Object.fromEntries(new URL(location.href).searchParams)");
@@ -68,8 +73,10 @@ async function selectRow(id) {
 
 /** Press and release the mouse at the centre of the one visible element that matches selector. */
 async function press(selector) {
-  const point = await wait(() => evaluate(`(()=>{const e=[...document.querySelectorAll(${js(selector)})].filter((x)=>x.checkVisibility());
+  // Measure after a rendering update: ResizeObserver callbacks (the rail's data-tall) can still move the element.
+  const point = await wait(() => evaluate(`(async()=>{const e=[...document.querySelectorAll(${js(selector)})].filter((x)=>x.checkVisibility());
     if(e.length!==1)return null;e[0].scrollIntoView({block:'center',inline:'nearest'});
+    await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     const r=e[0].getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
     return e[0].contains(document.elementFromPoint(x,y))?{x,y}:null})()`), "One uncovered " + selector);
   for (const type of ["mousePressed", "mouseReleased"]) {
@@ -93,7 +100,8 @@ async function openProject(base, project, params) {
 async function projectReady() {
   await wait(() => evaluate(`(()=>{const v=document.querySelector('#view section[data-view=project]');
     return Boolean(v&&(v.querySelector('.project-empty,.tree [role=treeitem],.empty-tree')||v.querySelector('#project-panel[data-tab]:not([data-tab=tasks])'))
-      &&v.querySelector('.sub time,.project-empty'));})()`), "Project page refreshed");
+      &&v.querySelector('.project-tabs .tabcount,.project-empty'));})()`), "Project page refreshed");
+  await evaluate("document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))");
 }
 
 /** Geometry of the shown rows. */
@@ -104,12 +112,12 @@ function measure() {
     const idEl=e.querySelector('.id'), chipEl=e.querySelector('.chip'), rr=e.getBoundingClientRect();
     return {id:e.dataset.taskId,level:Number(e.getAttribute('aria-level')),expanded:e.getAttribute('aria-expanded'),
       selected:e.getAttribute('aria-selected'),cell:box('.cell'),disc:box('.disc'),idBox:box('.id'),titleBox:box('.title'),
-      dot:box('.flowdot'),chip:box('.chip'),need:box('.need'),main:box('.rowmain'),gut:box('.gut'),
+      marker:box('.flow-dot'),chip:box('.chip'),need:box('.need'),main:box('.rowmain'),
       rowBox:{left:rr.left,right:rr.right},
       idClipped:(${clippedByAncestor})(idEl),
       chipClipped:(${clippedByAncestor})(chipEl),
-      guides:[...e.querySelectorAll('.guide')].filter((g)=>g.checkVisibility()).map((g)=>{const r=g.getBoundingClientRect();
-        return {level:Number(g.dataset.level),centre:r.left+r.width/2,right:r.right,colour:getComputedStyle(g).backgroundColor};})};})`);
+      glyph:e.querySelector('.disc').textContent,
+      colour:getComputedStyle(e).backgroundColor};})`);
 }
 
 function near(a, b, what, tol = TOLERANCE) {
@@ -128,10 +136,14 @@ async function toolbarHeights(container) {
     return target.filter((e)=>e&&e.checkVisibility()).map((e)=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}));
   })`);
   assert(controls.length > 0, "Visible outer controls in " + container);
-  for (const c of controls) near(c.h, 32, container + " control height " + c.tag + "." + c.cls, 1);
+  const touch = await evaluate("innerWidth <= " + TOUCH_WIDTH);
+  for (const c of controls) {
+    if (touch) assert(c.h >= TOUCH_HEIGHT - 1, container + " touch target " + c.tag + "." + c.cls + ": " + c.h);
+    else near(c.h, 32, container + " control height " + c.tag + "." + c.cls, 1);
+  }
 }
 
-/** Guides drop from the ancestor disclosures; ID, title and status chip align in columns across layouts. */
+/** Branch glyphs and leaf markers use indentation, ID, title and status align in columns. */
 async function geometry(width, fixture = null) {
   const panelWidth = await evaluate("document.querySelector('#view .tree-panel')?.getBoundingClientRect().width ?? 0");
   assert(panelWidth > 0, "Tree panel rendered");
@@ -139,19 +151,16 @@ async function geometry(width, fixture = null) {
   await toolbarHeights("#view .tree-subfilters");
   const rows = await measure();
   assert(rows.length > 0, "Rows shown");
-  const wide = panelWidth > 680;
+  assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
+  const wide = panelWidth > 480;
   const isPhone = width <= PHONE_WIDTH;
-  const ancestors = [];
   for (const r of rows) {
     const depth = r.level - 1;
-    const pd = isPhone ? Math.min(depth, 6) : depth;
-    ancestors.length = depth;
-    near(r.disc.centre, r.cell.left + pd * STEP + HALF_STEP, r.id + " disclosure centre");
-    assert.equal(r.guides.length, pd, r.id + " visible guides");
-    for (const guide of r.guides) {
-      near(guide.centre, ancestors[guide.level].disc.centre, r.id + " guide " + guide.level);
-      if (!wide) assert(guide.right <= r.chip.left + TOLERANCE, r.id + " guide " + guide.level + " strictly left of chip");
-    }
+    const pd = panelWidth <= PHONE_WIDTH ? Math.min(depth, 6) : depth;
+    near(r.disc.left - r.rowBox.left, 12 + pd * STEP, r.id + " indentation");
+    near(r.disc.width, 16, r.id + " disclosure width");
+    near(r.idBox.left - r.disc.right, wide ? 4 : 12, r.id + " ID gap");
+    assert.equal(r.glyph, r.expanded === null ? "·" : r.expanded === "true" ? "▾" : "▸", r.id + " disclosure");
     assert(r.titleBox && r.titleBox.width > 0, r.id + " positive visible title width");
     assert.equal(r.idClipped, false, r.id + " ID unclipped");
     assert.equal(r.chipClipped, false, r.id + " chip unclipped");
@@ -159,11 +168,10 @@ async function geometry(width, fixture = null) {
       assert(r.chip.top >= r.main.bottom - TOLERANCE, r.id + " chip below row 1: " + js(r));
       near(r.chip.left, r.idBox.left, r.id + " narrow chip aligned to ID left", 1);
     }
-    if (isPhone) {
+    if (isPhone && r.expanded !== null) {
       assert(r.disc.height >= 40 - TOLERANCE, r.id + " phone disc height >= 40: " + js(r.disc));
       assert(r.chip.top >= r.disc.bottom - TOLERANCE, r.id + " phone chip below 40px disc");
     }
-    ancestors[depth] = r;
   }
   const level1 = rows.filter((r) => r.level === 1);
   if (fixture) {
@@ -177,28 +185,12 @@ async function geometry(width, fixture = null) {
     same(atLevel.map((r) => r.titleBox.left), "Title left at level " + level, 1);
     same(atLevel.map((r) => r.chip.left), "Chip left at level " + level, 1);
   }
-  same(rows.filter((r) => r.dot).map((r) => r.dot.centre), "Flow dot centre");
-  if (wide) {
-    same(rows.map((r) => r.chip.left), "Chip left", 1);
-    const needs = rows.filter((r) => r.need);
-    same(needs.map((r) => r.chip.left - r.need.right), "Needs input to chip distance", 1);
-    const cols = await evaluate(`(()=>{
-      const task=document.querySelector('#view .tree-cols .col-task');
-      const status=document.querySelector('#view .tree-cols .col-status');
-      if(!task||!status||!task.checkVisibility()||!status.checkVisibility())return null;
-      const tr=task.getBoundingClientRect(), sr=status.getBoundingClientRect();
-      return {taskLeft:tr.left+parseFloat(getComputedStyle(task).paddingLeft),statusLeft:sr.left};
-    })()`);
-    assert(cols, "Visible tree column headers above 680px");
-    near(cols.taskLeft, level1[0].idBox.left, "R5 col-task text left === level-1 ID left", 1);
-    near(cols.statusLeft, level1[0].chip.left, "R5 col-status left === chip left", 1);
-  } else {
-    assert.equal(await evaluate("Boolean(document.querySelector('#view .tree-cols')?.checkVisibility())"), false,
-      "Tree column headers hidden at <= 680px container");
-  }
+  assert(rows.every((row) => row.marker), "Flow states visible in the tree");
+  if (wide) same(rows.map((row) => row.chip.left), "Chip left", 1);
+  assert.equal(await exists("#view .tree-cols,.tree .flowdot"), false, "One flow indicator and no duplicate column heading");
   if (isPhone && fixture) {
     const deep = rows.find((r) => r.id === fixture.ids.BCN.chain[17]);
-    assert.equal(deep.guides.length, 6, "Depth-17 phone row clamped to 6 visible guides");
+    near(deep.disc.left - deep.rowBox.left, 12 + 6 * STEP, "Phone depth clamp");
     assert(deep.rowBox.right <= width + TOLERANCE, "Depth-17 phone row has zero overflow");
     const blocksTag = await evaluate(`(()=>{
       const r=document.querySelector(${js(row(fixture.ids.BCN.blocks_many))});
@@ -239,35 +231,16 @@ async function geometry(width, fixture = null) {
   }
 }
 
-/** Guides of the selected row's subtree differ in colour from every other guide and follow the selection. */
-async function selectionGuides(fixture) {
-  const ids = fixture.ids.BCN;
-  const marked = async () => {
+async function rowSelection(fixture) {
+  for (const id of [fixture.ids.BCN.milestone, fixture.ids.BCN.spec]) {
+    await selectRow(id);
+    await evaluate("Promise.all([...document.querySelectorAll('#view .row')].flatMap(r=>r.getAnimations()).map(a=>a.finished))");
     const rows = await measure();
-    const selected = rows.find((r) => r.selected === "true");
-    const index = rows.indexOf(selected);
-    const depth = selected.level - 1;
-    const inside = [];
-    for (const r of rows.slice(index + 1)) {
-      if (r.level <= selected.level) break;
-      inside.push(r.guides.find((g) => g.level === depth));
-    }
-    const others = rows.flatMap((r) => r.guides).filter((g) => !inside.includes(g));
-    assert(inside.length > 0, "Selected subtree has guides");
-    for (const guide of inside) {
-      assert(others.every((g) => g.colour !== guide.colour), "Selected guide colour " + guide.colour + " is unique");
-    }
-    return { colour: inside[0].colour, centres: inside.map((g) => g.centre), rows };
-  };
-  await selectRow(ids.milestone);
-  const first = await marked();
-  await selectRow(ids.spec);
-  const second = await marked();
-  assert.notDeepEqual(second.centres, first.centres, "The darker guides follow the selection");
-  const before = first.rows.find((r) => r.id === ids.pass_child).guides.find((g) => g.level === 1);
-  const after = second.rows.find((r) => r.id === ids.pass_child).guides.find((g) => g.level === 1);
-  assert.equal(before.colour, first.colour);
-  assert.notEqual(after.colour, first.colour, "A guide leaves the darker colour when the selection moves");
+    const selected = rows.filter((r) => r.selected === "true");
+    assert.deepEqual(selected.map((r) => r.id), [id]);
+    assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
+    assert(rows.every((r) => r.id === id || r.colour !== selected[0].colour), "Highlight follows selection");
+  }
 }
 
 /** Tree roles, levels, expansion attributes and exactly one tab stop. */
@@ -297,6 +270,7 @@ async function keyboard(fixture) {
   await key("ArrowLeft");
   assert.equal(await evaluate(`document.querySelector(${js(row(ids.milestone))}).getAttribute('aria-expanded')`), "false");
   assert(!(await shownIds()).includes(ids.pass_child), "Collapsed children are hidden");
+  assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
   await key("ArrowRight");
   assert.equal(await evaluate(`document.querySelector(${js(row(ids.milestone))}).getAttribute('aria-expanded')`), "true");
   assert.equal(await focusedId(), ids.milestone);
@@ -317,8 +291,8 @@ async function keyboard(fixture) {
   await key("Enter");
   await wait(() => modalRoot(`[data-dialog=task][data-task=${js(ids.root)}]`), "Enter opens the task dialog");
   await closeModal();
-  // Whole-row click on .gut or .chip selects and opens the task dialog.
-  for (const part of [" .gut", " .chip"]) {
+  // Whole-row click on .title or .chip selects and opens the task dialog.
+  for (const part of [" .title", " .chip"]) {
     await press(row(ids.root) + part);
     await wait(() => modalRoot(`[data-dialog=task][data-task=${js(ids.root)}]`), "Clicking" + part + " opens the task dialog");
     await closeModal();
@@ -435,27 +409,22 @@ async function tags(fixture) {
 async function header(fixture, api) {
   const project = fixture.projects.BCN;
   const status = await api("project_status", { project });
-  const vocabulary = await evaluate("import('/admin/vocabulary.js').then((v)=>v.status)");
-  const counts = ["planned", "in-progress", "blocked", "paused"].filter((k) => status.counts.states[k] > 0)
-    .map((k) => status.counts.states[k] + " " + vocabulary[k].toLowerCase()).join(", ");
   const head = await evaluate(`(()=>{const v=document.querySelector('#view section[data-view=project]');
     const sub=v.querySelector('.page-head .sub');
     return {crumbs:v.querySelector('.crumbs').innerText,crumbHref:v.querySelector('.crumbs a').getAttribute('href'),
       h1:v.querySelector('h1').innerText,parts:[...sub.children].map((e)=>e.innerText),
-      time:sub.querySelector('time')?.getAttribute('datetime'),
+      key:v.querySelector('h1').dataset.key, zone:sub.querySelector('[data-zone]').title,
       tabs:[...v.querySelectorAll('[role=tab]')].map((t)=>({tab:t.dataset.tab,count:t.querySelector('.tabcount')?.innerText??null,
         selected:t.getAttribute('aria-selected')}))};})()`);
   assert.equal(head.h1, "BCN");
   assert.equal(head.crumbs, "All projects / BCN");
   assert.equal(head.crumbHref, "/?view=projects");
   assert.equal(head.parts[0], project);
-  assert.equal(head.parts[1], "Key BCN");
-  assert.equal(head.parts[2], counts);
-  assert(head.parts[3].startsWith("Last change "), head.parts[3]);
-  assert.equal(Date.parse(head.time), Date.parse(status.last_activity_at));
-  assert(head.parts.at(-1).startsWith("Times in "), head.parts.at(-1));
+  assert.equal(head.key, "BCN");
+  assert.equal(head.parts.length, 2);
+  assert(head.zone.startsWith("Times in "), head.zone);
   assert.deepEqual(head.tabs, [
-    { tab: "tasks", count: null, selected: "true" },
+    { tab: "tasks", count: String(status.counts.open_tasks), selected: "true" },
     { tab: "decisions", count: String(status.counts.open_decisions), selected: "false" },
     { tab: "timeline", count: null, selected: "false" },
     { tab: "files", count: String(status.counts.artifacts), selected: "false" },
@@ -463,45 +432,20 @@ async function header(fixture, api) {
   return status;
 }
 
-/** Waiting for your answer: "ID for {parent title}, {time}" rows that open the decision dialog (R3-4). */
-async function waitingRail(fixture, status) {
-  const rail = await evaluate(`(()=>{const s=document.querySelector('#view aside.rail .project-waiting');
-    const more=s.querySelector('.project-waiting-more');
-    return {count:s.querySelector('h3 small').innerText,more:more?{text:more.innerText,href:more.getAttribute('href')}:null,
-      rows:[...s.querySelectorAll('.qrow')].map((r)=>({id:r.dataset.taskId,
-      list:r.dataset.list,preview:r.dataset.preview,title:r.querySelector('.t').innerText,ctx:r.querySelector('.ctx').innerText,
-      time:r.querySelector('.ctx time')?.getAttribute('datetime')}))};})()`);
-  assert.equal(rail.count, String(status.counts.open_decisions));
-  const expectedWaiting = status.decisions_open.slice(0, 5);
-  assert.equal(rail.rows.length, expectedWaiting.length);
-  if (status.counts.open_decisions > 5) {
-    assert.equal(rail.more?.text, "Show " + (status.counts.open_decisions - 5) + " more in Decisions");
-    const moreParams = new URL(rail.more.href, "http://127.0.0.1/").searchParams;
-    assert.equal(moreParams.get("tab"), "decisions");
-    assert.equal(moreParams.get("scope"), null);
-  } else {
-    assert.equal(rail.more, null);
-  }
-  for (const [index, decision] of expectedWaiting.entries()) {
-    const shown = rail.rows[index];
-    assert.equal(shown.id, decision.id);
-    assert.equal(shown.list, "preview");
-    assert.equal(shown.preview, "decision");
-    assert.equal(shown.title, decision.title);
-    const expectedPrefix = decision.parent_title !== null
-      ? decision.id + " for " + decision.parent_title + ", "
-      : decision.id + " · Project decision, ";
-    assert(shown.ctx.startsWith(expectedPrefix), shown.ctx);
-    assert.equal(Date.parse(shown.time), Date.parse(decision.created_at));
-  }
-  const first = status.decisions_open[0].id;
-  await press(`#view .project-waiting .qrow[data-task-id=${js(first)}]`);
-  await wait(() => modalRoot(`[data-dialog=decision][data-decision=${js(first)}]`), "The rail row opens the decision dialog");
+async function checkDecisionsTab(status) {
+  await press("#project-tab-decisions");
+  const first = status.decisions_open[0];
+  const card = "#project-panel .dcard[data-task-id=" + js(first.id) + "]";
+  await wait(() => exists(card), "Pending project decisions open directly from the tab");
+  await press(card + " .decision-open");
+  await wait(() => modalRoot(`[data-dialog=decision][data-decision=${js(first.id)}]`), "Inspect a project decision");
   await session.singleDialog();
   await closeModal();
+  await press("#project-tab-tasks");
+  await projectReady();
 }
 
-/** Answering a branch's only open decision removes its markers within 2 s; IDs and guides stay in place. */
+/** Answering a branch's only open decision removes its markers within 2 s; IDs and disclosure markers stay in place. */
 async function liveAnswer(fixture, api, index) {
   const project = fixture.projects.BCN;
   const branch = (await api("task_add", { project, type: "task", title: "Check the beacon housing " + index,
@@ -524,8 +468,7 @@ async function liveAnswer(fixture, api, index) {
     const old = before.find((b) => b.id === r.id);
     assert(old, r.id + " was shown before");
     near(r.idBox.left, old.idBox.left, r.id + " ID x after the answer");
-    assert.deepEqual(r.guides.map((g) => g.level), old.guides.map((g) => g.level));
-    r.guides.forEach((g, k) => near(g.centre, old.guides[k].centre, r.id + " guide x after the answer"));
+    near(r.disc.centre, old.disc.centre, r.id + " marker after the answer");
   }
 }
 
@@ -541,6 +484,7 @@ async function loadMore(base, load, width) {
   await press("#view .more-row button");
   await wait(async () => (await shownIds()).length > first, "Load more appends rows");
   await wait(async () => /shown, all loaded\./.test(await foot()) || (await shownIds()).length > first, "Footer");
+  assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
   const pages = (await stateOf()).pages;
   assert.equal(pages, 2);
   const loaded = (await shownIds()).length;
@@ -551,8 +495,11 @@ async function loadMore(base, load, width) {
   if (loaded === load.total) assert.match(await foot(), /all loaded/);
 
   // Check 5: Back over a segment change lands on the remembered pages, selection and expansion.
-  await press(row(load.parent) + " .disc");
-  await wait(async () => !(await shownIds()).includes(load.child), "Parent collapsed");
+  const onPage = new Set(await shownIds());
+  const pair = load.pairs.find(({parent, child}) => onPage.has(parent) && onPage.has(child));
+  assert(pair);
+  await press(row(pair.parent) + " .disc");
+  await wait(async () => !(await shownIds()).includes(pair.child), "Parent collapsed");
   const target = (await shownIds()).at(-1);
   await selectRow(target);
   await wait(async () => await focusedId() === target, "Second-page row selected");
@@ -563,8 +510,8 @@ async function loadMore(base, load, width) {
   await wait(async () => (await query()).filter === undefined && (await shownIds()).length === rows, "Back loads the remembered pages");
   assert.equal((await stateOf()).pages, 2);
   assert.equal(await evaluate(`document.querySelector(${js(row(target))}).getAttribute('aria-selected')`), "true");
-  assert.equal(await evaluate(`document.querySelector(${js(row(load.parent))}).getAttribute('aria-expanded')`), "false");
-  assert(!(await shownIds()).includes(load.child), "The collapsed branch stays collapsed");
+  assert.equal(await evaluate(`document.querySelector(${js(row(pair.parent))}).getAttribute('aria-expanded')`), "false");
+  assert(!(await shownIds()).includes(pair.child), "The collapsed branch stays collapsed");
 }
 
 /** Open a project page from the sidebar, through the navigation sheet below 760 px. */
@@ -617,7 +564,8 @@ async function history(base, fixture) {
   await evaluate("history.back()");
   await wait(async () => (await query()).tab === "tasks" && await exists(row(target)), "Back to Tasks");
   await wait(async () => await focusedId() === target, "Back restores the focused row");
-  near(await evaluate("scrollY"), scroll, "Back restores the scroll position");
+  await evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
+  near(await evaluate("scrollY"), scroll, "Back restores the scroll position after the timezone label settles");
   assert.equal(await evaluate(`document.querySelector(${js(row(target))}).getAttribute('aria-selected')`), "true");
   await evaluate("history.forward()");
   await wait(() => exists("#project-panel[data-tab=files] [data-component=file-list]"), "Forward to Files");
@@ -664,20 +612,21 @@ async function empty(base, fixture) {
   assert.equal(panel.title, "Start this project's ledger");
   assert.equal(panel.tabs, 0);
   assert.equal(panel.tree, 0);
-  assert.equal(panel.sub.length, 3, js(panel.sub));
-  assert.deepEqual(panel.sub.slice(0, 2), [project, "Key HRB"]);
+  assert.equal(panel.sub.length, 2, js(panel.sub));
+  assert.equal(panel.sub[0], project);
+  assert.equal(await evaluate("document.querySelector('#view h1').dataset.key"), "HRB");
   await checkScreen(fixture.known);
-  await press("#view .project-empty .btn.primary");
+  await press("#view .project-empty .btn.you");
   await wait(() => modalRoot("[data-form=new-task]"), "Create the first task opens the new-task form");
   await closeModal();
   await evaluate("navigator.clipboard.writeText('')");
-  await press("#view .project-empty .project-actions .btn:not(.primary)");
+  await press("#view .project-empty .project-actions .btn:not(.you)");
   await toastShows("Copied: " + IMPORT_COMMAND);
   assert.equal(await evaluate("navigator.clipboard.readText()"), IMPORT_COMMAND);
   // Without the permission the copy fails visibly and shows the command to copy by hand.
   const origin = new URL(base).origin;
   await cdp("Browser.setPermission", { origin, permission: { name: "clipboard-write" }, setting: "denied" });
-  await press("#view .project-empty .project-actions .btn:not(.primary)");
+  await press("#view .project-empty .project-actions .btn:not(.you)");
   await toastShows("Could not copy (");
   assert.equal(await evaluate("document.querySelector('#toasts .copy-by-hand').innerText"), IMPORT_COMMAND);
   await grantClipboard(origin);
@@ -699,7 +648,7 @@ async function replaceDuringRestore(base, fixture) {
   await navigate(base + "?view=tasks");
   await wait(() => exists(target), "Beacon root on All tasks");
   await gesture(`document.querySelector(${js(target)}).focus();
-    document.querySelector('#top a[data-focus="view:timeline"]').click()`);
+    document.querySelector('#sidebar a[data-focus="view:timeline"]').click()`);
   await wait(() => exists("#view .timeline-event"), "Timeline loaded");
   let held = false;
   const lists = await session.interceptRequests("*/api/TaskService/taskList*", () => {
@@ -825,22 +774,27 @@ async function filteredReload(base, fixture, load, api) {
   await search("mooring");
   await wait(() => exists(more), "Filtered first page ready");
   const first = new Set(await shownIds());
-  const pair = load.pairs.find(({ parent, child }) => first.has(parent) && first.has(child));
-  assert(pair, "A complete matching branch on page one");
-  const match = row(pair.child);
-  const collapse = async () => {
-    const toggle = row(pair.parent) + " button.disc";
-    assert(await exists(toggle));
-    assert(await exists(match + ":not([hidden])"));
-    await press(toggle);
-    await wait(() => exists(match + "[hidden]"), "Filtered mooring branch collapsed");
+  const [pair, other] = load.pairs.filter(({ parent, child }) => first.has(parent) && first.has(child));
+  assert(pair && other, "Two complete matching branches on page one");
+  const loadAll = async () => {
+    // The reply byte limit can split the fixture across more than two pages.
+    while (await exists(more)) {
+      const before = await count();
+      await press(more);
+      await wait(async () => await count() > before, "More filtered matches loaded");
+    }
   };
-  await collapse();
-  await press(more);
-  await wait(async () => await count() === load.total, "Second filtered page loaded");
-  await collapse();
-  await api("task_note", { project: load.path, task: pair.child, text: "Check mooring", author: OWNER });
-  await wait(() => exists(match + ":not([hidden])"), "Live refresh reveals the mooring match");
+  await queryCollapse({
+    session, evaluate, wait, rows: "#view [role=treeitem]", row, exists, click: press,
+    text: "mooring", editedText: "moorin", setText: search,
+    branch: pair.parent, child: pair.child, other: other.parent, otherChild: other.child,
+    write: () => api("task_note", { project: load.path, task: pair.child, text: "Check mooring", author: OWNER }),
+    loadMore: loadAll,
+  });
+  await search("mooring");
+  await wait(() => exists(more), "Filtered first page ready again");
+  await loadAll();
+  assert.equal(await count(), load.total);
   const added = load.pairs.filter(({ parent }) => !first.has(parent));
   assert(added.length, "Page two adds parents");
   for (const { parent, child } of added) {
@@ -849,7 +803,7 @@ async function filteredReload(base, fixture, load, api) {
   }
   await session.reload();
   await projectReady();
-  await wait(async () => await count() === load.total, "Both filtered pages restored");
+  await wait(async () => await count() === load.total, "All filtered pages restored");
   const shown = new Set(await shownIds());
   for (const { parent, child } of added) {
     assert(shown.has(parent) && shown.has(child), "Restored match under " + parent);
@@ -922,7 +876,7 @@ async function pageTwoIdWidth(base, api, fixture) {
     await wait(async () => await readIdCol() === maxLong + "ch", "Page 2 widens --id-col to " + maxLong + "ch");
     const afterRows = await measure();
     const afterTitle = afterRows.find((r) => r.id === fixture.ids.BCN.root).titleBox.left;
-    assert(afterTitle > beforeTitle, "Earlier row title shifts right when longer ID arrives on page 2: " + beforeTitle + " -> " + afterTitle);
+    assert(afterTitle >= beforeTitle, "Earlier row title keeps its 66px minimum or shifts right when longer ID arrives on page 2: " + beforeTitle + " -> " + afterTitle);
     const l1 = afterRows.filter((r) => r.level === 1);
     same(l1.map((r) => r.idBox.left), "Page 1+2 ID left aligned", 1);
     same(l1.map((r) => r.titleBox.left), "Page 1+2 title left aligned", 1);
@@ -989,10 +943,11 @@ async function decisionProjectionAndTopLevel(base, api) {
   }
   await openProject(base, proj, { filter: "all" });
   const chip = (id) => evaluate(`(()=>{const e=document.querySelector(${js(row(id) + " .chip")});const s=getComputedStyle(e);
-    return {text:e.innerText,status:e.dataset.status,colour:s.color,background:s.backgroundColor};})()`);
+    return {text:e.querySelector(".chip-label").innerText,status:e.dataset.status,colour:s.color,background:s.backgroundColor,glyph:e.querySelector(".chip-glyph").textContent};})()`);
   const completed = await chip(closure.completed), rejected = await chip(closure.rejected);
   assert.deepEqual([completed.text, completed.status], ["Closed", "closed"], "Completed closure reads Closed");
   assert.deepEqual([rejected.text, rejected.status], ["Rejected", "rejected"], "Rejected closure reads Rejected");
+  assert.equal(rejected.glyph, "\u2715", "Rejected carries the ✕ glyph");
   assert.notEqual(rejected.colour, completed.colour, "Rejected chip colour differs from Closed");
   assert.notEqual(rejected.background, completed.background, "Rejected chip background differs from Closed");
   assert.deepEqual((await shownIds()).slice(-2), [closure.completed, closure.rejected], "Rejected closure sorts after other closed tasks");
@@ -1009,10 +964,10 @@ async function standaloneDecisionProject(base, api, fixture) {
   assert.equal(await evaluate("document.querySelector('#project-tab-decisions .tabcount')?.textContent"), "1");
   assert(await exists("#view .empty-tree"), "Task tree is empty");
   assert.equal(await evaluate("document.querySelectorAll('#view [role=treeitem]').length"), 0);
-  const railCtx = await evaluate("document.querySelector('#view .project-waiting .qrow .ctx')?.innerText ?? ''");
-  assert(railCtx.startsWith(dec + " · Project decision, "), "Rail shows Project decision without null: " + railCtx);
   await checkScreen(fixture.known);
-  await press("#view .project-waiting .qrow");
+  await press("#project-tab-decisions");
+  await wait(() => exists("#view .dcard .decision-open"), "Standalone decision appears");
+  await press("#view .dcard .decision-open");
   await wait(() => modalRoot(`[data-dialog=decision][data-decision=${js(dec)}]`), "Rail opens standalone decision dialog");
   const crumb = await evaluate("document.querySelector('dialog#modal .decision-breadcrumb')?.innerText.trim() ?? ''");
   assert.equal(crumb.replace(/\s+/g, " "), "SOLO / Project decisions", "Standalone decision breadcrumb");
@@ -1043,6 +998,747 @@ async function seedLoad(api) {
   return { path: load, pairs, total: LOAD_TASKS, ...pairs[0] };
 }
 
+async function checkTabOrder(params, width, height) {
+  await viewport(width, height);
+  const order = `[...document.querySelectorAll("#view :is(a[href],button,input,select,textarea,summary,[role=treeitem])")]
+    .filter(node=>node.tabIndex>=0&&!node.disabled&&node.checkVisibility())`;
+  const count = await evaluate(`(async()=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const controls=${order};
+    controls[0].focus();
+    return controls.length;
+  })()`);
+  const context = js({params, width, height});
+  for (const modifiers of [0, 8]) {
+    for (let index = 0; index < count; index++) {
+      const miss = await evaluate(`(()=>{
+        const active=document.activeElement, box=active.getBoundingClientRect();
+        const visibleTop=Math.max(box.top,0), visibleBottom=Math.min(box.bottom,innerHeight);
+        const hit=visibleBottom>visibleTop?document.elementFromPoint(box.x+box.width/2,(visibleTop+visibleBottom)/2):null;
+        if(active===${order}[${modifiers ? count - 1 - index : index}] && active.contains(hit)) return null;
+        return [active.tagName,active.className,active.innerText.slice(0,32),box.top,box.bottom,hit?.className];
+      })()`);
+      assert.equal(miss, null, context + " Tab " + js({modifiers,index,count,miss}));
+      if (index === count - 1) break;
+      for (const type of ["keyDown", "keyUp"]) {
+        await cdp("Input.dispatchKeyEvent", { type, key:"Tab", code:"Tab", windowsVirtualKeyCode:9, modifiers });
+      }
+    }
+  }
+}
+
+async function responsiveBrowse(base, fixture) {
+  const project = fixture.projects.BCN;
+  for (const [params, selector] of [
+    [{}, ".metric"], [{ view: "decisions" }, ".dcard"], [{ view: "timeline" }, ".timeline-event"],
+    [{ view: "tasks" }, ".row"], [{ view: "flows" }, ".qrow"], [{ view: "projects" }, ".workspace-project-row"],
+    [{ project }, ".row"], [{ project, tab: "files" }, ".file-row"],
+    [{ project, tab: "decisions" }, ".dcard"], [{ project, tab: "timeline" }, ".timeline-event"],
+  ]) {
+    await navigate(base + "?" + new URLSearchParams(params));
+    await wait(() => exists("#view " + selector), "Ready " + selector);
+    for (const width of [1440, 961, 820, 390, 320]) await checkTabOrder(params, width, width === 961 ? 820 : 650);
+    for (const width of [320, 479, 480, 481, 759, 760, 761, 959, 960, 961, 1024, 1159, 1160, 1161, 1600]) {
+      await viewport(width, 520);
+      const result = await evaluate(`(async()=>{
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const rect=selector=>document.querySelector(selector)?.getBoundingClientRect();
+        const rail=rect("aside.rail"),main=rect(".cols>:first-child"),stage=rect("#view .page-head");
+        const problems=[];
+        if (document.documentElement.scrollWidth>innerWidth) problems.push("page overflow");
+        for (const row of document.querySelectorAll("#view :is(.row,.qrow,.dcard,.file-row,.workspace-project-row,.timeline-event,.metric)")) {
+          if (!row.checkVisibility()) continue;
+          const label=row.querySelector('.title,.t');
+          if (row.scrollWidth>row.clientWidth+1 || (label && label.getBoundingClientRect().width<32)) problems.push(row.innerText.slice(0,60));
+        }
+        const wide=innerWidth>${RAIL_NARROW_WIDTH};
+        const railWidth=wide?parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--rail")):${RAIL_NARROW_COLUMN};
+        if (rail && innerWidth<=${RAIL_STACK_WIDTH} && rail.top<main.bottom) problems.push("stack");
+        if (rail && innerWidth>${RAIL_STACK_WIDTH} && (rail.width!==railWidth||rail.left-main.right!==(wide?${RAIL_GAP}:${RAIL_NARROW_GAP}))) problems.push("rail");
+        const create=rect('#project-new-task');
+        if (create && Math.abs(create.right-stage.right)>1) problems.push("New task");
+        if (innerWidth===${STAGE_WIDE_VIEWPORT} && stage.width!==${STAGE_MAX_WIDTH}) problems.push("stage");
+        return problems;
+      })()`);
+      assert.deepEqual(result, [], js({ width, params, result: result.slice(0, 5) }));
+    }
+  }
+}
+
+/** Navigation, resize, focus and live-refresh helpers shared by the browse regression scenarios. */
+function browseHelpers(base, api, project) {
+  const resize = async (width) => {
+    await viewport(width, 650);
+    await evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
+  };
+  const show = async (params, selector) => {
+    await navigate(base + "?" + new URLSearchParams(params));
+    await wait(() => exists(selector), selector);
+  };
+  const focusIs = selector => wait(() => evaluate("document.activeElement.matches(" + js(selector) + ")"), selector + " focused");
+  const refresh = async (selector, match = "") => {
+    const identity = `(e=>[e.dataset.focus,e.closest("[data-project]")?.dataset.project,e.closest("[data-task-id]")?.dataset.taskId])`;
+    const before = await evaluate(`(()=>{const e=document.querySelector(${js(selector)});e.focus();return ${identity}(e)})()`);
+    const previous = await evaluate("document.querySelector('#sidebar [data-focus=\"view:tasks\"]').textContent");
+    const added = await api("task_add", { project, type: "task", author: OWNER, title: match + " Refresh " + selector });
+    await wait(() => evaluate("document.querySelector('#sidebar [data-focus=\"view:tasks\"]').textContent !== " + js(previous)), "Live counts");
+    if (match) await wait(() => exists(row(added.id)), "Tree refreshed");
+    else if (await exists(".timeline-mini")) {
+      await wait(() => exists(".timeline-mini[data-task-id=" + js(added.id) + "]"), "Rail refreshed");
+    }
+    await focusIs(selector);
+    assert.deepEqual(await evaluate(identity + "(document.activeElement)"), before, selector + " retains owner, item and action");
+  };
+  const visibleTab = () => wait(() => evaluate(`(()=>{
+    const tab=document.querySelector('.project-tabs [aria-selected=true]');
+    const r=tab.getBoundingClientRect(), box=tab.parentElement.getBoundingClientRect(), bar=tab.closest(".project-tabs"), fade=parseFloat(getComputedStyle(tab.parentElement).getPropertyValue("--tab-fade"));
+    return r.left>=box.left+(bar.hasAttribute("data-earlier")?fade:0)-1 && r.right<=box.right-(bar.hasAttribute("data-later")?fade:0)+1 && tab.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  })()`), "Complete active tab in view");
+  return { resize, show, focusIs, refresh, visibleTab };
+}
+
+/** The Files tab: the active tab stays in view, arrows move between tabs, focus survives live revision refreshes. */
+async function browseFilesTab({ resize, show, focusIs, refresh, visibleTab }, api, fixture, project) {
+  await resize(390);
+  await show({project, tab: "files"}, ".file-row");
+  await visibleTab();
+  for (const width of [1440, 320]) {
+    await resize(width);
+    await visibleTab();
+  }
+  await evaluate("document.querySelector('#project-tab-files').focus()");
+  for (const direction of ["ArrowLeft", "ArrowRight"]) {
+    await key(direction);
+    await focusIs(direction === "ArrowLeft" ? "#project-tab-timeline" : "#project-tab-files");
+    await visibleTab();
+  }
+  const revision = ".file-row:has(details) [data-revision]";
+  await wait(() => exists(revision), "Revision history");
+  await evaluate("document.querySelector(" + js(revision) + ").click()");
+  await press(".file-row .file-actions:not([hidden]) summary");
+  await wait(() => exists(".file-revision"), "Revisions loaded");
+  await refresh(revision);
+  const stored = fixture.artifacts.stored;
+  const file = ".file-row[data-file=" + js(stored.name) + "]";
+  for (const role of ["summary", ".file-name", ".file-owner button", ".file-actions > a", ".file-revision a"]) {
+    const selector = file + " " + role;
+    const name = await evaluate(`(()=>{const a=document.querySelector(${js(selector)});a.focus();return a.innerText})()`);
+    const metadata = { project, task:stored.task, name:stored.name };
+    const before = await api("artifact_show", metadata);
+    const next = await api("artifact_add", { ...metadata, filename:stored.name, author:OWNER,
+      if_revision:before.revision, bytes_base64:Buffer.from(role).toString("base64") });
+    await wait(() => exists(file + " [data-revision=" + js(String(next.revision)) + "]"), "Latest revision");
+    await wait(() => exists(file + " details[open] .file-revision"), "Revision history refreshed");
+    await focusIs(selector);
+    if (role !== "summary") assert.equal(await evaluate("document.activeElement.innerText"), name);
+  }
+
+  await evaluate("window.scrollTo(0,0)");
+  await visibleTab();
+  assert(await exists(".file-row:has([aria-expanded=true]) details[open] .file-revision"));
+  await press(".browse");
+  await refresh("#sidebar .proj");
+  await key("Escape");
+}
+
+/** The same task under two projects: budget owners, focus after live refresh, rail links and metric links. */
+async function browseSharedTask({ resize, show, focusIs, refresh }, api, fixture) {
+  const { BCN: project, ATL, ATL2 } = fixture.projects;
+  const task = fixture.ids.ATL.root;
+  const { title } = await api("task_show", { project: ATL, task });
+  await api("task_update", { project: ATL2, task, title, author: OWNER });
+  await api("flow_start", { project: ATL2, task, author: OWNER });
+  await api("flow_pause", { project: ATL2, task, checkpoint: "same", author: OWNER });
+  for (const width of [1440, 390]) {
+    await resize(width);
+    await show({ view: "needs" }, ".rail-budget");
+    const labels = await evaluate(`[...document.querySelectorAll('.rail-budget[data-task-id="${task}"]')].map(row=>row.innerText)`);
+    assert.equal(new Set(labels).size, 2);
+    for (const path of [ATL, ATL2]) {
+      const selector = '.rail-budget[data-project=' + js(path) + '][data-task-id=' + js(task) + ']';
+      await press(selector);
+      await wait(() => modalRoot("[data-dialog=task]"), "Budget owner");
+      assert.equal((await query()).tproject, path);
+      await key("Escape");
+      await focusIs(selector);
+    }
+    await refresh(".rail-budget");
+    for (const group of ["blocked", "waiting", "in-progress"]) await refresh(".queue [data-group=" + group + "] .qrow");
+    await refresh(".decision-state button");
+    await show({view:"tasks", wq:title}, ".workspace-open-project");
+    for (const path of [ATL, ATL2]) {
+      const group = '.workspace-task-group[data-project=' + js(path) + '] ';
+      await refresh(group + '.row[data-task-id=' + js(task) + ']', title);
+      await refresh(group + '.workspace-open-project', title);
+    }
+    await show({view:"decisions",scope:"answered"}, ".decision-answer + button");
+    const reopen = ".decision-answer + button";
+    const owner = await evaluate(`(()=>{const button=document.querySelector(${js(reopen)});button.focus();return button.closest(".dcard").dataset.taskId})()`);
+    const question = await api("task_add", { project, type:"decision", author:OWNER, title:"Refresh answered cards", options:["Yes","No"] });
+    await api("task_answer", {project, task:question.id, answer:1, author:OWNER});
+    await wait(() => exists('.dcard[data-task-id=' + js(question.id) + '] .decision-answer'), "Newly answered card");
+    await focusIs('.dcard[data-task-id=' + js(owner) + '] ' + reopen);
+
+    for (const from of [{ view: "needs" }, { project, tab: "tasks" }]) {
+      for (const destination of ["timeline", "flows"]) {
+        const link = '[data-focus="rail:' + destination + '"]';
+        await show(from, link);
+        if (from.project) await projectReady();
+        await press(link);
+        await focusIs(from.project && destination === "timeline" ? "#project-tab-timeline" : "#view h1");
+        assert.equal(await evaluate("scrollY"), 0);
+      }
+    }
+    for (const tone of ["blocked","you","waiting","active"]) {
+      const link = ".metric[data-tone=" + tone + "] a";
+      await show({ view:"needs" }, link);
+      await press(link);
+      await focusIs("#view h1");
+      await evaluate("history.back()");
+      await focusIs(link);
+    }
+  }
+}
+
+/** Deep rows that carry long wait keys keep their title, chip and marker readable at every width. */
+async function browseDenseRows({ resize, show }, api, fixture, project) {
+  const dense = [];
+  for (const depth of [5, 6, 7]) {
+    const finding = (await api("task_add", { project, parent:fixture.ids.BCN.chain[depth - 1], type:"defect", author:OWNER,
+      title:"Dense level " + depth, severity:"critical", blocking:true, assignee:"Maintainer", evidence:"Review required" })).id;
+    await api("task_add", { project, parent:finding, type:"task", title:"Child", author:OWNER });
+    await api("flow_start", { project, task:finding, author:OWNER });
+    await api("flow_await", { project, task:finding, reason:"Await proof", wait_key:"long-owner-wait-key".repeat(3) + depth, author:OWNER });
+    dense.push(finding);
+  }
+  for (const params of [{view:"tasks", wtype:"defect"}, {project}]) {
+    await show(params, row(dense.at(-1)));
+    await evaluate("for(const d of document.querySelectorAll('.row[aria-expanded=false] .disc'))d.click()");
+    for (const width of [1055, 1056, 1070, 1390, 1391, 1440, 961, 820, 390, 320]) {
+      await resize(width);
+      assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
+      for (const [index,id] of dense.entries()) {
+        const result = await evaluate(`(()=>{const r=document.querySelector(${js(row(id))});
+          const title=r.querySelector(".title");
+          return [r.ariaLevel,title.clientWidth,title.scrollWidth,r.scrollWidth-r.clientWidth,!!r.querySelector(".flow-dot[data-state=waiting]") && r.ariaDescription.includes("long-owner-wait-key".repeat(3))];
+        })()`);
+        assert(+result[0] === index+6 && result[1] > 0 && result[1] >= result[2]-1 && result[3] <= 1 && result[4],
+          js({params,width,id,result}));
+      }
+    }
+  }
+}
+
+/** A 34-level branch and a long registered project name stay readable without overflow. */
+async function browseDeepBranchAndLongNames({ resize, show }, api, fixture, project) {
+  let parent = fixture.ids.BCN.chain.at(-1);
+  for (let i = 18; i <= 34; i++) {
+    parent = (await api("task_add", { project, parent, type:"task", title:"Deep branch " + i, author:OWNER })).id;
+  }
+  await api("flow_start", { project, task:parent, author:OWNER });
+  await api("flow_await", { project, task:parent, reason:"Waiting for review", wait_key:"LongStatus".repeat(6), author:OWNER });
+  const long = join(directory, "unicodetest".repeat(12));
+  await mkdir(long);
+  await api("project_add", { project:long, key:"BCN" });
+  await api("task_add", { project:long, type:"task", title:"Long registered name", author:OWNER });
+  await show({ project }, row(parent));
+  await evaluate("for(const d of document.querySelectorAll('.row[aria-expanded=false] .disc'))d.click()");
+  for (const width of [1440, 1160, 961, 820, 390, 320]) {
+    await resize(width);
+    assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
+    const deepest = await evaluate(`(()=>{const r=document.querySelector(${js(row(parent))});
+      const box=s=>r.querySelector(s).getBoundingClientRect(), t=box('.title'), c=box('.chip'), f=box('.flow-dot');
+      return [r.ariaLevel,t.width,r.scrollWidth-r.clientWidth,(t.right<=c.left||t.bottom<=c.top) && (f.right<=t.left||f.bottom<=t.top) && r.ariaDescription.endsWith("LongStatus".repeat(6))]})()`);
+    assert(+deepest[0]>=34 && deepest[1]>0 && deepest[2]<=1 && deepest[3], js({width,deepest}));
+  }
+  for (const [params, target] of [[{view:"projects"}, ".workspace-project-name .id"], [{project:long}, ".project-path"], [{view:"tasks", wq:"Long registered name"}, ".workspace-group-head b"]]) {
+    await show(params, target);
+    for (const width of [1440, 961, 820, 390, 320]) {
+      await resize(width);
+      await noOverflow();
+      if (params.view === "tasks") {
+        assert(await evaluate(`[...document.querySelectorAll(${js(target)})].some(b=>b.innerText.includes("unicodetest")&&
+          b.scrollWidth<=b.clientWidth+1&&b.closest(".workspace-group-head").scrollWidth<=b.closest(".workspace-group-head").clientWidth+1)`),
+        "The long project name wraps in its header at " + width);
+        assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
+      } else assert(await evaluate(`[...document.querySelectorAll(${js(target)})].some(el=>
+        el.innerText===${js(long)} && el.scrollWidth<=el.clientWidth+1)`), target + " path readable at " + width);
+    }
+  }
+}
+
+async function browseRegressions(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const helpers = browseHelpers(base, api, project);
+  await browseFilesTab(helpers, api, fixture, project);
+  await browseSharedTask(helpers, api, fixture);
+  await browseDenseRows(helpers, api, fixture, project);
+  await browseDeepBranchAndLongNames(helpers, api, fixture, project);
+}
+
+const PANEL_TARGETS = Object.freeze([479, 480, 481, 759, 760, 761]);
+const SCAN_FROM = 300;
+const SCAN_TO = 1500;
+
+/** The tree panel at each width around its two container breakpoints, in both scopes. */
+async function panelBreakpoints(base, fixture) {
+  for (const [params, panel] of [[{ project: fixture.projects.BCN, tab: "tasks" }, ".tree-panel"],
+    [{ view: "tasks" }, ".workspace-tasks-panel"]]) {
+    await navigate(base + "?" + new URLSearchParams(params));
+    await wait(() => exists("#view [role=treeitem]"), "Tree rows");
+    const missing = new Set(PANEL_TARGETS);
+    for (let width = SCAN_FROM; width <= SCAN_TO && missing.size; width += 1) {
+      await viewport(width, 900);
+      const panelWidth = await evaluate(`Math.round(document.querySelector(${js(panel)}).clientWidth)`);
+      if (!missing.has(panelWidth)) continue;
+      missing.delete(panelWidth);
+      assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), [], panel + " " + panelWidth + " at viewport " + width);
+    }
+    assert.equal(missing.size, 0, "Panel widths not reached: " + [...missing]);
+  }
+}
+
+const WORKSPACE_ROW_WIDTHS = Object.freeze([320, 390, 519, 520, 521, 639, 640, 641, 759, 760, 761, 959, 960, 1019, 1020, 1021, 1440]);
+const LONG_WAIT_KEY = "approval-key-".repeat(5);
+
+/** Flow rows (long key, multi-line reason) and project rows at the widths around every breakpoint of both lists. */
+async function workspaceRows(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const task = (await api("task_add", { project, type: "task", title: "Flow row with a long wait key", author: OWNER })).id;
+  await api("flow_start", { project, task, author: LAYOUT_AGENT });
+  await api("flow_await", { project, task, author: LAYOUT_AGENT,
+    reason: "First line of a long reason\nSecond line with more words. ".repeat(6), wait_key: LONG_WAIT_KEY });
+  const near = (a, b, what, width) => assert(Math.abs(a - b) <= 1, what + " at " + width + ": " + a + " vs " + b);
+  await navigate(base + "?" + new URLSearchParams({ view: "flows", fstate: "all" }));
+  const row = '.qrow[data-task-id="' + task + '"]';
+  await wait(() => exists(row), "Flow row");
+  for (const width of WORKSPACE_ROW_WIDTHS) {
+    await viewport(width, 900);
+    const m = await evaluate(`(()=>{const q=document.querySelector(${js(row)}),box=(e)=>{const b=e.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}};
+      const pill=q.querySelector(".fstate"),text=pill.querySelector(":scope>span"),detail=q.querySelector(".workspace-flow-detail"),project=q.querySelector(".workspace-flow-project");
+      const style=getComputedStyle(q),budget=q.querySelector(".workspace-flow-budget"),ctx=q.querySelector(".ctx");
+      return {row:box(q),pad:{left:parseFloat(style.paddingLeft),right:parseFloat(style.paddingRight)},pill:box(pill),text:{overflows:text.scrollWidth>text.clientWidth,
+        ellipsis:getComputedStyle(text).textOverflow,full:text.textContent,title:pill.title,height:text.getBoundingClientRect().height},
+        detail:box(detail),project:box(project),detailTitle:detail.title,detailText:detail.textContent,detailDisplay:getComputedStyle(detail).display,
+        budget:box(budget),ctx:ctx.textContent,name:project.textContent,rowOverflow:q.scrollWidth-q.clientWidth,page:document.documentElement.scrollWidth-innerWidth,
+        title:box(q.querySelector(".t"))}})()`);
+    const where = js({ width, m });
+    assert(m.pill.height <= 23 && m.text.height <= 18, "Pill is one line at " + width + where);
+    assert(m.text.overflows && m.text.ellipsis === "ellipsis", "Pill label ends in an ellipsis at " + width);
+    assert.equal(m.text.title, "await: " + LONG_WAIT_KEY, "Pill title holds the full key at " + width);
+    assert(m.text.full.includes(LONG_WAIT_KEY), "Accessible name holds the full key at " + width);
+    assert(m.detail.height <= 19, "Summary is one line at " + width + where);
+    assert.equal(m.detailTitle, m.detailText, "Summary title is the full text at " + width);
+    assert(m.ctx.startsWith(m.name + " "), "A space separates project and detail at " + width + js(m.ctx.slice(0, 40)));
+    assert(m.rowOverflow <= 0 && m.page <= 0, "No overflow at " + width + where);
+    if (width <= 1019) {
+      assert(m.detail.top >= m.project.bottom - 1, "Detail below project at " + width);
+      near(m.pill.left, m.row.left + m.pad.left, "Pill at the row content left", width);
+      near(m.budget.right, m.row.right - m.pad.right, "Budget at the row content right", width);
+      assert(Math.abs((m.pill.top + m.pill.bottom) / 2 - (m.budget.top + m.budget.bottom) / 2) <= m.budget.height, "Pill and budget share a line at " + width + where);
+      assert(m.pill.right + 14 <= m.budget.left + 1, "Pill and budget do not overlap at " + width + where);
+    } else {
+      assert(m.detail.top < m.project.bottom, "Detail follows the project on the same line at " + width);
+    }
+    assert(m.title.width > 120, "Title keeps room at " + width);
+  }
+  await navigate(base + "?" + new URLSearchParams({ view: "projects", pfilter: "all" }));
+  await wait(() => exists(".workspace-project-row"), "Project rows");
+  for (const width of WORKSPACE_ROW_WIDTHS) {
+    await viewport(width, 900);
+    const rows = await evaluate(`[...document.querySelectorAll(".workspace-project-link")].map((link)=>{
+      const box=(e)=>{const b=e.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom}};
+      const style=getComputedStyle(link),name=link.querySelector(".workspace-project-name"),counts=link.querySelector(".workspace-project-counts"),
+        side=link.querySelector(".workspace-project-side");
+      return {link:box(link),right:parseFloat(style.paddingRight),name:box(name),counts:counts&&box(counts),side:side&&box(side),
+        nameOverflow:name.scrollWidth-name.clientWidth,over:link.scrollWidth-link.clientWidth}})`);
+    assert(rows.length > 0);
+    for (const r of rows) {
+      assert(r.over <= 0 && r.nameOverflow <= 0, "Project row has no overflow at " + width + js(r));
+      if (width <= 959 && r.counts) {
+        near(r.counts.left, r.name.left, "Counts left at the name left", width);
+        near(r.side.right, r.link.right - r.right, "Time at the link content right", width);
+        if (r.counts.right + 14 <= r.side.left) near((r.counts.top + r.counts.bottom) / 2, (r.side.top + r.side.bottom) / 2, "Counts and time share a line", width);
+      }
+    }
+  }
+}
+
+const TAB_WIDTHS = Object.freeze([320, 390, 759, 760, 761, 820, 1440]);
+const TOP_BAR_WIDTHS = Object.freeze([320, 360]);
+
+/** The project tab strip at the widths around its phone rules, and the New task button beside it. */
+async function projectTabs(base, fixture) {
+  const project = fixture.projects.BCN;
+  const measure = () => evaluate(`(()=>{const bar=document.querySelector(".project-tabs"),strip=bar.querySelector(".tabs"),edge=strip.getBoundingClientRect(),
+      create=document.querySelector("#project-new-task"),box=create.getBoundingClientRect(),barBox=bar.getBoundingClientRect(),style=getComputedStyle(bar),
+      selected=strip.querySelector("[aria-selected=true]").getBoundingClientRect(),fade=parseFloat(getComputedStyle(strip).getPropertyValue("--tab-fade")),earlier=bar.hasAttribute("data-earlier"),later=bar.hasAttribute("data-later");
+      return {tabHeight:strip.querySelector("[role=tab]").getBoundingClientRect().height,scrollbar:getComputedStyle(strip).scrollbarWidth,gap:strip.offsetHeight-strip.clientHeight,
+        earlier,later,earlierExpected:strip.scrollLeft>1,laterExpected:strip.scrollWidth-strip.clientWidth-strip.scrollLeft>1,
+        mask:getComputedStyle(strip).maskImage!=="none",free:selected.left>=edge.left+(earlier?fade:0)-1&&selected.right<=edge.right-(later?fade:0)+1,
+        createInside:Boolean(create.closest("[role=tablist]")),createHeight:box.height,createRight:box.right,barRight:barBox.right-parseFloat(style.paddingRight),
+        hit:create.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2))}})()`);
+  const check = (m, width, what) => {
+    const where = what + " at " + width + js(m);
+    assert(width <= PHONE_WIDTH ? Math.abs(m.tabHeight - TOUCH_HEIGHT) <= 1 : m.tabHeight < TOUCH_HEIGHT, "Tab height " + where);
+    assert.equal(m.scrollbar, "none", "Scrollbar hidden " + where);
+    assert.equal(m.gap, 0, "No scrollbar height " + where);
+    assert.equal(m.earlier, m.earlierExpected, "data-earlier " + where);
+    assert.equal(m.later, m.laterExpected, "data-later " + where);
+    assert.equal(m.mask, m.earlierExpected || m.laterExpected, "Mask exactly when cut " + where);
+    assert(m.free, "Selected tab in the area free of fade " + where);
+    assert(!m.createInside && m.hit, "New task outside the tablist and hit-tested " + where);
+    assert(Math.abs(m.createRight - m.barRight) <= 1, "New task at the stage right " + where);
+    if (width <= PHONE_WIDTH) assert(m.createHeight >= TOUCH_HEIGHT - 1, "New task is 40px high " + where);
+  };
+  await navigate(base + "?" + new URLSearchParams({ project, tab: "files" }));
+  await wait(() => exists("#project-new-task"), "Project page");
+  for (const width of TAB_WIDTHS) {
+    await viewport(width, 900);
+    await wait(async () => { const m = await measure(); return m.free && m.earlier === m.earlierExpected && m.later === m.laterExpected; },
+      "Fade state settles after the resize to " + width);
+    check(await measure(), width, "Files tab selected");
+  }
+  for (const width of [390, 1440, 390]) {
+    await viewport(width, 900);
+    await wait(async () => { const m = await measure(); return m.free && m.earlier === m.earlierExpected && m.later === m.laterExpected; },
+      "Fade state settles after the resize to " + width);
+    check(await measure(), width, "After resize");
+  }
+}
+
+const TOOLBAR_TOUCH_WIDTHS = Object.freeze([390, 320]);
+
+/** At phone widths every Tasks toolbar control is a 40px target, on All tasks and on the project Tasks tab. */
+async function taskToolbar(base, fixture) {
+  const project = fixture.projects.BCN;
+  const pages = [["All tasks", { view: "tasks", wq: "a", wstatus: "closed" }], ["Project Tasks tab", { project, tab: "tasks", q: "a", pstatus: "closed" }]];
+  for (const width of TOOLBAR_TOUCH_WIDTHS) {
+    await viewport(width, 900);
+    for (const [name, params] of pages) {
+      await navigate(base + "?" + new URLSearchParams(params));
+      await wait(() => exists(".tree-tools .seg button"), name + " toolbar");
+      await wait(() => exists(".tree-tools [data-clear-filters]:not([hidden])"), name + " Clear control");
+      const controls = await evaluate(`[...document.querySelectorAll(".tree-tools input,.tree-tools button:not(.input-clear),.tree-tools select")]
+        .filter((e)=>e.checkVisibility()).map((e)=>({kind:e.tagName.toLowerCase(),label:e.getAttribute("aria-label")||e.textContent.trim(),height:e.getBoundingClientRect().height}))`);
+      const kinds = new Set(controls.map(({ kind }) => kind));
+      assert(["input", "button", "select"].every((kind) => kinds.has(kind)), name + " lists every control kind at " + width + js(controls));
+      assert(controls.length >= 8, name + " lists the search input, segments, selects, Roots only and Clear at " + width + js(controls));
+      for (const control of controls) assert(control.height >= TOUCH_HEIGHT - 1, name + " control is 40px high at " + width + js(control));
+      assert(await evaluate("document.documentElement.scrollWidth<=innerWidth"), name + " has no page overflow at " + width);
+    }
+  }
+}
+
+const PHONE_TARGET_WIDTH = 390;
+const PHONE_TARGET_HEIGHT = 844;
+const DESKTOP_WIDTH = 1440;
+const DESKTOP_HEIGHT = 900;
+const PHONE_CONTROLS = "button,a[href],select,input,textarea,summary,[role=tab]";
+const PHONE_SQUARE_CONTROLS = ".needs-jump,.search-semantic-info";
+const PHONE_CONTROL_EXEMPT = ".sr,.md-prose a,input[type=hidden],input[type=checkbox],input[type=radio]";
+
+/** At 390px every interactive control on each page and in the task dialog is at least 40px high (book W13). */
+async function phoneTargets(base, fixture) {
+  const project = fixture.projects.BCN;
+  const pages = [
+    ["Needs you", {}, ".metric"], ["Decisions", { view: "decisions" }, ".dcard"],
+    ["Timeline", { view: "timeline" }, ".timeline-event"], ["All tasks", { view: "tasks" }, ".row"],
+    ["Search dialog", { search: "beacon" }, "dialog#modal[open] .search-semantic-info"], ["All flows", { view: "flows" }, ".qrow"], ["All projects", { view: "projects" }, ".workspace-project-row"],
+    ["Project tasks", { project }, ".row"], ["Project files", { project, tab: "files" }, ".file-row"],
+    ["Project decisions", { project, tab: "decisions" }, ".dcard"],
+    ["Task dialog", { project, tab: "tasks", tproject: project, task: fixture.ids.BCN.root, dtab: "work" }, "dialog#modal[open] .task-dialog"],
+  ];
+  const undersized = {};
+  await viewport(PHONE_TARGET_WIDTH, PHONE_TARGET_HEIGHT);
+  for (const [name, params, ready] of pages) {
+    await navigate(base + "?" + new URLSearchParams(params));
+    await wait(() => exists(ready.startsWith("dialog") ? ready : "#view " + ready), name + " ready");
+    await evaluate("document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))");
+    const small = await evaluate(`[...new Set([...(document.querySelector("dialog#modal[open]")||document).querySelectorAll(${js(PHONE_CONTROLS)})]
+      .filter((e)=>e.checkVisibility()&&!e.matches(${js(PHONE_CONTROL_EXEMPT)})).map((e)=>({e,r:e.getBoundingClientRect()}))
+      .filter(({e,r})=>r.width>0&&r.height>0&&(r.height<${TOUCH_HEIGHT - 1}||(e.matches(${js(PHONE_SQUARE_CONTROLS)})&&r.width<${TOUCH_HEIGHT - 1})))
+      .map(({e,r})=>Math.round(r.height)+"px "+e.tagName.toLowerCase()+"."+e.className.replace(/ /g,".")+" "+(e.getAttribute("aria-label")||e.textContent).trim().replace(/\\s+/g," ").slice(0,16)))]`);
+    if (small.length) undersized[name] = small;
+  }
+  assert.deepEqual(undersized, {}, "Controls under 40px at " + PHONE_TARGET_WIDTH);
+}
+
+const LONG_PATH_REPEAT = 12;
+
+/** A read error that carries an unbroken project path wraps inside the page at phone width. */
+async function readErrorWraps(base) {
+  await viewport(PHONE_TARGET_WIDTH, PHONE_TARGET_HEIGHT);
+  await navigate(base);
+  await wait(() => exists("#view .metric"), "Needs you ready");
+  const path = "/private/tmp/" + "unbrokenprojectfolder".repeat(LONG_PATH_REPEAT);
+  const m = await evaluate(`(()=>{const e=document.createElement("div");e.className="readerr";
+    e.innerHTML="<span>Cannot read the project at "+${js(path)}+"</span><button class='btn small'>Retry</button>";
+    document.querySelector("#view").prepend(e);
+    const r=e.getBoundingClientRect(),s=e.firstChild.getBoundingClientRect();
+    const result={page:document.documentElement.scrollWidth-innerWidth,box:r.width,span:s.width,inside:s.right<=r.right+1};e.remove();return result})()`);
+  assert(m.page <= 0 && m.inside, "Read error wraps its path at " + PHONE_TARGET_WIDTH + js(m));
+  const callout = await evaluate(`(()=>{const e=document.createElement("div");e.className="panel project-callout";
+    e.innerHTML="<h2>This project could not be read</h2><p class='muted'>Cannot read the project: "+${js(path)}+"</p>";
+    document.querySelector("#view").prepend(e);
+    const r=e.getBoundingClientRect(),p=e.querySelector("p").getBoundingClientRect();
+    const result={page:document.documentElement.scrollWidth-innerWidth,inside:p.right<=r.right+1};e.remove();return result})()`);
+  assert(callout.page <= 0 && callout.inside, "Project read error callout wraps its path at " + PHONE_TARGET_WIDTH + js(callout));
+}
+
+const DECISION_HEAD_LINE_MAX = 26;
+const NARROW_WIDTH = 320;
+const WRAPPED_PARENT_TITLE = " with a deliberately long parent title that wraps onto several lines of a phone";
+const HIT_GRID_STEP = 2;
+
+/**
+ * At phone width a decision card's ID and context line keep their text lines while their controls are 40px targets.
+ * A who-line of n rows is at most (n - 1) * TOUCH_HEIGHT + DECISION_HEAD_LINE_MAX tall: rows sit one touch target apart,
+ * so every interactive element in it receives pointer events over its whole box (sampled on a 2px grid).
+ */
+async function decisionHeadAt(base, width, lengthenParent) {
+  await viewport(width, PHONE_TARGET_HEIGHT);
+  await navigate(base + "?view=decisions");
+  await wait(() => exists("#view .dcard .who-line"), "Decision card head");
+  if (lengthenParent) await evaluate(`document.querySelectorAll("#view .dcard .ctx button").forEach((b)=>{b.textContent+=${js(WRAPPED_PARENT_TITLE)}})`);
+  const where = " at " + width + (lengthenParent ? " with a long parent title" : "");
+  const lines = await evaluate(`[...document.querySelectorAll('#view .dcard .who-line')].map((line)=>({
+    height:line.getBoundingClientRect().height,rows:new Set([...line.children].map((c)=>Math.round(c.getBoundingClientRect().top))).size}))`);
+  assert(lines.length > 0, "Decision cards are present" + where);
+  for (const { height, rows } of lines) assert(height <= (rows - 1) * TOUCH_HEIGHT + DECISION_HEAD_LINE_MAX, "Decision card head height" + where + js({ height, rows }));
+  // The 40px control takes exactly one text line of room: its margins bring its outer height to the line height.
+  const outer = await evaluate(`[...document.querySelectorAll('#view .dcard .who-line')].flatMap((line)=>{
+    const lineHeight=parseFloat(getComputedStyle(line).lineHeight);
+    return [...line.children].map((child)=>{const s=getComputedStyle(child);
+      return {lineHeight,outer:child.getBoundingClientRect().height+parseFloat(s.marginTop)+parseFloat(s.marginBottom)}})})`);
+  for (const { lineHeight, outer: height } of outer) assert(Math.abs(height - lineHeight) <= 0.3, "A who-line control takes one text line" + where + js({ lineHeight, height }));
+  const hits = await evaluate(`[...document.querySelectorAll('#view .dcard .who-line')].flatMap((line)=>{
+    line.scrollIntoView({block:"center"});
+    return [...line.querySelectorAll("button,a,[tabindex],input")].map((e)=>{
+      const box=e.getBoundingClientRect();let hit=0,total=0;
+      for(let y=Math.ceil(box.top);y<Math.floor(box.bottom);y+=${HIT_GRID_STEP})for(let x=Math.ceil(box.left);x<Math.floor(box.right);x+=${HIT_GRID_STEP}){
+        total++;const top=document.elementFromPoint(x,y);if(top&&e.contains(top))hit++}
+      return {element:e.tagName.toLowerCase()+"."+e.className,total,hit}})})`);
+  assert(hits.length > 0, "Interactive elements in the decision head are present" + where);
+  for (const { element, total, hit } of hits) assert.equal(hit, total, "Every who-line control receives pointer events over its whole box" + where + js({ element, total, hit }));
+  return lines;
+}
+
+async function decisionHead(base) {
+  const wide = await decisionHeadAt(base, PHONE_TARGET_WIDTH, false);
+  assert(wide.every(({ rows }) => rows === 1), "No decision card head wraps at " + PHONE_TARGET_WIDTH + js(wide));
+  await decisionHeadAt(base, PHONE_TARGET_WIDTH, true);
+  const narrow = await decisionHeadAt(base, NARROW_WIDTH, false);
+  assert(narrow.every(({ rows }) => rows === 2), "Every decision card head wraps at " + NARROW_WIDTH + js(narrow));
+}
+
+const NEEDS_SIDE_LINES = 2;
+
+/** On Needs you each row's trailing facts take at most two lines: owner and chip, not one line per fact. */
+async function queueSideMeta(base) {
+  await viewport(DESKTOP_WIDTH, DESKTOP_HEIGHT);
+  await navigate(base);
+  await wait(() => exists("#view .queue .qrow .side-meta"), "Needs you rows");
+  const rows = await evaluate(`[...document.querySelectorAll("#view .queue .qrow")].map((row)=>{
+    const boxes=[...row.querySelector(".side-meta").children].map((c)=>c.getBoundingClientRect()).sort((a,b)=>a.top-b.top);
+    let lines=0,bottom=-Infinity;
+    for(const box of boxes){if(box.top>=bottom){lines+=1;bottom=box.bottom;}}
+    return {id:row.dataset.taskId,lines,facts:boxes.length};})`);
+  assert(rows.some(({ facts }) => facts >= 3), "A row carries three trailing facts" + js(rows));
+  for (const row of rows) assert(row.lines <= NEEDS_SIDE_LINES, "Trailing facts take at most two lines" + js(row));
+  for (const row of rows.filter(({ facts }) => facts === 2)) assert.equal(row.lines, 1, "Two trailing facts share one line" + js(row));
+}
+
+/** Each Needs you card shows the number of rows in its section. */
+async function needsCards(base, api, fixture) {
+  const project = fixture.projects.ATL2;
+  const { id: task } = await api("task_add", { project, type: "task", title: "Blocked with a waiting flow", author: OWNER });
+  await api("task_update", { project, task, status: "blocked", reason: "Waiting on a reply", author: OWNER });
+  await api("flow_start", { project, task, author: OWNER });
+  await api("flow_await", { project, task, reason: "Await a reply", wait_key: "card-count-wait", author: OWNER });
+  await viewport(DESKTOP_WIDTH, DESKTOP_HEIGHT);
+  await navigate(base);
+  await wait(() => exists("#view .queue .qrow"), "Needs you rows");
+  const cards = await evaluate(`["blocked","waiting"].map((tone)=>({tone,
+    card:Number(document.querySelector('.metric[data-tone="'+tone+'"] strong').textContent),
+    rows:document.querySelectorAll('.queue [data-group="'+tone+'"] .qrow').length}))`);
+  for (const { tone, card, rows } of cards) assert.equal(card, rows, "The " + tone + " card equals the rows of its section" + js(cards));
+}
+
+const PARKED = "-parked";
+const MARK_GAP_ABOVE = 14;
+const MARK_GAP_ABOVE_BANNER = 16;
+const MARK_GAP_BELOW = 10;
+const CARD_BORDER = 1;
+const UNAVAILABLE_LINE_HEIGHT = 31;
+
+/** One unreadable project keeps its banner; several collapse into one line that expands in place, and the queue stays on screen. */
+async function unavailableBanners(base, fixture) {
+  const { HRB, ATL, ATL2 } = fixture.projects;
+  const parked = [];
+  const park = async (project) => {
+    await rename(project, project + PARKED);
+    parked.push(project);
+  };
+  const view = async (width, height) => {
+    await viewport(width, height);
+    await navigate(base);
+    await wait(() => exists("#view .needs-read-errors > *"), "Unreadable projects shown");
+  };
+  try {
+    await park(HRB);
+    await view(DESKTOP_WIDTH, DESKTOP_HEIGHT);
+    assert.equal(await evaluate("document.querySelectorAll('#view .needs-read-errors .readerr').length"), 1, "One unreadable project keeps its banner");
+    assert.equal(await exists("#view .readerr-toggle"), false, "One unreadable project has no collapsed line");
+    await park(ATL);
+    await park(ATL2);
+    await view(PHONE_TARGET_WIDTH, PHONE_TARGET_HEIGHT);
+    const collapsed = await evaluate(`(()=>{const t=document.querySelector("#view .readerr-toggle");
+      const row=document.querySelector("#view .queue h2");
+      return t&&{text:t.textContent,expanded:t.getAttribute("aria-expanded"),banners:[...document.querySelectorAll("#view .readerr:not(.readerr-toggle)")].filter(e=>e.checkVisibility()).length,list:!!document.querySelector("#readerr-list"),lineHeight:t.getBoundingClientRect().height,
+        rowBottom:row&&row.getBoundingClientRect().bottom,height:innerHeight}})()`);
+    assert(collapsed, "Several unreadable projects collapse into one line");
+    assert.match(collapsed.text, /^▸Unavailable projects: 3 · /);
+    assert.equal(collapsed.list, false, "The list exists only while expanded");
+    assert(Math.abs(collapsed.lineHeight - TOUCH_HEIGHT) <= 1, "The line is a 40px target at phone width" + js(collapsed));
+    assert(collapsed.text.includes("HRB") && collapsed.text.includes("ATL2"), "The collapsed line names the projects: " + collapsed.text);
+    assert.equal(collapsed.expanded, "false");
+    assert.equal(collapsed.banners, 0, "No banner is visible while collapsed");
+    assert.equal(await evaluate(`(()=>{const g=document.querySelector("#view .readerr-group");
+      return g.childNodes.length===1&&g.textContent===g.querySelector(".readerr-toggle").textContent})()`), true,
+    "The collapsed group holds the line alone, with no stray text");
+    assert(collapsed.rowBottom !== null && collapsed.rowBottom <= collapsed.height, "The first queue heading is on the first screen" + js(collapsed));
+    await evaluate("document.querySelector('#view .readerr-toggle').click()");
+    const expanded = await evaluate(`({expanded:document.querySelector("#view .readerr-toggle").getAttribute("aria-expanded"),
+      banners:[...document.querySelectorAll("#view .readerr:not(.readerr-toggle)")].filter(e=>e.checkVisibility()).map(e=>[e.textContent.includes("could not be read"),!!e.querySelector("button")])})`);
+    assert.equal(expanded.expanded, "true");
+    assert.deepEqual(expanded.banners, [[true, true], [true, true], [true, true]], "Each project shows cause, fix and Retry once expanded");
+    const retry = (name) => `document.querySelector('#view .needs-read-errors button[aria-label="Retry reading ${name}"]')`;
+    const focusAfterRetry = async (name, recovers) => {
+      await evaluate(`${retry(name)}.focus()`);
+      await evaluate(`${retry(name)}.click()`);
+      if (recovers) await toastShows(name + " is readable again.");
+      else await new Promise((done) => setTimeout(done, HOLD_MS));
+      return evaluate(`(()=>{const a=document.activeElement;
+        return {inErrors:Boolean(a.closest("#view .needs-read-errors")),label:a.getAttribute("aria-label")}})()`);
+    };
+    assert.deepEqual(await focusAfterRetry("HRB", false), { inErrors: true, label: "Retry reading HRB" },
+      "Retry on a project that stays unreadable keeps focus on its banner");
+    await rename(ATL2 + PARKED, ATL2);
+    parked.splice(parked.indexOf(ATL2), 1);
+    const recovered = await focusAfterRetry("ATL2", true);
+    assert.equal(recovered.inErrors, true, "Retry that recovers the project keeps focus in the banner area: " + js(recovered));
+    await rename(ATL + PARKED, ATL);
+    parked.splice(parked.indexOf(ATL), 1);
+    const single = await focusAfterRetry("ATL", true);
+    assert.equal(await exists("#view .readerr-toggle"), false, "One unreadable project is left with its banner");
+    assert.equal(single.inErrors, true, "Retry that leaves a single banner keeps focus on that banner: " + js(single));
+    await park(ATL);
+    await park(ATL2);
+    await evaluate("sessionStorage.clear()");
+    for (const [name, container] of [["flows", ".flow-read-errors"], ["tasks", ".tree-read-errors"], ["timeline", ".timeline-read-errors"]]) {
+      await navigate(base + "?view=" + name);
+      await wait(() => exists("#view " + container + " .readerr-toggle"), name + " shows the collapsed line");
+      assert.equal(await evaluate("document.querySelector('#view .flow-unavailable')?.textContent ?? ''"), "", name + " states the count once");
+    }
+    assert.equal(await exists('#view .workspace-task-group[data-project=' + js(HRB) + ']'), false, "Unreadable projects have no group row beside the line");
+    await view(DESKTOP_WIDTH, DESKTOP_HEIGHT);
+    const line = await evaluate("Math.round(document.querySelector('#view .readerr-toggle').getBoundingClientRect().height)");
+    assert.equal(line, UNAVAILABLE_LINE_HEIGHT, "The line is one text line high at desktop width: " + line);
+  } finally {
+    for (const project of parked) await rename(project + PARKED, project);
+  }
+}
+
+const COLLAPSED_LINE_WIDTHS = Object.freeze([NARROW_WIDTH, PHONE_TARGET_WIDTH]);
+const COLLAPSED_LINE_VIEWS = Object.freeze(["", "?view=decisions", "?view=flows", "?view=tasks", "?view=timeline"]);
+const LONG_UNAVAILABLE_NAMES = ", garbage-collector-archive, locked-customer-ledger, moved-harbour-survey, vault-of-the-old-depot";
+
+/** The collapsed unavailable-projects line is cut with an ellipsis inside its container: no view scrolls sideways. */
+async function collapsedLineFits(base, fixture) {
+  const parked = Object.values(fixture.projects);
+  for (const project of parked) await rename(project, project + PARKED);
+  try {
+    await evaluate("sessionStorage.clear()");
+    for (const width of COLLAPSED_LINE_WIDTHS) {
+      await viewport(width, PHONE_TARGET_HEIGHT);
+      for (const view of COLLAPSED_LINE_VIEWS) {
+        await navigate(base + view);
+        await wait(() => exists("#view .readerr-toggle"), "Collapsed line on " + (view || "Needs you") + " at " + width);
+        await evaluate(`document.querySelector("#view .readerr-line").append(${js(LONG_UNAVAILABLE_NAMES)})`);
+        const fit = await evaluate(`(()=>{const line=document.querySelector("#view .readerr-line"),toggle=document.querySelector("#view .readerr-toggle");
+          return {overflowing:line.scrollWidth>line.clientWidth,lineRight:line.getBoundingClientRect().right,toggleRight:toggle.getBoundingClientRect().right,
+            scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth}})()`);
+        const where = (view || "Needs you") + " at " + width + js(fit);
+        assert.equal(fit.scrollWidth, fit.clientWidth, "The page does not scroll sideways on " + where);
+        assert(fit.lineRight <= fit.toggleRight + 0.5, "The line ends inside its container on " + where);
+        assert(fit.overflowing, "The names are cut by the line, not by the page, on " + where);
+      }
+    }
+  } finally {
+    for (const project of parked) await rename(project + PARKED, project);
+  }
+}
+
+/** The single unreadable-project banner leaves the same gap before the content on Decisions and Timeline. */
+async function readErrorGaps(base, fixture) {
+  const parked = fixture.projects.ATL2;
+  await rename(parked, parked + PARKED);
+  try {
+    await viewport(DESKTOP_WIDTH, DESKTOP_HEIGHT);
+    const gaps = {};
+    for (const [view, after] of [["decisions", ".decision-tools"], ["timeline", ".timeline-filters"]]) {
+      await navigate(base + "?view=" + view);
+      await wait(() => exists("#view .readerr"), view + " banner");
+      gaps[view] = await evaluate(`Math.round(document.querySelector("#view ${after}").getBoundingClientRect().top-document.querySelector("#view .readerr").getBoundingClientRect().bottom)`);
+    }
+    assert.equal(gaps.timeline, gaps.decisions, "The banner gap is the same on both views" + js(gaps));
+    const between = (upper, lower) => evaluate(`Math.round(document.querySelector("#view ${lower}").getBoundingClientRect().top-document.querySelector("#view ${upper}").getBoundingClientRect().bottom)`);
+    const marks = {};
+    for (const [view, upper, mark, lower] of [["needs", ".needs-read-errors", ".needs-unavailable", ".metrics"],
+      ["decisions", ".decision-tools", ".decision-unavailable", ".dcard"], ["flows", ".seg", ".flow-unavailable", ".panel"]]) {
+      await navigate(base + "?view=" + view);
+      await wait(() => exists("#view " + mark + " .unavailable-projects"), view + " mark");
+      marks[view] = [await between(upper, mark), await between(mark, lower)];
+    }
+    assert.deepEqual(marks, { needs: [MARK_GAP_ABOVE_BANNER, MARK_GAP_BELOW], decisions: [MARK_GAP_ABOVE, MARK_GAP_BELOW + CARD_BORDER],
+      flows: [MARK_GAP_ABOVE, MARK_GAP_BELOW] }, "The unavailable-projects mark keeps its gaps" + js(marks));
+  } finally {
+    await rename(parked + PARKED, parked);
+  }
+}
+
+/** Top bar controls at the narrowest widths, both themes: inside the bar and the viewport, no overflow, hit-tested. */
+async function topBar(base) {
+  await navigate(base);
+  for (const scheme of ["light", "dark"]) {
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    for (const width of TOP_BAR_WIDTHS) {
+      await viewport(width, 700);
+      const m = await evaluate(`(()=>{const bar=document.querySelector("#top"),b=bar.getBoundingClientRect();
+        return {overflow:bar.scrollWidth-bar.clientWidth,page:document.documentElement.scrollWidth-innerWidth,bar:{left:b.left,right:b.right},
+          controls:[...bar.querySelectorAll("button,a,input,select")].filter((e)=>e.checkVisibility()).map((e)=>{const r=e.getBoundingClientRect();
+            return {label:(e.getAttribute("aria-label")||e.textContent).slice(0,20),left:r.left,right:r.right,top:r.top,bottom:r.bottom,
+              hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}})}})()`);
+      assert(m.overflow <= 0 && m.page <= 0, "Top bar has no overflow at " + width + " in " + scheme + js(m));
+      for (const control of m.controls) {
+        assert(control.left >= m.bar.left - 1 && control.right <= Math.min(m.bar.right, width) + 1 && control.hit,
+          "Top bar control inside the bar and hit-tested at " + width + " in " + scheme + js(control));
+      }
+    }
+  }
+}
+
+async function treeBehaviour(base, fixture) {
+  const ids = fixture.ids.BCN;
+  const scope = { session, evaluate, wait, rows: "#view [role=treeitem]", row };
+  await openProject(base, fixture.projects.BCN, { filter: "all" });
+  await dotColours(scope);
+  await rovingStop(scope, ids.root, ids.milestone);
+  await openProject(base, fixture.projects.ATL2, {});
+  await returnsToRow(scope, "ATL-T-1");
+}
+
 try {
   await session.start();
   started = await startFixture(ori, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
@@ -1050,7 +1746,21 @@ try {
   const base = "http://127.0.0.1:" + fixture.port + "/";
   const api = adminApi(fixture.port);
   await grantClipboard(new URL(base).origin);
+  await responsiveBrowse(base, fixture);
   await replaceDuringRestore(base, fixture);
+  await panelBreakpoints(base, fixture);
+  await workspaceRows(base, api, fixture);
+  await projectTabs(base, fixture);
+  await taskToolbar(base, fixture);
+  await phoneTargets(base, fixture);
+  await queueSideMeta(base);
+  await needsCards(base, api, fixture);
+  await unavailableBanners(base, fixture);
+  await collapsedLineFits(base, fixture);
+  await readErrorGaps(base, fixture);
+  await readErrorWraps(base);
+  await decisionHead(base);
+  await topBar(base);
   const load = await seedLoad(api);
   let round = 0;
   await forEachLayout(async ({ width }) => {
@@ -1062,10 +1772,11 @@ try {
     await checkScreen(fixture.known);
     const status = await header(fixture, api);
     await tags(fixture);
-    await selectionGuides(fixture);
+    await rowSelection(fixture);
     await keyboard(fixture);
     await projectSubfilters(base, fixture);
     await pageTwoIdWidth(base, api, fixture);
+    await treeBehaviour(base, fixture);
     await openProject(base, fixture.projects.BCN, {});
     await liveAnswer(fixture, api, round);
     await geometry(width, fixture);
@@ -1076,7 +1787,7 @@ try {
     await views(fixture);
     await checkScreen(fixture.known);
     await openProject(base, fixture.projects.BCN, {});
-    await waitingRail(fixture, status);
+    await checkDecisionsTab(status);
     await session.previewsActivate();
     await history(base, fixture);
     await storedState(base, fixture);
@@ -1087,8 +1798,9 @@ try {
   }, { phone: true });
   await decisionProjectionAndTopLevel(base, api);
   await standaloneDecisionProject(base, api, fixture);
+  await browseRegressions(base, api, fixture);
   assert.deepEqual(errors, []);
-  console.log("Verified the project page and task tree: geometry, selection guides, live markers, roles, keyboard, filter, Open/All/Archived, Load more, stored and remembered state, Back/Forward, header, tab counts, rail, tags, Files tab and the empty project.");
+  console.log("Verified the project page and task tree: geometry, row selection, live markers, roles, keyboard, filter, Open/All/Archived, Load more, stored and remembered state, Back/Forward, header, tab counts, rail, tags, Files tab and the empty project.");
 } finally {
   try {
     await session.close();

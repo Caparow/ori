@@ -1,19 +1,21 @@
 // Portal shell: router and history, top bar, sidebar, phone sheet, notices, live refresh and the modal layers.
-import { createApi, DAEMON_UNREACHABLE } from "/admin/api.js";
-import { createClock, createDrafts, createModalHost, createStorage, createToasts, dialogHead, el, focusableControls, focusHeading, ico, inputWithClear, operationError, plural, retryRead,
-  time, zoneLabel } from "/admin/dom.js";
+import { createApi, DAEMON_UNREACHABLE, DAEMON_UNREACHABLE_MESSAGE } from "/admin/api.js";
+import { positionFlowHint, arrangeChildren, createClock, createDrafts, createModalHost, createStorage, createToasts, dialogHead, el, focusableControls, focusHeading, ico, inputWithClear, operationError, plural,
+  time, unavailableProjects, zoneLabel } from "/admin/dom.js";
 import { mountProject } from "/admin/project.js";
 import { mountNeeds } from "/admin/needs.js";
 import { mountFlows, mountProjects, mountTasks } from "/admin/workspace.js";
-import { mountDecisions, openDecisionDialog } from "/admin/decision.js";
+import { mountDecisions } from "/admin/decision.js";
 import { mountTimeline } from "/admin/timeline.js";
-import { openTaskDialog, TASK_TABS } from "/admin/task.js";
+import { openTaskDialog, TASK_ACTIONS, TASK_TABS } from "/admin/task.js";
 import { FORM_KINDS, openForm } from "/admin/forms.js";
 import { openArtifactDialog } from "/admin/files.js";
 import { openSearch } from "/admin/search.js";
+import { openCommands } from "/admin/commands.js";
 import * as vocabulary from "/admin/vocabulary.js";
 
 const VIEWS = Object.freeze(["needs", "decisions", "timeline", "tasks", "flows", "projects"]);
+const MARK_LENGTH = 2;
 const TOP_VIEWS = Object.freeze(["needs", "decisions", "timeline"]);
 const WORKSPACE_PAGES = Object.freeze(["tasks", "flows", "projects"]);
 const TITLES = Object.freeze({
@@ -32,7 +34,7 @@ const COUNT_TITLES = Object.freeze({
 const PROJECT_TABS = Object.freeze(["tasks", "decisions", "timeline", "files"]);
 const FILTER_KEYS = Object.freeze(["filter", "q", "ptype", "pstatus", "pflow", "proot", "scope", "types", "period", "since", "until", "tl_task", "tl_project",
   "wfilter", "wq", "wtype", "wstatus", "wflow", "wroot", "fstate", "pfilter"]);
-const SEARCH_KEYS = Object.freeze(["search", "sscope", "mode", "stype", "sstatus", "sfield", "sactive"]);
+const SEARCH_KEYS = Object.freeze(["search", "sscope", "mode", "stype", "sstatus", "sfield", "sclosed"]);
 const VIEW_MEMORY_KEYS = Object.freeze(["selection", "expanded", "pages"]);
 const SHELL_MEMORY_KEYS = Object.freeze(["scroll", "focus"]);
 const OVERVIEW_LIMIT = 100;
@@ -41,11 +43,14 @@ const FORM_KEY = "form:";
 const SEARCH_KEY = "search";
 const PHONE = "(max-width: 760px)";
 const BUSY_FORM = "form[aria-busy=true]";
+const PRESS_HOLD_MAX_MS = 5000;
+const TRANSIENT_OPEN = "[aria-haspopup=menu][aria-expanded=true]";
 const EVENTS = "/admin/api/events";
-const READ_PREFIX = "Cannot read the project folder: ";
 const ZONE_ATTRIBUTES = Object.freeze(["hidden", "open", "class", "data-sheet"]);
 const SIDEBAR_LABEL = "Projects and workspace pages";
 const CONNECTING_DELAY = 150;
+const SKELETON_METRICS = 4;
+const SKELETON_LINES = 4;
 const THEME_KEY = "theme";
 const THEMES = Object.freeze(["system", "light", "dark"]);
 const THEME_LABELS = Object.freeze({ system: "System", light: "Light", dark: "Dark" });
@@ -53,13 +58,13 @@ const THEME_ICONS = Object.freeze({ system: "monitor", light: "sun", dark: "moon
 
 /**
  * @typedef {{kind: "task", project: string, id: string, tab: string}
- *   | {kind: "decision", project: string, id: string}
+ *   | {kind: "decision", project: string, id: string, tab: string}
  *   | {kind: "artifact", project: string, name: string, task: string|null}} DialogRef
  * @typedef {{view: string, project: string|null, tab: string|null, dialog: DialogRef|null, form: string|null,
  *   search: Readonly<Record<string, string>>|null, filters: Readonly<Record<string, string>>}} Route
  * @typedef {{id: string, index: number, scroll?: number, focus?: string|null, selection?: {project: string, id: string}|null,
  *   expanded?: {project: string, id: string}[], pages?: number, pushed?: {from: string, index?: number},
- *   under?: {kind: "task", project: string, id: string, tab: string}}} EntryState
+ *   under?: {kind: "task"|"decision", project: string, id: string, tab: string, under?: DialogRef}}} EntryState
  */
 
 function pick(query, keys) {
@@ -77,7 +82,8 @@ function parseRoute(url) {
     const tab = TASK_TABS.includes(query.get("dtab")) ? query.get("dtab") : TASK_TABS[0];
     dialog = Object.freeze({ kind: "task", project: tproject, id: value("task"), tab });
   } else if (tproject !== null && value("decision") !== null) {
-    dialog = Object.freeze({ kind: "decision", project: tproject, id: value("decision") });
+    dialog = Object.freeze({ kind: "decision", project: tproject, id: value("decision"),
+      tab: TASK_TABS.includes(query.get("dtab")) ? query.get("dtab") : TASK_TABS[0] });
   } else if (tproject !== null && value("artifact") !== null) {
     dialog = Object.freeze({ kind: "artifact", project: tproject, name: value("artifact"), task: value("atask") });
   }
@@ -86,6 +92,7 @@ function parseRoute(url) {
     project,
     tab: project === null ? null : PROJECT_TABS.includes(query.get("tab")) ? query.get("tab") : PROJECT_TABS[0],
     dialog,
+    tool: ["palette", "help"].includes(query.get("tool")) ? query.get("tool") : null,
     form: FORM_KINDS.includes(query.get("form")) ? query.get("form") : null,
     search: query.has("search") ? pick(query, SEARCH_KEYS) : null,
     filters: pick(query, FILTER_KEYS),
@@ -109,11 +116,13 @@ function routeHref(route) {
       query.set("dtab", dialog.tab);
     } else if (dialog.kind === "decision") {
       query.set("decision", dialog.id);
+      if (dialog.tab && dialog.tab !== TASK_TABS[0]) query.set("dtab", dialog.tab);
     } else {
       query.set("artifact", dialog.name);
       if (dialog.task !== null) query.set("atask", dialog.task);
     }
   }
+  if (route.tool) query.set("tool", route.tool);
   if (route.form !== null) query.set("form", route.form);
   for (const [key, value] of Object.entries(route.search ?? {})) query.set(key, value);
   const text = query.toString();
@@ -153,12 +162,23 @@ function validState(value) {
     pages: (v) => Number.isInteger(v) && v >= 1,
     pushed: (v) => v !== null && typeof v === "object" && typeof v.from === "string" &&
       (v.index === undefined || (Number.isSafeInteger(v.index) && v.index >= 0 && v.index < value.index)),
-    under: (v) => isRef(v) && v.kind === "task" && TASK_TABS.includes(v.tab),
+    under: (v) => isRef(v) && TASK_TABS.includes(v.tab) && (v.kind === "task" ||
+      v.kind === "decision" && (!v.under || isRef(v.under) && v.under.kind === "task" && TASK_TABS.includes(v.under.tab))),
   };
   for (const [key, field] of Object.entries(value)) {
     if (Object.hasOwn(checks, key) && !checks[key](field)) return null;
   }
   return value;
+}
+
+function projectMark(path, summaries, names) {
+  const row = summaries.get(path);
+  const key = row.key ?? row.default_key;
+  if (key != null) return key.slice(0, MARK_LENGTH);
+  const label = names.get(path).split("/").at(-1);
+  const words = label.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length) return Array.from(label).slice(0, MARK_LENGTH).join("");
+  return (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, MARK_LENGTH)).toUpperCase();
 }
 
 /** Shortest path suffix that no other registered project shares. */
@@ -204,9 +224,8 @@ function mountView(ui, root, route) {
 function openDialog(ui, host, ref, isActive) {
   switch (ref.kind) {
     case "task":
-      return openTaskDialog(ui, host, ref, isActive);
     case "decision":
-      return openDecisionDialog(ui, host, ref);
+      return openTaskDialog(ui, host, ref, isActive);
     case "artifact":
       return openArtifactDialog(ui, host, ref);
     default:
@@ -232,7 +251,7 @@ function emptyWorkspace(ui, root, view, register) {
     : el("div", { class: "panel calm empty-workspace" },
       el("h3", {}, "Register a project to start"),
       el("p", { class: "muted" }, "Ori keeps one ledger per project directory. Register a directory, then create tasks here or let agents create them over MCP. Decisions, blocked work and waiting flows from every project collect on this page."),
-      el("button", { type: "button", class: "btn primary", onClick: () => register(null) }, "Register a project"));
+      el("button", { type: "button", class: "btn you", onClick: () => register(null) }, "Register project"));
   root.replaceChildren(el("section", { "data-view": view, "data-empty": true },
     el("div", { class: "page-head" }, el("div", {}, el("h1", {}, TITLES[view]), sub)), body));
   return {
@@ -251,7 +270,7 @@ export function boot(window) {
   const history = window.history;
   const byId = (id) => document.getElementById(id);
   const clock = createClock(window.Intl, window.Date);
-  const api = createApi(window.fetch.bind(window), window.location);
+  const api = createApi(window.fetch.bind(window));
   const host = createModalHost(byId("modal"), byId("toasts"));
   const viewRoot = byId("view");
   viewRoot.dataset.layer = "";
@@ -264,9 +283,10 @@ export function boot(window) {
     correcting: null,
     entry: null,
     overview: null,
+    settings: null,
     starting: false,
     names: new Map(),
-    keys: new Map(),
+    summaries: new Map(),
     generations: new Map(),
     events: null,
     eventsOpen: false,
@@ -279,8 +299,10 @@ export function boot(window) {
     pendingClose: null,
     restore: null,
     notice: null,
+    writesBlocked: false,
     sheet: false,
     queue: { pending: null, running: null },
+    press: { pointers: new Set(), timer: 0, released: null, release: null, skipped: false, panels: new Set() },
     zoneFrame: 0,
     bootTimer: 0,
   };
@@ -346,7 +368,12 @@ export function boot(window) {
     // Only the page needs to finish rendering. A dialog request can outlive the dialog.
     if (restore === null || state.mounted.loading) return;
     state.restore = null;
-    if (restore.scroll !== null) window.scrollTo(0, restore.scroll);
+    if (restore.scroll !== null) {
+      // A wrapped zone label changes the document height and the browser’s scroll anchor.
+      updateZone();
+      window.scrollTo(0, restore.scroll);
+    }
+    if (restore.heading) focusHeading(document);
     if (restore.focus === null) return;
     for (const region of [byId("top"), byId("sidebar"), byId("main")]) {
       const target = [...region.querySelectorAll("[data-focus]")].find((e) => e.getAttribute("data-focus") === restore.focus &&
@@ -385,9 +412,10 @@ export function boot(window) {
     go(route, { replace }) {
       const entry = replace ? base() : {};
       const current = state.route.dialog;
-      if (!replace && current?.kind === "task" && route.dialog?.kind === "task" &&
-          dialogKey(current) === dialogKey(route.dialog) && current.tab !== route.dialog.tab && state.entry.pushed) {
-        entry.pushed = state.entry.pushed;
+      if (!replace && current && route.dialog && dialogKey(current) === dialogKey(route.dialog) &&
+          current.tab !== route.dialog.tab) {
+        if (state.entry.pushed) entry.pushed = state.entry.pushed;
+        if (state.entry.under) entry.under = state.entry.under;
       }
       if (!confirmNavigation(route, entry)) return false;
       navigate(route, replace, entry);
@@ -412,22 +440,26 @@ export function boot(window) {
     },
   };
 
-  // Layers of the route, bottom first (plan 3.3 Layers); `under` counts only while its task layer is held.
+  // A drawer underneath a secondary dialog only survives while its original layer is held.
   function chain(route, entry) {
     const items = [];
     const under = entry.under;
     if (under && route.dialog !== null && route.dialog.kind !== "task") {
-      const ref = Object.freeze({ kind: "task", project: under.project, id: under.id, tab: under.tab });
-      const key = dialogKey(ref);
-      if (state.layers.some((layer) => layer.key === key)) items.push({ key, kind: "dialog", ref });
+      const held = under.kind === "decision" && under.under ? [under.under, under] : [under];
+      for (const ref of held) {
+        const key = dialogKey(ref);
+        if (state.layers.some((layer) => layer.key === key)) items.push({ key, kind: "dialog", ref });
+      }
     }
     if (route.dialog !== null) items.push({ key: dialogKey(route.dialog), kind: "dialog", ref: route.dialog });
     if (route.form !== null) items.push({ key: FORM_KEY + route.form, kind: "form", ref: null });
     else if (route.search !== null) items.push({ key: SEARCH_KEY, kind: "search", ref: null });
+    else if (route.tool) items.push({ key: route.tool, kind: "tool", ref: null });
     return items;
   }
 
   function topLayerChange(route) {
+    if (route.tool) return { tool: null };
     if (route.form !== null) return { form: null };
     if (route.search !== null) return { search: null };
     return { dialog: null };
@@ -456,10 +488,14 @@ export function boot(window) {
     return true;
   }
 
-  function secondary() {
+  function secondary(kind) {
     const dialog = state.route.dialog;
-    if (dialog === null || dialog.kind !== "task" || state.route.form !== null || state.route.search !== null) return {};
-    return { under: { kind: "task", project: dialog.project, id: dialog.id, tab: dialog.tab } };
+    if (state.route.form !== null || state.route.search !== null || !dialog) return {};
+    if (dialog.kind === "task") return { under: dialog };
+    if (kind === "artifact" && dialog.kind === "decision") {
+      return { under: state.entry.under ? { ...dialog, under: state.entry.under } : dialog };
+    }
+    return {};
   }
 
   const dialogs = {
@@ -468,15 +504,19 @@ export function boot(window) {
       return openLayer({ dialog, form: null, search: null }, {});
     },
     openDecision(ref) {
-      const dialog = Object.freeze({ kind: "decision", project: ref.project, id: ref.id });
-      return openLayer({ dialog, form: null, search: null }, secondary());
+      const dialog = Object.freeze({ kind: "decision", project: ref.project, id: ref.id, tab: TASK_TABS[0] });
+      return openLayer({ dialog, form: null, search: null }, secondary(dialog.kind));
     },
     openArtifact(ref) {
       const dialog = Object.freeze({ kind: "artifact", project: ref.project, name: ref.name, task: ref.task });
-      return openLayer({ dialog, form: null, search: null }, secondary());
+      return openLayer({ dialog, form: null, search: null }, secondary(dialog.kind));
     },
     openForm(kind, context) {
       if (!FORM_KINDS.includes(kind)) throw new RangeError("Unknown form: " + kind);
+      if (state.writesBlocked) {
+        ui.toast(DAEMON_UNREACHABLE_MESSAGE);
+        return Promise.resolve(null);
+      }
       return new Promise((resolve) => {
         state.pendingForm = { kind, context, resolve };
         if (!openLayer({ form: kind, search: null }, {})) {
@@ -514,10 +554,11 @@ export function boot(window) {
       }
       const entry = base();
       let next = withRoute(route, topLayerChange(route));
-      if (route.form === null && route.search === null && entry.under) {
+      if (!route.tool && route.form === null && route.search === null && entry.under) {
         const under = entry.under;
-        next = withRoute(route, { dialog: Object.freeze({ kind: "task", project: under.project, id: under.id, tab: under.tab }) });
-        delete entry.under;
+        next = withRoute(route, { dialog: Object.freeze({ kind: under.kind, project: under.project, id: under.id, tab: under.tab }) });
+        if (under.under) entry.under = under.under;
+        else delete entry.under;
       }
       replaceRoute(next, entry);
       render(next);
@@ -532,8 +573,10 @@ export function boot(window) {
     storage: createStorage(readSessionStorage(window)),
     router: Object.freeze(router),
     projects: Object.freeze({
+      paths: () => state.overview.status.projects.filter((row) => !row.error).map((row) => row.project),
       name: (path) => state.names.get(path) ?? path,
-      key: (path) => state.keys.get(path) ?? null,
+      key: (path) => state.summaries.get(path)?.key ?? null,
+      mark: (path) => projectMark(path, state.summaries, state.names),
     }),
     live: Object.freeze({
       online: () => state.eventsOpen && state.fetchOk,
@@ -560,10 +603,9 @@ export function boot(window) {
   const scrim = byId("sheet-scrim");
   const banner = byId("banner");
   const notice = byId("notice");
+  const liveStatus = el("span", { class: "live-status" });
   const brandLink = () => el("a", { class: "brand", href: "/", "aria-label": "Ori home" },
-    el("img", { src: "/favicon.svg", alt: "", width: 22, height: 22 }), el("span", {}, "ori"));
-  const sheetBrand = () => el("div", { class: "brand" },
-    el("img", { src: "/favicon.svg", alt: "", width: 22, height: 22 }), el("span", {}, "ori"));
+    el("img", { src: "/favicon.svg", alt: "", width: 22, height: 22 }), el("span", {}, "Ori"), liveStatus);
   const browseBadge = el("span", {});
   const browse = el("button", {
     type: "button",
@@ -573,7 +615,7 @@ export function boot(window) {
     "aria-controls": "sidebar",
     onClick: () => openSheet(),
   }, ico("menu"), "Browse", browseBadge);
-  const topViews = el("nav", { class: "views", "aria-label": "Views" });
+  const topViews = el("div", { class: "views wsnav", role: "group", "aria-label": "Views" });
   let theme = "system";
   const themeBtn = el("button", {
     type: "button",
@@ -596,19 +638,35 @@ export function boot(window) {
     themeBtn.replaceChildren(ico(THEME_ICONS[theme]), el("span", { class: "theme-label" }, label));
   }
   applyTheme(ui.storage.read(THEME_KEY), false);
-  top.replaceChildren(browse, brandLink(), topViews, el("div", { class: "spacer" }),
+  const palette = () => openLayer({ tool: "palette" }, {});
+  const help = () => openLayer({ tool: "help" }, {});
+  function commands() {
+    const project = state.route.dialog?.project ?? state.route.project;
+    return [
+      ...VIEWS.map((view, i) => ({ label: TITLES[view], key: String(i + 1),
+        run: () => router.go(pageRoute(view, null), { replace: false }) })),
+      { label: "Search", key: "/", run: () => dialogs.openSearch({}) },
+      { label: "New task", key: "N", run: () => ui.projects.paths().length
+        ? dialogs.openForm("new-task", { project, task: null, path: null }) : register(null) },
+      { label: "Register project", key: "R", run: () => register(null) },
+      { label: "Switch theme", run: () => themeBtn.click() },
+      { label: "Keyboard shortcuts", key: "?", run: help },
+    ];
+  }
+  top.replaceChildren(browse, brandLink(), el("div", { class: "spacer" }),
     el("div", { class: "top-right" },
       el("button", {
         type: "button",
         class: "search-trigger",
         "aria-label": "Search all projects",
         onClick: () => dialogs.openSearch({}),
-      }, ico("search"),
-      el("span", { class: "stext" }, "Search tasks, notes, logs, files"), el("kbd", { class: "kbd" }, "/")),
-      themeBtn));
-  const sheetClose = el("button", { type: "button", class: "close-x", "aria-label": "Close navigation", onClick: () => closeSheet(true) }, ico("close"));
-  const sheetViews = el("div", { class: "wsnav sheet-only", role: "group", "aria-label": "Views" });
+      }, el("span", { class: "stext" }, "Search"), el("kbd", { class: "kbd" }, "/")),
+      el("button", { class: "command-trigger btn", type: "button", "aria-label": "Commands", onClick: palette },
+        el("span", {}, "Commands"), el("kbd", { class: "kbd" }, "⌘K")),
+      themeBtn, el("button", { class: "help-trigger btn", type: "button", "aria-label": "Keyboard shortcuts", onClick: help }, "?")));
+  const sheetClose = el("button", { type: "button", class: "close-x sheet-only", "aria-label": "Close navigation", onClick: () => closeSheet(true) }, ico("close"));
   const pages = el("div", { class: "wsnav", role: "group", "aria-label": "Workspace pages" });
+  const unavailable = el("div", { class: "side-unavailable" });
   const find = el("input", {
     class: "find",
     type: "text",
@@ -618,22 +676,41 @@ export function boot(window) {
     onInput: () => renderProjects(),
   });
   const findWrap = inputWithClear(find, () => renderProjects());
+  findWrap.wrap.classList.add("side-find");
+  findWrap.wrap.hidden = true;
+  const connection = el("span", {});
+  const vectors = el("span", {});
+  const footer = el("footer", { class: "daemon" }, connection, el("span", {}, "Ori ", vocabulary.daemonVersion), vectors);
   const projectList = el("div", { class: "projects", role: "list" });
   sidebar.replaceChildren(
-    el("div", { class: "sheet-head sheet-only" }, sheetBrand(), sheetClose),
-    sheetViews,
+    el("div", { class: "side-head sheet-head" }, el("h2", {}, "Workspace"), sheetClose),
+    topViews,
     pages,
+    unavailable,
     el("div", { class: "side-head" }, el("h2", {}, "Projects"),
+      el("button", { type: "button", class: "side-search", "aria-label": "Filter projects", onClick: () => {
+        findWrap.wrap.hidden = !findWrap.wrap.hidden;
+        if (findWrap.wrap.hidden && find.value) {
+          find.value = "";
+          findWrap.sync();
+          renderProjects();
+        }
+        if (!findWrap.wrap.hidden) find.focus();
+      } }, ico("search")),
       el("button", {
         type: "button",
-        class: "icon-btn",
-        "aria-label": "Register a project from the sidebar",
-        title: "Register a project",
+        class: "link-btn",
+        "data-write": true,
+        "aria-label": "Register project from the sidebar",
+        title: "Register project",
         onClick: () => register(null),
-      }, ico("plus"))),
-    el("div", { class: "side-find" }, findWrap.wrap),
-    projectList,
+      }, "+ Register project")),
+    findWrap.wrap,
+    projectList, footer,
   );
+  // Present before the first overview, so that its arrival does not move the controls below them under the pointer.
+  arrangeChildren(topViews, TOP_VIEWS.map((view) => viewLink(view, null, "", "count-neutral")));
+  arrangeChildren(pages, WORKSPACE_PAGES.map((view) => viewLink(view, null, "", "n")));
 
   const registered = (project) => state.overview.status.projects.some((row) => row.project === project);
 
@@ -712,15 +789,16 @@ export function boot(window) {
       state.pendingForm = null;
       layer.form = { resolve: pending === null ? () => {} : pending.resolve, result: null };
       const dialog = route.dialog;
-      const decisionForm = dialog !== null && dialog.kind === "decision" && (route.form === "edit" || route.form === "move");
       const context = pending !== null ? pending.context : Object.freeze({
         project: dialog !== null ? dialog.project : route.project,
-        task: dialog !== null && (dialog.kind === "task" || decisionForm) ? dialog.id : null,
+        task: route.form !== "new-task" && dialog !== null && (dialog.kind === "task" || dialog.kind === "decision") ? dialog.id : null,
         path: null,
       });
       openForm(ui, layer.handle, route.form, context).then((result) => {
         layer.form.result = result;
       });
+    } else if (item.kind === "tool") {
+      openCommands(ui, layer.handle, route.tool, commands(), state.overview.status.projects.map((row) => row.project), TASK_ACTIONS);
     } else if (item.kind === "search") {
       layer.object = openSearch(ui, layer.handle, route.search);
       enqueue({ fetch: false, projects: null, view: false, layers: new Set([layer]) });
@@ -749,7 +827,7 @@ export function boot(window) {
     openDialog(ui, layer.handle, layer.ref, () => state.layers.includes(layer)).then((object) => {
       if (!state.layers.includes(layer) || object === null) return;
       layer.object = object;
-      if (layer === state.layers.at(-1) && layer.ref.kind === "task") object.update(state.route);
+      if (layer === state.layers.at(-1) && layer.ref.kind !== "artifact") object.update(state.route);
       // Changes that arrived while the opening fetch was in flight refresh the dialog once.
       const projects = layer.stale.size ? new Set(layer.stale) : new Set([layer.ref.project]);
       enqueue({ fetch: false, projects, view: false, layers: new Set([layer]) });
@@ -807,31 +885,30 @@ export function boot(window) {
     notice.hidden = false;
   }
 
-  function badgeInfo() {
-    const decisions = state.overview.status.counts.open_decisions;
-    const waiting = state.overview.flows.filter((row) => row.state === "waiting").length;
+  function badgeInfo({ attention, open_decisions: decisions, blocked, waiting_flows: waiting }) {
     const parts = [];
+    if (blocked) parts.push(blocked + " blocked");
     if (decisions > 0) parts.push(decisions + plural(decisions, " open decision", " open decisions"));
     if (waiting > 0) parts.push(waiting + plural(waiting, " waiting flow", " waiting flows"));
-    return { count: decisions + waiting, title: parts.join(", ") };
+    return { count: attention, title: parts.join(", ") };
   }
 
   function countBadge(count, title, cls) {
     return el("span", { class: cls, title }, String(count));
   }
 
-  function viewLink(view, badge, title, withIcon, badgeClass) {
+  function viewLink(view, badge, title, badgeClass) {
     const current = state.route.project === null && state.route.view === view;
-    const tag = badge > 0 ? countBadge(badge, title, badgeClass) : null;
+    const tag = badge === null ? null : countBadge(badge, title, badgeClass);
     return el("a", { href: routeHref(pageRoute(view, null)), "data-focus": "view:" + view,
       "aria-current": current ? "page" : null },
-    ...(withIcon ? [el("span", { class: "ic" }, ico(view)), el("span", {}, TITLES[view]), tag]
-      : [TITLES[view], tag === null ? null : [" ", tag]]));
+      el("kbd", { class: "kbd", "aria-hidden": "true" }, VIEWS.indexOf(view) + 1),
+      el("span", {}, TITLES[view]), tag);
   }
 
   function renderNav() {
-    const badge = badgeInfo();
     const counts = state.overview.status.counts;
+    const badge = badgeInfo(counts);
     const openDecisions = counts.open_decisions;
     const decisionsTitle = openDecisions + plural(openDecisions, " open decision", " open decisions");
     const numbers = Object.freeze({
@@ -841,50 +918,23 @@ export function boot(window) {
     });
     if (badge.count > 0) browseBadge.replaceChildren(countBadge(badge.count, badge.title, "count-you"));
     else browseBadge.replaceChildren();
-    topViews.replaceChildren(...TOP_VIEWS.map((view) => view === TOP_VIEWS[0]
-      ? viewLink(view, badge.count, badge.title, false, "count-you")
-      : view === TOP_VIEWS[1]
-        ? viewLink(view, openDecisions, decisionsTitle, false, "count-neutral")
-        : viewLink(view, 0, "", false, "count-neutral")));
-    sheetViews.replaceChildren(...TOP_VIEWS.map((view) => view === TOP_VIEWS[0]
-      ? viewLink(view, badge.count, badge.title, true, "count-you")
-      : view === TOP_VIEWS[1]
-        ? viewLink(view, openDecisions, decisionsTitle, true, "n")
-        : viewLink(view, 0, "", true, "n")));
-    pages.replaceChildren(...WORKSPACE_PAGES.map((view) => {
-      const current = state.route.project === null && state.route.view === view;
-      return el("a", { href: routeHref(pageRoute(view, null)), "data-focus": "view:" + view,
-        "aria-current": current ? "page" : null },
-      el("span", { class: "ic" }, ico(view)), el("span", {}, TITLES[view]),
-      el("span", { class: "n", title: numbers[view] + " " + COUNT_TITLES[view] }, String(numbers[view])));
-    }));
+    const [needs, decisions, timeline] = TOP_VIEWS;
+    arrangeChildren(topViews, [
+      viewLink(needs, badge.count, badge.title, badge.count ? "count-you" : "count-neutral"),
+      viewLink(decisions, openDecisions, decisionsTitle, "count-neutral"),
+      viewLink(timeline, null, "", "count-neutral")]);
+    arrangeChildren(pages, WORKSPACE_PAGES.map((view) =>
+      viewLink(view, numbers[view], numbers[view] + " " + COUNT_TITLES[view], "n")));
+    const rows = state.overview.status.projects;
+    const own = state.route.project === null || rows.some((row) => row.project === state.route.project && row.error);
+    unavailable.replaceChildren(...(own ? [] : unavailableProjects(rows)));
     renderProjects();
-  }
-
-  /** The read error without its operating-system text, which goes to the title. */
-  function readError(error) {
-    if (error.message.startsWith(READ_PREFIX)) {
-      return { text: READ_PREFIX.slice(0, -2) + ".", title: error.message.slice(READ_PREFIX.length) };
-    }
-    return { text: error.message, title: null };
   }
 
   function projectEntry(row) {
     const error = row.error ?? null;
-    let line;
-    if (error !== null) {
-      line = el("small", { class: "err" }, "Could not be read");
-    } else if (row.last_activity_at) {
-      const ago = time(row.last_activity_at, clock, { format: "relative" });
-      ago.title = "Last change " + ago.title;
-      line = el("small", {}, ago);
-    } else {
-      line = el("small", {}, "No tasks yet");
-    }
-    const key = ui.projects.key(row.project);
     const current = state.route.project === row.project;
-    const decisions = error === null ? row.open_decisions : 0;
-    const detail = error === null ? null : readError(error);
+    const badge = error === null ? badgeInfo(row) : null;
     return el("div", { class: "proj-entry", role: "listitem", "data-project": row.project },
       el("a", {
         class: "proj",
@@ -893,21 +943,16 @@ export function boot(window) {
         "data-focus": "project:" + row.project,
         "aria-current": current ? "page" : null,
       },
-      el("span", { class: "mark", "aria-hidden": "true" }, key === null ? "··" : key.slice(0, 2)),
-      el("span", { class: "proj-label" }, el("b", {}, ui.projects.name(row.project)), line),
-      decisions > 0 ? countBadge(decisions, decisions + plural(decisions, " open decision", " open decisions"), "count-you") : null),
-      detail === null ? null : el("div", { class: "side-error readerr" },
-        el("span", { class: "side-error-message", title: detail.title }, detail.text),
-        el("span", {}, error.fix),
-        el("button", { type: "button", class: "btn small", onClick: (event) => retryRead(ui, event.currentTarget, row.project, () =>
-          state.overview.status.projects.some((item) => item.project === row.project && !item.error)) }, "Retry")));
+      el("span", { class: "mark", "aria-hidden": "true" }, ui.projects.mark(row.project)),
+      el("span", { class: "proj-label" }, el("b", {}, ui.projects.name(row.project))),
+      error ? countBadge("!", "Unreadable", "count-you err") : badge.count > 0 ? countBadge(badge.count, badge.title, "count-you") : null));
   }
 
   function renderProjects() {
     const rows = state.overview.status.projects;
     const query = find.value.trim().toLocaleLowerCase();
     const shown = rows.filter((row) => (ui.projects.name(row.project) + "\n" + row.project).toLocaleLowerCase().includes(query));
-    projectList.replaceChildren(...shown.map(projectEntry));
+    arrangeChildren(projectList, shown.map(projectEntry));
     if (!rows.length) {
       projectList.append(el("p", { class: "hint side-empty" }, "No projects yet. Register a directory to start its ledger."));
     } else if (!shown.length) {
@@ -921,7 +966,10 @@ export function boot(window) {
       if (state.starting) return;
       state.starting = true;
       try {
-        if (await loadOverview()) render(state.route);
+        if (await loadOverview()) {
+          await interactionIdle();
+          render(state.route);
+        }
       } finally {
         state.starting = false;
       }
@@ -931,8 +979,57 @@ export function boot(window) {
     await ui.live.refresh();
   }
 
+  /** While the daemon cannot be reached, every [data-write] control is disabled and describes why through the banner. */
+  function gateWrites(blocked) {
+    state.writesBlocked = blocked;
+    api.blockWrites(blocked);
+    for (const control of document.querySelectorAll("[data-write], [data-write-blocked]")) syncWriteControl(control);
+    writeObserver.takeRecords();
+  }
+
+  /** The disabled state a control's owner last set, kept while the gate holds the control disabled. */
+  function syncWriteControl(control) {
+    const held = control.hasAttribute("data-write-blocked");
+    if (state.writesBlocked && control.hasAttribute("data-write")) {
+      if (!held) {
+        control.dataset.writeBlocked = String(control.disabled);
+        control.setAttribute("aria-describedby", "banner");
+      }
+      control.disabled = true;
+    } else if (!state.writesBlocked && held) {
+      control.disabled = control.dataset.writeBlocked === "true";
+      control.removeAttribute("data-write-blocked");
+      control.removeAttribute("aria-describedby");
+    }
+  }
+
+  const writeObserver = new window.MutationObserver((records) => {
+    if (!state.writesBlocked) return;
+    for (const record of records) {
+      const control = record.target;
+      if (record.type === "attributes") {
+        if (control.hasAttribute("data-write-blocked")) {
+          control.dataset.writeBlocked = String(control.disabled);
+          control.disabled = true;
+        }
+        continue;
+      }
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== window.Node.ELEMENT_NODE) continue;
+        syncWriteControl(node);
+        for (const inner of node.querySelectorAll("[data-write]")) syncWriteControl(inner);
+      }
+    }
+    writeObserver.takeRecords();
+  });
+  writeObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+
   /** Shown after an observed connection loss while the portal is not online. */
   function renderBanner() {
+    liveStatus.textContent = ui.live.online() ? "Live" : "Connecting…";
+    liveStatus.dataset.online = footer.dataset.online = String(ui.live.online());
+    gateWrites(state.lossSeen && !ui.live.online());
+    connection.textContent = ui.live.online() ? "ori serve :" + window.location.port : "Connecting…";
     const focused = banner.contains(document.activeElement);
     if (!state.lossSeen || ui.live.online()) {
       banner.hidden = true;
@@ -940,7 +1037,7 @@ export function boot(window) {
       if (focused) focusHeading(document);
       return;
     }
-    const parts = [el("b", {}, "Ori daemon is not reachable.")];
+    const parts = [el("b", {}, DAEMON_UNREACHABLE_MESSAGE)];
     if (state.lastData !== null) {
       parts.push(el("span", {}, "Showing data from ", time(state.lastData, clock, { format: "relative" }), "."));
     }
@@ -954,15 +1051,18 @@ export function boot(window) {
   }
 
   // Zone label (plan 2.0 D3): page-layer labels are visible only while a page-layer time is visible.
+  function updateZone() {
+    const times = [top, sidebar, main].some((region) => [...region.querySelectorAll("time")]
+      .some((t) => !t.closest("dialog[open]") && t.checkVisibility({ visibilityProperty: true })));
+    for (const zone of document.querySelectorAll("[data-zone]")) {
+      if (!zone.closest("#modal") && zone.hidden !== !times) zone.hidden = !times;
+    }
+  }
   function scheduleZone() {
     if (state.zoneFrame) return;
     state.zoneFrame = window.requestAnimationFrame(() => {
       state.zoneFrame = 0;
-      const times = [top, sidebar, main].some((region) => [...region.querySelectorAll("time")]
-        .some((t) => !t.closest("dialog[open]") && t.checkVisibility({ visibilityProperty: true })));
-      for (const zone of document.querySelectorAll("[data-zone]")) {
-        if (!zone.closest("#modal") && zone.hidden !== !times) zone.hidden = !times;
-      }
+      updateZone();
     });
   }
   const zoneWatch = new window.MutationObserver(scheduleZone);
@@ -1004,7 +1104,11 @@ export function boot(window) {
   }
 
   async function fetchOverview() {
-    const status = await api.call("project_status", { all: true, limit: OVERVIEW_LIMIT });
+    const [status, settings] = await Promise.all([
+      api.call("project_status", { all: true, limit: OVERVIEW_LIMIT }), state.settings ?? api.settings(),
+    ]);
+    state.settings = settings;
+    vectors.textContent = settings.semantic_search ? "Vectors on" : "Vectors off";
     const flows = [];
     let cursor = null;
     do {
@@ -1012,7 +1116,8 @@ export function boot(window) {
       flows.push(...page.items);
       cursor = page.next_cursor;
     } while (cursor !== null);
-    return Object.freeze({ status, flows });
+    const waiting = flows.filter((row) => row.state === "waiting");
+    return Object.freeze({ status, flows, waiting });
   }
 
   function offline() {
@@ -1036,12 +1141,12 @@ export function boot(window) {
     state.overview = overview;
     state.lastData = clock.date(clock.now()).toISOString();
     state.names = projectNames(overview.status.projects.map((row) => row.project));
-    for (const row of overview.status.projects) if (row.key) state.keys.set(row.project, row.key);
+    state.summaries = new Map(overview.status.projects.map((row) => [row.project, row]));
     renderBanner();
     return true;
   }
 
-  function idle() {
+  function formIdle() {
     if (!document.querySelector(BUSY_FORM)) return Promise.resolve();
     return new Promise((resolve) => {
       const observer = new window.MutationObserver(() => {
@@ -1052,6 +1157,95 @@ export function boot(window) {
       observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-busy"] });
     });
   }
+
+  /**
+   * A refresh render replaces nodes, so a pointer pressed on one would release on another and lose its click. While a
+   * pointer is pressed, refreshOnce waits before rendering the overview and the views skip their render (canRefresh keeps
+   * their projects stale); the release renders what was skipped once (renderHeld).
+   * Release: pointerup, pointercancel, lostpointercapture, window blur, the page hiding, a pointermove with no button
+   * down, and PRESS_HOLD_MAX_MS after the latest pointerdown.
+   */
+  function interactionIdle() {
+    if (!interacting()) return Promise.resolve();
+    state.press.released ??= new Promise((resolve) => {
+      state.press.release = resolve;
+    });
+    return state.press.released;
+  }
+
+  /** Called when a press ends and when the DOM changes: once nothing is in progress, waiters resume and held renders run. */
+  function settleInteraction() {
+    if (interacting()) return;
+    const press = state.press;
+    press.release?.();
+    press.released = null;
+    press.release = null;
+    renderHeld();
+  }
+
+  function endPress(pointer) {
+    const press = state.press;
+    if (pointer === undefined) press.pointers.clear();
+    else press.pointers.delete(pointer);
+    if (press.pointers.size > 0) return;
+    window.clearTimeout(press.timer);
+    press.timer = 0;
+    settleInteraction();
+  }
+
+  async function idle() {
+    await formIdle();
+  }
+
+  /** What a press made the views skip is rendered once, from the stale sets they kept. */
+  function renderHeld() {
+    const press = state.press;
+    if (!press.skipped || interacting()) return;
+    press.skipped = false;
+    const panels = new Set(press.panels);
+    press.panels.clear();
+    const mount = state.mounted;
+    const projects = new Set(mount?.stale);
+    const layers = new Set();
+    for (const layer of state.layers) {
+      if (layer.stale.size === 0) continue;
+      layers.add(layer);
+      for (const project of layer.stale) projects.add(project);
+    }
+    enqueue({ fetch: false, projects, view: projects.size > 0, layers, panels });
+  }
+
+  document.addEventListener("pointerdown", (event) => {
+    state.press.pointers.add(event.pointerId);
+    window.clearTimeout(state.press.timer);
+    state.press.timer = window.setTimeout(() => endPress(), PRESS_HOLD_MAX_MS);
+  }, true);
+  // The click follows pointerup in the same task: the hold ends after it.
+  document.addEventListener("pointerup", (event) => window.setTimeout(() => endPress(event.pointerId), 0), true);
+  for (const type of ["pointercancel", "lostpointercapture"]) {
+    document.addEventListener(type, (event) => endPress(event.pointerId), true);
+  }
+  document.addEventListener("pointermove", (event) => {
+    if (event.buttons === 0) endPress(event.pointerId);
+  }, true);
+  window.addEventListener("blur", () => endPress());
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) endPress();
+  });
+
+  /**
+   * An open menu is an interaction in progress like a pressed pointer: a render that rebuilds it would close it under
+   * the user. Whatever closes it (item, Escape, outside click, the node leaving the page) reaches renderHeld through the
+   * observer. Popovers are excluded: the tree opens its hint on any keyboard-focused row, which would hold every refresh.
+   */
+  function interacting() {
+    return state.press.pointers.size > 0 ||
+      [...document.querySelectorAll(TRANSIENT_OPEN)].some((control) => control.checkVisibility());
+  }
+
+  new window.MutationObserver(() => settleInteraction()).observe(document.body, {
+    subtree: true, childList: true, attributes: true, attributeFilter: ["aria-expanded", "hidden", "open"],
+  });
 
   /**
    * One refresh at a time; requests arriving meanwhile join one follow-up. part: {fetch, projects (null for all),
@@ -1084,8 +1278,15 @@ export function boot(window) {
         await refreshOnce(part);
       } finally {
         for (const panel of part.panels ?? []) {
-          const canApply = () => panel.el.isConnected;
-          if (canApply()) await refreshPart(panel, { canApply }, part.fetch);
+          const canStart = () => panel.el.isConnected;
+          const canApply = () => {
+            if (!canStart()) return false;
+            if (!interacting()) return true;
+            state.press.panels.add(panel);
+            state.press.skipped = true;
+            return false;
+          };
+          if (canStart()) await refreshPart(panel, { canApply }, part.fetch);
         }
       }
     }
@@ -1106,6 +1307,7 @@ export function boot(window) {
     if (part.fetch) {
       const before = state.overview.status.projects.map((row) => row.project).join("\n");
       if (!await loadOverview()) return;
+      await interactionIdle();
       if (state.overview.status.projects.map((row) => row.project).join("\n") !== before) render(state.route);
       else renderNav();
     }
@@ -1118,8 +1320,12 @@ export function boot(window) {
       const changes = new Set([...mount.stale, ...projects]);
       const reload = Boolean(part.reload);
       // A reload the owner asked for paints over a dirty draft; automatic refreshes wait for it (3.3).
-      const canApply = () => state.mounted === mount && (reload || canRefresh(viewRoot, mount.stale, changes));
-      if (canApply()) {
+      // An interaction holds only the render: the read starts (canStart), and the views skip applying it (canApply).
+      const permitted = (interactionHolds) => state.mounted === mount &&
+        (reload || canRefresh(viewRoot, mount.stale, changes, interactionHolds));
+      const canStart = () => permitted(false);
+      const canApply = () => permitted(true);
+      if (canStart()) {
         mount.stale.clear();
         await refreshOwner(part, viewRoot, mount.view, { projects: changes, overview, canApply, reload, initial: false });
         if (state.mounted === mount && mount.loading && !state.queue.pending?.reload) {
@@ -1132,7 +1338,7 @@ export function boot(window) {
     }
     for (const layer of [...state.layers]) {
       if (!state.layers.includes(layer)) continue;
-      if (layer.kind === "form") continue;
+      if (layer.kind === "form" || layer.kind === "tool") continue;
       const scoped = layer.kind === "search" || projects.has(layer.ref.project);
       if (!scoped || !(part.fetch || part.layers.has(layer))) continue;
       const root = layer.handle.root();
@@ -1142,17 +1348,19 @@ export function boot(window) {
       }
       const changes = new Set([...layer.stale, ...projects]);
       const reload = layer.reload;
-      const canApply = () => {
+      const permitted = (interactionHolds) => {
         if (!state.layers.includes(layer)) return false;
         if (layer !== state.layers.at(-1)) {
           for (const project of changes) layer.stale.add(project);
           return false;
         }
-        return reload || canRefresh(root, layer.stale, changes);
+        return reload || canRefresh(root, layer.stale, changes, interactionHolds);
       };
+      const canStart = () => permitted(false);
+      const canApply = () => permitted(true);
       const changed = part.fetch || layer.stale.size > 0;
       const change = { projects: changes, overview, canApply, reload, initial: !layer.opened && !changed };
-      if (canApply()) {
+      if (canStart()) {
         layer.stale.clear();
         layer.reload = false;
         layer.opened = true;
@@ -1169,9 +1377,11 @@ export function boot(window) {
     }
   }
 
-  function canRefresh(root, stale, projects) {
-    if (root === null || !drafts.dirty(root)) return true;
+  function canRefresh(root, stale, projects, interactionHolds) {
+    const pressed = interactionHolds && interacting();
+    if (!pressed && (root === null || !drafts.dirty(root))) return true;
     for (const project of projects) stale.add(project);
+    if (pressed) state.press.skipped = true;
     return false;
   }
 
@@ -1206,6 +1416,7 @@ export function boot(window) {
 
   function onSnapshot(rows) {
     state.eventsOpen = true;
+    state.settings = null;
     state.generations = new Map(rows.filter((row) => "generation" in row).map((row) => [row.project, row.generation]));
     if (state.overview !== null) {
       renderBanner();
@@ -1215,10 +1426,10 @@ export function boot(window) {
     if (state.starting) return;
     state.starting = true;
     // The first overview renders the recorded route; a failed fetch waits for the next snapshot.
-    loadOverview().then((loaded) => {
+    loadOverview().then(async (loaded) => {
+      if (loaded) await interactionIdle();
       state.starting = false;
-      if (!loaded) return;
-      render(state.route);
+      if (loaded) render(state.route);
     });
   }
 
@@ -1263,7 +1474,15 @@ export function boot(window) {
     if (url.origin !== window.location.origin || url.pathname !== "/") return;
     event.preventDefault();
     const fromSheet = state.sheet && sidebar.contains(link);
-    if (router.go(parseRoute(url), { replace: false }) && fromSheet) {
+    const route = parseRoute(url);
+    const pageLink = viewRoot.contains(link) && !route.dialog && !route.search && !route.form;
+    const localTab = route.project !== null && route.project === state.route.project && route.tab !== state.route.tab;
+    if (!router.go(route, { replace: false })) return;
+    if (pageLink) {
+      state.restore = { scroll: 0, heading: !localTab, focus: localTab ? "project-tab:" + route.tab : null };
+      applyRestore();
+    }
+    if (fromSheet) {
       closeSheet(false);
       main.focus();
     }
@@ -1298,7 +1517,44 @@ export function boot(window) {
     adopt();
     render(route);
   });
+  const ownDecision = (event) => {
+    const card = event.target.closest(".dcard");
+    return card !== null && card.dataset.taskId !== card.closest(".decision-dialog")?.dataset.decision ? card : null;
+  };
+  const listPosition = (event) => {
+    const list = event.target.closest("[data-list=items],[data-list=edges],.file-table,.timeline-panel");
+    if (list === null) return null;
+    const items = [...list.querySelectorAll(".qrow,.task-links .link-btn,.task-question,.workspace-project-link,.file-name,.decision-open,.timeline-target")]
+      .filter((item) => item.checkVisibility());
+    const index = items.findIndex((item) => item.contains(event.target) ||
+      item.closest("li,.dcard,.file-row,.timeline-event")?.contains(event.target));
+    return index < 0 ? null : { items, index };
+  };
+  /** Keys outside a modal's own shortcuts: the first entry whose key and scope match the event runs. */
+  const KEY_ACTIONS = [
+    { key: "s", scope: (event) => event.target.closest(".file-row,.file-dialog"), run(event, file) {
+      const link = event.target.closest("a[download]") ?? file.querySelector(".file-actions > a[download]");
+      if (link !== null) link.click();
+    } },
+    { key: "R", scope: ownDecision, run: (event, card) => card.querySelector("[data-focus^='decision-reopen:']")?.click() },
+    { key: "w", scope: (event) => {
+      const card = ownDecision(event);
+      return card !== null && card.querySelector("[name=answer],[data-option='0']") !== null ? card : null;
+    }, run(event, card) {
+      const field = card.querySelector("[name=answer]");
+      if (field === null) card.querySelector("[data-option='0']").click();
+      else if (field.disabled) card.querySelector("[data-toggle-written]").click();
+      else field.focus();
+    } },
+    { key: "x", scope: (event) => event.target.closest("[data-links]"),
+      run: (event) => event.target.closest("[data-edge]")?.querySelector(".task-remove")?.click() },
+    { key: "x", scope: (event, layer) => layer ? event.target.closest(".timeline-panel") : viewRoot,
+      run: (event, region) => [...region.querySelectorAll("[data-clear-filters]")].find((button) => button.checkVisibility())?.click() },
+    { key: "j", scope: listPosition, run: (event, { items, index }) => items[index + 1]?.focus() },
+    { key: "k", scope: listPosition, run: (event, { items, index }) => items[index - 1]?.focus() },
+  ];
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && document.querySelector(".flow-hint:popover-open")) return;
     if (state.sheet && event.key === "Tab") {
       const controls = focusableControls(sidebar);
       const last = controls.at(-1);
@@ -1315,14 +1571,47 @@ export function boot(window) {
       closeSheet(true);
       return;
     }
-    const search = event.key === "/" ? !event.metaKey && !event.ctrlKey :
-      event.key.toLowerCase() === "k" && event.metaKey !== event.ctrlKey;
-    if (!search || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
-        state.sheet || host.root() !== null || state.overview === null ||
-        event.target.closest("input,textarea,select") || event.target.isContentEditable) return;
-    event.preventDefault();
-    dialogs.openSearch({});
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || state.sheet ||
+        state.overview === null || event.target.closest("input,textarea,select") || event.target.isContentEditable) return;
+    const layer = state.layers.at(-1);
+    if (layer && (layer.kind !== "dialog" || !layer.object)) return;
+    if (event.shiftKey && event.key === "/") return;
+    if (event.ctrlKey || event.metaKey) {
+      if (event.key.toLowerCase() !== "k" || event.shiftKey || event.ctrlKey === event.metaKey) return;
+      event.preventDefault();
+      palette();
+      return;
+    }
+    const key = event.key;
+    if (event.target.closest("[data-unlink-panel],.confirm,[data-status-panel]")) return;
+    for (const item of KEY_ACTIONS) {
+      const scope = item.key === key ? item.scope(event, layer) : null;
+      if (scope === null) continue;
+      event.preventDefault();
+      item.run(event, scope);
+      return;
+    }
+    if (layer?.object.shortcut && layer.object.shortcut(key)) {
+      event.preventDefault();
+      return;
+    }
+    if (!layer && key === "Escape" && state.entry.index > 0) {
+      event.preventDefault();
+      history.back();
+      return;
+    }
+    const action = key === ":" ? palette : commands().find((item) => item.key === (key === "p" ? "6" : key))?.run;
+    if (action) {
+      event.preventDefault();
+      action();
+    }
   });
+  function alignFlowHint() {
+    const hint = document.querySelector(".flow-hint:popover-open");
+    if (hint) positionFlowHint(hint);
+  }
+  window.addEventListener("resize", alignFlowHint);
+  window.addEventListener("scroll", alignFlowHint, { capture: true, passive: true });
   scrim.addEventListener("click", () => closeSheet(true));
   phone.addEventListener("change", () => {
     if (!phone.matches) closeSheet(false);
@@ -1342,7 +1631,13 @@ export function boot(window) {
   adopt();
   state.bootTimer = window.setTimeout(() => {
     if (state.overview === null && !state.lossSeen) {
-      viewRoot.replaceChildren(el("p", { class: "hint", role: "status" }, "Connecting to Ori…"));
+      const title = state.route.project === null ? TITLES[state.route.view] : "Project";
+      viewRoot.replaceChildren(el("div", { class: "page-head" }, el("div", {}, el("h1", {}, title),
+        el("div", { class: "sub", role: "status" }, "Connecting to Ori…"))),
+      el("div", { class: "loading-queue", "aria-hidden": "true" },
+        el("div", { class: "metrics" }, Array.from({ length: SKELETON_METRICS }, () => el("div", { class: "panel metric" },
+          el("span", { class: "skel" }), el("strong", { class: "skel" })))),
+        el("div", { class: "panel" }, Array.from({ length: SKELETON_LINES }, () => el("div", { class: "skel skel-line" })))));
     }
   }, CONNECTING_DELAY);
   watch();

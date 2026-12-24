@@ -4,6 +4,13 @@ const TIMEOUT_MS = 30000;
 const DOWNLOAD = "/admin/api/artifacts/download";
 /** The one spelling of the code for a daemon that cannot be reached. */
 export const DAEMON_UNREACHABLE = "daemon_unreachable";
+/** The banner's sentence; also the reason a write is refused while the daemon cannot be reached. */
+export const DAEMON_UNREACHABLE_MESSAGE = "Ori daemon is not reachable.";
+const DAEMON_UNREACHABLE_FIX = "Start it with ori serve; this page reconnects on its own.";
+/** The status of an error raised before any HTTP response exists. */
+const NO_RESPONSE_STATUS = 0;
+const WRITE_TOOLS = Object.freeze(["task_add", "task_update", "task_answer", "task_note", "task_log", "task_archive",
+  "task_move", "task_link", "task_unlink", "task_reopen", "project_add", "artifact_add", "artifact_remove"]);
 const INTERNAL = "internal";
 const SERVICE_UNAVAILABLE = 503;
 const NOT_FOUND = "not_found";
@@ -80,11 +87,12 @@ function result(output) {
 }
 
 /** @returns {Api} */
-export function createApi(fetch, location) {
+export function createApi(fetch) {
+  let writesBlocked = false;
   const unreachable = (status) => new ApiError({
     code: DAEMON_UNREACHABLE,
-    message: "Ori is not running on " + location.host + ".",
-    fix: "Start it with ori serve.",
+    message: DAEMON_UNREACHABLE_MESSAGE,
+    fix: DAEMON_UNREACHABLE_FIX,
     detail: null,
   }, status);
   /** An error reply without a JSON envelope, built from its HTTP status. */
@@ -110,7 +118,7 @@ export function createApi(fetch, location) {
       text = await response.text();
     } catch (cause) {
       if (!(cause instanceof TypeError) && cause.name !== "TimeoutError") throw cause;
-      throw unreachable(0);
+      throw unreachable(NO_RESPONSE_STATUS);
     }
     if (response.ok) return text;
     let failure;
@@ -122,6 +130,9 @@ export function createApi(fetch, location) {
     throw new ApiError(view(failure, ""), response.status);
   }
   async function call(name, args) {
+    if (writesBlocked && WRITE_TOOLS.includes(name)) {
+      throw unreachable(NO_RESPONSE_STATUS);
+    }
     const method = camel(name);
     const key = method.toLowerCase();
     const [domain, service] = Object.entries(api).find(([, ns]) => ns.methods?.[key]);
@@ -140,6 +151,9 @@ export function createApi(fetch, location) {
       return new ApiError({ code: NOT_FOUND, message, fix: null, detail: null }, NOT_FOUND_STATUS);
     },
     call,
+    blockWrites(blocked) {
+      writesBlocked = blocked;
+    },
     downloadUrl(scope, name, revision) {
       const query = new URLSearchParams({ project: scope.project, name, revision: String(revision) });
       if (scope.task !== null) query.set("task", scope.task);

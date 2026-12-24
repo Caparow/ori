@@ -8,11 +8,16 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { browserCoverage } from "./browser-coverage.mjs";
+import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, TABLET_VIEWPORT_WIDTH } from "./design.mjs";
 import { browserSession } from "./browser.mjs";
 
+/** Smallest height of a control at phone widths (book W13). */
+export const TOUCH_HEIGHT = 40;
+/** The height of a viewport set to a width of its own, as atViewport does. */
+const VIEWPORT_HEIGHT = 900;
 const LOCALE = "en-GB";
-const LAYOUTS = Object.freeze([[1440, 900], [820, 1180]]);
-const PHONE = Object.freeze([390, 844]);
+export const LAYOUTS = Object.freeze([[DESKTOP_VIEWPORT_WIDTH, 900], [TABLET_VIEWPORT_WIDTH, 1180]]);
+export const PHONE = Object.freeze([PHONE_DEVICE_WIDTH, 844]);
 const SCHEMES = Object.freeze(["light", "dark"]);
 const TIMELINE_LIMIT = 100;
 const POST_DATA_LIMIT = 1048576;
@@ -30,8 +35,9 @@ const DATES = Object.freeze([
   String.raw`\bago\b`,
   NUMERIC_DATE,
 ]);
-const SHA_PREFIX = 12;
+const SHA_PREFIX = 8;
 const NEW_TAB_TIMEOUT_MS = 15000;
+const INVALID_INTERCEPTION = "Invalid InterceptionId.";
 const OPENER_ERROR = "The new tab has an opener; open portal tabs with rel=noopener";
 const PREVIEW_HOMES = Object.freeze({
   task: "document.querySelector('dialog[open] [data-dialog=task]')",
@@ -105,7 +111,7 @@ export function readRequest(body) {
 /** Seed and inspect records with the same generated client as the portal. */
 export function adminApi(port) {
   const origin = new URL("http://127.0.0.1:" + port);
-  const { call } = createApi((path, init) => fetch(new URL(path, origin), init), origin);
+  const { call } = createApi((path, init) => fetch(new URL(path, origin), init));
   // Replaying a page through interception requires the original wire payload.
   call.wire = async (name, args) => {
     const response = await fetch(new URL(methodPath(name), origin), {
@@ -202,7 +208,7 @@ export function clippedByAncestor(node) {
 
 export function portalSession(directory) {
   const browser = browserSession(directory);
-  const { cdp, evaluate, wait, errors } = browser;
+  const { cdp, evaluate, wait, waitWithin, errors } = browser;
   const js = JSON.stringify;
   let endpoint, main, lastPrompt;
   const sessions = new Map();
@@ -211,6 +217,8 @@ export function portalSession(directory) {
   const intercepts = [];
   const pendingResponses = new Map();
   const pendingPauses = new Set();
+  // Loader of the main frame's current document.
+  let documentLoader = null;
 
   /** Prepare a new tab while it waits for the debugger, then let it run. */
   async function attachNewTab({ sessionId, targetInfo, waitingForDebugger }) {
@@ -326,12 +334,20 @@ export function portalSession(directory) {
     }
     endpoint.on("Network.loadingFinished", responseSettled);
     endpoint.on("Network.loadingFailed", responseSettled);
+    // Chrome reports neither loadingFinished nor loadingFailed for the requests a replaced document left unfinished.
+    endpoint.on("Page.frameNavigated", ({ frame }, sessionId) => {
+      if (sessionId !== main || frame.parentId) return;
+      documentLoader = frame.loaderId;
+      for (const [requestId, response] of pendingResponses) {
+        if (response.loaderId !== frame.loaderId) responseSettled({ requestId }, sessionId);
+      }
+    });
     endpoint.on("Network.requestWillBeSent", (params, sessionId) => {
       if (sessionId !== main) return;
       const { url, method, postData, hasPostData } = params.request;
       // Chrome chooses response interception when the request starts, before a later pattern change.
       if (intercepts.some((i) => patternMatches(i.pattern, url)) && !pendingResponses.has(params.requestId)) {
-        pendingResponses.set(params.requestId, Promise.withResolvers());
+        pendingResponses.set(params.requestId, { ...Promise.withResolvers(), loaderId: params.loaderId });
       }
       if (!requests) return;
       if (hasPostData && postData === undefined) errors.push("Post body above the capture limit: " + url);
@@ -346,13 +362,15 @@ export function portalSession(directory) {
     await attached;
     endpoint.on("Fetch.requestPaused", (params, sessionId) => {
       if (sessionId !== main) return;
+      const loaderId = pendingResponses.get(params.networkId)?.loaderId;
       responseSettled({ requestId: params.networkId }, sessionId);
-      const handling = paused(params).catch((e) => errors.push(e.message));
+      const handling = paused(params, loaderId).catch((e) => errors.push(e.message));
       pendingPauses.add(handling);
       handling.then(() => pendingPauses.delete(handling));
     });
     await endpoint.send("Runtime.enable", {}, main);
     await endpoint.send("Network.enable", { maxPostDataSize: POST_DATA_LIMIT }, main);
+    await endpoint.send("Page.enable", {}, main);
   }
 
   /** CDP URL pattern: `*` matches any run of characters, `?` one character, `\\` escapes. */
@@ -370,17 +388,29 @@ export function portalSession(directory) {
     }, main);
   }
 
-  async function paused({ requestId, request }) {
+  async function paused({ requestId, request }, loaderId) {
     const intercept = intercepts.find((i) => i.active && patternMatches(i.pattern, request.url));
     const choice = intercept === undefined
       ? "continue"
       : intercept.handler({ url: request.url, method: request.method, postData: request.postData ?? null }) ??
         "continue";
-    if (choice === "hold") intercept.held.push(requestId);
-    else await answerRequest(requestId, choice);
+    if (choice === "hold") intercept.held.push({ requestId, loaderId });
+    else await answerRequest({ requestId, loaderId }, choice);
   }
 
-  async function answerRequest(requestId, choice) {
+  async function answerRequest({ requestId, loaderId }, choice) {
+    try {
+      await sendAnswer(requestId, choice);
+    } catch (error) {
+      if (error.message !== INVALID_INTERCEPTION) throw error;
+      // Replacing the document cancels its requests and Chrome drops their interception. The round trip delivers
+      // the commit's Page.frameNavigated before the check.
+      await endpoint.send("Runtime.evaluate", { expression: "0" }, main);
+      if (loaderId === undefined || loaderId === documentLoader) throw error;
+    }
+  }
+
+  async function sendAnswer(requestId, choice) {
     if (choice === "continue") {
       await endpoint.send("Fetch.continueRequest", { requestId }, main);
     } else {
@@ -406,7 +436,7 @@ export function portalSession(directory) {
     await syncIntercepts();
     async function release(choice = "continue") {
       const held = intercept.held.splice(0);
-      for (const requestId of held) await answerRequest(requestId, choice);
+      for (const request of held) await answerRequest(request, choice);
     }
     return {
       release,
@@ -537,8 +567,23 @@ export function portalSession(directory) {
       const r=e.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};})`);
   }
 
+  function viewport(width, height) {
+    return cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  }
+
+  /** Run body at a width of VIEWPORT_HEIGHT, then restore the viewport the page had. */
+  async function atViewport(width, body) {
+    const [originalWidth, originalHeight] = await evaluate("[innerWidth, innerHeight]");
+    await viewport(width, VIEWPORT_HEIGHT);
+    try {
+      return await body();
+    } finally {
+      await viewport(originalWidth, originalHeight);
+    }
+  }
+
   async function layout(width, height, scheme) {
-    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await viewport(width, height);
     await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
   }
 
@@ -613,30 +658,35 @@ export function portalSession(directory) {
       if(!main)return ['no main element'];
       return [main,...document.querySelectorAll('dialog[open]')].flatMap((root)=>{
         const seen=new Set();
+        const edges=[...root.querySelectorAll('[data-edge]')].map((e)=>e.dataset.edge);
         return [...root.querySelectorAll('[data-task-id]')]
           .filter((e)=>e.closest('[data-list]')?.dataset.list==='items'&&(root.tagName==='DIALOG'||!e.closest('dialog')))
           .map((e)=>(e.closest('[data-project]')?.dataset.project??'(screen project)')+' '+e.dataset.taskId)
-          .filter((pair)=>seen.has(pair)||!seen.add(pair));
+          .concat(edges).filter((pair)=>seen.has(pair)||!seen.add(pair));
       });})()`);
     assert.deepEqual(repeated, [], "D1 repeated items");
   }
 
-  /** D2: system data appears only inside <details> or in attributes. */
+  /** Ledger IDs stay in details. Only artifact previews show the full stored file digest. */
   async function systemDataHidden(known) {
     const values = [...known.eventIds, ...known.sessions, ...known.sha256, ...known.sha256.map((v) => v.slice(0, SHA_PREFIX))];
     const leaks = await evaluate(`(()=>{${PAGE}
       const patterns=[new RegExp(${js(NUMERIC_TIME)}),new RegExp(${js(REVISION)},'i')];
       const values=${js(values)};
-      return texts(document.body,'details').filter(({text})=>
-        patterns.some((p)=>p.test(text))||values.some((v)=>text.includes(v)));})()`);
+      return texts(document.body,'details').filter(({text,where})=>{
+        const revision=where.includes('data-revision=') && /^r[0-9]+$/.test(text);
+        const round=where.includes('class="flow-stamp"') && /^R[0-9]+$/.test(text);
+        const prefix=where.includes('data-prefix=') && /^sha256:[0-9a-f]{8}…$/.test(text);
+        const digest=where.includes('class="file-sha256"')&&/^[0-9a-f]{64}$/.test(text)&&
+          document.querySelector('dialog[open] [data-dialog=artifact] .file-digest .file-sha256')?.textContent===text;
+        return !(revision||round||prefix||digest)&&(patterns.some((p)=>p.test(text))||values.some((v)=>text.includes(v)));
+      });})()`);
     assert.deepEqual(leaks, [], "D2 visible system data");
   }
 
   /** D3: times are <time datetime title> elements; one visible zone label per layer that shows a time. */
   async function localTimes() {
-    // The shell updates zone labels in the next animation frame; check what that frame paints.
-    await evaluate("new Promise((r)=>requestAnimationFrame(()=>r()))");
-    const found = await evaluate(`(()=>{${PAGE}
+    const probe = () => evaluate(`(()=>{${PAGE}
       const patterns=${js([CLOCK, ...DATES])}.map((p)=>new RegExp(p));
       const bare=[...document.querySelectorAll('time')].filter((t)=>!t.getAttribute('datetime')||!t.getAttribute('title'))
         .map((t)=>t.outerHTML);
@@ -646,7 +696,18 @@ export function portalSession(directory) {
         return {name,times:shown('time'),zones:shown('[data-zone]')};
       }).filter(({times,zones})=>zones!==(times?1:0));
       return {bare,text,zones};})()`);
-    assert.deepEqual(found, { bare: [], text: [], zones: [] }, "D3 local times");
+    const settled = { bare: [], text: [], zones: [] };
+    let found;
+    try {
+      // The shell moves zone labels after late rows arrive; wait for the state, not for a frame.
+      await wait(async () => {
+        found = await probe();
+        return found.bare.length === 0 && found.text.length === 0 && found.zones.length === 0;
+      }, "D3 local times");
+    } catch (error) {
+      assert.deepEqual(found, settled, "D3 local times");
+      throw error;
+    }
   }
 
   /** D4: every preview row is a focusable button or link; one sample per kind opens its home. Reloads the page. */
@@ -729,7 +790,7 @@ export function portalSession(directory) {
   }
 
   return {
-    start, close, cdp, evaluate, wait, errors, navigate, reload, backToDocument, clickByName, rects, checkToastPaint, forEachLayout, newTab,
+    start, close, cdp, evaluate, wait, waitWithin, errors, navigate, reload, backToDocument, clickByName, rects, checkToastPaint, forEachLayout, layout, viewport, atViewport, newTab,
     captureRequests, uniqueItems, systemDataHidden, localTimes, previewsActivate, singleDialog,
     secondaryDialogReturns, checkScreen, expectDialog, interceptRequests, releaseResponse, entry, declineTraversal, prompts: browser.prompts,
   };

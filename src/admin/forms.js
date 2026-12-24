@@ -1,11 +1,27 @@
 // Forms opened in the modal host.
-import { ACTIVE_STATES, actor, bindSubmitShortcut, copyText, plural, dialogHead, disclosure, el, operationError, statusChip, submissionKey } from "/admin/dom.js";
+import { ACTIVE_STATES, actor, arrangeChildren, bindSubmitShortcut, copyText, plural, dialogHead, disclosure, el, operationError, statusChip, submissionKey } from "/admin/dom.js";
 
 /** Every form kind of plan 2.1 "Dialogs and flows"; the router accepts form= only from this list. */
 export const FORM_KINDS = Object.freeze(["register", "new-task", "subtask", "edit", "move", "archive", "link",
   "unlink", "restore"]);
 const KEY_LENGTH = 6;
 const PROJECT_TAB = "tasks";
+
+function lockFields(form, submit) {
+  form.setAttribute("aria-busy", "true");
+  submit.setAttribute("aria-disabled", "true");
+  const fields = [...form.querySelectorAll("input:not([type=radio]), textarea")].filter(field => !field.readOnly);
+  const choices = [...form.querySelectorAll("input[type=radio], select, button[type=button]:enabled")];
+  for (const field of fields) field.readOnly = true;
+  // Keep selected values in FormData while the request is pending.
+  for (const control of choices) control.inert = true;
+  return () => {
+    for (const control of choices) control.inert = false;
+    for (const field of fields) field.readOnly = false;
+    form.removeAttribute("aria-busy");
+    submit.removeAttribute("aria-disabled");
+  };
+}
 
 function frame(ui, kind, title, body, submit) {
   const close = () => ui.dialogs.close();
@@ -34,15 +50,15 @@ function register(ui, host, context) {
     key.value = key.value.toUpperCase();
     key.setSelectionRange(caret, caret);
   });
-  const submit = el("button", { type: "submit", class: "btn primary" }, "Register");
-  const form = frame(ui, "register", "Register a project", [
+  const submit = el("button", { type: "submit", class: "btn you" }, "Register");
+  const form = frame(ui, "register", "Register project", [
     errors,
     el("div", { class: "form-grid" },
       el("label", { class: "field wide" }, el("span", {}, "Directory"), path),
-      el("label", { class: "field" }, el("span", {}, "Key"), key,
+      el("label", { class: "field" }, el("span", {}, "Key (optional)"), key,
         el("small", { id: "register-key-hint" }, "Prefix for task IDs, like NEW-T-1. Keys may repeat across projects.")),
-      el("p", { class: "wide form-note" }, "Ori creates ", el("span", { class: "id" }, ".ori/"),
-        " in that directory and asks Git to ignore it. Existing files are not touched or imported.")),
+      el("p", { class: "wide form-note" }, "Ori creates ", el("span", { class: "id" }, ".ori/ledger.db"),
+        " in that directory and adds .ori/ to .gitignore. Existing files are not imported.")),
   ], submit);
   const draft = ui.drafts.track(form);
   host.show(form, { size: "narrow" });
@@ -50,8 +66,7 @@ function register(ui, host, context) {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (form.getAttribute("aria-busy") === "true") return;
-      form.setAttribute("aria-busy", "true");
-      submit.setAttribute("aria-disabled", "true");
+      const unlock = lockFields(form, submit);
       const args = { project: path.value.trim() };
       if (key.value.trim()) args.key = key.value.trim();
       let result;
@@ -62,8 +77,7 @@ function register(ui, host, context) {
         errors.replaceChildren(operationError("Ori did not register this directory.", error));
         return;
       } finally {
-        form.removeAttribute("aria-busy");
-        submit.removeAttribute("aria-disabled");
+        unlock();
       }
       draft.clear();
       resolve(result);
@@ -82,10 +96,10 @@ const TASK_LIST = "task_list";
 const TASK_UPDATE = "task_update";
 const BRANCH_LIMIT = 256;
 const CONFLICT = "conflict";
-const TASK_TYPES = Object.freeze(["task", "milestone", "pull_request", "sub_task", "defect", "backlog_item"]);
+const TASK_TYPES = Object.freeze(["task", "milestone", "pull_request", "sub_task", "defect", "backlog_item", "decision"]);
 const FINDING_TYPES = Object.freeze(["defect", "backlog_item"]);
 const NULLABLE_FIELDS = Object.freeze(["next", "assignee", "position", "pr_url"]);
-const RELATIONS = Object.freeze({ block: "blocks", duplicate: "duplicates", relate: "relates to" });
+const RELATIONS = Object.freeze({ block: "Blocks", duplicate: "Duplicates", relate: "Relates to" });
 
 function field(label, input, wide) {
   return el("label", { class: wide ? "field wide" : "field" }, el("span", {}, label), input);
@@ -147,22 +161,35 @@ async function readEditable(ui, scope) {
 
 function createTask(ui, scope, task) {
   const type = select("type", TASK_TYPES.map((key) => [key, ui.vocabulary.kinds[key]]));
+  if (task !== null) type.value = "sub_task";
   const status = select("status", ACTIVE_STATES.map((key) => [key, ui.vocabulary.status[key]]));
+  const project = task === null ? select("project", ui.projects.paths().map((path) => [path, ui.projects.name(path)])) : null;
+  if (project && scope.project) project.value = scope.project;
+  const options = optionEditor();
+  options.el.hidden = true;
+  const title = field("Title", el("input", { name: "title", placeholder: "What needs to happen", required: true, autofocus: true }), true);
+  type.addEventListener("change", () => {
+    const decision = type.value === "decision";
+    status.disabled = decision;
+    title.firstElementChild.textContent = decision ? "Question" : "Title";
+    options.el.hidden = !decision;
+    for (const input of options.el.querySelectorAll("textarea")) input.disabled = !decision;
+  });
   return {
-    title: task === null ? "New task in " + ui.projects.name(scope.project) : "Add a subtask to " + task.id,
-    submit: "Create task",
+    title: task === null ? "New task" : "Add a subtask to " + task.id,
+    submit: task === null ? "Create task" : "Add subtask",
     refusal: task === null ? "Ori did not create the task." : "Ori did not add a subtask to " + task.id + ".",
     body: el("div", { class: "form-grid" },
-      task === null ? null : el("p", { class: "wide muted" }, "Under " + task.title),
-      field("Title", el("input", { name: "title", placeholder: "What needs to happen", required: true, autofocus: true }), true),
-      field("Type", type, false), field("Status", status, false),
+      project ? field("Project", project, true) : el("p", { class: "wide muted" }, "Under " + task.title),
+      title,
+      field("Type", type, false), field("Status", status, false), options.el,
       field("Description", el("textarea", { name: "desc", rows: 3 }), true),
       el("p", { class: "wide form-note" },
         "Recorded as created by you. Agents add their name and session when they create tasks over MCP.")),
     save(data, write) {
       const desc = data.get("desc");
-      return write("task_add", { project: scope.project, title: data.get("title").trim(), type: data.get("type"),
-        status: data.get("status"), ...(desc ? { desc } : {}), ...(task === null ? {} : { parent: task.id }) });
+      return write("task_add", { project: project === null ? scope.project : data.get("project"), title: data.get("title").trim(), type: data.get("type"),
+        ...status.disabled ? { options: options.values() } : { status: data.get("status") }, ...(desc ? { desc } : {}), ...(task === null ? {} : { parent: task.id }) });
     },
   };
 }
@@ -222,6 +249,7 @@ function edit(ui, scope, task) {
         el("div", { class: "form-grid" }, field("Position in plan", input("position", null), false),
           field("Working revision", input("working_revision", "git commit"), false),
           field("Pull request URL", input("pr_url", null), true)))]);
+  const revision = el("span", { class: "id" });
   let baseline = task;
   let pending = null;
   let useMine = false;
@@ -229,6 +257,7 @@ function edit(ui, scope, task) {
   let loaded = new Map();
   function populate(source) {
     baseline = source;
+    revision.textContent = "r" + baseline.revision;
     if (options) options.populate(source.options);
     retry = null;
     loaded = new Map();
@@ -239,7 +268,7 @@ function edit(ui, scope, task) {
   }
   populate(task);
   return {
-    title: "Edit " + task.id, body: [conflict, body], submit: "Save changes",
+    title: ["Edit " + task.id + " ", revision], body: [conflict, body], submit: "Save changes",
     refusal: "Ori did not save changes to " + task.id + ".",
     async save(data, write, form, draft) {
       const patch = {};
@@ -284,13 +313,12 @@ function edit(ui, scope, task) {
           pending = latest;
           conflict.replaceChildren(el("div", { class: "form-conflict", role: "alert" },
             el("b", {}, actor(events[0]?.author), " changed this task while you were editing."),
-            el("table", {}, el("thead", {}, el("tr", {}, ["Field", "Yours", "Now saved"].map((name) => el("th", { scope: "col" }, name)))),
+            el("table", { class: "form-comparison" }, el("thead", {}, el("tr", {}, ["Field", "Yours", "Now saved"].map((name) => el("th", { scope: "col" }, name)))),
               el("tbody", {}, overlaps.map((key) => el("tr", {},
                 el("td", {}, key === "options" ? "Options" : body.querySelector('[name="' + key + '"]').labels[0].firstElementChild.textContent),
                 el("td", {}, String(display(patch[key]) ?? "—")), el("td", {}, String(display(latest[key]) ?? "—")))))),
             el("div", { class: "form-buttons" },
-              button("Save mine over it", () => { useMine = true; form.requestSubmit(); }, "btn small primary"),
-              button("Use the saved version", () => {
+              button("Use saved (Ctrl+R)", () => {
                 if (form.getAttribute("aria-busy") === "true") return;
                 populate(pending);
                 pending = null;
@@ -298,7 +326,8 @@ function edit(ui, scope, task) {
                 conflict.replaceChildren();
                 title.focus();
                 ui.toast("Loaded the saved version. Your draft was discarded.");
-              }, "btn small"))));
+              }, "btn small"),
+              button("Save mine (Ctrl+O)", () => { useMine = true; form.requestSubmit(); }, "btn small you"))));
           conflict.querySelector("button").focus();
           return { cancelled: true };
         }
@@ -308,9 +337,9 @@ function edit(ui, scope, task) {
 }
 
 async function move(ui, scope, task) {
-  const [members, { projects }] = await Promise.all([branch(ui, scope), ui.api.call("project_list", {})]);
+  const members = await branch(ui, scope);
   const excluded = new Set(members.map((row) => row.id));
-  const destination = select("to_project", projects.map((path) => [path, ui.projects.name(path)]));
+  const destination = select("to_project", ui.projects.paths().map((path) => [path, ui.projects.name(path)]));
   destination.value = scope.project;
   const newParent = select("parent", []);
   const warning = el("p", { class: "wide form-callout" });
@@ -385,23 +414,22 @@ async function archive(ui, scope, task) {
   const ids = new Set(members.map((row) => row.id));
   const open = flows.filter((flow) => flow.state !== "closed" && ids.has(flow.task_id));
   const blocked = passes !== null || open.length !== 0;
-  const dispositions = el("fieldset", { class: "form-choices" }, el("legend", {}, "Archive as"),
-    ui.vocabulary.archiveDispositions.map((value, i) => el("label", {},
-      el("input", { type: "radio", name: "archive_disposition", value, checked: i === 0 }),
-      value[0].toUpperCase() + value.slice(1))));
+  const dispositions = select("archive_disposition",
+    ui.vocabulary.archiveDispositions.map((value) => [value, value[0].toUpperCase() + value.slice(1)]));
   return {
-    title: "Archive " + task.id, submit: "Archive", disabled: blocked, refusal: "Ori did not archive " + task.id + ".",
+    title: "Archive " + task.id, submit: "Archive branch", danger: true, disabled: blocked, refusal: "Ori did not archive " + task.id + ".",
     body: [
-      el("p", { class: "form-intro muted" }, "Archiving hides this branch from active views and makes it read-only. Everything is kept and can be restored."),
-      dispositions, field("Reason", el("textarea", { name: "reason", rows: 2 }), false),
-      blocked ? el("div", { class: "form-conflict form-archive-blockers" },
+      el("p", { class: "form-intro muted" }, "Archiving hides this branch (" + members.length + plural(members.length, " task", " tasks") + ") from active views and makes it read-only. Everything is kept and can be restored."),
+      blocked ? el("div", { class: "form-archive-blockers", role: "alert" },
         passes === null ? null : el("div", {}, el("b", {}, "A pass is still in progress."), " Finish ",
           passes.passes.map((pass) => pass.key + " on " + pass.task_id).join(", "),
           passes.total > passes.passes.length ? " and the other passes" : null, " before archiving."),
         open.length ? el("div", {}, el("b", {}, "Flows in this branch are not closed:"), " ",
           open.map((flow) => flow.task_id + " (" + flow.state + ")").join(", "),
           ". The agents running them close them over MCP or the CLI.") : null) :
-        el("p", { class: "form-archive-blockers form-note" }, "No passes in progress and no open flows in this branch."),
+        el("p", { class: "form-note form-intro" }, "No passes in progress and no open flows in this branch."),
+      el("div", { class: "form-grid" }, field("Archive disposition", dispositions, true),
+        field("Reason (optional)", el("textarea", { name: "reason", rows: 2 }), true)),
     ],
     async save(data, write) {
       const disposition = data.get("archive_disposition");
@@ -422,9 +450,8 @@ async function restore(ui, scope, task) {
       el("p", { class: "form-intro" }, task.title + descendants(members.length - 1) +
         plural(members.length, " returns to active views. ", " return to active views. "),
         task.id + " goes back to ", statusChip(ui.vocabulary, { status: archived.previous_status, type: task.type }, { fit: true }),
-        ", the status it had when it was archived as " + archived.disposition + "."),
+        ", the status it had when it was archived as " + archived.disposition + ". The archive stays in the history."),
       field("Reason (optional, recorded in history)", el("textarea", { name: "reason", rows: 2 }), false),
-      el("p", { class: "form-note form-archive-blockers" }, "The archive stays in the history."),
     ],
     async save(data, write) {
       const reason = data.get("reason").trim();
@@ -432,6 +459,128 @@ async function restore(ui, scope, task) {
       return { result, toast: task.id + " restored." };
     },
   };
+}
+
+export function composer(ui, operation, refusal, onSuccess) {
+  const errors = el("div", { class: "task-errors" });
+  const form = el("form", { class: "task-form" }, errors);
+  bindSubmitShortcut(form);
+  const draft = ui.drafts.track(form);
+  const key = submissionKey(form);
+  let submit;
+  const write = async (event, args) => {
+    event.preventDefault();
+    if (form.getAttribute("aria-busy") === "true") return;
+    const unlock = lockFields(form, submit);
+    errors.replaceChildren();
+    try {
+      await ui.api.call(operation, { ...args, author: { kind: "owner" },
+        request_key: key.forRequest(operation, args) });
+    } catch (error) {
+      if (!ui.api.isError(error, null)) throw error;
+      errors.replaceChildren(operationError(refusal, error));
+      return;
+    } finally {
+      unlock();
+    }
+    if (!form.isConnected) return;
+    key.clear();
+    draft.clear();
+    onSuccess();
+  };
+  return {
+    form, draft,
+    connect(control, args) {
+      submit = control;
+      form.addEventListener("submit", (event) => {
+        const values = args();
+        if (values !== null) return write(event, values);
+        event.preventDefault();
+      });
+    },
+  };
+}
+
+function relationOf(id, edge) {
+  if (edge.target === id && edge.relation === "block") return "Blocked by";
+  if (edge.target === id && edge.relation === "duplicate") return "Duplicated by";
+  return RELATIONS[edge.relation];
+}
+
+export async function readLinks(ui, scope) {
+  const edges = await list(ui, "task_links", scope);
+  const peers = new Map();
+  return Promise.all(edges.map(async (edge) => {
+    const task = edge.source === scope.task ? edge.target : edge.source;
+    if (!peers.has(task)) peers.set(task, ui.api.call(TASK_SHOW, { project: scope.project, task }));
+    return { edge, peer: await peers.get(task) };
+  }));
+}
+
+export function linkSection(ui, ref, add) {
+  const count = el("small", {});
+  const heading = el("h3", { tabindex: "-1" }, "Links", count);
+  const items = el("ul", { class: "task-links", "data-list": "edges" });
+  const root = el("section", { class: "task-section", "data-links": true }, el("div", { class: "task-section-head" }, heading, add), items);
+  let readOnly;
+  let confirming = null;
+
+  function linkRow({ edge, peer }) {
+    const relation = relationOf(ref.id, edge);
+    const open = () => peer.type === "decision" ? ui.dialogs.openDecision({ project: ref.project, id: peer.id }) : ui.dialogs.openTask({ project: ref.project, id: peer.id });
+    const key = JSON.stringify([ref.project, edge.source, edge.relation, edge.target]);
+    const row = el("li", { "data-task-id": peer.id, "data-edge": key },
+      el("span", { class: "task-relation" }, relation),
+      button([el("span", { class: "id" }, peer.id), " ", peer.title], open, "link-btn"),
+      statusChip(ui.vocabulary, peer));
+    row.querySelector("button").dataset.focus = "peer:" + key;
+    if (readOnly || peer.archived || peer.ancestor_historical) return row;
+    const remove = button("Remove", () => {
+      if (confirming !== null) confirming.cancel();
+      const controls = [...row.children];
+      const removeText = relation.toLowerCase() + " " + peer.id;
+      const panel = composer(ui, "task_unlink", "Ori did not remove the link from " + ref.id + ".", () => {
+        confirming = null;
+        row.remove();
+        heading.focus();
+        ui.toast("Removed the link " + removeText + " from " + ref.id + ".");
+      });
+      const cancel = () => {
+        panel.draft.discard();
+        row.replaceChildren(...controls);
+        confirming = null;
+        remove.focus();
+      };
+      confirming = { cancel };
+      const submit = el("button", { type: "submit", class: "btn small danger" }, "Remove link");
+      panel.form.dataset.unlinkPanel = "";
+      const cancelButton = button("Cancel", cancel, "btn small");
+      cancelButton.dataset.panelCancel = "";
+      panel.form.append(el("span", {}, "Remove the link ", el("b", {}, relation.toLowerCase() + " " + peer.id),
+        "? " + peer.id + " itself is not changed."),
+      cancelButton, submit);
+      panel.connect(submit, () => ({ project: ref.project, task: edge.source, relation: edge.relation, targets: [edge.target] }));
+      row.replaceChildren(panel.form);
+      panel.form.dispatchEvent(new row.ownerDocument.defaultView.Event("input", { bubbles: true }));
+      panel.form.querySelector("button").focus();
+    }, "task-remove");
+    remove.dataset.focus = "remove:" + key;
+    remove.dataset.write = "true";
+    remove.setAttribute("aria-label", "Remove link " + relation.toLowerCase() + " " + peer.id);
+    row.append(remove);
+    return row;
+  }
+
+  return { root, paint(links, locked) {
+    if (confirming !== null) return;
+    readOnly = locked;
+    if (add) add.hidden = locked;
+    root.hidden = !links.length && (!add || locked);
+    count.textContent = links.length;
+    const focused = items.contains(root.ownerDocument.activeElement);
+    arrangeChildren(items, links.map(linkRow));
+    if (focused && !items.contains(root.ownerDocument.activeElement)) heading.focus();
+  } };
 }
 
 function link(scope, task) {
@@ -446,24 +595,20 @@ function link(scope, task) {
 }
 
 async function unlink(ui, scope, task) {
-  const links = await list(ui, "task_links", scope);
-  const relation = (edge) => edge.relation === "block" && edge.target === task.id ? "blocked by" : RELATIONS[edge.relation];
-  const peers = await Promise.all(links.map((edge) => ui.api.call(TASK_SHOW, {
-    project: scope.project, task: edge.source === task.id ? edge.target : edge.source,
-  })));
+  const links = await readLinks(ui, scope);
   return {
     title: "Remove a link from " + task.id, submit: "Remove link", danger: true, disabled: !links.length,
     refusal: "Ori did not remove the link from " + task.id + ".",
     body: el("fieldset", { class: "form-choices" }, el("legend", {}, "Link to remove"),
-      links.length ? links.map((edge, i) => el("label", {},
+      links.length ? links.map(({ edge, peer }, i) => el("label", {},
         el("input", { type: "radio", name: "link", value: i, checked: i === 0 }),
-        el("span", { class: "muted" }, relation(edge)),
-        el("span", { class: "id" }, peers[i].id), peers[i].title)) : el("p", { class: "muted" }, "No links.")),
+        el("span", { class: "muted" }, relationOf(task.id, edge)),
+        el("span", { class: "id" }, peer.id), peer.title)) : el("p", { class: "muted" }, "No links.")),
     async save(data, write) {
-      const edge = links[Number(data.get("link"))];
+      const { edge } = links[Number(data.get("link"))];
       const peer = edge.source === task.id ? edge.target : edge.source;
       const result = await write("task_unlink", { project: scope.project, task: edge.source, relation: edge.relation, targets: [edge.target] });
-      return { result, toast: "Removed the link " + relation(edge) + " " + peer + " from " + task.id + "." };
+      return { result, toast: "Removed the link " + relationOf(task.id, edge).toLowerCase() + " " + peer + " from " + task.id + "." };
     },
   };
 }
@@ -503,8 +648,8 @@ function moveResult(ui, form, result, { to, members }) {
         el("td", { class: "faint", "aria-hidden": "true" }, "→"),
         el("td", {}, button(row.destination_id, () => open(row), "id link-btn")),
         el("td", {}, sources.get(row.source_id).title)))))),
-  el("div", { class: "dlg-foot form-mapping-foot" }, button("Copy the list", copy, "btn"), button("Done", done, "btn primary")));
-  form.querySelector(".form-mapping-foot .primary").focus();
+  el("div", { class: "dlg-foot form-mapping-foot" }, button("Copy the list", copy, "btn"), button("Done", done, "btn you")));
+  form.querySelector(".form-mapping-foot .you").focus();
 }
 
 async function taskForm(ui, host, kind, context) {
@@ -513,7 +658,7 @@ async function taskForm(ui, host, kind, context) {
   try {
     if (context.task === null && kind !== "new-task") throw ui.api.notFound("Open a task to use this form.");
     const task = context.task === null ? null : kind === "edit" ? await readEditable(ui, scope) : await ui.api.call(TASK_SHOW, scope);
-    if (task?.type === "decision" && kind !== "edit" && kind !== "move") {
+    if (task?.type === "decision" && (kind === "archive" || kind === "restore" || kind === "edit" && task.resolution === "answered")) {
       throw ui.api.notFound("This form is not available for decisions.");
     }
     switch (kind) {
@@ -534,9 +679,19 @@ async function taskForm(ui, host, kind, context) {
     return null;
   }
   const errors = el("div", { class: "form-errors" });
-  const submit = el("button", { type: "submit", class: "btn " + (spec.danger ? "danger" : "primary"),
+  const submit = el("button", { type: "submit", class: "btn " + (spec.danger ? "danger" : "you"),
     disabled: spec.disabled }, spec.submit);
   const form = frame(ui, kind, spec.title, [errors, spec.body], submit);
+  if (kind === "edit") form.addEventListener("keydown", (event) => {
+    if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat || event.isComposing) return;
+    const button = event.key === "o" ? ".you" : event.key === "r" ? "button:not(.you)" : null;
+    if (!button) return;
+    const action = form.querySelector(".form-conflict " + button);
+    if (action) {
+      event.preventDefault();
+      action.click();
+    }
+  });
   const initial = form.querySelector("[autofocus]") ?? form.querySelector("input, select, textarea") ?? submit;
   initial.autofocus = true;
   form.noValidate = false;
@@ -548,8 +703,7 @@ async function taskForm(ui, host, kind, context) {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (completed || submit.disabled || form.getAttribute("aria-busy") === "true") return;
-      form.setAttribute("aria-busy", "true");
-      submit.setAttribute("aria-disabled", "true");
+      const unlock = lockFields(form, submit);
       errors.replaceChildren();
       const write = (operation, args) => ui.api.call(operation, { ...args, author: { kind: OWNER_KIND },
         request_key: key.forRequest(operation, args) });
@@ -561,8 +715,7 @@ async function taskForm(ui, host, kind, context) {
         if (form.isConnected) errors.replaceChildren(operationError(spec.refusal, error));
         return;
       } finally {
-        form.removeAttribute("aria-busy");
-        submit.removeAttribute("aria-disabled");
+        unlock();
       }
       if (outcome.cancelled || !form.isConnected) return;
       completed = true;

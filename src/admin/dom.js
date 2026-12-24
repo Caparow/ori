@@ -1,21 +1,24 @@
 // Shared components. This module imports nothing: the vocabulary and the clock arrive as parameters.
 
+/** The default tab of a task dialog, the first of TASK_TABS in task.js. */
+export const WORK_TAB = "work";
+
 const MINUTE = 60000;
 const HOUR_MINUTES = 60;
 const DAY_HOURS = 24;
 const STORAGE_KEY = "ori.portal";
 const TOAST_LIFETIME = 5000;
-const SHOWN_SEVERITIES = Object.freeze(["medium", "high", "critical"]);
-const FLOW_BADGES = Object.freeze({
-  running: "Flow running",
-  waiting: "Waiting",
-  paused: "Flow paused",
-  closed: "Flow closed",
-});
+const SHOWN_SEVERITIES = Object.freeze(["low", "medium", "high", "critical"]);
+/** The book's word for a flow state (S7); `words` is the served `flows` vocabulary. */
+export function flowStateWord(words, state) {
+  if (!Object.hasOwn(words, state)) throw new RangeError("Unknown flow state: " + state);
+  return words[state];
+}
 const FOCUSABLE = "button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex='0']";
 const DATE_ONLY = /^(\d{4})-(\d\d)-(\d\d)$/;
 // Builds YYYY-MM-DD day keys only; every displayed text uses clock.locale.
 const DAY_KEY_LOCALE = "en-CA";
+const CLOCK_CYCLE = "h23";
 const DISCARD_QUESTION = "Discard your unsaved changes?";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = Object.freeze({
@@ -261,27 +264,14 @@ export async function copyText(win, text, onToast, copiedMessage = "Copied: " + 
   return true;
 }
 
-export function routeLink(ui, route, props, label, onNavigate) {
-  return el("a", {
-    ...props,
-    href: ui.router.href(route),
-    onClick(event) {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
-        event.altKey) return;
-      event.preventDefault();
-      if (ui.router.go(route, { replace: false })) onNavigate();
-    },
-  }, label);
-}
-
 export function dayKey(value, zone) {
   return value.toLocaleDateString(DAY_KEY_LOCALE, { timeZone: zone });
 }
 
 function relative(value, now) {
-  const minutes = Math.round((now - value) / MINUTE);
+  const minutes = (now - value) / MINUTE;
   const ahead = minutes < 0;
-  const span = Math.abs(minutes);
+  const span = Math.floor(Math.abs(minutes));
   if (span < 1) return "just now";
   const hours = Math.round(span / HOUR_MINUTES);
   const text = span < HOUR_MINUTES ? span + " min" : hours < DAY_HOURS ? hours + " h" : Math.round(hours / DAY_HOURS) + " d";
@@ -313,7 +303,7 @@ export function time(iso, clock, { format }) {
       text = relative(value, clock.now());
       break;
     case "clock":
-      text = value.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", timeZone: zone });
+      text = value.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hourCycle: CLOCK_CYCLE, timeZone: zone });
       break;
     case "date":
       text = value.toLocaleDateString(locale, { day: "numeric", month: "short", timeZone: zone });
@@ -322,7 +312,7 @@ export function time(iso, clock, { format }) {
       text = dayLabel(value, clock);
       break;
     case "datetime":
-      text = value.toLocaleString(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: zone });
+      text = value.toLocaleString(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: CLOCK_CYCLE, timeZone: zone });
       break;
     default:
       throw new RangeError("Unknown time format: " + format);
@@ -334,16 +324,18 @@ export function time(iso, clock, { format }) {
 }
 
 export function zoneLabel(clock) {
-  return el("span", { class: "zone", "data-zone": true }, "Times in " + clock.zone);
+  return el("span", { class: "zone", "data-zone": true, title: "Times in " + clock.zone }, clock.zone);
 }
 
-export function statusChip(vocabulary, { status, type, resolution, disposition }, { fit } = { fit: false }) {
-  const decision = type === "decision";
-  const closure = !decision && status === "closed" && Object.hasOwn(vocabulary.closures, disposition ?? "");
-  const key = decision ? resolution ?? (status === "closed" ? "answered" : "open") : closure ? disposition : status;
-  const label = (decision ? vocabulary.decisions : closure ? vocabulary.closures : vocabulary.status)[key];
-  if (label === undefined) throw new RangeError("Unknown status: " + key);
-  return el("span", { class: fit ? "chip chip-fit" : "chip", "data-status": key }, label);
+export function statusChip(vocabulary, row, { fit } = { fit: false }) {
+  const key = vocabulary.displayStatus(row);
+  const words = row.type === "decision" ? vocabulary.decisions
+    : Object.hasOwn(vocabulary.closures, key) ? vocabulary.closures : vocabulary.status;
+  const label = words[key];
+  const glyph = vocabulary.statusGlyphs[key];
+  if (label === undefined || glyph === undefined) throw new RangeError("Unknown status: " + key);
+  return el("span", { class: fit ? "chip chip-fit" : "chip", "data-status": key },
+    el("span", { class: "chip-glyph", "aria-hidden": "true" }, glyph), el("span", { class: "chip-label" }, label));
 }
 
 export function needsInput(label) {
@@ -359,7 +351,7 @@ export const ACTIVE_STATES = Object.freeze(["planned", "in-progress", "blocked",
 
 export function waitLabel(wait, formatKey) {
   if (wait.key === null) return "Waiting for a reply";
-  return formatKey ? ["Waiting for ", el("span", { class: "id" }, wait.key)] : "Waiting for " + wait.key;
+  return formatKey ? ["Waiting for ", el("span", { class: "id wait-key" }, wait.key)] : "Waiting for " + wait.key;
 }
 
 export function plural(count, singular, multiple) {
@@ -375,7 +367,7 @@ export function stateCounts(vocabulary, states) {
     .map((key) => states[key] + " " + vocabulary.status[key].toLocaleLowerCase()).join(", ");
 }
 
-/** Severity (medium and above), Blocks and the assignee initial of a task_list row. */
+/** Severity, Blocks and the assignee initial of a task_list row. */
 export function taskTags(vocabulary, row) {
   const tags = [];
   if (SHOWN_SEVERITIES.includes(row.severity)) {
@@ -398,28 +390,90 @@ export function taskTags(vocabulary, row) {
   return tags;
 }
 
+export function childProgress({ child_done: done, child_total: total }) {
+  if (total === 0) return null;
+  const label = done + "/" + total;
+  return el("span", { class: "child-progress", "data-complete": String(done === total),
+    title: label + " direct subtasks closed" },
+    el("progress", { value: done, max: total, "aria-label": "Closed subtasks" }), label);
+}
+
+export function positionFlowHint(hint) {
+  const button = hint.previousElementSibling;
+  const bounds = button.getBoundingClientRect();
+  const doc = hint.ownerDocument;
+  const margin = 8;
+  const roomBelow = doc.documentElement.clientHeight - bounds.bottom;
+  hint.style.maxHeight = Math.max(0, Math.max(roomBelow, bounds.top) - margin) + "px";
+  const left = Math.min(bounds.left, doc.documentElement.clientWidth - hint.offsetWidth - margin);
+  const above = roomBelow < hint.offsetHeight + margin && bounds.top > roomBelow;
+  hint.style.left = Math.max(margin, left) + "px";
+  hint.style.top = Math.max(margin, above ? bounds.top - hint.offsetHeight : bounds.bottom) + "px";
+  const center = doc.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+  if (!button.contains(center)) hint.hidePopover();
+}
+
+export function taskFlow(row) {
+  return row.flow_state === null ? null : { state: row.flow_state, wait: { key: row.wait_key } };
+}
+
+export function flowIndicator(words, flow) {
+  const state = flow ? flow.state : "inactive";
+  return {
+    marker: el("i", { class: "flow-dot", "aria-hidden": "true", "data-state": state }),
+    label: !flow ? words.absent : state === "waiting" ? waitLabel(flow.wait, false) : flowStateWord(words, state),
+  };
+}
+
+function awaitText(key) {
+  return "await: " + key;
+}
+
+export function flowTooltip(words, flow, label) {
+  return flow && flow.state === "waiting"
+    ? words.waiting + (flow.wait.key === null ? "" : " · " + awaitText(flow.wait.key)) : label;
+}
+
+/** The flow dot of a task row between its ID and its title; the state word and the wait key are its name and tooltip (W6). */
+export function flowMark(words, flow) {
+  const { marker, label } = flowIndicator(words, flow);
+  const text = flowTooltip(words, flow, label);
+  return el("span", { class: "flow-mark", role: "img", "aria-label": text, title: text }, marker);
+}
+
 export function actor(author) {
   if (!author) return el("span", { class: "actor unknown" }, "Unknown");
   if (author.kind === "owner") return el("span", { class: "actor" }, "You");
   return el("span", { class: "actor agent", title: "Session " + author.session }, author.agent);
 }
 
-export function flowBadge(state, label) {
-  if (!Object.hasOwn(FLOW_BADGES, state)) throw new RangeError("Unknown flow state: " + state);
-  return el("span", { class: "fstate", "data-state": state }, label ?? FLOW_BADGES[state]);
+export function flowPill(words, flow) {
+  const { marker, label } = flowIndicator(words, flow);
+  const text = flow.state === "waiting" && flow.wait.key ? awaitText(flow.wait.key) : label;
+  return el("span", { class: "fstate", "data-state": flow.state, title: flow.state === "waiting" ? text : null },
+    marker, el("span", {}, text));
+}
+
+/** A cap gives "used/cap rounds"; without one a denominator would read as a limit, so only the count shows. */
+function budgetCount(budget) {
+  return budget.cap === null ? budget.used + " " + plural(budget.used, "round", "rounds") : budget.used + "/" + budget.cap + " rounds";
 }
 
 function miniBudgetText(budget, clock) {
-  return el("span", { class: "budget-text" }, budget.used - budget.open,
-    budget.cap === null ? " rounds" : " of " + budget.cap + " rounds",
-    budget.open ? ", " + budget.open + " in progress" : null,
-    budget.deadline ? el("span", { class: "budget-due" }, ", due ", time(budget.deadline, clock, { format: "date" })) : null);
+  return el("span", { class: "budget-text", title: fullBudgetText(budget, clock).textContent },
+    budgetCount(budget));
+}
+
+/** Detail wording: "3 of 8 rounds used, 1 in progress"; without a cap "3 rounds used"; no second part when none is in progress. */
+function budgetUsed(budget) {
+  const finished = budget.used - budget.open;
+  const used = budget.cap === null ? finished + " " + plural(finished, "round", "rounds") + " used" : finished + " of " + budget.cap + " rounds used";
+  return budget.open > 0 ? used + ", " + budget.open + " in progress" : used;
 }
 
 export function fullBudgetText(budget, clock) {
-  return el("span", { class: "budget-text" }, budget.used - budget.open,
-    budget.cap === null ? " rounds used, " : " of " + budget.cap + " rounds used, ",
-    budget.open, " in progress. ", budget.cap === null ? "No round limit. " : null,
+  return el("span", { class: "budget-text" }, budgetUsed(budget),
+    ". ", budget.cap === null ? "No round limit. " : null,
     budget.deadline ? el("span", { class: "budget-due" }, "Deadline ", time(budget.deadline, clock, { format: "datetime" })) : "No deadline");
 }
 
@@ -431,6 +485,7 @@ export function budgetMeter(budget, clock, { size }) {
   const meter = el("span", {
     class: "meter",
     "data-size": size,
+    "data-warn": String(budget.used / budget.cap >= .8),
     role: "img",
     "aria-label": finished + " of " + budget.cap + " rounds finished, " + budget.open + " in progress",
     style: { "--meter-done": share(finished), "--meter-open": share(budget.open) },
@@ -446,17 +501,16 @@ export function budgetMeter(budget, clock, { size }) {
   return { meter, text };
 }
 
-/** Compact budget text with a mini meter when the cap is positive. */
-export function budgetSummary(budget, clock) {
-  if (budget.cap > 0) {
-    const { meter, text } = budgetMeter(budget, clock, { size: "mini" });
-    return [meter, " ", text];
-  }
-  return [miniBudgetText(budget, clock)];
+export function budgetSummary({ budget, budget_root: root }, clock) {
+  if (budget === null) return el("span", { class: "budget-text",
+    title: root ? "Counts against the budget of " + root : "No budget" }, root ? "↳ " + root : "—");
+  if (budget.cap === null || budget.cap === 0) return miniBudgetText(budget, clock);
+  const { meter, text } = budgetMeter(budget, clock, { size: "mini" });
+  return [text, meter];
 }
 
 /** A row that opens a task: queue groups (items) and rails (preview). */
-export function queueRow({ project, id, title, chip, context, reason, side, list, onActivate }) {
+export function queueRow({ project, id, title, chip, context, reason, side, list, onActivate, flow }) {
   return el("button", {
     type: "button",
     class: "qrow",
@@ -465,7 +519,7 @@ export function queueRow({ project, id, title, chip, context, reason, side, list
     "data-list": list,
     onClick: onActivate,
   },
-  el("span", { class: "id" }, id),
+  flow === null ? el("span", { class: "id" }, id) : el("span", { class: "qrow-key" }, el("span", { class: "id" }, id), flow),
   el("span", { class: "t" }, title),
   el("span", { class: "side-meta" }, side, chip),
   el("span", { class: "ctx" }, context),
@@ -481,7 +535,7 @@ export function ancestorPath(ancestors, omitted, onActivate) {
   }
   for (const ancestor of ancestors) {
     if (parts.length) parts.push(el("span", { class: "faint", "aria-hidden": "true" }, "/"));
-    parts.push(el("button", { type: "button", onClick: () => onActivate(ancestor) }, ancestor.title));
+    parts.push(el("button", { type: "button", "data-focus": "ancestor:" + ancestor.id, onClick: () => onActivate(ancestor) }, ancestor.title));
   }
   return el("nav", { class: "path", "aria-label": "Path" }, parts);
 }
@@ -490,20 +544,26 @@ export function disclosure(summary, content) {
   return el("details", {}, el("summary", {}, summary), content);
 }
 
-/** Menu button. items: {label, onSelect, disabled: string|null} or "separator". Returns the wrapper. */
-export function menu(button, items) {
-  const list = el("div", { class: "menu", role: "menu", hidden: true });
+/** Menu button. items: {key, label, onSelect, disabled: string|null}. Returns the wrapper. */
+export function menu(button, items, title, subtitle) {
+  const list = el("div", { class: "menu", role: "menu", "aria-label": title, hidden: true });
+  const cover = el("div", { class: "menu-cover" }, list);
+  const dismiss = el("button", { type: "button", class: "btn small", tabindex: "-1", onClick: () => close(true) }, "Esc");
+  list.append(el("div", { class: "menu-heading" }, el("strong", {}, title), dismiss));
+  cover.addEventListener("pointerdown", (event) => { if (event.target === cover) event.preventDefault(); });
+  cover.addEventListener("click", (event) => { if (event.target === cover) close(true); });
+  const description = el("div", { class: "menu-description" });
+  const options = el("div", { class: "panel", role: "group" });
+  list.append(description, options);
   const entries = [];
   for (const item of items) {
-    if (item === "separator") {
-      list.append(el("hr", { role: "separator" }));
-      continue;
-    }
     const entry = el("button", {
       type: "button",
       role: "menuitem",
       tabindex: "-1",
       "aria-disabled": item.disabled === null ? null : "true",
+      "data-key": item.key,
+      "data-hint": item.key === "k" ? "↵" : item.key,
     }, item.label, item.disabled === null ? null : el("small", {}, item.disabled));
     entry.addEventListener("click", () => {
       if (item.disabled !== null) return;
@@ -511,12 +571,13 @@ export function menu(button, items) {
       item.onSelect();
     });
     entries.push(entry);
-    list.append(entry);
+    options.append(entry);
   }
-  const wrap = el("div", { class: "menu-wrap" }, button, list);
+  const wrap = el("div", { class: "menu-wrap" }, button, cover);
   button.setAttribute("aria-haspopup", "menu");
   button.setAttribute("aria-expanded", "false");
   function open() {
+    description.textContent = subtitle();
     list.hidden = false;
     button.setAttribute("aria-expanded", "true");
     entries[0]?.focus();
@@ -529,21 +590,78 @@ export function menu(button, items) {
   button.addEventListener("click", () => list.hidden ? open() : close(true));
   wrap.addEventListener("keydown", (event) => {
     if (list.hidden) return;
+    event.stopPropagation();
     const index = entries.indexOf(button.ownerDocument.activeElement);
-    const moves = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: entries.length - 1 };
+    const moves = { j: index + 1, k: index - 1, ArrowDown: index + 1, ArrowUp: index - 1, g: 0, G: entries.length - 1, Home: 0, End: entries.length - 1 };
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       close(true);
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      entries[(index + (event.shiftKey ? -1 : 1) + entries.length) % entries.length].focus();
     } else if (Object.hasOwn(moves, event.key)) {
       event.preventDefault();
       entries[(moves[event.key] + entries.length) % entries.length].focus();
+    } else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+      const action = entries.find((entry) => entry.dataset.key === event.key);
+      if (action) {
+        event.preventDefault();
+        action.click();
+      }
     }
   });
   wrap.addEventListener("focusout", (event) => {
     if (!list.hidden && !wrap.contains(event.relatedTarget)) close(false);
   });
   return wrap;
+}
+
+export function tabVisibility() {
+  let strip = null;
+  function overflow() {
+    strip.parentElement.toggleAttribute("data-earlier", strip.scrollLeft > 1);
+    strip.parentElement.toggleAttribute("data-later", strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1);
+  }
+  /** Brings the tab into the area free of fade: the fade width counts on each side that stays cut. */
+  function reveal(tab) {
+    if (!strip?.isConnected || !tab) return;
+    const fade = parseFloat(getComputedStyle(strip).getPropertyValue("--tab-fade"));
+    const box = tab.getBoundingClientRect();
+    const edge = strip.getBoundingClientRect();
+    const limit = strip.scrollWidth - strip.clientWidth;
+    if (box.left < edge.left + fade) {
+      strip.scrollLeft = Math.max(0, strip.scrollLeft - Math.ceil(edge.left + fade - box.left));
+    } else if (box.right > edge.right - fade) {
+      strip.scrollLeft = Math.min(limit, strip.scrollLeft + Math.ceil(box.right - edge.right + fade));
+    }
+    overflow();
+  }
+  const selected = () => strip?.querySelector('[aria-selected="true"]');
+  const focus = (event) => reveal(event.target.closest("[role=tab]"));
+  const size = new ResizeObserver(() => reveal(selected()));
+  function release() {
+    size.disconnect();
+    strip?.removeEventListener("scroll", overflow);
+    strip?.removeEventListener("focusin", focus);
+  }
+  return {
+    observe(container) {
+      release();
+      strip = container.querySelector(".tabs");
+      strip.addEventListener("scroll", overflow);
+      strip.addEventListener("focusin", focus);
+      size.observe(strip);
+      for (const tab of strip.children) size.observe(tab);
+      reveal(selected());
+    },
+    disconnect() { release(); strip = null; },
+  };
+}
+
+export function factsGrid(entries) {
+  return el("dl", { class: "facts-grid" }, entries.filter(([, value]) => Boolean(value))
+    .map(([key, value]) => el("div", {}, el("dt", {}, key), el("dd", {}, value))));
 }
 
 /** Tab list. list: {key, label, count: number|null, controls: id of the panel}; tab ids are `{idPrefix}-tab-{key}`. */
@@ -582,8 +700,10 @@ export function operationError(title, error) {
 
 export function bindSubmitShortcut(form) {
   form.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.isComposing || event.repeat || event.key !== "Enter" ||
-        event.metaKey === event.ctrlKey || event.altKey || event.shiftKey || !event.target.matches("textarea")) return;
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey ||
+        event.metaKey === event.ctrlKey) return;
+    const key = event.key.toLowerCase();
+    if (key !== "s" && !(key === "enter" && (event.metaKey || event.target.matches("textarea")))) return;
     event.preventDefault();
     form.requestSubmit();
   });
@@ -621,35 +741,98 @@ export function focusHeading(doc) {
 
 /** Retry reading a project: refresh everything, then toast when that project reads again (P24). */
 export async function retryRead(ui, button, project, readable) {
+  const doc = button.ownerDocument;
+  const focused = doc.activeElement === button;
   await ui.live.refresh();
-  if (readable()) {
-    focusHeading(button.ownerDocument);
-    ui.toast(ui.projects.name(project) + " is readable again.");
-  }
+  if (focused && !button.isConnected) refocusReadErrors(doc, button.dataset.focus);
+  if (readable()) ui.toast(ui.projects.name(project) + " is readable again.");
 }
 
+/** The redrawn Retry replaces the focused one; focus goes to it, else to the collapsed line or the next banner, else to the view's heading. */
+function refocusReadErrors(doc, key) {
+  const view = doc.querySelector("#view");
+  const target = [...view.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key)
+    ?? view.querySelector(".readerr-toggle, .readerr button");
+  if (target) target.focus({ preventScroll: true });
+  else focusHeading(doc);
+}
+
+/** The "Unavailable projects: N" mark beside a total that omits the projects whose rows carry an error. */
+export function unavailableProjects(projects) {
+  const unavailable = projects.filter((row) => row.error).length;
+  return unavailable > 0 ? [el("span", { class: "unavailable-projects", role: "status" }, "Unavailable projects: " + unavailable)] : [];
+}
+
+/** The mark for a view whose banners collapse: from COLLAPSE_FROM projects up, the collapsed line carries the count. */
+export function unavailableMark(projects) {
+  return projects.filter((row) => row.error).length < COLLAPSE_FROM ? unavailableProjects(projects) : [];
+}
+
+const COLLAPSE_FROM = 2;
+const BANNERS_EXPANDED_KEY = "unavailable.expanded";
+const RETRY_FOCUS = "retry-read:";
+
+function readErrorBanner(ui, row, currentProjects) {
+  const name = ui.projects.name(row.project);
+  const served = row.error.cause != null;
+  const cause = row.error.cause ?? row.error.message;
+  return el("div", { class: "readerr", role: "status" },
+    el("span", {}, el("b", {}, name), served ? " could not be read: " : " could not be read. ", cause,
+      served && !cause.endsWith(".") ? "." : "", " ", row.error.fix,
+      " Its tasks and decisions are missing here."),
+    el("button", { type: "button", class: "btn small", "aria-label": "Retry reading " + name, "data-focus": RETRY_FOCUS + row.project,
+      onClick: (event) => retryRead(ui, event.currentTarget, row.project, () => currentProjects().some((item) => item.project === row.project && !item.error)) }, "Retry"));
+}
+
+/** Whether the unreadable projects collapse into one line in place of their banners. */
+export function collapsesReadErrors(projects) {
+  return projects.filter((row) => row.error).length >= COLLAPSE_FROM;
+}
+
+/** One unreadable project keeps its banner; several collapse into a line that expands in place to the banners. */
 export function projectReadErrors(ui, projects, currentProjects) {
-  return projects.filter((row) => row.error).map((row) => {
-    const name = ui.projects.name(row.project);
-    return el("div", { class: "readerr", role: "status" },
-      el("span", {}, el("b", {}, name), " could not be read. ", row.error.message, " ", row.error.fix,
-        " Its tasks and decisions are missing here."),
-      el("button", { type: "button", class: "btn small", "aria-label": "Retry reading " + name,
-        onClick: (event) => retryRead(ui, event.currentTarget, row.project, () => currentProjects().some((item) => item.project === row.project && !item.error)) }, "Retry"));
-  });
+  const failed = projects.filter((row) => row.error);
+  const banners = failed.map((row) => readErrorBanner(ui, row, currentProjects));
+  if (failed.length < COLLAPSE_FROM) return banners;
+  const group = el("div", { class: "readerr-group" });
+  const draw = () => {
+    const expanded = ui.storage.read(BANNERS_EXPANDED_KEY) === true;
+    const toggle = el("button", { type: "button", class: "readerr readerr-toggle", "aria-expanded": String(expanded),
+      "aria-controls": "readerr-list", "data-focus": "readerr-toggle",
+      onClick: () => {
+        ui.storage.write(BANNERS_EXPANDED_KEY, !expanded);
+        draw();
+        toggle.ownerDocument.querySelector('[data-focus="readerr-toggle"]').focus();
+      } },
+    el("span", { class: "readerr-disc", "aria-hidden": "true" }, expanded ? "▾" : "▸"),
+    el("span", { class: "readerr-line" }, el("span", { class: "unavailable-projects" }, "Unavailable projects: " + failed.length),
+      " · " + failed.map((row) => ui.projects.name(row.project)).join(", ")));
+    group.replaceChildren(toggle, ...expanded ? [el("div", { class: "readerr-list", id: "readerr-list" }, banners)] : []);
+  };
+  draw();
+  return [group];
 }
 
 /**
  * Make container's children exactly `nodes`, in order. A node already in its place is not touched, so focus and
- * selection inside it survive; nodes not listed are removed.
+ * selection inside it survive. Replaced controls keep focus by their scoped action key.
  */
 export function arrangeChildren(container, nodes) {
+  const doc = container.ownerDocument;
+  const active = doc.activeElement;
+  const key = container.contains(active) ? active.dataset.focus : null;
   const wanted = new Set(nodes);
   for (const child of [...container.children]) if (!wanted.has(child)) child.remove();
   let expected = container.firstChild;
   for (const node of nodes) {
     if (node === expected) expected = expected.nextSibling;
     else container.insertBefore(node, expected);
+  }
+  if (active === doc.activeElement) return;
+  if (container.contains(active)) active.focus({ preventScroll: true });
+  else if (key) {
+    const replacement = [...container.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key);
+    replacement?.focus({ preventScroll: true });
   }
 }
 
@@ -668,7 +851,7 @@ export function dialogHead(title, sub, onClose, { hideTitle = false, focusTitle 
 
 /**
  * The one modal host over a native <dialog>, holding a stack of layers. Each layer is {root, size, opener}; only the
- * top layer's root is attached, the others are detached and kept as they were. showModal opens the first layer; Esc
+ * top layer is interactive. A retained drawer behind a form is inert. showModal opens the first layer; Esc
  * arrives through `cancel`, the backdrop by a target check; closing a layer focuses that layer's opener.
  * onDismiss(handler): handler() -> Promise<boolean>, whether the top layer closed.
  */
@@ -680,11 +863,25 @@ export function createModalHost(dialog, toasts) {
     const r = dialog.getBoundingClientRect();
     return event.clientX < r.left || event.clientX >= r.right || event.clientY < r.top || event.clientY >= r.bottom;
   };
+  const background = el("div", { class: "drawer-context", inert: true, "aria-hidden": "true" });
+  function retainDrawer() {
+    const below = state.layers.at(-2)?.root;
+    if (!topLayer()?.root?.matches("[data-form]") || !below?.matches(".task-dialog")) {
+      background.remove();
+      background.replaceChildren();
+      return;
+    }
+    below.querySelector("h2").removeAttribute("id");
+    background.replaceChildren(below);
+    dialog.before(background);
+  }
   function attach(layer) {
     dialog.dataset.size = layer.size;
     // Keep the live region outside the inert background and attached across layer changes.
     if (toasts.parentNode !== dialog) dialog.append(toasts);
     dialog.querySelector(":scope > [data-layer]")?.remove();
+    retainDrawer();
+    if (layer.root.matches(".task-dialog")) layer.root.querySelector("h2").id = "modal-title";
     dialog.prepend(layer.root);
     if (!dialog.open) dialog.showModal();
   }
@@ -700,7 +897,7 @@ export function createModalHost(dialog, toasts) {
     if (!cancel) return;
     event.preventDefault();
     event.stopPropagation();
-    cancel.click();
+    if (!cancel.inert) cancel.click();
   });
   dialog.addEventListener("cancel", (event) => {
     // A cancel that cannot be prevented (repeated Esc without user activation) is followed by close, which dismisses.
@@ -736,7 +933,7 @@ export function createModalHost(dialog, toasts) {
           root.dataset.layer = "";
           layer.root = root;
           layer.size = size;
-          if (topLayer() !== layer) return;
+          if (topLayer() !== layer) return retainDrawer();
           // showModal focuses the new root itself; an already open dialog needs the focus moved.
           const wasOpen = dialog.open;
           attach(layer);
@@ -753,6 +950,7 @@ export function createModalHost(dialog, toasts) {
       if (below?.root) {
         attach(below);
       } else {
+        retainDrawer();
         dialog.before(toasts);
         dialog.replaceChildren();
         if (below === null && dialog.open) dialog.close();
@@ -821,16 +1019,15 @@ export function createDrafts(window, onSettled, roots) {
     track(form) {
       const entry = { dirty: false };
       forms.set(form, entry);
-      form.addEventListener("input", () => {
-        entry.dirty = true;
-      });
+      const markDirty = () => { entry.dirty = true; };
+      form.addEventListener("input", markDirty);
       function settle() {
         entry.dirty = false;
         const layer = form.closest(LAYER);
         if (layer === null) throw new Error("A draft must settle inside its layer");
         if (!dirty(layer)) onSettled(layer);
       }
-      return { clear: settle, discard: settle };
+      return { markDirty, clear: settle, discard: settle };
     },
     dirty,
     confirmAll() {

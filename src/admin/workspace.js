@@ -1,5 +1,5 @@
 // Workspace views share the shell's project and flow overview.
-import { budgetSummary, el, flowBadge, ico, inputWithClear, needsInput, plural, projectReadErrors, queueRow, stateCounts, statusOptions, time, waitLabel, zoneLabel } from "/admin/dom.js";
+import { budgetSummary, el, flowPill, ico, inputWithClear, plural, projectReadErrors, queueRow, unavailableMark, unavailableProjects, collapsesReadErrors, stateCounts, statusOptions, time, waitLabel, zoneLabel } from "/admin/dom.js";
 import { maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
 
 const TASKS = "tasks";
@@ -14,18 +14,23 @@ const PAGE_LIMIT = 50;
 const STALE_RESTARTS = 3;
 const CURSOR_STALE = "cursor_stale";
 const DEBOUNCE_MS = 150;
-const PHONE_QUERY = "(max-width: 760px)";
 const FILTER_PLACEHOLDER = "Filter by ID, title, description, requirements or notes";
-const PHONE_PLACEHOLDER = "Filter by ID, title or notes";
 const TASK_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
 const TASK_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
-const FLOW_LABELS = Object.freeze({
-  active: "Active", waiting: "Waiting", running: "Running", paused: "Paused", closed: "Closed", all: "All",
-});
+/** The flow segments: the served state words between the two aggregates. */
+function flowLabels(words) {
+  return Object.freeze({ active: "Active", waiting: words.waiting, running: words.running, paused: words.paused, closed: words.closed, all: "All" });
+}
 const FLOW_ORDER = Object.freeze({ waiting: 0, running: 1, paused: 2, closed: 3 });
 const PROJECT_LABELS = Object.freeze({ open: "With open work", all: "All registered" });
 const NO_MATCHES = "No task in any project matches these filters.";
+const NO_TASKS = "No tasks in this segment";
+const NO_TASKS_HINT = "Switch the archive segment or create a new task.";
 const SHOWN = " shown";
+const COLLAPSED_KEY = "workspace.collapsed";
+const GROUP_ID_PREFIX = "workspace-group-";
+const EXPANDED_GLYPH = "▾";
+const COLLAPSED_GLYPH = "▸";
 const LOAD_MORE = "Load more";
 const CLEAR_FILTERS = "Clear filters";
 const FOCUS_PREFIX = "workspace:";
@@ -40,10 +45,10 @@ function choice(value, labels, initial) {
   return Object.hasOwn(labels, value) ? value : initial;
 }
 
-function segments(labels, current, label, focus, choose, counts) {
+function segments(labels, current, label, focus, choose, counts, reset) {
   return el("div", { class: "seg", role: "group", "aria-label": label },
     Object.entries(labels).map(([value, text]) => el("button", {
-      type: "button", "aria-pressed": String(value === current), "data-focus": focus + value,
+      type: "button", "aria-pressed": String(value === current), "data-focus": focus + value, "data-clear-filters": value === reset && value !== current,
       onClick: () => choose(value),
     }, text, counts === null ? null : el("span", { class: "tabcount" }, counts[value]))));
 }
@@ -66,8 +71,7 @@ function projectHref(ui, project) {
 }
 
 function projectMark(ui, project) {
-  const key = ui.projects.key(project);
-  return el("span", { class: "mark", "aria-hidden": "true" }, key === null ? "··" : key.slice(0, 2));
+  return el("span", { class: "mark", "aria-hidden": "true" }, ui.projects.mark(project));
 }
 
 function taskFilters(ui, route) {
@@ -80,6 +84,17 @@ function taskFilters(ui, route) {
     flow: choice(f.wflow, FLOW_ORDER, ""),
     roots: f.wroot === "1",
   };
+}
+
+function readCollapsed(storage) {
+  const value = storage.read(COLLAPSED_KEY);
+  return new Set(Array.isArray(value) && value.every((path) => typeof path === "string") ? value : []);
+}
+
+function groupCountText(filters, count, incomplete) {
+  if (filters.text.trim() || incomplete) return count + SHOWN;
+  if (filters.type || filters.status || filters.flow || filters.roots) return count + " matching";
+  return count === 1 ? "1 task" : count + " tasks";
 }
 
 function treeContext(filters) {
@@ -120,7 +135,6 @@ async function taskPages(ui, filters, count) {
 
 export function mountTasks(ui, root, route) {
   const win = root.ownerDocument.defaultView;
-  const phone = win.matchMedia(PHONE_QUERY);
   let filters = taskFilters(ui, route);
   let pages = 1;
   let selection = null;
@@ -150,7 +164,8 @@ export function mountTasks(ui, root, route) {
     type: "text",
     value: filters.text,
     autocomplete: "off",
-    placeholder: phone.matches ? PHONE_PLACEHOLDER : FILTER_PLACEHOLDER,
+    placeholder: "Filter tasks…",
+    "aria-description": FILTER_PLACEHOLDER,
     "aria-label": "Filter tasks in all projects",
     "data-focus": "workspace-task-text",
     onInput: () => {
@@ -166,10 +181,6 @@ export function mountTasks(ui, root, route) {
       }
     },
   });
-  const syncPlaceholder = () => {
-    input.placeholder = phone.matches ? PHONE_PLACEHOLDER : FILTER_PLACEHOLDER;
-  };
-  phone.addEventListener("change", syncPlaceholder);
   const clearText = () => {
     const current = ui.router.route();
     const next = { ...current.filters };
@@ -186,27 +197,28 @@ export function mountTasks(ui, root, route) {
     }
   };
   const show = segments(TASK_LABELS, filters.view, "Show", FOCUS_PREFIX + "wfilter:",
-    (value) => { if (value !== filters.view) changeFilter("wfilter", value, OPEN); }, null);
+    (value) => { if (value !== filters.view) changeFilter("wfilter", value, OPEN); }, null, null);
   const type = Object.fromEntries(Object.entries(ui.vocabulary.kinds).filter(([key]) => key !== DECISION));
-  const flow = { running: "Flow running", waiting: FLOW_LABELS.waiting, paused: "Flow paused", closed: "Flow closed" };
+  const flow = Object.fromEntries(Object.entries(ui.vocabulary.flows).filter(([key]) => key !== "absent"));
   const clear = () => {
     const current = ui.router.route();
     const next = { ...current.filters };
-    for (const key of ["wq", "wtype", "wstatus", "wflow", "wroot"]) delete next[key];
+    for (const key of ["wfilter", "wq", "wtype", "wstatus", "wflow", "wroot"]) delete next[key];
     if (Object.keys(next).length === Object.keys(current.filters).length) return;
     invalidate();
     if (ui.router.go({ ...current, filters: next }, { replace: false })) focusControl(root, "workspace-task-text");
   };
-  const clearButton = () => el("button", { type: "button", class: "link-btn", onClick: clear }, CLEAR_FILTERS);
+  const clearButton = () => el("button", { type: "button", class: "link-btn", "data-clear-filters": true, onClick: clear }, CLEAR_FILTERS);
   const clearControl = clearButton();
   const advanced = el("div", { class: "workspace-task-filters" },
-    select("Type", "wtype", "Any type", type, filters.type),
-    select("Status", "wstatus", "Any status", Object.fromEntries(statusOptions(ui.vocabulary)), filters.status),
+    select("Status", "wstatus", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary)), filters.status),
+    select("Type", "wtype", "All types", type, filters.type),
     select("Flow", "wflow", "Any flow", flow, filters.flow),
     el("button", { type: "button", class: "filter-chip", "data-focus": FOCUS_PREFIX + "wroot:",
       "aria-pressed": String(filters.roots), onClick: () => changeFilter("wroot", filters.roots ? "" : "1", ""),
     }, "Top-level only"), clearControl);
   const groups = el("div", {});
+  const treeErrors = el("div", { class: "tree-read-errors" });
   const footer = el("div", { class: "more-row", hidden: true });
   const load = el("button", { type: "button", class: "btn small", "data-focus": "workspace-load-more",
     onClick: () => {
@@ -217,25 +229,23 @@ export function mountTasks(ui, root, route) {
     },
   }, LOAD_MORE);
   const note = el("span", {});
-  const subtitle = el("span", {}, "Every project's tree, in the same order as on its project page");
-  const panel = el("div", { class: "panel workspace-tasks-panel" },
-    el("div", { class: "tree-tools" }, inputWrap.wrap, show),
-    advanced,
-    el("div", { class: "tree-cols", "aria-hidden": "true" }, el("span", {}), el("span", { class: "col-task" }, "Task"),
-      el("span", {}), el("span", { class: "col-status" }, "Status")),
-    groups,
-    footer);
-  workspacePage(ui, root, TASKS, "All tasks", subtitle, null, panel);
+  const panel = el("div", { class: "workspace-tasks-panel" },
+    el("div", { class: "tree-tools" }, inputWrap.wrap, show, advanced),
+    treeErrors,
+    el("div", { class: "panel" }, groups, footer));
+  workspacePage(ui, root, TASKS, "All tasks", el("span", {}, "Hierarchical task ledger across all readable projects"),
+    el("button", { type: "button", class: "btn you", "data-write": true, onClick: () =>
+      ui.dialogs.openForm("new-task", { project: null, task: null, path: null }) }, "+ New task"), panel);
   showClear();
 
   function select(label, key, any, labels, current) {
     const control = el("select", { class: "ctrl-select", "data-focus": FOCUS_PREFIX + key + ":", onChange: () => changeFilter(key, control.value, "") },
       Object.entries({ "": any, ...labels }).map(([value, text]) => el("option", { value, selected: value === current }, text)));
-    return el("label", {}, label, control);
+    return el("label", {}, el("span", { class: "sr" }, label), control);
   }
 
   function showClear() {
-    clearControl.hidden = !(filters.text || filters.type || filters.status || filters.flow || filters.roots);
+    clearControl.hidden = !(filters.view !== OPEN || filters.text || filters.type || filters.status || filters.flow || filters.roots);
   }
 
   function forcedOpen() {
@@ -264,7 +274,37 @@ export function mountTasks(ui, root, route) {
     }
   }
 
-  function render(loaded, flows) {
+  function groupHead(project, name, lead, count, link) {
+    return el("div", { class: "workspace-group-head" }, lead, projectMark(ui, project), el("b", {}, name), count, link);
+  }
+
+  function openProject(project) {
+    return el("a", { class: "link-btn workspace-open-project", href: projectHref(ui, project), title: project,
+      "data-focus": "workspace-open-project:" + project }, "Open project");
+  }
+
+  /** The group's disclosure button: flips the tree, the button and the stored state in place. */
+  function groupToggle(project, name, treeId, tree) {
+    const button = el("button", { type: "button", class: "disc", "aria-controls": treeId, "data-focus": "workspace-group:" + project,
+      onClick: () => {
+        const collapsed = readCollapsed(ui.storage);
+        if (tree.hidden) collapsed.delete(project);
+        else collapsed.add(project);
+        ui.storage.write(COLLAPSED_KEY, [...collapsed]);
+        showGroup(button, name, tree, !tree.hidden);
+      },
+    });
+    return button;
+  }
+
+  function showGroup(button, name, tree, collapsed) {
+    tree.hidden = collapsed;
+    button.setAttribute("aria-expanded", String(!collapsed));
+    button.setAttribute("aria-label", (collapsed ? "Expand " : "Collapse ") + name);
+    button.textContent = collapsed ? COLLAPSED_GLYPH : EXPANDED_GLYPH;
+  }
+
+  function render(loaded) {
     const active = groups.contains(root.ownerDocument.activeElement) ? root.ownerDocument.activeElement.dataset.focus : null;
     const idCol = maxIdWidth(loaded.rows);
     if (idCol) panel.style.setProperty("--id-col", idCol);
@@ -276,20 +316,22 @@ export function mountTasks(ui, root, route) {
     }
     const filtered = forcedOpen();
     const saved = filtered ? {} : readExpansion(ui.storage);
-    const flowByTask = new Map(flows.map((flow) => [flow.project + "\n" + flow.task_id, flow]));
+    const collapsedGroups = readCollapsed(ui.storage);
+    const lastLoaded = loaded.rows.at(-1)?.project;
     let matches = 0;
     expandedByProject.clear();
-    const parts = projects.flatMap((entry) => {
+    const collapsed = collapsesReadErrors(projects);
+    treeErrors.replaceChildren(...(collapsed ? projectReadErrors(ui, projects, () => projects) : []));
+    const parts = projects.flatMap((entry, index) => {
       const project = entry.project;
       const rows = byProject.get(project) ?? [];
       if (!entry.error && !rows.length) return [];
       const name = ui.projects.name(project);
       const count = rows.filter((row) => !row.context).length;
-      const header = el("div", { class: "workspace-group-head" }, projectMark(ui, project), el("b", {}, name),
-        entry.error ? null : el("span", { class: "faint" }, count + SHOWN),
-        el("a", { class: "link-btn workspace-open-project", href: projectHref(ui, project),
-          "data-focus": "workspace-open-project:" + project }, "Open project"));
-      if (entry.error) return [el("section", { class: "workspace-task-group", "data-project": project }, header,
+      if (entry.error && collapsed) return [];
+      if (entry.error) return [el("section", { class: "workspace-task-group", "data-project": project, "aria-label": name },
+        groupHead(project, name, el("span", { class: "disc leaf", "aria-hidden": "true" }, "!"),
+          el("span", { class: "workspace-group-count", "data-error": "true" }, "Unreadable"), openProject(project)),
         el("div", { class: "workspace-read-error" }, projectReadErrors(ui, [entry], () => projects)))];
 
       matches += count;
@@ -303,19 +345,25 @@ export function mountTasks(ui, root, route) {
       const expanded = new Set(rows.filter((row) => row.has_children && !filters.roots &&
         (overrides.get(row.id) ?? (filtered || (savedForProject[row.id] ?? row.status !== CLOSED)))).map((row) => row.id));
       expandedByProject.set(project, expanded);
-      const tree = treeRows(ui, rows.map((row) => ({
-        ...row, has_children: !filters.roots && row.has_children, parent: filters.roots ? null : row.parent,
-        desc: filters.roots && row.next ? [row.next, row.desc].filter(Boolean).join(" · ") : row.desc,
-        flow: flowByTask.get(project + "\n" + row.id) ?? null,
-      })), {
-        project, expanded, selection: selection && selection.project === project ? selection.id : null,
-        onActivate: (row, action) => onActivate(project, expanded, row, action),
-      });
-      return [el("section", { class: "workspace-task-group", "data-project": project }, header,
-        el("div", { class: "tree", role: "tree", "aria-label": name + " tasks" }, tree))];
+      const treeEl = el("div", { class: "tree", role: "tree", id: GROUP_ID_PREFIX + index, "aria-label": name + " tasks" },
+        treeRows(ui, rows.map((row) => ({
+          ...row, has_children: !filters.roots && row.has_children, parent: filters.roots ? null : row.parent,
+        })), {
+          project, expanded, selection: selection && selection.project === project ? selection.id : null,
+          onActivate: (row, action) => onActivate(project, expanded, row, action),
+        }));
+      const toggle = groupToggle(project, name, treeEl.id, treeEl);
+      showGroup(toggle, name, treeEl, collapsedGroups.has(project));
+      const incomplete = loaded.cursor !== null && (filters.roots || project === lastLoaded);
+      return [el("section", { class: "workspace-task-group", "data-project": project, "aria-label": name },
+        groupHead(project, name, toggle, el("span", { class: "workspace-group-count" }, groupCountText(filters, count, incomplete)),
+          openProject(project)), treeEl)];
     });
     const more = loaded.cursor !== null;
-    if (!matches && !more) parts.push(el("div", { class: "empty-tree" }, NO_MATCHES, " ", clearButton()));
+    if (!matches && !more) {
+      parts.push(el("div", { class: "empty-tree" }, !(filters.text || filters.type || filters.status || filters.flow || filters.roots) ?
+        [el("div", { class: "empty-title" }, NO_TASKS), el("div", { class: "empty-hint" }, NO_TASKS_HINT)] : [NO_MATCHES, " ", clearButton()]));
+    }
     groups.replaceChildren(...parts);
     footer.hidden = !more && !matches;
     note.replaceChildren(matches + SHOWN + (more ? "." : ", all loaded."),
@@ -373,14 +421,12 @@ export function mountTasks(ui, root, route) {
       if (disposed || gen !== requestGen || !change.canApply()) return;
       pages = loaded.pages;
       projects = change.overview.status.projects;
-      if (forcedOpen()) overridesByProject.clear();
-      render(loaded, change.overview.flows);
+      render(loaded);
       remembered = null;
     },
     dispose() {
       disposed = true;
       invalidate();
-      phone.removeEventListener("change", syncPlaceholder);
       root.replaceChildren();
     },
   };
@@ -424,29 +470,29 @@ function compareFlows(a, b) {
 }
 
 function flowRow(ui, flow) {
-  const { project, task_id: id, state, checkpoint, outcome, wait, budget, budget_root: budgetRoot } = flow;
+  const { project, task_id: id, state, checkpoint, outcome, wait } = flow;
   const detail = state === "waiting"
     ? [el("span", { class: "muted" }, waitLabel(wait, true)), ": ", wait.reason]
     : state === CLOSED ? outcome && ["Outcome: ", outcome] : checkpoint && ["Handoff: ", checkpoint];
   const row = queueRow({
-    project, id, title: flow.title, chip: null, list: "items",
-    context: [ui.projects.name(project), ...flow.ancestors.map((ancestor) => ancestor.title)].join(" / "),
-    reason: detail ? el("span", {}, detail) : null,
-    side: [flowBadge(state), flow.since ? el("span", {}, "since ", time(flow.since, ui.clock, { format: "relative" })) : null],
+    project, id, title: flow.title, chip: null, list: "items", flow: null,
+    context: [el("span", { class: "workspace-flow-project" }, ui.projects.name(project)), detail ? " " : null,
+      detail ? el("span", { class: "workspace-flow-detail" }, detail) : null], reason: null,
+    side: flowPill(ui.vocabulary.flows, flow),
     onActivate: () => ui.dialogs.openTask({ project, id }, "flow"),
   });
+  if (flow.since) row.title = "Since " + time(flow.since, ui.clock, { format: "relative" }).title;
   row.dataset.focus = "workspace-flow:" + project + "#" + id;
-  if (budget) {
-    row.append(el("span", { class: "workspace-flow-budget" }, budgetSummary(budget, ui.clock)));
-  } else if (budgetRoot) {
-    row.append(el("span", { class: "workspace-flow-budget" }, "Counts against the budget of ", budgetRoot));
-  }
+  const summary = row.querySelector(".workspace-flow-detail");
+  if (summary) summary.title = summary.textContent;
+  row.append(el("span", { class: "workspace-flow-budget" }, budgetSummary(flow, ui.clock)));
   return row;
 }
 
 export function mountFlows(ui, root, route) {
   let projects = [];
-  return overviewView(ui, root, route, "fstate", FLOW_LABELS, ACTIVE, (current, overview, focus, choose) => {
+  const labels = flowLabels(ui.vocabulary.flows);
+  return overviewView(ui, root, route, "fstate", labels, ACTIVE, (current, overview, focus, choose) => {
     projects = overview.status.projects;
     const all = overview.flows;
     const counts = { active: 0, waiting: 0, running: 0, paused: 0, closed: 0, all: all.length };
@@ -456,33 +502,32 @@ export function mountFlows(ui, root, route) {
     }
     const rows = all.filter((flow) => current === ALL || (current === ACTIVE ? flow.state !== CLOSED : flow.state === current))
       .sort(compareFlows).map((flow) => flowRow(ui, flow));
-    workspacePage(ui, root, FLOWS, "All flows", el("span", {}, "Agent work that runs across sessions, read-only here"),
-      segments(FLOW_LABELS, current, "State", focus, choose, counts),
-      projectReadErrors(ui, projects, () => projects),
+    workspacePage(ui, root, FLOWS, "All flows", el("span", {}, "Multi-session agent workstreams, checkpoints, and round budgets"), null,
+      el("div", { class: "flow-read-errors" }, projectReadErrors(ui, projects, () => projects)),
+      segments(labels, current, "State", focus, choose, counts, ACTIVE),
+      el("div", { class: "flow-unavailable" }, unavailableMark(projects)),
       el("div", { class: "panel", "data-list": "items" }, rows.length ? rows
         : el("p", { class: "workspace-empty muted" }, "No flows in this state."),
       rows.length ? el("div", { class: "more-row" }, rows.length + SHOWN + ", all loaded.") : null));
   });
 }
 
-function projectRow(ui, row, flowCount, projects) {
+function projectRow(ui, row, flowCount) {
   const project = row.project;
   const key = ui.projects.key(project);
-  const counts = row.error ? "" : stateCounts(ui.vocabulary, row.states);
   const decisions = row.open_decisions;
   return el("div", { class: "workspace-project-row", "data-project": project },
     el("a", { class: "workspace-project-link", href: projectHref(ui, project), "data-focus": "workspace-project:" + project },
       projectMark(ui, project),
       el("span", { class: "workspace-project-name" }, el("b", {}, ui.projects.name(project)),
-        el("span", { class: "id", title: project }, project), key === null ? null : el("span", { class: "faint" }, "Key " + key)),
-      row.error ? null : el("span", { class: "workspace-project-side" },
-        decisions > 0 ? needsInput(decisions + plural(decisions, " open decision", " open decisions")) : null,
-        el("span", {}, row.last_activity_at
-          ? ["Last change ", time(row.last_activity_at, ui.clock, { format: "relative" })]
-          : "No changes yet")),
-      row.error ? null : el("span", { class: "workspace-project-counts" }, counts || "No tasks yet",
-        flowCount ? "; " + flowCount + plural(flowCount, " active flow", " active flows") : null)),
-    el("div", { class: "workspace-read-error" }, projectReadErrors(ui, [row], projects)));
+        el("span", { class: "id", title: project }, project), key === null ? null : el("span", { class: "faint", title: "Key " + key }, key)),
+      row.error ? el("span", { class: "workspace-project-error" }, row.error.message) : null,
+      el("span", { class: "workspace-project-facts" },
+        row.error ? el("span", { class: "chip", "data-status": "blocked" }, "Unreadable")
+          : el("span", { class: "workspace-project-counts", title: stateCounts(ui.vocabulary, row.states) }, row.open_tasks + " open · ",
+            decisions + " dec · ", flowCount + plural(flowCount, " flow", " flows")),
+        row.error ? null : el("span", { class: "workspace-project-side" }, row.last_activity_at
+          ? time(row.last_activity_at, ui.clock, { format: "relative" }) : "No changes yet"))));
 }
 
 export function mountProjects(ui, root, route) {
@@ -493,14 +538,14 @@ export function mountProjects(ui, root, route) {
     for (const flow of overview.flows) {
       if (flow.state !== CLOSED) active.set(flow.project, (active.get(flow.project) ?? 0) + 1);
     }
-    const openRows = projects.filter((row) => row.open_tasks > 0 || row.error);
-    const rows = (current === ALL ? projects : openRows)
-      .map((row) => projectRow(ui, row, active.get(row.project) ?? 0, () => projects));
-    workspacePage(ui, root, PROJECTS, "All projects", el("span", {}, projects.length + " registered"),
-      el("div", { class: "workspace-project-actions" },
-        segments(PROJECT_LABELS, current, "Show", focus, choose, { open: openRows.length, all: projects.length }),
-        el("button", { type: "button", class: "btn primary", "data-focus": "workspace-register",
-          onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, ico("plus"), el("span", {}, "Register a project"))),
+    const openRows = projects.filter((row) => row.open_tasks > 0);
+    const rows = (current === ALL ? projects : projects.filter((row) => row.open_tasks > 0 || row.error))
+      .map((row) => projectRow(ui, row, active.get(row.project) ?? 0));
+    workspacePage(ui, root, PROJECTS, "All projects", el("span", {}, "Registered projects and local ledgers"),
+      el("button", { type: "button", class: "btn you", "data-focus": "workspace-register", "data-write": true,
+        onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, ico("plus"), el("span", {}, "Register project")),
+      segments(PROJECT_LABELS, current, "Show", focus, choose, { open: openRows.length, all: projects.length }, OPEN),
+      el("div", { class: "project-unavailable" }, unavailableProjects(projects)),
       el("div", { class: "panel", "data-list": "items" }, rows));
   });
 }

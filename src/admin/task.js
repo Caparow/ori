@@ -1,41 +1,57 @@
 // Task dialog, including the Work, Decisions, Files, Log, Flow and Timeline tabs.
-import { statusOptions, actor, ancestorPath, budgetMeter, dialogHead, disclosure, el, flowBadge, fullBudgetText, ico, menu, renderMarkdown, needsInput,
-  operationError, plural, severityTag, bindSubmitShortcut, statusChip, submissionKey, tabs, time, waitLabel, zoneLabel } from "/admin/dom.js";
-import { decisionCard, keepCards } from "/admin/decision.js";
+import { arrangeChildren, statusOptions, factsGrid, tabVisibility, childProgress, actor, ancestorPath, budgetMeter, dialogHead, flowStateWord, disclosure, el, flowPill, fullBudgetText, ico, menu, renderMarkdown, needsInput,
+  operationError, plural, severityTag, statusChip, tabs, time, waitLabel, WORK_TAB, zoneLabel } from "/admin/dom.js";
+import { decisionCard, decisionDetail, decisionInspector, keepCards } from "/admin/decision.js";
+import { composer, linkSection, readLinks } from "/admin/forms.js";
 import { fileList } from "/admin/files.js";
-import { timelinePanel } from "/admin/timeline.js";
+import { eventTypes, timelinePanel } from "/admin/timeline.js";
 
 export const TASK_TABS = Object.freeze(["work", "decisions", "files", "log", "flow", "timeline"]);
 const LABELS = Object.freeze({ work: "Work", decisions: "Decisions", files: "Files", log: "Log", flow: "Flow", timeline: "Timeline" });
+const FLOW_PHASES = Object.freeze({ flow_start: "Started", flow_resume: "Resumed",
+  flow_budget_adopt: "Budget", flow_retired: "Retired", flow_pass_reserve: "Pass", flow_pass_finish: "Finished" });
+const FLOW_PHASE_STATES = Object.freeze({ flow_pause: "paused", flow_await: "waiting", flow_close: "closed" });
+/** The one wording of each task action: the actions menu, the key list and the forms read it. */
+export const TASK_ACTIONS = Object.freeze({
+  s: "Change status", e: "Edit fields", c: "Add note", L: "Append log", n: "Add a subtask", l: "Link to another task",
+  u: "Remove a link…", m: "Move to another parent or project", x: "Archive branch", w: "Write an answer",
+  reopen: "Reopen decision", restore: "Restore branch",
+});
 const TASK_SHOW = "task_show";
 const TASK_HISTORY = "task_history";
 const TASK_DECISIONS = "task_decisions";
 const TASK_UPDATE = "task_update";
 const TIMELINE = "timeline";
+const DEFAULT_DISPOSITION = "completed";
 const NOTES_PER_PAGE = 5;
 const LOG_PER_PAGE = 25;
 const MAX_ACTIVITY_RETRIES = 1;
 const WORK_DECISIONS_LIMIT = 5;
 const NOTE = "note";
 const LOG = "log";
+const DECISIONS_TAB = "decisions";
+const FILES_TAB = "files";
+const FLOW_TAB = "flow";
 const ARCHIVE = "archive";
 const CLOSED = "closed";
 const DECISION = "decision";
-const FLOW_LINES = Object.freeze({
-  running: "An agent is working on this task across sessions.",
-  waiting: "Paused until the reply below arrives.",
-  paused: "Paused with a handoff for the next session.",
-  closed: "This flow is finished.",
-});
-const OUTGOING = Object.freeze({ block: "blocks", duplicate: "duplicates", relate: "relates to" });
-const INCOMING = Object.freeze({ block: "blocked by", duplicate: "duplicated by", relate: "relates to" });
-
 function button(label, onClick, className) {
   return el("button", { type: "button", class: className, onClick }, label);
 }
 
 function stamp(ui, value) {
   return value ? time(value, ui.clock, { format: "relative" }) : null;
+}
+
+function refreshSection(container, nodes) {
+  const doc = container.ownerDocument;
+  const focused = container.contains(doc.activeElement);
+  arrangeChildren(container, nodes);
+  if (focused && !container.contains(doc.activeElement)) {
+    const target = container.querySelector("h3") ?? container;
+    target.tabIndex = -1;
+    target.focus();
+  }
 }
 
 function section(heading, sub, ...children) {
@@ -122,6 +138,7 @@ function expandable(ui, scope, text, cursor, decode, label) {
       more.disabled = false;
     }
   }, "link-btn");
+  more.dataset.focus = label;
   const message = el("span", {});
   content.append("… ", more, message);
   return content;
@@ -140,81 +157,70 @@ async function readActivities(ui, scope, event, pages) {
   return { items, cursor };
 }
 
-function composer(ui, operation, refusal, onSuccess) {
-  const errors = el("div", { class: "task-errors" });
-  const form = el("form", { class: "task-form" }, errors);
-  bindSubmitShortcut(form);
-  const draft = ui.drafts.track(form);
-  const key = submissionKey(form);
-  let submit;
-  const write = async (event, args) => {
-    event.preventDefault();
-    if (form.getAttribute("aria-busy") === "true") return;
-    form.setAttribute("aria-busy", "true");
-    submit.setAttribute("aria-disabled", "true");
-    errors.replaceChildren();
-    try {
-      await ui.api.call(operation, { ...args, author: { kind: "owner" },
-        request_key: key.forRequest(operation, args) });
-    } catch (error) {
-      if (!ui.api.isError(error, null)) throw error;
-      errors.replaceChildren(operationError(refusal, error));
-      return;
-    } finally {
-      form.removeAttribute("aria-busy");
-      submit.removeAttribute("aria-disabled");
-    }
-    if (!form.isConnected) return;
-    key.clear();
-    draft.clear();
-    onSuccess();
-  };
-  return {
-    form, draft,
-    connect(control, args) {
-      submit = control;
-      form.addEventListener("submit", (event) => {
-        const values = args();
-        if (values !== null) return write(event, values);
-        event.preventDefault();
-      });
-    },
-  };
-}
-
-function statusPanel(ui, scope, status, to, restoreSelect) {
-  const close = () => {
-    panel.form.remove();
-    restoreSelect();
-  };
-  const panel = composer(ui, TASK_UPDATE, "Ori did not " + (to === CLOSED ? "close " : "change the status of ") + scope.task + ".", () => {
-    close();
-    ui.toast(scope.task + " is now " + ui.vocabulary.status[to] + ".");
+function statusPanel(ui, scope, initial) {
+  let current = initial;
+  let locked = false;
+  const status = el("select", { "aria-label": "Status", name: "status", class: "ctrl-select", "data-write": true },
+    statusOptions(ui.vocabulary).map(([value, label]) => el("option", { value, "aria-label": label }, ui.vocabulary.statusGlyphs[value] + " " + label)));
+  const disposition = el("select", { "aria-label": "Closed as", name: "disposition", class: "ctrl-select" },
+    ui.vocabulary.closeDispositions.map((value) => el("option", { value }, "as " + value)));
+  const reason = el("textarea", { name: "reason", rows: 1, "aria-label": "Reason for change (recorded in history and shown in queues)" });
+  const submit = el("button", { type: "submit", class: "btn you", "data-write": true });
+  const panel = composer(ui, TASK_UPDATE, "Ori did not change the status of " + scope.task + ".", () => {
+    ui.toast(scope.task + " is now " + ui.vocabulary.status[status.value] + ".");
+    reset();
   });
-  const reason = el("textarea", { name: "reason", rows: 2, placeholder: to === "blocked" ? "What is it waiting for?" : "Optional" });
-  const disposition = to === CLOSED ? el("select", { name: "disposition", class: "ctrl-select" },
-    ui.vocabulary.closeDispositions.map((value) => el("option", { value }, value))) : null;
-  const submit = el("button", { type: "submit", class: "btn primary" }, to === CLOSED ? "Close task" : "Change status");
-  panel.form.dataset.statusPanel = "";
-  panel.form.prepend(el("div", {}, "Change status from ", el("b", {}, ui.vocabulary.status[status]),
-    " to ", el("b", {}, ui.vocabulary.status[to])));
-  const cancel = button("Cancel", () => { panel.draft.discard(); close(); }, "btn");
-  cancel.dataset.panelCancel = "";
-  panel.form.append(el("label", {}, "Reason (recorded in history and shown in queues)", reason),
-  disposition === null ? el("span", { hidden: true }) : el("label", {}, "Closed as ", disposition),
-  el("div", { class: "task-buttons" }, cancel, submit));
+  function reset() {
+    reason.value = "";
+    panel.form.querySelector(".task-errors").replaceChildren();
+    status.value = current.status;
+    disposition.value = current.disposition ?? DEFAULT_DISPOSITION;
+    update();
+    status.focus();
+  }
+  const cancel = button("Cancel", () => { panel.draft.discard(); reset(); }, "btn");
+  const change = el("span", { class: "sr" });
+  panel.form.classList.add("task-status");
+  panel.form.append(el("label", {}, "Status ", status), disposition, change, reason,
+    el("div", { class: "task-buttons" }, cancel, submit));
+  function update() {
+    const closing = status.value === CLOSED;
+    const changed = status.value !== current.status || closing && disposition.value !== (current.disposition ?? DEFAULT_DISPOSITION);
+    const editing = changed || reason.value !== "";
+    panel.form.toggleAttribute("data-status-panel", editing);
+    cancel.toggleAttribute("data-panel-cancel", editing);
+    cancel.hidden = !editing;
+    disposition.hidden = !closing;
+    reason.placeholder = status.value === "blocked" ? "What is it waiting for?" : "Reason for change (optional)";
+    change.textContent = "Change status from " + ui.vocabulary.status[current.status] + " to " +
+      ui.vocabulary.status[status.value] + (closing ? ". Closed as " + disposition.value : "");
+    submit.disabled = locked || !changed;
+    submit.textContent = changed ? closing ? "Close task" : "Change status" : "Update";
+  }
+  panel.form.addEventListener("input", update);
+  panel.form.addEventListener("change", update);
   panel.connect(submit, () => {
     const why = reason.value.trim();
-    return { ...scope, status: to, ...(why ? { reason: why } : {}),
-      ...(disposition === null ? {} : { disposition: disposition.value }) };
+    return submit.disabled ? null : { ...scope, status: status.value, ...(why ? { reason: why } : {}),
+      ...(disposition.hidden ? {} : { disposition: disposition.value }) };
   });
-  return { ...panel, reason };
+  return { form: panel.form, paint(task, readOnly) {
+    current = task;
+    panel.form.hidden = readOnly && !ui.drafts.dirty(panel.form);
+    locked = readOnly;
+    status.disabled = readOnly;
+    if (!ui.drafts.dirty(panel.form)) {
+      status.value = task.status;
+      disposition.value = task.disposition ?? DEFAULT_DISPOSITION;
+    }
+    update();
+  } };
 }
 
 function textComposer(ui, scope, kind, files) {
   const log = kind === LOG;
   const toast = log ? "Log entry appended." : "Note added.";
-  const input = el("textarea", { name: "text", rows: log ? 2 : 1, required: true,
+  const input = el("textarea", { name: "text", rows: 1, required: true, "data-write": true,
     placeholder: log ? "Log progress on " + scope.task : "Add a note",
     "aria-label": log ? "Log entry" : "Note" });
   const picker = el("select", { name: "artifact", class: "ctrl-select" });
@@ -227,12 +233,20 @@ function textComposer(ui, scope, kind, files) {
   pin.setAttribute("aria-expanded", "false");
   const append = composer(ui, log ? "task_log" : "task_note", "Ori did not add the " + (log ? "log entry." : "note."), () => {
     input.value = "";
+    input.classList.remove("multiline");
     pinField.hidden = true;
     pin.setAttribute("aria-expanded", "false");
     ui.toast(toast);
   });
-  const submit = el("button", { type: "submit", class: log ? "btn primary" : "btn" }, log ? "Append" : "Add note");
-  append.form.append(el("div", { class: log ? "task-composer multiline" : "task-composer" }, input, el("div", {}, submit, log ? pin : null)), pinField);
+  const submit = el("button", { type: "submit", class: "btn you", "data-write": true }, log ? "Append" : "Add note");
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    if (!event.repeat && input.value.trim()) append.form.requestSubmit();
+  });
+  input.addEventListener("input", () => input.classList.toggle("multiline", input.value.includes("\n")));
+  append.form.append(el("div", { class: "task-composer" }, input, submit));
+  if (log) append.form.append(pin, pinField);
   let candidates;
   function setFiles(items) {
     const selected = candidates?.[Number(picker.value)];
@@ -256,14 +270,19 @@ function textComposer(ui, scope, kind, files) {
   return { ...append, setFiles };
 }
 
-function activity(ui, scope, kind, initial, total, onPaint) {
+function activity(ui, scope, kind, initial, total) {
   const log = kind === LOG;
   const root = el("div", { class: log ? "task-log-entries panel" : "task-notes" });
+  const list = el("ul", {});
+  const footer = el("div", { class: "task-load-older" });
+  root.append(list, footer);
+  let entries = new Map();
   let snapshot = initial;
   let pages = 1;
   function paint(page) {
     snapshot = page;
-    const entries = page.items.map((item) => {
+    const rows = page.items.map((item) => {
+      if (entries.has(item.event_id)) return entries.get(item.event_id);
       const at = item.recorded_at ?? item.recorded_date;
       const text = expandable(ui, scope, item.text, item.cursor ?? null, (json) => JSON.parse(json).text,
         "Read the whole entry");
@@ -279,13 +298,14 @@ function activity(ui, scope, kind, initial, total, onPaint) {
         el("span", { "aria-hidden": "true", class: "task-log-glyph" }, ico("tlLog")), content) :
         el("li", { "data-note": "" }, content);
     });
-    const remaining = Math.max(1, total() - entries.length);
-    root.replaceChildren(el("ul", {}, entries),
-      el("div", { class: "task-load-older" }, page.cursor === null
-        ? (entries.length ? null : el("p", { class: "muted" }, log ? "No log entries yet." : "No notes yet."))
-        : button(log ? "Load older entries" : "Show " + remaining + " older " + plural(remaining, "note", "notes"),
-          loadOlder, log ? "btn small" : "link-btn")));
-    onPaint();
+    entries = new Map(page.items.map((item, i) => [item.event_id, rows[i]]));
+    refreshSection(list, rows);
+    const remaining = Math.max(1, total() - rows.length);
+    const more = button(log ? "Load older entries" : "Show " + remaining + " older " + plural(remaining, "note", "notes"),
+      loadOlder, log ? "btn small" : "link-btn");
+    more.dataset.focus = "older:" + kind;
+    refreshSection(footer, page.cursor !== null ? [more] :
+      rows.length ? [] : [el("p", { class: "muted" }, log ? "No log entries yet." : "No notes yet.")]);
   }
   function refuse(error) {
     root.querySelector(".task-load-older button")?.after(
@@ -332,44 +352,54 @@ function activity(ui, scope, kind, initial, total, onPaint) {
 }
 
 function flowContent(ui, snapshot, openTask) {
-  const { task, flow, passes } = snapshot;
+  const { task, flow, events } = snapshot;
   const own = task.parent === null;
   const budget = flow.budget;
   const open = flow.open_passes;
   const elsewhere = own && budget !== null ? budget.open - open.length : 0;
-  const reservation = (pass) => passes.find((entry) =>
-    entry.type === "flow_pass_reserve" && entry.key === pass.key && entry.round === pass.round);
-  const finished = passes.filter((entry) => entry.type === "flow_pass_finish");
   const bar = budget !== null && budget.cap > 0 ? budgetMeter(budget, ui.clock, { size: "full" }) : null;
-  const passRow = (pass, entry, inProgress) => el("li", {}, el("span", { class: "id" }, pass.key), pass.assignment,
-    inProgress ? flowBadge("running", "In progress") : stamp(ui, entry.recorded_at),
-    el("span", { class: "task-pass-detail" }, actor(entry?.author), " ",
-      inProgress && entry?.recorded_at ? ["since ", stamp(ui, entry.recorded_at)] : pass.outcome));
+  if (bar) {
+    bar.meter.style.setProperty("--blocks", Math.min(budget.cap, 12));
+    bar.meter.dataset.state = flow.state;
+  }
+  function step(event) {
+    const live = event.type === "flow_pass_reserve" && open.some((pass) => pass.key === event.key && pass.round === event.round);
+    const waiting = event.type === "flow_await" && flow.wait !== null && event.wait_key === flow.wait.key &&
+      event === events.find((entry) => entry.type === "flow_await");
+    const title = event.assignment || event.reason || event.checkpoint || event.outcome || ui.vocabulary.events[event.type];
+    const detail = event.type === "flow_pass_finish" ? event.outcome : event.result || event.next;
+    return el("li", { class: "flow-step", "data-live": live, "data-wait": waiting, "data-phase": event.type },
+      el("span", { class: "flow-stamp" }, event.round ? "R" + event.round : null,
+        event.recorded_at ? time(event.recorded_at, ui.clock, { format: "clock" }) : null),
+      el("span", { class: "flow-spine", "aria-hidden": "true" }),
+      el("div", {}, el("div", { class: "flow-line" },
+        el("span", { class: "flow-phase" }, live ? "Live" : FLOW_PHASES[event.type] ?? ui.vocabulary.flows[FLOW_PHASE_STATES[event.type]]),
+        el("b", {}, title), el("span", { class: "id" }, event.key ?? event.wait_key)),
+      detail && detail !== title ? el("div", { class: "flow-quote" }, renderMarkdown(detail)) : null,
+      el("div", { class: "task-pass-detail" }, actor(event.author), " ", stamp(ui, event.recorded_at))));
+  }
   return el("div", { class: "task-flow" },
-    el("div", { class: "task-flow-head" }, flowBadge(flow.state), el("span", { class: "muted" }, FLOW_LINES[flow.state]),
-      flow.since ? el("span", { class: "faint" }, "· since ", stamp(ui, flow.since)) : null),
+    el("div", { class: "panel flow-summary" },
+      el("div", { class: "task-flow-head" }, flowPill(ui.vocabulary.flows, flow), el("span", { class: "id", "data-revision": flow.revision }, "r" + flow.revision),
+        flow.since ? el("span", { class: "faint" }, "since ", stamp(ui, flow.since)) : null,
+        bar?.meter ? el("div", { class: "flow-limit" }, bar.meter) : null),
+      flow.state === CLOSED ? section("Final outcome", null, renderMarkdown(flow.outcome)) :
+        el("div", { class: "flow-handoff" }, section("Latest checkpoint", null, renderMarkdown(flow.checkpoint || "No checkpoint.")),
+          section("Next handoff", null, renderMarkdown(flow.next || "No handoff recorded.")))),
+    budget === null ? own ? el("p", { class: "muted" }, "No budget is set on this flow.") : null :
+      el("p", { class: "flow-budget muted" }, own ? "Shared branch budget · " :
+        ["Passes here count against the budget of ", el("button", { type: "button", class: "link-btn", "data-focus": "budget:" + task.root.id,
+          onClick: () => openTask(task.root.id, FLOW_TAB) }, task.root.id + " " + task.root.title), ". "],
+      bar?.text ?? fullBudgetText(budget, ui.clock)),
     flow.wait === null ? null : el("div", { class: "task-flow-wait" },
-      el("b", {}, waitLabel(flow.wait, true)),
-      el("p", {}, flow.wait.reason), el("p", { class: "muted" },
-        flow.wait.key === null ? "The flow resumes when a reply is given over MCP or the CLI." :
-          "The flow resumes when a reply for this key is given over MCP or the CLI.")),
-    flow.state === CLOSED ? section("Outcome", null, el("div", { class: "task-prose" }, renderMarkdown(flow.outcome))) : null,
-    section(flow.state === CLOSED ? "Last handoff" : "Handoff", null, el("div", { class: "task-prose" }, renderMarkdown(flow.checkpoint || "No handoff recorded."))),
-    budget === null && !own ? null : section("Budget", budget === null ? null : own ?
-      "shared by this task and everything under it" : "of the top-level task",
-    !own && budget !== null ? el("p", {}, "Passes here count against the budget of ",
-      button(task.root.id + " " + task.root.title, () => openTask(task.root.id, "flow"), "link-btn"), ".") : null,
-    bar === null ? el("p", { class: "muted" }, budget === null ? "No budget is set on this flow." :
-      fullBudgetText(budget, ui.clock)) : [bar.meter, bar.text]),
-    section("Passes in progress", "on this task",
-      open.length ? el("ul", { class: "task-passes" }, open.map((pass) => passRow(pass, reservation(pass), true))) :
-        el("p", { class: "muted" }, "None on this task."),
-      elsewhere > 0 ? el("p", { class: "muted" }, elsewhere, plural(elsewhere, " pass", " passes"),
-        " in progress on tasks below this one ", plural(elsewhere, "counts", "count"),
-        " against the budget. Open those tasks to see them.") : null),
-    section("Finished passes", "newest first",
-      finished.length ? el("ul", { class: "task-passes" }, finished.map((pass) => passRow(pass, pass, false))) :
-        el("p", { class: "muted" }, "No finished passes yet.")),
+      el("b", {}, waitLabel(flow.wait, true)), el("p", {}, flow.wait.reason)),
+    elsewhere > 0 ? el("p", { class: "muted" }, elsewhere, plural(elsewhere, " pass", " passes"),
+      " in progress on tasks below this one ", plural(elsewhere, "counts", "count"),
+      " against the budget. Open those tasks to see them.") : null,
+    el("section", { class: "task-section" },
+      el("div", { class: "task-section-head" }, el("h3", {}, "Flow timeline", el("small", {}, events.length, plural(events.length, " step", " steps"))),
+        el("span", { class: "id" }, open.length, plural(open.length, " open pass", " open passes"))),
+      el("ol", { class: "flow-history panel" }, [...events].reverse().map(step))),
     el("p", { class: "task-read-only muted" },
       "Flows are read-only in the portal. Agents start, pause, resume and close them over MCP or the CLI."));
 }
@@ -383,34 +413,41 @@ async function readTask(ui, scope, task, notePages, logPages) {
     readList(ui, "artifact_list", scope),
     ui.api.call("flow_status", scope),
     task.counts.children ? readList(ui, "task_list", { project, parent: scope.task, children: true, view: "all" }) : [],
-    task.counts.links ? readList(ui, "task_links", scope) : [],
+    task.counts.links ? readLinks(ui, scope) : [],
     ui.api.call(TASK_HISTORY, scope),
     task.counts.notes ? readActivities(ui, scope, NOTE, notePages) : { items: [], cursor: null },
     task.counts.logs ? readActivities(ui, scope, LOG, logPages) : { items: [], cursor: null },
   ]);
+  if (task.type === DECISION) {
+    const { row } = await decisionDetail(ui, { project, id: scope.task }, task, questions.find((entry) => entry.id === scope.task));
+    const index = questions.findIndex((entry) => entry.id === scope.task);
+    if (index < 0) throw ui.api.notFound("No decision " + scope.task);
+    questions.splice(index, 1);
+    questions.unshift(row);
+  }
   await completeFields(ui, scope, task, ["/title", "/next", "/acceptance", "/requirements", "/assignee", "/pr_url", "/evidence", "/root/title"]);
-  await completeFields(ui, scope, flow, ["/wait/key", "/wait/reason", "/checkpoint", "/outcome", "/open_passes"]);
-  const peers = new Map(await Promise.all([...new Set(edges.map((edge) => edge.source === task.id ? edge.target : edge.source))]
-    .map(async (id) => [id, await ui.api.call(TASK_SHOW, { project, task: id })])));
-  const [archived, passes] = await Promise.all([
+  await completeFields(ui, scope, flow, ["/wait/key", "/wait/reason", "/checkpoint", "/next", "/outcome", "/open_passes"]);
+  const [archived, events] = await Promise.all([
     task.archived && task.parent === null
       ? ui.api.call(TIMELINE, { ...scope, event: [ARCHIVE], limit: 1 }).then((page) => page.items[0]) : null,
-    flow.state === "absent" ? [] : readList(ui, TIMELINE, { ...scope, event: ["flow_pass_reserve", "flow_pass_finish"] }),
+    flow.state === "absent" ? [] : readList(ui, TIMELINE, { ...scope, event: eventTypes(ui, new Set(["flow"])) }),
   ]);
-  for (const pass of passes) {
-    if (pass.truncated) Object.assign(pass, JSON.parse(await readText(ui, scope, pass.cursor)));
+  for (const event of events) {
+    if (event.truncated) Object.assign(event, JSON.parse(await readText(ui, scope, event.cursor)));
   }
-  return { task, readOnly: head.archived, questions, openQuestions, files, flow, children, edges, peers, statusHistory: statusHistory.events,
-    notes, log, archived, passes };
+  return { task, readOnly: head.archived, questions, openQuestions, files, flow, children, edges, statusHistory: statusHistory.events,
+    notes, log, archived, events };
 }
 
 export async function openTaskDialog(ui, host, ref, isActive = () => true) {
   const scope = { project: ref.project, task: ref.id };
   const initial = await ui.api.call(TASK_SHOW, scope);
-  if (initial.type === "decision") {
+  const decision = ref.kind === DECISION;
+  if (decision && initial.type !== DECISION) throw ui.api.notFound("No decision " + ref.id);
+  if (!decision && initial.type === DECISION) {
     if (isActive()) {
       const route = ui.router.route();
-      ui.router.go({ ...route, dialog: Object.freeze({ kind: "decision", project: ref.project, id: ref.id }) }, { replace: true });
+      ui.router.go({ ...route, dialog: Object.freeze({ kind: DECISION, project: ref.project, id: ref.id, tab: ref.tab }) }, { replace: true });
     }
     return null;
   }
@@ -419,39 +456,45 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
   const openTask = (id, tab) => ui.dialogs.openTask({ project: ref.project, id }, tab);
   const formContext = Object.freeze({ ...scope, path: null });
   const close = () => ui.dialogs.close();
-  const root = el("div", { "data-dialog": "task", "data-task": ref.id, class: "dlg-frame task-dialog" });
-  const sub = el("div", { class: "task-sub" });
-  const head = dialogHead(snapshot.task.title, sub, close, { focusTitle: true });
+  const root = el("div", { "data-dialog": ref.kind, [decision ? "data-decision" : "data-task"]: ref.id,
+    class: "dlg-frame task-dialog" + (decision ? " decision-dialog" : "") });
+  const head = dialogHead(snapshot.task.title, null, close, { focusTitle: true });
   const path = el("div", { class: "task-path" });
-  const status = el("select", { "aria-label": "Status", name: "status", class: "ctrl-select" },
-    statusOptions(ui.vocabulary).map(([value, label]) => el("option", { value }, label)));
+  const controls = el("div", { class: "dlg-title-controls" + (decision ? " decision-bar" : "") });
+  const visibility = tabVisibility();
   const actions = el("div", { class: "task-actions" });
   const archived = el("div", {});
   const deferred = el("div", {});
-  const statusArea = el("div", {});
   const bar = el("div", { class: "task-tabs" });
   const body = el("div", { class: "dlg-body", role: "tabpanel" });
   const zone = zoneLabel(ui.clock);
   const title = head.querySelector("h2");
-  const edit = button([ico("edit"), "Edit"], () => ui.dialogs.openForm("edit", formContext), "btn");
-  title.after(el("div", { class: "dlg-title-controls" }, status, edit, actions));
-  head.prepend(path);
-  head.append(archived, deferred, statusArea);
+  const closeButton = head.querySelector(".close-x");
+  const identity = el("div", { class: "task-identity" }, path, title);
+  head.querySelector(".dlg-title").replaceChildren(identity, controls, closeButton);
+  const question = () => snapshot.questions[0];
+  const inspector = decision ? decisionInspector(ui, question(), (row) => {
+    snapshot.questions[0] = row;
+    paintHead();
+  }) : null;
+  if (decision) head.append(inspector.error);
+  head.append(deferred);
   root.append(head, bar, body);
   const draftsByTab = new Map();
   const held = el("div", { hidden: true });
   root.append(held);
   let selected = null;
   let requested = ref.tab;
+  let descriptionExpanded = false;
   let active = null;
   let menuState = null;
-  let statusDraft = null;
+  let shortcuts = new Map();
 
-  function updateZone() {
-    zone.hidden = !root.querySelector("time") ||
-      (root.isConnected && ![...root.querySelectorAll("time")].some((item) => item.checkVisibility()));
-  }
-  root.addEventListener("toggle", updateZone, true);
+  const times = new root.ownerDocument.defaultView.MutationObserver(() => {
+    const visible = [...body.querySelectorAll("time")].some((item) => item.checkVisibility());
+    if (zone.hidden === visible) zone.hidden = !visible;
+  });
+  times.observe(body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "hidden"] });
 
   const choose = (key) => {
     if (key === selected) return;
@@ -462,173 +505,155 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
   function paintHead() {
     const { task, readOnly } = snapshot;
     title.textContent = task.title;
-    path.replaceChildren(ui.projects.name(ref.project), ...task.ancestors.length ? [
+    const project = el("a", { "data-focus": "project:" + ref.project, href: ui.router.href({ view: "project", project: ref.project, tab: "tasks", filters: {},
+      dialog: null, form: null, search: null }) }, ui.projects.name(ref.project));
+    refreshSection(path, [decision && !task.ancestors.length
+      ? el("span", { class: "decision-breadcrumb" }, project, " / Project decisions") : project,
+    ...task.ancestors.length ? [
       el("span", { class: "faint" }, "/"),
-      ancestorPath(task.ancestors, task.ancestors_omitted, (item) => openTask(item.id)),
-    ] : []);
-    if (readOnly) edit.remove();
-    else if (!edit.parentNode) actions.before(edit);
-    status.disabled = readOnly;
-    status.title = readOnly ? "Archived branches are read-only. Restore the branch to change its status." : "";
-    if (statusDraft === null) status.value = task.status;
+      ancestorPath(task.ancestors.map(({ id }) => ({ id, title: id })), task.ancestors_omitted, (item) => openTask(item.id)),
+    ] : [], el("span", { class: "faint" }, "/"), el("span", { class: "id" }, ref.id),
+    statusChip(ui.vocabulary, decision ? { ...task, resolution: question().resolution } : task, { fit: true }), ...task.needs_input ? [needsInput()] : [], zone]);
     const archiveEvent = snapshot.archived;
-    sub.replaceChildren(el("span", { class: "id" }, ref.id), el("span", {}, ui.vocabulary.kinds[task.type]),
-      el("span", {}, task.needs_input ? needsInput() : null),
-      el("span", {}, "Created by ", actor(task.author), " ", stamp(ui, task.created_at)),
-      archiveEvent ? el("span", {}, "Archived as ", archiveEvent.disposition, " by ",
-        actor(archiveEvent.author), " ", stamp(ui, archiveEvent.recorded_at)) :
-        readOnly ? el("span", {}, "In archived branch ", button(task.root.id, () => openTask(task.root.id), "link-btn")) :
-          task.disposition ? el("span", {}, "Closed as ", task.disposition) : el("span", { hidden: true }), zone);
     const archivedFocused = archived.contains(root.ownerDocument.activeElement);
-    const actionsFocused = actions.contains(root.ownerDocument.activeElement);
+    const actionsFocused = controls.contains(root.ownerDocument.activeElement);
+    const actionKey = root.ownerDocument.activeElement.dataset.action;
     archived.replaceChildren(...readOnly ? [el("div", { class: "task-archived" },
-      el("span", {}, "This branch is archived, so it is read-only.",
-        task.parent === null ? null : " Restore " + task.root.id + " to change it."),
-      task.parent === null ? button("Restore branch", () => ui.dialogs.openForm("restore", formContext), "btn small") : null)] : []);
-    const state = JSON.stringify([readOnly, task.parent, task.root.id, Boolean(snapshot.edges.length)]);
+      el("span", {}, archiveEvent ? ["Archived as ", archiveEvent.disposition, " by ",
+        actor(archiveEvent.author), " ", stamp(ui, archiveEvent.recorded_at), ". "] : null,
+      "This branch is archived, so it is read-only.",
+      task.parent === null ? null : [" Restore ", button(task.root.id, () => openTask(task.root.id), "link-btn"), " to change it."]),
+      !decision && task.parent === null ? el("button", { type: "button", class: "btn small", "data-write": true, onClick: () => shortcuts.get("R")() }, "Restore branch") : null)] : []);
+    const answered = decision && question().resolution === "answered";
+    const state = JSON.stringify([readOnly, task.parent, task.root.id, Boolean(snapshot.edges.length), answered]);
     if (menuState !== state) {
       menuState = state;
-      const trigger = el("button", { class: "btn", type: "button", "data-focus": "task-actions" }, "Actions", ico("chevronDown"));
-      const item = (label, select, disabled = null) => ({
-        label, disabled, onSelect() { trigger.focus(); select(); },
+      const trigger = el("button", { class: "btn", type: "button", "data-write": true, "data-focus": "task-actions", title: "Actions (a)" }, "Actions");
+      const item = (key, label, select, disabled = null) => ({
+        key, label, disabled, select, onSelect() { trigger.focus(); select(); },
       });
-      const form = (label, kind, disabled) => item(label, () => ui.dialogs.openForm(kind, formContext), disabled);
-      const entries = readOnly ? (
-        task.parent === null ? [] :
-          [item("Open " + task.root.id + " to restore this branch", () => openTask(task.root.id))]
+      const form = (key, label, kind, disabled) => item(key, label, () => ui.dialogs.openForm(kind, formContext), disabled);
+      const focusWriter = (tab) => {
+        choose(tab);
+        body.querySelector('textarea[name="text"]').focus();
+      };
+      const reason = readOnly ? "Archived branch is read-only" : null;
+      const entries = readOnly && !decision ? (
+        task.parent === null ? [form("R", TASK_ACTIONS.restore, "restore", null)] :
+          [item(null, "Open " + task.root.id + " to restore this branch", () => openTask(task.root.id))]
       ) : [
-        form("Edit fields", "edit", null), form("Add a subtask", "subtask", null), form("Link to another task", "link", null),
-        ...snapshot.edges.length ? [form("Remove a link…", "unlink", null)] : [],
-        "separator", form("Move to another parent or project", "move", null),
-        form("Archive branch", ARCHIVE, task.parent === null ? null : "Only top-level tasks can be archived"),
+        ...decision ? [
+          answered ? item("R", TASK_ACTIONS.reopen, () => inspector.reopen(), reason)
+            : item("w", TASK_ACTIONS.w, () => { choose(WORK_TAB); inspector.write(); }, reason),
+        ] : [item("s", TASK_ACTIONS.s, () => { choose(WORK_TAB); body.querySelector("select[name=status]").focus(); })],
+        item("c", TASK_ACTIONS.c, () => focusWriter(WORK_TAB), reason),
+        ...task.parent === null ? [item("L", TASK_ACTIONS.L, () => focusWriter(LOG), reason)] : [],
+        form("e", decision ? "Edit question & options" : TASK_ACTIONS.e, "edit", reason ?? (answered ? "Reopen the decision before editing" : null)),
+        form("n", TASK_ACTIONS.n, "subtask", reason), form("l", TASK_ACTIONS.l, "link", reason),
+        ...snapshot.edges.length ? [form("u", TASK_ACTIONS.u, "unlink", reason)] : [],
+        form("m", TASK_ACTIONS.m, "move", reason),
+        ...decision ? [] : [form("x", TASK_ACTIONS.x, ARCHIVE, task.parent === null ? null : "Only top-level tasks can be archived")],
       ];
-      actions.hidden = entries.length === 0;
-      actions.replaceChildren(...entries.length ? [menu(trigger, entries)] : []);
-      if (actionsFocused) (entries.length ? trigger : archived.querySelector("button") ?? head.querySelector(".close-x") ?? title).focus();
+      const direct = { e: "Edit", m: "Move", x: "Archive", R: decision ? "Reopen" : "Restore" };
+      const enabled = entries.filter((entry) => entry.key && !entry.disabled);
+      shortcuts = new Map(enabled.map((entry) => [entry.key, entry.onSelect]));
+      shortcuts.set("a", () => trigger.click());
+      const buttons = enabled.filter((entry) => direct[entry.key]).map(({ key, label, select }) => el("button", {
+        type: "button", class: key === "x" ? "btn danger" : key === "R" ? "btn you" : "btn", "data-write": true,
+        title: label + " (" + key + ")", "data-action": key,
+        onClick: select,
+      }, direct[key]));
+      actions.replaceChildren(menu(trigger, entries, "Actions · " + ref.id + " (" + ui.projects.name(ref.project) + ")", () => snapshot.task.title));
+      controls.replaceChildren(...buttons, actions);
+      if (actionsFocused) (buttons.find((node) => node.dataset.action === actionKey) ?? trigger).focus();
     }
-    if (archivedFocused) (archived.querySelector("button") ?? actions.querySelector('[data-focus="task-actions"]') ?? head.querySelector(".close-x") ?? title).focus();
+    if (archivedFocused) (archived.querySelector("button") ?? actions.querySelector('[data-focus="task-actions"]')).focus();
   }
-  status.addEventListener("change", () => {
-    const value = status.value;
-    if (statusDraft !== null) {
-      statusDraft.draft.discard();
-      statusArea.replaceChildren();
-      statusDraft = null;
-    }
-    if (value === snapshot.task.status) return;
-    statusDraft = statusPanel(ui, scope, snapshot.task.status, value, () => {
-      statusDraft = null;
-      status.value = snapshot.task.status;
-      status.focus();
-    });
-    statusArea.replaceChildren(statusDraft.form);
-    statusDraft.reason.focus();
-  });
 
   function makeWork() {
     const main = el("div", {});
     const rail = el("div", {});
     const fields = el("div", {});
-    const notes = activity(ui, scope, NOTE, snapshot.notes, () => snapshot.task.counts.notes, updateZone);
+    const details = el("div", {});
+    const status = decision ? null : statusPanel(ui, scope, snapshot.task);
+    const notes = activity(ui, scope, NOTE, snapshot.notes, () => snapshot.task.counts.notes);
     const noteCount = el("small", {});
     const writeNote = textComposer(ui, scope, NOTE, []);
-    const links = el("div", {});
+    const links = linkSection(ui, ref, el("button", { type: "button", class: "link-btn", "data-write": true, onClick: () => ui.dialogs.openForm("link", formContext) }, ico("plus"), "Link"));
     const children = el("div", {});
-    const grid = el("div", { class: "task-work" }, main, rail);
-    main.append(fields,
-      el("section", { class: "task-section" }, el("h3", {}, "Notes", noteCount), notes.root,
-        snapshot.readOnly ? null : writeNote.form),
-      links, children);
-    let confirming = null;
+    const grid = el("div", { class: "task-work" });
+    const noteSection = el("section", { class: "task-section" }, el("h3", {}, "Notes", noteCount),
+      snapshot.readOnly ? null : writeNote.form, notes.root);
+    const revision = el("span", {});
+    const technical = el("div", { class: "task-technical" }, disclosure("Technical details", facts([
+      ["Revision", revision], ["Project path", el("code", {}, ref.project)],
+      ["MCP", el("code", {}, "task_show " + JSON.stringify({ task: ref.id }))],
+    ])));
+    const previews = disclosure("Open decisions, history and technical details", rail);
+    const branch = decision ? branchDecisions() : null;
+    main.append(archived, ...decision ? [inspector.el, branch.el] : [details, status.form, fields], children, links.root, noteSection);
+    grid.append(main, decision ? inspector.history : previews);
 
-    function linkRow(edge, peer) {
-      const relation = (edge.source === ref.id ? OUTGOING : INCOMING)[edge.relation];
-      const open = () => peer.type === DECISION ? ui.dialogs.openDecision({ project: ref.project, id: peer.id }) : openTask(peer.id);
-      const row = el("li", { "data-task-id": peer.id },
-        el("span", { class: "task-relation" }, relation),
-        button([el("span", { class: "id" }, peer.id), " ", peer.title], open, "link-btn"),
-        statusChip(ui.vocabulary, peer));
-      if (snapshot.readOnly || peer.archived) return row;
-      const remove = button("Remove", () => {
-        if (confirming !== null) confirming.cancel();
-        const controls = [...row.children];
-        const removeText = relation + " " + peer.id;
-        const panel = composer(ui, "task_unlink", "Ori did not remove the link from " + ref.id + ".", () => {
-          confirming = null;
-          row.remove();
-          ui.toast("Removed the link " + removeText + " from " + ref.id + ".");
-        });
-        const cancel = () => {
-          panel.draft.discard();
-          row.replaceChildren(...controls);
-          confirming = null;
-          remove.focus();
-        };
-        confirming = { cancel };
-        const submit = el("button", { type: "submit", class: "btn small danger" }, "Remove link");
-        panel.form.dataset.unlinkPanel = "";
-        const cancelButton = button("Cancel", cancel, "btn small");
-        cancelButton.dataset.panelCancel = "";
-        panel.form.append(el("span", {}, "Remove the link ", el("b", {}, relation + " " + peer.id),
-          "? " + peer.id + " itself is not changed."),
-        cancelButton, submit);
-        panel.connect(submit, () => ({ project: ref.project, task: edge.source, relation: edge.relation, targets: [edge.target] }));
-        row.replaceChildren(panel.form);
-        panel.form.dispatchEvent(new root.ownerDocument.defaultView.Event("input", { bubbles: true }));
-        panel.form.querySelector("button").focus();
-      }, "task-remove");
-      remove.setAttribute("aria-label", "Remove link " + relation + " " + peer.id);
-      row.append(remove);
-      return row;
+    function paintTask({ task, readOnly }) {
+      const desc = descriptionExpanded ? null : task.continuations.find((part) => part.field === "/desc");
+      status.paint(task, readOnly);
+      refreshSection(details, [factsGrid([
+        ["Type", ui.vocabulary.kinds[task.type]], ["Assignee", task.assignee || "Unassigned"],
+        ["Revision", el("span", { class: "id", "data-revision": task.revision }, "r" + task.revision)],
+        ["Created by", [actor(task.author), " ", stamp(ui, task.created_at)]],
+        ["Position", task.position], ["Git revision", task.working_revision],
+        ["Severity", task.severity && severityTag(task.severity, task.severity)],
+        ["Blocking", task.blocking ? "Yes, blocks completion of its parent" : null],
+        ["Disposition", task.disposition && "Closed as " + task.disposition],
+        ["Pull request", task.pr_url && (/^https?:/i.test(task.pr_url) ?
+          el("a", { class: "link-btn", "data-focus": "pr:" + task.pr_url, href: task.pr_url, target: "_blank", rel: "noopener" }, task.pr_url) : task.pr_url)],
+      ])]);
+      const sections = [
+        task.next ? el("div", { class: "task-next" }, el("b", {}, "Next step: "), task.next) : null,
+        section("Description", null, el("div", { class: "task-prose" }, task.desc ?
+          expandable(ui, scope, task.desc, desc?.cursor ?? null, (extra) => {
+            if (snapshot.task === task) descriptionExpanded = true;
+            return desc.encoding === "json" ? JSON.parse(extra) : task.desc + extra;
+          }, "Show the full description") : el("span", { class: "muted" }, "No description."))),
+        task.requirements?.length ? section("Requirements", task.requirements.length + ", in order",
+          el("ol", { class: "task-requirements" }, task.requirements.map((entry) => el("li", {}, entry)))) : null,
+        task.acceptance ? section("Acceptance", null, renderMarkdown(task.acceptance)) : null,
+        task.evidence ? section("Evidence", null, renderMarkdown(task.evidence)) : null,
+      ].filter(Boolean);
+      const previous = [...fields.children];
+      refreshSection(fields, sections.map(node => previous.find(old => old.isEqualNode(node) && !node.querySelector("button")) ?? node));
     }
 
     function paint() {
-      const { task, edges, peers, statusHistory, readOnly } = snapshot;
+      const { task, edges, statusHistory, readOnly } = snapshot;
       if (readOnly && writeNote.form.isConnected && !ui.drafts.dirty(writeNote.form)) writeNote.form.remove();
-      if (!readOnly && !writeNote.form.isConnected) notes.root.after(writeNote.form);
-      const desc = task.continuations.find((part) => part.field === "/desc");
-      const data = facts([
-        ["Assignee", task.assignee], ["Acceptance", task.acceptance],
-        ["Pull request", task.pr_url && (/^https?:/i.test(task.pr_url) ?
-          el("a", { class: "link-btn", href: task.pr_url, target: "_blank", rel: "noopener" }, task.pr_url) : task.pr_url)],
-        ["Severity", task.severity && severityTag(task.severity, task.severity)],
-        ["Evidence", task.evidence],
-        ["Blocking", task.blocking ? "Yes, blocks completion of its parent" : null],
-      ]);
-      fields.replaceChildren(...[
-        task.next ? el("div", { class: "task-next" }, el("b", {}, "Next step"), el("p", {}, task.next)) : null,
-        section("Description", null, el("div", { class: "task-prose" }, task.desc ?
-          expandable(ui, scope, task.desc, desc?.cursor ?? null, (extra) => desc.encoding === "json" ? JSON.parse(extra) :
-            task.desc + extra, "Show the full description") : el("span", { class: "muted" }, "No description."))),
-        task.requirements?.length ? section("Requirements", task.requirements.length + ", in order",
-          el("ol", { class: "task-requirements" }, task.requirements.map((entry) => el("li", {}, entry)))) : null,
-        data.childElementCount ? section("Details", null, data) : null,
-      ].filter(Boolean));
+      if (!readOnly && !writeNote.form.isConnected) notes.root.before(writeNote.form);
       noteCount.textContent = String(task.counts.notes);
 
       const subtasks = snapshot.children.filter((child) => child.type !== DECISION);
       const open = snapshot.openQuestions;
-      const seen = new Set([...subtasks, ...open].map((item) => item.id));
-      if (confirming === null) {
-        const items = edges.flatMap((edge) => {
-          const id = edge.source === ref.id ? edge.target : edge.source;
-          if (seen.has(id)) return [];
-          seen.add(id);
-          return [linkRow(edge, peers.get(id))];
-        });
-        links.replaceChildren(...items.length ? [section("Links", null,
-          el("ul", { class: "task-links", "data-list": "items" }, items))] : []);
-      }
-      children.replaceChildren(...subtasks.length || !readOnly ? [el("section", { class: "task-section" },
-        el("div", { class: "task-section-head" }, el("h3", {}, "Subtasks", el("small", {}, subtasks.length)),
-          readOnly ? null : button([ico("plus"), "Subtask"], () => ui.dialogs.openForm("subtask", formContext), "btn small")),
+      links.paint(edges, readOnly);
+      refreshSection(children, subtasks.length || !readOnly ? [el("section", { class: "task-section" },
+        el("div", { class: "task-section-head" }, el("h3", {}, "Subtasks", childProgress(task.counts) ?? el("small", {}, subtasks.length)),
+          readOnly ? null : el("button", { type: "button", class: "link-btn", "data-write": true, "data-focus": "add-subtask",
+            onClick: () => ui.dialogs.openForm("subtask", formContext) }, ico("plus"), "Add subtask")),
         el("ul", { class: "task-links", "data-list": "items" }, subtasks.map((child) =>
           el("li", { "data-task-id": child.id }, el("span", { class: "id" }, child.id),
-            button(child.title, () => openTask(child.id), "link-btn"), statusChip(ui.vocabulary, child)))))] : []);
-      const openDecisionsTab = () => { choose("decisions"); bar.querySelector('[aria-selected="true"]')?.focus(); };
+            el("button", { type: "button", class: "link-btn", "data-focus": "child:" + child.id, onClick: () => openTask(child.id) }, child.title), statusChip(ui.vocabulary, child)))))] : []);
+      if (decision) {
+        inspector.update(question());
+        const work = selected === WORK_TAB;
+        branch.el.hidden = work;
+        if (!work) branch.paint();
+        children.hidden = noteSection.hidden = !work;
+        links.root.hidden = !work || readOnly && !edges.length;
+        return;
+      }
+      paintTask(snapshot);
+      const openDecisionsTab = () => { choose(DECISIONS_TAB); bar.querySelector('[aria-selected="true"]')?.focus(); };
       const related = open.slice(0, WORK_DECISIONS_LIMIT).map((row) => el("button", { type: "button", class: "task-question",
-        "data-task-id": row.id, "data-preview": "decision", onClick: () => {
-          choose("decisions");
+        "data-task-id": row.id, "data-focus": "preview:" + row.id, "data-preview": "decision", onClick: () => {
+          choose(DECISIONS_TAB);
           const card = body.querySelector('.dcard[data-task-id="' + row.id + '"]');
           if (!card) return;
           card.scrollIntoView({ block: "nearest" });
@@ -637,7 +662,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
       el("span", {}, row.title), el("span", { class: "muted" }, row.id, row.parent_title ? " for " + row.parent_title : null,
         row.created_at ? [", ", stamp(ui, row.created_at)] : null)));
       const moreDecisions = open.length > WORK_DECISIONS_LIMIT
-        ? el("button", { type: "button", class: "link-btn task-questions-more", onClick: openDecisionsTab },
+        ? el("button", { type: "button", class: "link-btn task-questions-more", "data-focus": "preview-all", onClick: openDecisionsTab },
           "View all " + open.length + " in Decisions") : null;
       const historyRows = statusHistory.map((event) => {
         const label = historyLabel(ui.vocabulary, task.type, event);
@@ -647,88 +672,101 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
           el("div", { class: "task-transition" }, label),
           reason ? el("p", { class: "muted" }, "“" + reason + "”") : null);
       });
-      rail.replaceChildren(
+      revision.textContent = String(task.revision);
+      refreshSection(rail, [
         section("Open decisions", open.length + " in this branch", el("div", { "data-list": "items" },
           related.length ? related : el("p", { class: "muted" }, "None.")), moreDecisions),
         section("History", null, el("ul", { class: "task-history" },
           historyRows,
           el("li", {}, actor(task.author), " ", stamp(ui, task.created_at), el("div", {}, "Created")))),
-        el("div", { class: "task-technical" }, disclosure("Technical details", facts([
-          ["Revision", String(task.revision)], ["Project path", el("code", {}, ref.project)],
-          ["MCP", el("code", {}, "task_show " + JSON.stringify({ task: ref.id }))],
-        ]))));
+        technical]);
     }
     return { el: grid, paint, activity: notes, refresh() {}, dispose() {} };
   }
 
+  function branchDecisions() {
+    const container = el("div", { class: "panel", "data-list": "items" });
+    const empty = el("p", { class: "task-empty muted" }, "No decisions in this branch.");
+    let cards = new Map();
+    const scopeLabel = el("p", { class: "task-scope muted" });
+    return { el: el("div", {}, scopeLabel, container, empty), paint() {
+      const attached = snapshot.questions.filter((row) => row.parent === ref.id).length;
+      scopeLabel.textContent = snapshot.questions.length + " in this branch · " + attached + " attached directly · " +
+        snapshot.openQuestions.length + " open";
+      const rows = decision ? snapshot.questions.slice(1) : snapshot.questions;
+      cards = keepCards(container, cards, rows, (row) =>
+        decisionCard(ui, row, { context: false, open: true, onConflict: null }));
+      container.hidden = cards.size === 0;
+      empty.hidden = snapshot.questions.length !== 0;
+    }, refresh() {}, dispose() {} };
+  }
+
   function makeTab(key) {
-    if (key === "work") return makeWork();
-    if (key === "decisions") {
-      const container = el("div", { class: "panel", "data-list": "items" });
-      const empty = el("p", { class: "task-empty muted" }, "No decisions in this branch.");
-      let cards = new Map();
-      return { el: el("div", {}, container, empty), paint() {
-        cards = keepCards(container, cards, snapshot.questions, (row) =>
-          decisionCard(ui, row, { context: false, open: true, onConflict: null }));
-        empty.hidden = cards.size !== 0;
-      }, refresh() {}, dispose() {} };
-    }
-    if (key === "log") {
-      const entries = activity(ui, scope, LOG, snapshot.log, () => snapshot.task.counts.logs, updateZone);
+    if (key === WORK_TAB || decision && key === DECISIONS_TAB) return makeWork();
+    if (key === DECISIONS_TAB) return branchDecisions();
+    if (key === LOG) {
+      const entries = activity(ui, scope, LOG, snapshot.log, () => snapshot.task.counts.logs);
       const writer = textComposer(ui, scope, LOG, snapshot.files);
       const log = el("div", { class: "task-log" },
-        el("p", { class: "muted" }, "The log belongs to this top-level task. Entries are append-only: correct a mistake with a new entry."),
-        snapshot.readOnly ? null : writer.form, entries.root);
+        snapshot.readOnly ? null : writer.form, entries.root,
+        el("p", { class: "task-read-only muted" }, "The log belongs to this top-level task. Entries are append-only: correct a mistake with a new entry."));
       return { el: log, activity: entries, paint() {
         if (snapshot.readOnly && writer.form.isConnected && !ui.drafts.dirty(writer.form)) writer.form.remove();
         if (!snapshot.readOnly && !writer.form.isConnected) entries.root.before(writer.form);
         if (!ui.drafts.dirty(writer.form)) writer.setFiles(snapshot.files);
       }, refresh() {}, dispose() {} };
     }
-    if (key === "timeline") {
+    if (key === TIMELINE) {
       const panel = timelinePanel(ui, Object.freeze({ ...scope, descendants: true }));
-      return { el: panel.el, paint() {}, refresh: panel.refresh, dispose: panel.dispose };
+      return { el: el("div", {}, el("p", { class: "task-scope muted" }, ref.id + " and its subtasks"), panel.el),
+        paint() {}, refresh: panel.refresh, dispose: panel.dispose };
     }
-    if (key === "files") {
+    if (key === FILES_TAB) {
       const files = fileList(ui, { ...scope, items: () => snapshot.files });
       return { ...files, paint() {} };
     }
     const content = el("div", {});
     return { el: content, paint() {
-      content.replaceChildren(flowContent(ui, snapshot, openTask));
+      refreshSection(content, [flowContent(ui, snapshot, openTask)]);
     }, refresh() {}, dispose() {} };
   }
 
   function paintTabs() {
-    const { task, files, openQuestions, flow } = snapshot;
-    const available = TASK_TABS.filter((key) => (key !== "log" || task.parent === null) &&
-      (key !== "flow" || flow.state !== "absent"));
-    const count = { decisions: openQuestions.length, files: files.length, log: task.counts.logs };
-    const next = available.includes(requested) ? requested : "work";
+    const { task, files, questions, flow } = snapshot;
+    const available = TASK_TABS.filter((key) => (key !== LOG || task.parent === null) &&
+      (key !== FLOW_TAB || flow.state !== "absent"));
+    const count = { decisions: questions.length, files: files.length, log: task.counts.logs, flow: flow.state === "absent" ? null : flowStateWord(ui.vocabulary.flows, flow.state) };
+    const next = available.includes(requested) ? requested : WORK_TAB;
     const specs = available.map((key) => ({ key, label: LABELS[key], count: count[key] || null, controls: "task-tabpanel-" + key }));
     const focused = bar.contains(root.ownerDocument.activeElement);
     if (JSON.stringify(specs) !== bar.dataset.specs || next !== selected) {
       bar.dataset.specs = JSON.stringify(specs);
-      bar.replaceChildren(tabs("task", specs, next, choose));
+      const strip = tabs("task", specs, next, choose);
+      bar.replaceChildren(strip);
+      visibility.observe(bar);
       if (focused) bar.querySelector('[aria-selected="true"]').focus();
     }
     if (next !== selected) {
-      if (active !== null) {
+      const tabKey = (tab) => decision && tab === DECISIONS_TAB ? WORK_TAB : tab;
+      if (active !== null && tabKey(selected) !== tabKey(next)) {
         if (ui.drafts.dirty(active.el)) {
           held.append(active.el);
-          draftsByTab.set(selected, active);
+          draftsByTab.set(tabKey(selected), active);
         } else {
           active.dispose();
           active.el.remove();
         }
       }
+      const reuse = tabKey(selected) === tabKey(next);
       selected = next;
       root.dataset.tab = selected;
       body.id = "task-tabpanel-" + selected;
       body.setAttribute("aria-labelledby", "task-tab-" + selected);
-      active = draftsByTab.get(selected) ?? makeTab(selected);
-      draftsByTab.delete(selected);
-      body.append(active.el);
+      if (!reuse) {
+        active = draftsByTab.get(tabKey(selected)) ?? makeTab(selected);
+        draftsByTab.delete(tabKey(selected));
+        body.append(active.el);
+      }
       body.scrollTop = 0;
     }
   }
@@ -737,12 +775,22 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
     paintHead();
     paintTabs();
     active.paint();
-    updateZone();
   }
   paint();
-  host.show(root, { size: "wide" });
+  host.show(root, { size: decision ? DECISION : "wide" });
   ui.live.refreshPanel(active);
   return {
+    dispose() {
+      times.disconnect();
+      visibility.disconnect();
+      active.dispose();
+      for (const tab of draftsByTab.values()) tab.dispose();
+    },
+    shortcut(key) {
+      if (!shortcuts.has(key)) return key === "R";
+      shortcuts.get(key)();
+      return true;
+    },
     update(route) {
       if (requested !== route.dialog.tab) {
         requested = route.dialog.tab;
@@ -750,7 +798,6 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
         paintTabs();
         active.paint();
         if (active !== previous) ui.live.refreshPanel(active);
-        updateZone();
       }
       return true;
     },
@@ -774,7 +821,8 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
         const pages = activity === undefined ? 1 : activity.pages();
         const superseded = () => active === currentTab && activity !== undefined && pages !== activity.pages();
         try {
-          next = await load(task, tab === "work" ? pages : 1, tab === "log" ? pages : 1);
+          next = await load(task, tab === WORK_TAB ? pages : 1, tab === LOG ? pages : 1);
+          if (descriptionExpanded) await completeFields(ui, scope, next.task, ["/desc"]);
         } catch (error) {
           if (!ui.api.isError(error, null)) throw error;
           if (!change.canApply()) return;
@@ -787,10 +835,10 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
       snapshot = next;
       const focusDraft = change.reload && deferred.contains(root.ownerDocument.activeElement);
       paint();
-      if (active === currentTab && active.activity !== undefined) active.activity.paint(tab === "log" ? next.log : next.notes);
+      if (active === currentTab && active.activity !== undefined) active.activity.paint(tab === LOG ? next.log : next.notes);
       deferred.replaceChildren();
       if (change.reload) {
-        if (focusDraft) (root.querySelector('[data-status-panel] textarea, .task-form textarea') ?? title).focus();
+        if (focusDraft) (body.querySelector('.confirm textarea, [data-status-panel] textarea, .task-form textarea[name=text]') ?? title).focus();
         ui.toast("Reloaded " + ref.id + "." + (ui.drafts.dirty(root) ? " Your draft was kept." : ""));
       }
       await active.refresh(change);

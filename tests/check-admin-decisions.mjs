@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PHONE_DEVICE_WIDTH, RAIL_NARROW_COLUMN, RAIL_NARROW_WIDTH, RAIL_STACK_WIDTH, TOUCH_VIEWPORT_WIDTH, rootTokenPx } from "./support/design.mjs";
 import { stopProcess } from "./support/browser.mjs";
 import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
@@ -10,7 +11,6 @@ const ori = resolve(process.argv[2] || "./result/bin/ori");
 const PAGE_SIZE = 12;
 const NEEDS_DECISION_LIMIT = 6;
 const OPTION_LIMIT = 20;
-const PHONE_WIDTH = 390;
 const OWNER = Object.freeze({ kind: "owner" });
 const AGENT = Object.freeze({ kind: "agent", agent: "Portal reviewer", session: "decisions-suite" });
 const EMPTY_KNOWN = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
@@ -21,12 +21,12 @@ const NEEDS = "#view [data-view=needs]";
 const CARDS = "#view .dcard";
 const PATH = MODAL + ' input[name="project"]';
 const CLOSE = MODAL + ' button[aria-label="Close"]';
-const REGISTER = '#sidebar button[aria-label="Register a project from the sidebar"]';
+const REGISTER = '#sidebar button[aria-label="Register project from the sidebar"]';
 const js = JSON.stringify;
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-decisions-")));
 const session = portalSession(directory);
-const { navigate, evaluate, wait, cdp, forEachLayout, checkScreen, previewsActivate, captureRequests, interceptRequests,
+const { navigate, evaluate, wait, waitWithin, cdp, forEachLayout, checkScreen, previewsActivate, captureRequests, interceptRequests,
   errors } = session;
 let seeded;
 let emptyDaemon;
@@ -76,10 +76,11 @@ async function toastTiming() {
 async function reveal(selector) {
   while (!(await exists(selector))) {
     const count = (await shown()).length;
-    await wait(async () => (await exists(selector)) || evaluate(`Boolean(document.querySelector(${js(LOAD_MORE)})?.checkVisibility())`),
+    // The last page removes the button together with the card appearing: the button is acted on only while it is there.
+    const point = await wait(async () => (await exists(selector)) ? "found" : clickPoint(LOAD_MORE),
       "The card or a further page of decisions");
-    if (await exists(selector)) return;
-    await click(LOAD_MORE);
+    if (point === "found") return;
+    await pressAt(point);
     await wait(async () => (await exists(selector)) || (await shown()).length > count, "A further page of decisions");
   }
 }
@@ -89,29 +90,35 @@ const row = (project, id, within = NEEDS) => within + " .qrow[data-project=" + j
 const option = (selector, i) => selector + " [data-option=" + js(String(i)) + "]";
 const reason = (selector) => selector + ' textarea[name="reason"]';
 const record = (selector) => click(selector + ' button[type="submit"]');
-const cancel = (selector) => click(selector + ' .row-btns button[type="button"]');
+const cancel = (selector) => click(selector + ' .row-btns [data-panel-cancel]');
 const segment = (scope) => click('[data-scope=' + scope + ']');
 const shown = () => evaluate("[...document.querySelectorAll('#view .dcard')].map(e=>[e.dataset.project,e.dataset.taskId])");
 const attr = (selector, name) => node(selector, "getAttribute(" + js(name) + ")");
 const argumentsFor = (project, task) => ({ project, task });
 
-async function enter() {
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+async function key(keyName, code) {
+  const text = keyName === "Enter" ? "\r" : undefined;
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: keyName, code: keyName, windowsVirtualKeyCode: code, text });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: keyName, code: keyName, windowsVirtualKeyCode: code });
 }
 
-async function click(selector) {
-  const point = await wait(() => evaluate(`(()=>{
+const enter = () => key("Enter", 13);
+
+const clickPoint = (selector) => evaluate(`(()=>{
     const e=document.querySelector(${js(selector)});
     if(!e||!e.checkVisibility())return null;
     e.scrollIntoView({block:"center",inline:"nearest"});
     const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
     return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
-  })()`), "Clickable " + selector);
+  })()`);
+
+async function pressAt(point) {
   for (const type of ["mousePressed", "mouseReleased"]) {
     await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
   }
 }
+
+const click = async (selector) => pressAt(await wait(() => clickPoint(selector), "Clickable " + selector));
 
 async function type(selector, value) {
   await ready(selector);
@@ -136,14 +143,19 @@ async function progressPages(base, api, fixture) {
     const request = readRequest(postData);
     if (!request.all || !request.root || request.status !== args.status) return;
     const next = request.cursor === cursor;
-    const items = next ? [root] : page.items.filter((item) => item !== root);
+    const items = next ? [{ ...root, assignee: "ada" }] : page.items.filter((item) => item !== root);
     return { fulfill: { status: 200, headers: { "content-type": "application/json" },
       body: js({ ...page, items, nextCursor: next ? null : cursor }) } };
   });
   try {
     await navigate(base);
     await ready(CARDS);
-    assert(await exists(row(root.project, root.id, NEEDS + " [data-group=in-progress]")), "In progress includes the second page");
+    const progress = row(root.project, root.id, NEEDS + " [data-group=in-progress]");
+    assert(await exists(progress), "In progress includes the second page");
+    assert.equal(await node(progress + " [data-assignee]", "textContent"), "ada", "An assigned row names the assignee");
+    const others = await evaluate(`[...document.querySelectorAll(${js(NEEDS + " [data-group=in-progress] [data-assignee]")})]
+      .filter((e)=>e.closest("[data-task-id]").dataset.taskId!==${js(root.id)}).map((e)=>e.textContent)`);
+    assert(others.length > 0 && others.every((word) => word === "unassigned"), "An unassigned row reads unassigned: " + js(others));
   } finally {
     await pages.remove();
   }
@@ -273,20 +285,17 @@ async function needs(base, api, fixture, width) {
   assert.deepEqual(await shown(), overview.decisions_open.slice(0, NEEDS_DECISION_LIMIT).map((q) => [q.project, q.id]),
     "Oldest 6, across projects");
   const total = overview.counts.open_decisions;
-  const waits = (await api("flow_list", { all: true })).items.filter((flow) => flow.state === "waiting").length;
-  const badge = width === PHONE_WIDTH ? "#top .browse .count-you" : "#top .views a[href='/'] .count-you";
-  assert.equal(await text(badge), String(total + waits));
-  await contains(NEEDS + ' [data-count=decisions]', total + " decisions");
-  assert.deepEqual(await evaluate(`['decisions','blocked','waiting'].map(k=>{
-    const e=document.querySelector(${js(NEEDS)}+' [data-count='+k+']');
-    return [e.tagName,e.className];
-  })`), [["BUTTON", "needs-jump"], ["BUTTON", "needs-jump"], ["BUTTON", "needs-jump"]]);
-  await click(NEEDS + " [data-count=blocked]");
+  const badge = width === PHONE_DEVICE_WIDTH ? "#top .browse .count-you" : "#sidebar .views a[href='/'] .count-you";
+  assert.equal(await text(badge), String(overview.counts.attention));
+  assert.equal(await text(NEEDS + ' [data-count=decisions]'), String(total));
+  assert.equal(await evaluate("document.querySelectorAll('.metrics .needs-jump').length"), 3);
+  await metricColours();
+  await click(NEEDS + " [data-tone=blocked] .needs-jump");
   assert(await evaluate("document.activeElement===document.querySelector('[data-group=blocked] h2')"),
     "Needs you count jump focuses the section heading");
   await contains(NEEDS + ' [data-group=decisions] h2', total + " open, oldest first");
   assert.equal(await attr(NEEDS + " [data-more]", "data-more"), String(total - NEEDS_DECISION_LIMIT));
-  assert.equal(await text(NEEDS + " [data-more]"), "Show " + (total - NEEDS_DECISION_LIMIT) + " more in Decisions");
+  assert.equal(await text(NEEDS + " [data-more]"), "All decisions →");
   const moreParams = new URL(await attr(NEEDS + " [data-more]", "href"), base).searchParams;
   assert.equal(moreParams.get("view"), "decisions");
   assert.equal(moreParams.get("scope"), null);
@@ -296,10 +305,22 @@ async function needs(base, api, fixture, width) {
   const blocked = overview.blocked.find((item) => item.id === ids.defect && item.project === project);
   await contains(row(project, ids.defect), "“" + blocked.reason + "”");
   assert.equal(await attr(row(project, ids.defect) + " time", "datetime"), blocked.recorded_at);
+  assert.equal(await attr(row(project, ids.defect) + " .sev", "data-severity"), blocked.severity);
+  const { counts } = await api("task_show", argumentsFor(project, ids.root));
+  assert(counts.child_total > 0);
+  assert.equal(await text(row(project, ids.root) + " .child-progress"), counts.child_done + "/" + counts.child_total);
   const flow = row(project, ids.wait_child);
-  await contains(flow, "Waiting for " + ids.wait_key);
+  await contains(flow, "await: " + ids.wait_key);
   await contains(flow, "Harbour master confirms the characteristic.");
   await contains(flow + " .ctx", "BCN / Release the harbour beacon / Commission the lantern");
+  if (width <= TOUCH_VIEWPORT_WIDTH) {
+    const narrow = await evaluate(`[...document.querySelectorAll(".queue .qrow[data-list=items]")].filter((q)=>q.checkVisibility()).map((q)=>{
+      const t=q.querySelector(".t").getBoundingClientRect(),side=q.querySelector(".side-meta").getBoundingClientRect(),box=q.getBoundingClientRect(),
+        pad=parseFloat(getComputedStyle(q).paddingLeft)+parseFloat(getComputedStyle(q).paddingRight),id=q.querySelector(".qrow-key, .id").getBoundingClientRect();
+      return {id:q.dataset.taskId,below:side.top>=t.bottom-1,titleWidth:t.width,room:box.width-pad-id.width-14}})`);
+    assert(narrow.length > 0);
+    for (const row of narrow) assert(row.below && row.titleWidth >= row.room - 1, "Narrow Needs row at " + width + js(row));
+  }
   const roots = evaluate("[...document.querySelectorAll('[data-group=in-progress] [data-task-id]')].map(e=>[e.dataset.project,e.dataset.taskId])");
   for (const [path, id] of await roots) assert.equal((await api("task_show", argumentsFor(path, id))).parent, null);
   await contains(row(project, ids.root), "Next: Verify the light sequence.");
@@ -312,11 +333,11 @@ async function needs(base, api, fixture, width) {
     const {width,height,top,left,bottom}=document.querySelector(s).getBoundingClientRect();
     return {width,height,top,left,bottom};
   })`);
-  assert.equal(top.height, 52);
-  if (width !== PHONE_WIDTH) assert.equal(sidebar.width, 240);
-  if (width > 1100) {
-    assert.equal(rail.width, 320);
-    assert.equal(main.top, rail.top);
+  assert.equal(top.height, await evaluate(rootTokenPx("--top")));
+  if (width !== PHONE_DEVICE_WIDTH) assert.equal(sidebar.width, await evaluate(rootTokenPx("--side")));
+  if (width > RAIL_STACK_WIDTH) {
+    assert.equal(rail.width, width > RAIL_NARROW_WIDTH ? await evaluate(rootTokenPx("--rail")) : RAIL_NARROW_COLUMN);
+    assert(rail.top >= main.top && rail.top <= Math.max(main.top, 62), "Rail stays in its column while scrolling");
     assert(rail.left > main.left);
   } else {
     assert.equal(rail.left, main.left);
@@ -346,16 +367,18 @@ async function decisionsPaging(base, api, fixture) {
   const second = await page("open", first.next_cursor);
   const status = await api("project_status", { all: true });
   assert.equal(await text('[data-scope=open] .tabcount'), String(status.counts.open_decisions));
-  assert(!(await exists('[data-scope=answered] .tabcount, [data-scope=all] .tabcount')));
+  const answeredPage = await page("answered", null);
+  const suffix = answeredPage.next_cursor === null ? "" : "+";
+  assert.equal(await text("[data-scope=answered] .tabcount"), answeredPage.items.length + suffix);
+  assert.equal(await text("[data-scope=all] .tabcount"), (status.counts.open_decisions + answeredPage.items.length) + suffix);
   const groupCounts = () => evaluate(`[...document.querySelectorAll('.decision-group')].map(s=>[
-    s.dataset.project, s.querySelector('h2 small')?.textContent ?? null
+    s.dataset.project, s.getAttribute("aria-label").match(/ · (\\d+) open decisions$/)?.[1] ?? null
   ])`);
   const order = (items) => status.projects.flatMap(({ project: p }) => items
     .filter((item) => item.project === p).map((item) => [item.project, item.id]));
-  const sorted = (items) => [...items].sort((a, b) => (a.created_at ?? "\uffff").localeCompare(b.created_at ?? "\uffff"));
-  assert.deepEqual(await shown(), order(sorted(first.items)));
+  assert.deepEqual(await shown(), order(first.items));
   await click(load);
-  const paged = order([...sorted(first.items), ...sorted(second.items)]);
+  const paged = order([...first.items, ...second.items]);
   await wait(async () => js(await shown()) === js(paged), "Second Open page");
   assert.equal(await evaluate("history.state.pages"), 2);
   assert.deepEqual(await groupCounts(),
@@ -368,6 +391,10 @@ async function decisionsPaging(base, api, fixture) {
   assert.equal(await attr('[data-scope=answered]', "aria-pressed"), "true");
   assert.equal(await text('[data-scope=open] .tabcount'), String(status.counts.open_decisions));
   assert(!(await exists('.decision-group h2 small')), "Answered scope omits open counts on project headings");
+  const answeredTimes = answeredPage.items.filter((item) => item.project === project).map((item) => item.answered_at);
+  assert(answeredTimes.length >= 2, "Two answered decisions in the project");
+  assert.deepEqual(answeredTimes, [...answeredTimes].sort().reverse(), "Answered decisions come newest answer first");
+  assert.deepEqual(await shown(), order(answeredPage.items), "Answered scope keeps the server order");
   await answeredCard(api, project, fixture.ids.BCN.answered, "option 1 of 2", "Steel survives the salt spray.");
   await answeredCard(api, project, fixture.ids.BCN.written, "written answer", null);
   await screen(fixture.known);
@@ -379,8 +406,7 @@ async function decisionsPaging(base, api, fixture) {
   assert.equal(await text('[data-scope=open] .tabcount'), String(status.counts.open_decisions));
   assert(!(await exists('.decision-group h2 small')), "All scope omits open counts on project headings");
   const allFirst = await page("any", null);
-  assert.deepEqual(await shown(), order([...allFirst.items.filter((q) => q.resolution === "open").sort(
-    (a, b) => a.created_at.localeCompare(b.created_at)), ...sorted(allFirst.items.filter((q) => q.resolution === "answered"))]));
+  assert.deepEqual(await shown(), order(allFirst.items), "All scope keeps the server order");
   await screen(fixture.known);
   await evaluate("history.back()");
   await ready(answered + " .answer-line");
@@ -408,19 +434,31 @@ async function answeredCard(api, project, id, kind, why) {
   assert.equal(await attr(selector + " .answer-line time", "datetime"),
     events.find((event) => event.type === "task_answer").recorded_at);
   assert(!(await exists(selector + " .opts")));
+  const items = await evaluate(`[...document.querySelectorAll(${js(selector + " .answer-options li")})]
+    .map(e=>[e.querySelector(".option-label").textContent,e.querySelector(".chosen")?.textContent??null])`);
+  assert.deepEqual(items, answer.options.map((label, index) => [label, answer.chosen_option === index + 1 ? "Chosen" : null]),
+    "The answered card marks the chosen option");
+  assert.equal(await exists(selector + " .answer-options"), answer.options.length > 0);
+  assert.equal(await exists(selector + " .answer-options .rec"), false, "An answered decision has no Recommended mark");
+}
+
+async function watchOverview(project) {
+  const selector = '#sidebar .proj-entry[data-project=' + js(project) + ']';
+  await ready(selector);
+  await evaluate("void (window.projectBeforeUpdate = document.querySelector(" + js(selector) + "))");
+  return (message) => wait(() => evaluate("!window.projectBeforeUpdate.isConnected && Boolean(document.querySelector(" + js(selector) + "))"), message);
 }
 
 async function liveCounts(api, fixture, width) {
   const status = await api("project_status", { all: true });
-  const waits = (await api("flow_list", { all: true })).items.filter((flow) => flow.state === "waiting").length;
-  const badge = width === PHONE_WIDTH ? "#top .browse .count-you" : "#top .views a[href='/'] .count-you";
+  const badge = width === PHONE_DEVICE_WIDTH ? "#top .browse .count-you" : "#sidebar .views a[href='/'] .count-you";
   const total = status.counts.open_decisions;
-  await wait(async () => await text(badge) === String(total + waits), "Live Needs you badge");
+  await wait(async () => await text(badge) === String(status.counts.attention), "Live Needs you badge");
   for (const entry of status.projects.filter((row) => row.open_decisions)) {
     const count = '#sidebar [data-project=' + js(entry.project) + '] .count-you';
-    assert.equal(await node(count, "textContent"), String(entry.open_decisions));
+    assert.equal(await node(count, "textContent"), String(entry.attention));
   }
-  await contains(NEEDS + " [data-count=decisions]", total + " decisions");
+  await contains(NEEDS + " [data-count=decisions]", String(total));
 }
 
 async function layerDrafts(base, api, fixture, round, width) {
@@ -475,10 +513,9 @@ async function deferredPage(base, api, fixture, round) {
     const before = await text(selector + " h3");
     const title = "Confirm the supplier " + round + (save ? " before ordering" : " before testing");
     // The sidebar shows this API write via the overview before either card may repaint.
-    const statusTime = '#sidebar [data-project=' + js(project) + '] time';
-    const priorTime = await attr(statusTime, "datetime");
+    const refreshed = await watchOverview(project);
     await api("task_update", { ...argumentsFor(project, id), title, author: AGENT });
-    await wait(async () => await attr(statusTime, "datetime") !== priorTime, "Overview receives the concurrent title");
+    await refreshed("Overview receives the concurrent title");
     assert.equal(await text(selector + " h3"), before);
     assert.equal(await node(reason(selector), "value"), REASON);
     assert(!(await exists(NEEDS + " [data-deferred]")));
@@ -492,6 +529,8 @@ async function deferredPage(base, api, fixture, round) {
       const result = await api("task_show", argumentsFor(project, id));
       assert.equal(result.reason, REASON);
       assert.equal(result.answerer.kind, "owner");
+      await contains(selector + " .answer-line", "Northlight");
+      await evaluate(`[...document.querySelectorAll(${js(selector + " button")})].find(button=>button.textContent==="Dismiss card").click()`);
       await gone(selector);
       assert(await evaluate("document.activeElement.matches('.dcard button, #view h1')"));
       await navigate(address(base, { view: "decisions", scope: "answered" }));
@@ -523,7 +562,7 @@ async function cardScopes(base, api, fixture, round) {
   await reveal(selector);
   const initialOpenCount = (await api("project_status", { project })).counts.open_decisions;
   assert.equal(await text('[data-scope=open] .tabcount'), String(initialOpenCount));
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.project-decisions .decisions-view')).maxWidth"), "980px");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.project-decisions .decisions-view')).maxWidth"), "none", "Project decisions fill the shared stage");
   assert.deepEqual(await structure(), workspace);
   await screen(fixture.known);
   assert.equal(await text(option(selector, 2)), await text(option(selector, 3)));
@@ -547,7 +586,10 @@ async function cardScopes(base, api, fixture, round) {
   assert(await evaluate("document.activeElement.matches('.dcard button, #view h1, #view h2')"));
 
   const writtenCard = card(project, written);
-  await click(option(writtenCard, 0));
+  assert(await exists(writtenCard + ' textarea[name="answer"]'), "Written-only decisions expose the answer field immediately");
+  assert.equal(await node(writtenCard + " button[type=submit]", "disabled"), true);
+  assert(!await exists(option(writtenCard, 0)), "There are no options to toggle");
+  assert.equal(await evaluate("document.activeElement === document.querySelector(" + js(writtenCard + " textarea[name=answer]") + ")"), false);
   await type(writtenCard + ' textarea[name="answer"]', WRITTEN);
   await record(writtenCard);
   await wait(async () => (await node("#toasts", "textContent")).includes('Recorded "' + WRITTEN + '" for ' + written + "."),
@@ -613,7 +655,7 @@ async function cardScopes(base, api, fixture, round) {
   assert.deepEqual(entries, [[answer.asker.agent, answer.created_at], ["You", answer.answered_at]]);
   assert.equal(await evaluate(`[...document.querySelectorAll("button,a")].filter(e=>
     /ask a decision/i.test(e.innerText)).length`), 0);
-  assert.equal(await evaluate(`document.querySelector(${js(MODAL)}).getBoundingClientRect().width`), 740);
+  assert.equal(await evaluate(`document.querySelector(${js(MODAL)}).getBoundingClientRect().width`), await evaluate(rootTokenPx("--drawer-w")));
   await decisionActions("answered");
   await checkScreen(fixture.known);
   await click(CLOSE);
@@ -778,7 +820,7 @@ async function retryRead(base, fixture) {
   await rename(path, path + "-moved");
   try {
     await navigate(base);
-    await contains(NEEDS + " .needs-read-errors .readerr", "HRB could not be read.");
+    await contains(NEEDS + " .needs-read-errors .readerr", "HRB could not be read: ");
   } finally {
     await rename(path + "-moved", path);
   }
@@ -789,7 +831,10 @@ async function retryRead(base, fixture) {
 
 async function openTaskDecision() {
   const layer = MODAL + " [data-dialog=task]";
-  if (await exists(layer + '[data-tab="work"]')) await click(layer + " [data-preview=decision]");
+  if (await exists(layer + '[data-tab="work"]')) {
+    await click(layer + " .task-work > details > summary");
+    await click(layer + " [data-preview=decision]");
+  }
   await click(layer + " .dcard .decision-open");
 }
 
@@ -876,11 +921,10 @@ async function layerLosesTop(base, api, fixture, round) {
     await hold.release();
     // The queue runs one part at a time: a change of another project shows in the sidebar only after the held part ended.
     const other = fixture.projects.ATL;
-    const stamp = '#sidebar [data-project=' + js(other) + '] time';
-    const prior = await attr(stamp, "datetime");
+    const refreshed = await watchOverview(other);
     await api("task_update", { ...argumentsFor(other, fixture.ids.ATL.root), desc: "Barrier, round " + round,
       author: AGENT });
-    await wait(async () => await attr(stamp, "datetime") !== prior, "The held refresh part ended");
+    await refreshed("The held refresh part ended");
     assert.equal(await text(SECONDARY + " .dcard h3"), before, "The decision dialog is unchanged");
     const requests = await captureRequests(() => click(CLOSE));
     await gone(SECONDARY);
@@ -1025,6 +1069,144 @@ async function refreshDuringSubmit(base, api, fixture) {
   await api("task_reopen", { ...argumentsFor(project, picked), author: AGENT });
 }
 
+/** `w` on a list card writes an answer and `R` or Reopen decision reviews before the write (S44, S53). */
+async function listCardKeys(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const id = fixture.ids.BCN.decisions[2];
+  if ((await api("task_show", argumentsFor(project, id))).resolution === "answered") {
+    await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
+  }
+  const selector = card(project, id);
+  const press = (name) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${js(name)},bubbles:true,cancelable:true}))`);
+  await allScope(base, selector);
+  await evaluate(`document.querySelector(${js(selector + " .decision-open")}).focus()`);
+  await press("w");
+  await ready(selector + " textarea[name=answer]");
+  assert(await evaluate("document.activeElement.matches('textarea[name=answer]')"), "w focuses the written answer");
+  await cancel(selector);
+  await api("task_answer", { ...argumentsFor(project, id), answer: 2, author: OWNER });
+  await allScope(base, selector);
+  await ready(selector + " .answer-line");
+  const reopen = selector + " [data-focus^='decision-reopen:']";
+  const review = selector + " [data-reopen-review]";
+  const reopened = async (action) => (await captureRequests(action)).filter((call) => call.url.endsWith("/taskReopen"));
+  assert.equal((await reopened(async () => {
+    await click(reopen);
+    await ready(review);
+    await cancel(review);
+    await gone(review);
+  })).length, 0, "Reopen decision writes nothing before the review is confirmed");
+  assert.equal((await api("task_show", argumentsFor(project, id))).resolution, "answered");
+  const calls = await reopened(async () => {
+    await evaluate(`document.querySelector(${js(selector + " .decision-open")}).focus()`);
+    await press("R");
+    await ready(review);
+    await type(reason(review), REASON);
+    await record(review);
+    await gone(review);
+  });
+  assert.equal(calls.length, 1);
+  const request = readRequest(calls[0].postData);
+  assert.equal(request.reason, REASON);
+  assert.deepEqual(request.author, OWNER);
+  assert.equal((await api("task_show", argumentsFor(project, id))).resolution, "open");
+}
+
+/** A blocked task with a waiting flow counts once in the badge, and the tooltip parts add up to it. */
+async function blockedAndWaiting(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const badge = "#sidebar .views a[href='/'] .count-you";
+  const attention = async () => (await api("project_status", { all: true })).counts.attention;
+  const before = await attention();
+  const { id } = await api("task_add", { project, type: "task", title: "Blocked and waiting", author: AGENT });
+  await api("task_update", { project, task: id, status: "in-progress", author: AGENT });
+  await api("task_update", { project, task: id, status: "blocked", reason: "Waiting on a reply.", author: AGENT });
+  await api("flow_start", { project, task: id, author: AGENT });
+  await api("flow_await", { project, task: id, reason: "Needs the harbour master.", wait_key: "blocked-and-waiting", author: AGENT });
+  assert.equal(await attention(), before + 1, "The server counts the task once");
+  await navigate(base);
+  await wait(async () => await text(badge) === String(before + 1), "The badge counts the task once");
+  const parts = (await attr(badge, "title")).split(", ");
+  assert.equal(parts.reduce((sum, part) => sum + Number.parseInt(part, 10), 0), before + 1, "The tooltip adds up to the badge: " + parts);
+  assert(parts.some((part) => part.endsWith("blocked")), "The tooltip names the blocked count: " + parts);
+  const blockedRow = row(project, id, NEEDS + " [data-group=blocked]");
+  await ready(blockedRow);
+  const mark = await evaluate(`(()=>{const r=document.querySelector(${js(blockedRow)});
+    const key=r.querySelector(":scope > .qrow-key"),m=key?.querySelector(":scope > .id + .flow-mark");
+    return m&&{state:m.querySelector(".flow-dot")?.dataset.state,label:m.getAttribute("aria-label"),title:m.title,
+      beforeTitle:key.nextElementSibling.classList.contains("t")}})()`);
+  assert(mark, "A blocked row carries the flow mark between the ID and the title");
+  assert.equal(mark.state, "waiting");
+  assert(mark.label.includes("blocked-and-waiting") && mark.title === mark.label, "The mark names the wait key: " + js(mark));
+  assert.equal(mark.beforeTitle, true);
+  await api("flow_close", { project, task: id, outcome: "Closed by the check.", author: AGENT });
+  await api("task_update", { project, task: id, status: "in-progress", author: AGENT });
+  await navigate(base);
+}
+
+/** Reopening from a dialog's actions menu reviews first and raises no page error. */
+async function dialogReopen(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const id = fixture.ids.BCN.decisions[2];
+  await api("task_answer", { ...argumentsFor(project, id), answer: 1, author: OWNER });
+  const before = errors.length;
+  await navigate(address(base, { project, tproject: project, decision: id }));
+  await ready(MENU);
+  await click(MENU);
+  await click(BAR + " [data-key=R]");
+  await ready(MODAL + " [data-reopen-review]");
+  await record(MODAL + " [data-reopen-review]");
+  await contains("#toasts", "Reopened " + id);
+  await wait(async () => (await api("task_show", argumentsFor(project, id))).resolution === "open", "Reopened");
+  await evaluate("new Promise((r)=>setTimeout(r,300))");
+  assert.deepEqual(errors.slice(before), [], "No page error after the reopen review");
+  await navigate(base);
+}
+
+/** The Move form offers only readable projects, and a destination that fails after the form opened is refused with the daemon's wording. */
+async function moveDestinations(base, api, fixture) {
+  const { BCN: project, ATL: destination, HRB: unreadable } = fixture.projects;
+  const { id } = await api("task_add", { project, type: "task", title: "Move destinations", author: AGENT });
+  const open = async () => {
+    await navigate(address(base, { project, tproject: project, task: id }));
+    await ready(MODAL + " [data-action=m]");
+    await click(MODAL + " [data-action=m]");
+    await ready(MOVE + " [name=to_project]");
+  };
+  await rename(unreadable, unreadable + "-moved");
+  try {
+    await navigate(base);
+    await wait(() => evaluate(`Boolean(document.querySelector('#sidebar .proj-entry[data-project=${js(unreadable)}] .err'))`),
+      "The unreadable project is marked");
+    await open();
+    const values = await evaluate(`[...document.querySelectorAll(${js(MOVE + " [name=to_project] option")})].map(e=>e.value)`);
+    assert(!values.includes(unreadable), "An unreadable project is not a destination: " + js(values));
+    assert(values.includes(destination));
+  } finally {
+    await rename(unreadable + "-moved", unreadable);
+  }
+  await open();
+  await evaluate(`(()=>{const e=document.querySelector(${js(MOVE + " [name=to_project]")});e.value=${js(destination)};
+    e.dispatchEvent(new Event("change",{bubbles:true}))})()`);
+  await wait(async () => !(await node(MOVE + " [name=parent]", "disabled")), "Destination parents loaded");
+  await rename(destination, destination + "-moved");
+  try {
+    await record(MOVE);
+    await ready(MOVE + " .refusal");
+    const refused = await evaluate(`document.querySelector(${js(MOVE + " .refusal")}).textContent`);
+    const origin = "http://127.0.0.1:" + fixture.port;
+    const direct = await (await fetch(origin + "/api/TaskService/taskShow", { method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" }, body: js({ project: destination, task: id }) })).json();
+    assert.equal(direct.code, "project_unavailable");
+    assert(refused.includes(direct.message) && refused.includes(direct.fix) && refused.includes("project_unavailable"), refused);
+    assert(!refused.includes("failed inside the daemon"), refused);
+  } finally {
+    await rename(destination + "-moved", destination);
+  }
+  await click(MODAL + " .close-x");
+  await navigate(base);
+}
+
 /** Someone else answers a decision whose card only holds a selection: the plain answered card, no conflict line. */
 async function answeredElsewhere(base, api, fixture) {
   const project = fixture.projects.BCN;
@@ -1078,7 +1260,23 @@ async function answeredWhileTyping(base, api, fixture) {
   await reopen();
 
   await open();
+  await click(option(dialog, 1));
+  await type(reason(dialog), REASON);
   await click(option(dialog, 0));
+  const answerField = dialog + ' textarea[name="answer"]';
+  await type(answerField, WRITTEN);
+  await click(dialog + " [data-toggle-written]");
+  assert(await evaluate('!window.dispatchEvent(new Event("beforeunload",{cancelable:true}))'), "The unsent answer remains guarded");
+  assert(await evaluate("document.querySelector(" + js(option(dialog, 1)) + ").checkVisibility()"));
+  assert.equal(await node(dialog + " button[type=submit]", "disabled"), true);
+  await click(option(dialog, 2));
+  await click(option(dialog, 0));
+  assert.equal(await node(answerField, "value"), WRITTEN);
+  assert.equal(await node(reason(dialog), "value"), REASON, "Retain the rationale when switching to a custom answer");
+  await cancel(dialog);
+  await click(option(dialog, 0));
+  assert.equal(await node(answerField, "value"), "");
+  assert.equal(await node(reason(dialog), "value"), "");
   await type(reason(dialog), REASON);
   await api("task_answer", { ...argumentsFor(project, id), answer: 2, author: AGENT });
   await reload();
@@ -1102,7 +1300,7 @@ async function phoneMenu(base, fixture) {
   await ready(CARDS);
   await click("#top .browse");
   await ready('#sidebar[data-sheet="open"]');
-  const menu = "#sidebar .wsnav.sheet-only";
+  const menu = "#sidebar .wsnav";
   await contains(menu, "Needs you");
   await contains(menu, "Decisions");
   await contains(menu, "Timeline");
@@ -1131,15 +1329,59 @@ async function startEmpty() {
   return base;
 }
 
+const METRIC_COLOURS = {
+  light: { you:"rgb(99, 56, 196)", blocked:"rgb(197, 40, 32)", waiting:"rgb(99, 56, 196)", active:"rgb(0, 107, 112)", zero:"rgb(89, 101, 119)", line:"rgb(221, 226, 234)" },
+  dark: { you:"rgb(191, 166, 255)", blocked:"rgb(245, 136, 128)", waiting:"rgb(191, 166, 255)", active:"rgb(79, 209, 203)", zero:"rgb(138, 151, 168)", line:"rgb(35, 45, 59)" },
+};
+
+/** Per tone: edge and value colour; a zero metric loses its tone and takes the faint value on a line edge. */
+async function metricColours() {
+  for (const [scheme, colours] of Object.entries(METRIC_COLOURS)) {
+    await cdp("Emulation.setEmulatedMedia", { features:[{ name:"prefers-color-scheme", value:scheme }] });
+    const metrics = await evaluate(`[...document.querySelectorAll(".metrics .metric")].map((m)=>{
+      const s=getComputedStyle(m);return {tone:m.dataset.tone,zero:m.hasAttribute("data-zero"),value:getComputedStyle(m.querySelector("strong")).color,
+        count:m.querySelector("strong").textContent,edge:s.boxShadow}})`);
+    assert(metrics.length === 4, "Four metrics in " + scheme);
+    for (const metric of metrics) {
+      assert.equal(metric.zero, metric.count === "0", "data-zero follows the value " + js(metric));
+      const edge = metric.zero ? colours.line : colours[metric.tone];
+      assert.equal(metric.value, metric.zero ? colours.zero : colours[metric.tone], "Metric value " + scheme + " " + js(metric));
+      assert.equal(metric.edge, edge + " 0px 2px 0px 0px inset", "Metric edge " + scheme + " " + js(metric));
+    }
+  }
+  await cdp("Emulation.setEmulatedMedia", { features:[{ name:"prefers-color-scheme", value:"" }] });
+}
+
 async function calm(base) {
   await navigate(base);
   await contains(NEEDS + " [data-calm] h3", "Nothing needs you right now");
+  assert(await evaluate("getComputedStyle(document.querySelector('[data-calm] .calm')).textAlign==='center'"));
   await contains(NEEDS + " [data-calm] p",
     "No open decisions, no blocked tasks and no flows waiting on a reply. New ones appear here as agents work.");
   assert(!(await exists(NEEDS + " [data-group]")), "Groups without rows stay out of the page");
-  assert.deepEqual(await evaluate(`['decisions','blocked','waiting'].map(k=>
-    document.querySelector(${js(NEEDS)}+' [data-count='+k+']').tagName)`), ["SPAN", "SPAN", "SPAN"]);
+  assert.equal(await exists(".metrics .needs-jump"), false);
+  await metricColours();
   await screen(EMPTY_KNOWN);
+}
+
+/** S25: an unreadable project in scope replaces the calm panel with its read error at the head of the queue. */
+async function calmUnreadable(base) {
+  const path = join(directory, "HRB");
+  await rename(path, path + "-moved");
+  try {
+    await navigate(base);
+    await contains(NEEDS + " .queue .needs-read-errors .readerr", "HRB could not be read: ");
+    assert(!(await exists(NEEDS + " [data-calm]")), "The calm panel is not rendered beside an unreadable project");
+    assert.equal(await evaluate("document.querySelector('.queue').firstElementChild.matches('.needs-read-errors')"), true);
+    await navigate(base + "?" + new URLSearchParams({ project: path }));
+    await contains("#view .project-callout h2", "This project could not be read");
+    assert(!(await exists("#view [data-calm]")), "The project scope shows no calm panel");
+  } finally {
+    await rename(path + "-moved", path);
+  }
+  await navigate(base);
+  await contains(NEEDS + " [data-calm] h3", "Nothing needs you right now");
+  assert(!(await exists(NEEDS + " .needs-read-errors .readerr")), "A readable project has no read error");
 }
 
 async function needsDecisionCap(base) {
@@ -1149,20 +1391,20 @@ async function needsDecisionCap(base) {
     project, type: "decision", title: "Decision " + n, options: ["Yes", "No"], author: AGENT,
   });
   const more = NEEDS + " [data-more]";
-  const badge = "#top .views a[href='/'] .count-you";
+  const badge = "#sidebar .views a[href='/'] .count-you";
   async function check(total) {
     const extra = total - NEEDS_DECISION_LIMIT;
     const header = total + (total === 1 ? " decision" : " decisions");
-    await wait(async () => await text(NEEDS + " [data-count=decisions]") === header, header);
+    await wait(async () => await text(NEEDS + " [data-count=decisions]") === String(total), header);
     assert.equal(await text(badge), String(total));
     assert.equal(await attr('#sidebar [data-project=' + js(project) + '] .count-you', "title"),
       total + (total === 1 ? " open decision" : " open decisions"));
     const status = await api("project_status", { all: true });
     assert.deepEqual(await shown(), status.decisions_open.slice(0, NEEDS_DECISION_LIMIT).map((q) => [q.project, q.id]));
-    assert.equal(await evaluate(`document.querySelectorAll(${js(more)}).length`), Number(extra > 0));
+    assert.equal(await evaluate(`document.querySelectorAll(${js(more)}).length`), 1);
     if (extra > 0) {
       assert.equal(await attr(more, "data-more"), String(extra));
-      assert.equal(await text(more + ":last-child"), "Show " + extra + " more in Decisions");
+      assert.equal(await text(more + ":last-child"), "All decisions →");
     }
   }
   await add(1);
@@ -1180,7 +1422,7 @@ async function needsDecisionCap(base) {
     const [[, task]] = await shown();
     await api("task_answer", { project, task, answer: 1, author: OWNER });
     await check(total);
-    assert(await exists(total === 7 ? more + ":focus" : NEEDS + " [data-group=decisions] h2:focus"));
+    assert(await exists(more + ":focus"));
   }
   await add(9);
   await check(7);
@@ -1188,7 +1430,7 @@ async function needsDecisionCap(base) {
     const {updateMoreDecisions}=await import("/admin/decision.js");
     const link=document.querySelector(${js(more)});
     link.focus();
-    updateMoreDecisions(link.parentNode,link,0,0);
+    updateMoreDecisions(link,0,0);
   })()`);
   assert(await exists(NEEDS + " h1:focus"), "A refresh that empties the section focuses the page heading");
 }
@@ -1201,17 +1443,28 @@ const OPTIONS = EDIT + " .option-row textarea";
 
 async function decisionActions(state) {
   await ready(MENU);
-  assert.equal(await exists(BAR + " > button:not(.close-x)"), state === "answered");
+  assert.equal(await exists(BAR + " > [data-action=R]"), state === "answered");
+  assert.equal(await exists(BAR + " > [data-action=e]"), state === "open");
+  assert.equal(await exists(BAR + " > [data-action=m]"), state !== "historical");
   await click(MENU);
   const entries = await evaluate(`[...document.querySelectorAll(${js(BAR + " [role=menuitem]")})]
     .map(e=>[e.firstChild.textContent,e.getAttribute("aria-disabled"),e.querySelector("small")?.textContent])`);
+  const reason = state === "historical" ? ["true", "Archived branch is read-only"] : [null, null];
+  const root = await exists(SECONDARY + " [role=tab][data-tab=log]");
   assert.deepEqual(entries, [
+    [state === "open" ? "Write an answer" : "Reopen decision", state === "historical" ? "true" : null,
+      state === "historical" ? "Archived branch is read-only" : null],
+    ["Add note", ...reason],
+    ...root ? [["Append log", ...reason]] : [],
     ["Edit question & options", state === "open" ? null : "true", state === "answered"
       ? "Reopen the decision before editing" : state === "open" ? null : "Archived branch is read-only"],
+    ["Add a subtask", ...reason],
+    ["Link to another task", ...reason],
+    ...await exists(SECONDARY + " [data-edge]") ? [["Remove a link…", ...reason]] : [],
     ["Move to another parent or project", state === "historical" ? "true" : null,
       state === "historical" ? "Archived branch is read-only" : null],
   ]);
-  await click(MENU);
+  await click(BAR + " .menu-heading button");
 }
 
 async function rejectChangedOptions(selector) {
@@ -1223,6 +1476,160 @@ async function rejectChangedOptions(selector) {
   assert(!requests.some(request => request.url.endsWith("/taskAnswer")));
   await focusIn(notice);
   assert(!await exists(selector + " .confirm"));
+}
+
+const HELD_MS = 600;
+const mouse = (type, point) => cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Presses on target and marks the node whose replacement the checks watch; the pointer stays down. */
+async function pressTarget(target, marker) {
+  const point = await wait(() => clickPoint(target), "Clickable " + target);
+  await evaluate(`window.__held=document.querySelector(${js(marker)})`);
+  await mouse("mouseMoved", point);
+  await evaluate(`document.addEventListener("pointerdown",(e)=>{window.__pointerId=e.pointerId},{once:true,capture:true})`);
+  await mouse("mousePressed", point);
+  return point;
+}
+
+async function assertNotReplaced(marker, message) {
+  await pause(HELD_MS);
+  assert(await evaluate(`window.__held===document.querySelector(${js(marker)})`), message);
+}
+
+/** Presses on target, writes through the daemon while the pointer is down, and checks that no render replaced the nodes meanwhile. */
+async function pressDuringWrite(target, write, marker) {
+  const point = await pressTarget(target, marker);
+  await write();
+  await assertNotReplaced(marker, "No render replaces " + marker + " while the pointer is pressed");
+  return point;
+}
+
+const HELD_RELEASE_DEADLINE_MS = 2000;
+async function heldRefresh(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const { id: task } = await api("task_add", { project, type: "task", title: "Pressed row", author: AGENT });
+  const row = "#view [role=treeitem][data-task-id=" + js(task) + "]";
+  const route = () => evaluate("Object.fromEntries(new URL(location.href).searchParams)");
+  for (const ending of ["release", "pointercancel"]) {
+    const title = "Pressed row " + ending;
+    await navigate(address(base, { project }));
+    await ready(row);
+    const point = await pressDuringWrite(row, () => api("task_update", { ...argumentsFor(project, task), title, author: AGENT }),
+      "#view .tree-rows");
+    if (ending === "release") {
+      await mouse("mouseReleased", point);
+      await wait(async () => (await route()).task === task, "The pressed row opens");
+      await contains(row, title);
+    } else {
+      await evaluate(`document.dispatchEvent(new PointerEvent("pointercancel",{pointerId:window.__pointerId,pointerType:"mouse",bubbles:true}))`);
+      // The deadline lies below the hold's time limit, so the limit alone cannot satisfy the check.
+      await waitWithin(HELD_RELEASE_DEADLINE_MS, async () => (await text(row))?.includes(title),
+        "The held render applies on pointercancel while the button is down, before the hold's time limit");
+      await mouse("mouseReleased", point);
+    }
+    await navigate(base);
+  }
+
+  // A press that starts while the refresh's read is in flight.
+  const title = "Pressed row, read in flight";
+  await navigate(address(base, { project }));
+  await ready(row);
+  let armed = false;
+  let held = false;
+  const read = await interceptRequests("*/api/TaskService/taskList*", () => {
+    if (!armed || held) return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    armed = true;
+    await api("task_update", { ...argumentsFor(project, task), title, author: AGENT });
+    await wait(() => held, "The refresh's read is held");
+    const point = await pressTarget(row, "#view .tree-rows");
+    await read.release();
+    await assertNotReplaced("#view .tree-rows", "No render replaces the rows when the read returns during a press");
+    await mouse("mouseReleased", point);
+    await wait(async () => (await route()).task === task, "The row pressed during the read opens");
+    await contains(row, title);
+  } finally {
+    await read.remove();
+  }
+  await navigate(base);
+
+  const { id: decision } = await api("task_add", { project, type: "decision", title: "Pressed decision", options: ["One", "Two"], author: AGENT });
+  const selector = card(project, decision);
+  await navigate(address(base, { view: "decisions" }));
+  await reveal(selector);
+  const point = await pressDuringWrite(selector + " .decision-open", () => api("task_update",
+    { ...argumentsFor(project, decision), title: "Pressed decision, revised", author: AGENT }), "#view .dcard");
+  await mouse("mouseReleased", point);
+  await ready(MODAL);
+  await contains(MODAL, "Pressed decision, revised");
+  await click(CLOSE);
+  await gone(MODAL);
+}
+
+/** An open Actions menu is an interaction in progress: a refresh that changes what the menu lists waits for it to close. */
+const ACTIONS_BUTTON = MODAL + " [data-dialog=task] .task-actions > .menu-wrap > button";
+const ACTIONS_MENU = MODAL + " [data-dialog=task] .task-actions [role=menu]";
+const menuOpen = () => evaluate(`(()=>{const m=document.querySelector(${js(ACTIONS_MENU)});return Boolean(m&&m.checkVisibility())})()`);
+const escape = () => key("Escape", 27);
+
+async function heldMenu(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  for (const closing of ["item", "escape", "pressed"]) {
+    const { id: parent } = await api("task_add", { project, type: "task", title: "Menu parent " + closing, author: AGENT });
+    const { id: task } = await api("task_add", { project, type: "task", title: "Menu child " + closing, author: AGENT });
+    await navigate(address(base, { project, tproject: project, task, dtab: "work" }));
+    await ready(ACTIONS_BUTTON);
+    const move = () => api("task_move", { project, task, parent, author: AGENT });
+    if (closing === "pressed") {
+      const point = await wait(() => clickPoint(ACTIONS_BUTTON), "Clickable " + ACTIONS_BUTTON);
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      await move();
+      await pause(HELD_MS);
+      await mouse("mouseReleased", point);
+      await pause(HELD_MS);
+      assert(await menuOpen(), "The menu opened by a press with a refresh pending stays open");
+    } else {
+      await click(ACTIONS_BUTTON);
+      await wait(menuOpen, "The Actions menu opens");
+      await move();
+      await pause(HELD_MS);
+      assert(await menuOpen(), "A refresh that changes the menu does not close it under the user");
+    }
+    if (closing === "item") {
+      await click(ACTIONS_MENU + ' [role=menuitem][data-key=m]');
+      await ready(MODAL + " [data-form=move]");
+      await click(CLOSE);
+    } else {
+      await escape();
+    }
+    await contains(MODAL + " [data-dialog=task]", parent);
+    await mouse("mouseMoved", { x: 0, y: 0 });
+    await navigate(base);
+  }
+}
+
+/** A project registered elsewhere re-renders the page; an open menu holds that render too. */
+async function heldMenuProjectChange(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const { id: task } = await api("task_add", { project, type: "task", title: "Menu beside a new project", author: AGENT });
+  await navigate(address(base, { project, tproject: project, task, dtab: "work" }));
+  await ready(ACTIONS_BUTTON);
+  await click(ACTIONS_BUTTON);
+  await wait(menuOpen, "The Actions menu opens");
+  const added = join(directory, "Registered while a menu is open");
+  await mkdir(added);
+  await api("project_add", { project: added, key: "MNU" });
+  await pause(HELD_MS);
+  assert(await menuOpen(), "A project registered elsewhere does not close the open menu");
+  assert(!await exists('#sidebar .proj-entry[data-project=' + js(added) + "]"), "The sidebar waits for the menu to close");
+  await escape();
+  await ready('#sidebar .proj-entry[data-project=' + js(added) + "]");
+  await navigate(base);
 }
 
 async function editDuringAnswer(base, api, fixture) {
@@ -1299,11 +1706,9 @@ async function listOptions(base, api, fixture) {
     await contains(selector + " .confirm b", label);
     await type(reason(selector), REASON);
     if (replacement !== null) {
-      const clock = '#sidebar [data-project=' + js(project) + '] time';
-      await ready(clock);
-      const before = await attr(clock, "datetime");
+      const refreshed = await watchOverview(project);
       await api("task_update", { ...ref, options: [replacement, "Bravo"], author: AGENT });
-      await wait(async () => await exists(clock) && await attr(clock, "datetime") !== before, "Overview receives option edit");
+      await refreshed("Overview receives option edit");
       assert.equal(await node(reason(selector), "value"), REASON);
       await rejectChangedOptions(selector);
       assert.equal((await api("task_show", ref)).resolution, "open");
@@ -1333,7 +1738,7 @@ async function decisionLifecycle(base, api, fixture) {
   const show = id => navigate(address(base, { project, tproject: project, decision: id }));
   const openForm = async kind => {
     await click(MENU);
-    await click(BAR + " [role=menuitem]:" + (kind === "edit" ? "first" : "last") + "-child");
+    await click(BAR + " [data-key=" + (kind === "edit" ? "e" : "m") + "]");
     await ready(kind === "edit" ? EDIT : MOVE);
   };
   const values = () => evaluate(`[...document.querySelectorAll(${js(OPTIONS)})].map(e=>e.value)`);
@@ -1361,7 +1766,9 @@ async function decisionLifecycle(base, api, fixture) {
   await click(card + " .dd button");
   await contains(card + " .dd em", "end");
   const calls = await captureRequests(async () => {
-    await click(BAR + " > button:not(.close-x)");
+    await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"R",bubbles:true,cancelable:true}))');
+    await ready(card + " [data-reopen-review]");
+    await record(card + " [data-reopen-review]");
     await ready(option(card, 2));
   });
   const request = readRequest(calls.find(r => r.url.endsWith("/taskReopen")).postData);
@@ -1369,6 +1776,10 @@ async function decisionLifecycle(base, api, fixture) {
   assert.deepEqual(request.author, OWNER);
   assert.match(request.request_key, /^[0-9a-f-]{36}$/);
   await decisionActions("open");
+  await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"w",bubbles:true,cancelable:true}))');
+  await ready(card + " textarea[name=answer]");
+  assert(await evaluate("document.activeElement.matches('textarea[name=answer]')"));
+  await cancel(card);
   for (const [edit, dirty] of [["replace", true], ["remove", true], ["remove", false], ["replace", false], ["title", false]]) {
     const id = await add({ type: "decision", options: ["Alpha", "Bravo", "Charlie"] });
     const ref = argumentsFor(project, id);
@@ -1439,12 +1850,12 @@ async function decisionLifecycle(base, api, fixture) {
     await save(EDIT, () => contains(conflict, suffix));
     await contains(conflict, "Options");
     if (suffix === "reload") {
-      await click(conflict + " .form-buttons button:last-child");
+      await click(conflict + " .form-buttons button:first-child");
       await gone(conflict);
       assert.deepEqual(await values(), saved);
     } else {
       const calls = await captureRequests(async () => {
-        await click(conflict + " .primary");
+        await click(conflict + " .you");
         await gone(EDIT);
       });
       const overwrite = readRequest(calls.find(r => r.url.endsWith("/taskUpdate")).postData);
@@ -1472,7 +1883,8 @@ async function decisionLifecycle(base, api, fixture) {
   await select("parent", parent);
   await record(MOVE);
   await gone(MOVE);
-  await ready(crumb + " nav button");
+  await ready(MODAL + " .task-path nav button");
+  assert.equal(await text(MODAL + " .task-path nav button"), parent);
   assert.equal((await read()).parent, parent);
   await openForm("move");
   await select("to_project", destination);
@@ -1518,7 +1930,7 @@ async function taskDecisionRedirect(base, fixture) {
     await ready(MODAL + " [data-dialog=loading]");
     await click(CLOSE);
     await gone(MODAL);
-    await click('#top .views a[href="/?view=timeline"]');
+    await click('#sidebar .views a[href="/?view=timeline"]');
     await ready("#view [data-view=timeline]");
     await evaluate(`(()=>{
       const json=Response.prototype.text;
@@ -1557,7 +1969,7 @@ try {
   let round = 0;
   await forEachLayout(async ({ width }) => {
     await needs(base, api, fixture, width);
-    if (width === PHONE_WIDTH) {
+    if (width === PHONE_DEVICE_WIDTH) {
       await phoneMenu(base, fixture);
       await longOption(base, api, fixture);
     } else {
@@ -1575,6 +1987,7 @@ try {
       await readFailsAfterAnswer(base, api, fixture);
       await refreshDuringSubmit(base, api, fixture);
       await answeredElsewhere(base, api, fixture);
+      await listCardKeys(base, api, fixture);
       await answeredWhileTyping(base, api, fixture);
       await cardScopes(base, api, fixture, round);
       await conflictAndMissing(base, api, fixture, width);
@@ -1585,10 +1998,17 @@ try {
       }
     }
     await calm(empty);
+    await calmUnreadable(empty);
   }, { phone: true });
   await decisionLifecycle(base, api, fixture);
+  await moveDestinations(base, api, fixture);
+  await dialogReopen(base, api, fixture);
+  await blockedAndWaiting(base, api, fixture);
   await listOptions(base, api, fixture);
   await editDuringAnswer(base, api, fixture);
+  await heldRefresh(base, api, fixture);
+  await heldMenu(base, api, fixture);
+  await heldMenuProjectChange(base, api, fixture);
   await needsDecisionCap(empty);
   assert.deepEqual(errors, []);
   console.log("Verified Needs you, Decisions, decision answers and history, paging, live drafts, and phone navigation.");

@@ -42,20 +42,37 @@ test("Markdown handles large unmatched delimiter runs without repeated suffix sc
 const app = await readFile(new URL("../src/admin/app.js", import.meta.url), "utf8");
 const restore = app.slice(app.indexOf("  function applyRestore("), app.indexOf("  function confirmNavigation("));
 const queue = app.slice(app.indexOf("  function enqueue("), app.indexOf("  function onSnapshot("));
-const createQueue = new Function("state", "api", "DAEMON_UNREACHABLE", "viewRoot", "drafts",
-  "idle", "loadOverview", "renderNav", "window", restore + queue + "\nreturn { enqueue, applyRestore };");
+const COLLABORATORS = "api, DAEMON_UNREACHABLE, viewRoot, drafts, idle, loadOverview, renderNav, window, updateZone, interactionIdle, interacting";
+const buildQueue = new Function("state", "collaborators",
+  "const { " + COLLABORATORS + " } = collaborators;\n" + restore + queue + "\nreturn { enqueue, applyRestore };");
+const quiet = Object.freeze({
+  api: {}, DAEMON_UNREACHABLE, viewRoot: {}, drafts: { dirty: () => false }, idle: async () => {},
+  loadOverview: async () => true, renderNav: () => {}, window: {}, updateZone: () => {},
+  interactionIdle: async () => {}, interacting: () => false,
+});
+const createQueue = (state, collaborators) => buildQueue(state, { ...quiet, ...collaborators });
+/** The shell's state with the shape app.js gives it. */
+const shellState = (fields) => ({
+  queue: { pending: null, running: null }, layers: [], restore: null,
+  press: { pointers: new Set(), timer: 0, released: null, release: null, skipped: false, panels: new Set() },
+  ...fields,
+});
 
 test("a refresh skipped for a dirty draft cannot defer scroll restoration until the draft closes", async () => {
   const project = "BCN";
-  const state = {
-    queue: { pending: null, running: null }, route: { project }, overview: { status: { projects: [{ project }] } },
-    mounted: { view: { refresh: async () => {} }, stale: new Set(), loading: false }, layers: [],
+  const state = shellState({
+    route: { project }, overview: { status: { projects: [{ project }] } },
+    mounted: { view: { refresh: async () => {} }, stale: new Set(), loading: false },
     restore: { scroll: 0, focus: null },
-  };
+  });
   let scroll;
+  let measured = false;
   let dirty = true;
-  const { enqueue, applyRestore } = createQueue(state, {}, DAEMON_UNREACHABLE, {}, { dirty: () => dirty },
-    async () => {}, async () => true, () => {}, { scrollTo: (_, y) => { scroll = y; } });
+  const { enqueue, applyRestore } = createQueue(state, {
+    drafts: { dirty: () => dirty },
+    window: { scrollTo: (_, y) => { assert(measured); scroll = y; } },
+    updateZone: () => { measured = true; },
+  });
   const pending = enqueue({ fetch: true, projects: null, view: true, layers: new Set() });
   applyRestore();
   assert.equal(scroll, 0);
@@ -79,7 +96,7 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
         return Response.json({ task: {
           project, id: "BCN-T-1", type: "task", title: "Read", status: "planned", revision: "1",
           archived: false, historical: false, needsInput: false, root: { id: "BCN-T-1", title: "Read" },
-          counts: { children: "0", decisions: "0", notes: "0", logs: "0", artifacts: "0", links: "0" },
+          counts: { childDone: "0", childTotal: "0", children: "0", decisions: "0", notes: "0", logs: "0", artifacts: "0", links: "0" },
           branchCounts: { decisions: "0", openDecisions: "0", artifacts: "0" }, ancestors: [], ancestorsOmitted: "0",
         } });
       }
@@ -90,7 +107,7 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
         await held.promise;
       }
       return Response.json({ items: [], unavailable: [] });
-    }, { host: "localhost" });
+    });
     let filter = {};
     const panel = { el: { isConnected: true }, refresh: () => api.call("timeline", filter) };
     const root = { contains: (el) => el === panel.el };
@@ -100,13 +117,12 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
       if (task) await api.call("task_show", { project, task: "BCN-T-1" });
       await panel.refresh(change);
     } };
-    const state = {
-      queue: { pending: null, running: null }, route: { project }, overview: { status: { projects: [{ project }] } },
-      restore: null, mounted: task ? null : { view, stale: new Set() },
+    const state = shellState({
+      route: { project }, overview: { status: { projects: [{ project }] } },
+      mounted: task ? null : { view, stale: new Set() },
       layers: task ? [{ kind: "dialog", object: view, ref: { project }, handle: { root: () => root }, stale: new Set() }] : [],
-    };
-    const { enqueue } = createQueue(state, api, DAEMON_UNREACHABLE, root, { dirty: () => false },
-      async () => {}, async () => true, () => {});
+    });
+    const { enqueue } = createQueue(state, { api, viewRoot: root });
     const live = () => enqueue({ fetch: true, projects: new Set([project]), view: false, layers: new Set() });
     if (owner === "opening task") {
       held.resolve();
@@ -138,7 +154,7 @@ test("service client preserves sparse changes and a typed revision conflict", as
       code: "conflict", message: "The revision changed.", fix: "Reload",
       detail: { currentRevision: "18", changedFields: ["next"] },
     }, { status: 409 });
-  }, { host: "localhost" });
+  });
   await assert.rejects(api.call("task_update", {
     project: "/p", task: "BCN-T-1", author: { kind: "owner" }, if_revision: 17, next: null, request_key: "edit",
   }), error => {
@@ -153,7 +169,7 @@ test("service client preserves sparse changes and a typed revision conflict", as
 test("portal rejects unsafe integers and distinguishes HTTP errors from domain failures", async () => {
   const api = createApi(async path => path.endsWith("/taskList")
     ? Response.json({ generation: "9007199254740993", items: [] })
-    : Response.json({ code: "unexpected" }, { status: 503 }), { host: "localhost" });
+    : Response.json({ code: "unexpected" }, { status: 503 }));
   await assert.rejects(api.call("task_list", { all: true }), RangeError);
   await assert.rejects(api.call("task_list", { limit: Number.MAX_SAFE_INTEGER + 1 }), /MAX_SAFE_INTEGER/);
   await assert.rejects(api.settings(), api.isUnreachable);

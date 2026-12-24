@@ -3,18 +3,18 @@
 // router memory, modal layers and the dialog return, zone labels, refused registrations.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stopProcess } from "./support/browser.mjs";
+import { PHONE_DEVICE_WIDTH } from "./support/design.mjs";
 import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
-const PHONE_WIDTH = 390;
-const PHONE = Object.freeze({ width: PHONE_WIDTH, height: 844 });
+const PHONE = Object.freeze({ width: PHONE_DEVICE_WIDTH, height: 844 });
 const DESKTOP = Object.freeze({ width: 1440, height: 900 });
-const SIDEBAR_PLUS = "Register a project from the sidebar";
+const SIDEBAR_PLUS = "Register project from the sidebar";
 const RELATIVE_FIX = "Give an absolute path.";
 const DIRECTORY_FIX = "Give the absolute path of an existing directory.";
 // How long a held request stays held before the check concludes the page waits for it.
@@ -32,7 +32,41 @@ const TITLES = Object.freeze({
   flows: "All flows",
   projects: "All projects",
 });
-const READ_FIX = "Check the project folder, restore access and refresh.";
+const READ_FIX = "Check the project folder and restore access, or restore the .ori folder and its ledger from a consistent backup, then retry.";
+const KEY_LIST = Object.freeze([
+  ["Navigation", [["Needs you / Decisions / Timeline / All tasks / All flows / All projects", "1 – 6"], ["Projects", "p"], ["Register project", "R"], ["Move the selection", "↑ ↓ · k j"],
+    ["Open the selected row", "Enter"], ["Tree: collapse or go to the parent / expand or enter", "← / →"],
+    ["Tab bar: previous / next tab", "← / →"], ["Browser history back", "Alt+←"], ["Search", "/"],
+    ["Command palette", "Ctrl/⌘+K · :"], ["Back or close", "Esc"], ["Key list", "?"]]],
+  ["Task keys", [["Actions", "a"], ["Edit fields / Change status", "e / s"], ["Add note / Append log", "c / L"],
+    ["Add a subtask", "n"], ["Link to another task / Remove a link…", "l / u"],
+    ["Move to another parent or project / Archive branch", "m / x"],
+    ["Write an answer", "w"], ["Reopen decision / Restore branch", "R"], ["New task", "N"]]],
+]);
+async function checkListedKeys(sections) {
+  const source = name => readFile(new URL("../src/admin/" + name + ".js", import.meta.url), "utf8");
+  const app = await source("app");
+  const task = await source("task");
+  const keys = (text, pattern) => [...text.matchAll(pattern)].map(match => match[1]);
+  const views = JSON.parse(app.match(/const VIEWS = Object.freeze\((\[.*\])\)/)[1]);
+  const handled = new Set([
+    ...keys(app, /label: "[^"]+", key: "([^"]+)"/g),
+    ...views.map((_, index) => String(index + 1)),
+    ...keys(app.slice(app.indexOf("const KEY_ACTIONS"), app.indexOf("document.addEventListener(\"keydown\"")), /\bkey: "([^"]+)"/g),
+    ...keys(app.slice(app.indexOf("const key = event.key;")), /\bkey(?: === |: )"([^"]+)"/g),
+    ...keys(task, /(?:item|form|shortcuts\.set)\("([^"]+)"/g),
+    ...keys(app, /event.key.toLowerCase\(\) !== "(.)"/g).map(key => "Ctrl/⌘+" + key.toUpperCase()),
+  ]);
+  const menuWords = sections.find(([title]) => title === "Task keys")[1].flatMap(([label]) => label.split(" / "))
+    .filter((word) => !["Actions", "New task"].includes(word));
+  for (const word of menuWords) assert(task.includes('"' + word + '"'), "The key list says '" + word + "' as the actions menu does");
+  // Native navigation and the tree and tab handlers are outside the global dispatcher.
+  const local = new Set(["↑", "↓", "←", "→", "Enter", "Alt+←"]);
+  const listed = sections.flatMap(([, rows]) => rows.flatMap(([, label]) =>
+    label.replace("1 – 6", "1 2 3 4 5 6").replace("Esc", "Escape").split(/ · | \/ | /)));
+  assert.deepEqual(new Set(listed.filter(key => !local.has(key))), handled);
+}
+
 const NO_DATA = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
 const js = JSON.stringify;
 
@@ -125,6 +159,7 @@ async function emptyWorkspace() {
       await wait(() => evaluate(`document.querySelector('#view section[data-view=${view}][data-empty]')?.querySelector('h1')?.textContent===${js(TITLES[view])}`), "Empty " + view);
       const text = await evaluate("document.querySelector('#view').innerText");
       assert(text.includes(view === "timeline" ? "No events yet." : "Register a project to start"), text);
+      if (view !== "timeline") assert(await evaluate("document.querySelector('#view .empty-workspace .btn.you').checkVisibility()"));
       assert.equal(await evaluate("document.querySelectorAll('#view [data-zone]').length"), 1, "Zone label on the empty workspace");
       await zonesAre(0, "No visible zone label without a visible time");
       assert(await evaluate("document.querySelector('#sidebar').innerText.includes('No projects yet. Register a directory to start its ledger.')"));
@@ -136,7 +171,7 @@ async function emptyWorkspace() {
   await viewIs("needs");
   const alpha = join(directory, "Alpha");
   await mkdir(alpha);
-  const plus = "#sidebar .side-head button";
+  const plus = "#sidebar .side-head .link-btn";
   await press(plus);
   await wait(() => modalRoot("form[data-form=register]"), "Register form");
   assert(await focused("input[name=project]"), "Directory field focused");
@@ -247,7 +282,7 @@ async function expected(api) {
     cursor = page.next_cursor;
   } while (cursor);
   return {
-    badge: status.counts.open_decisions + flows.filter((f) => f.state === "waiting").length,
+    badge: status.counts.attention,
     open_decisions: status.counts.open_decisions,
     pages: { tasks: status.counts.open_tasks, flows: flows.filter((f) => f.state !== "closed").length, projects: status.counts.projects },
     projects: status.projects,
@@ -256,25 +291,27 @@ async function expected(api) {
 
 async function sidebar(fixture, want) {
   const entries = await evaluate(`[...document.querySelectorAll('#sidebar .proj-entry')].map((e)=>({project:e.dataset.project,
-    mark:e.querySelector('.mark').textContent,name:e.querySelector('b').textContent,line:e.querySelector('small').innerText,
-    timeText:e.querySelector('small time')?.innerText??null,timeTitle:e.querySelector('small time')?.title??null,
-    count:e.querySelector('.count-you')?.textContent??null}))`);
+    mark:e.querySelector('.mark').textContent,name:e.querySelector('b').textContent,height:e.querySelector('a').getBoundingClientRect().height,
+    count:e.querySelector('.count-you')?.textContent??null,title:e.querySelector('.count-you')?.title??null}))`);
+  const total = (title) => title.split(", ").reduce((sum, part) => sum + Number.parseInt(part, 10), 0);
+  const nav = await evaluate(`(b=>[b.textContent,b.title])(document.querySelector("#sidebar .views a[href='/'] .count-you"))`);
+  assert.equal(total(nav[1]), Number(nav[0]), "The Needs you tooltip adds up to its badge: " + nav[1]);
+  for (const entry of entries.filter((e) => e.count !== null && e.count !== "!")) {
+    assert.equal(total(entry.title), Number(entry.count), "The project tooltip adds up to its badge: " + entry.title);
+  }
   const names = Object.fromEntries(Object.entries(fixture.projects).map(([name, path]) => [path, name]));
   assert.deepEqual(entries.map((e) => e.project).sort(), want.projects.map((p) => p.project).sort());
   for (const row of want.projects) {
     const entry = entries.find((e) => e.project === row.project);
     assert.equal(entry.name, names[row.project]);
     assert.equal(entry.mark, row.key.slice(0, 2));
-    assert.equal(entry.count, row.open_decisions ? String(row.open_decisions) : null);
-    if (row.last_activity_at) {
-      assert(entry.timeText && !entry.line.startsWith("Last change"), "Concise relative sidebar subtitle: " + js(entry));
-      assert(entry.timeTitle?.startsWith("Last change "), "Sidebar time title starts with Last change: " + js(entry));
-    } else {
-      assert.equal(entry.line, "No tasks yet", js(entry));
-    }
+    assert.equal(entry.count, row.attention ? String(row.attention) : null, entry.name);
+    assert(entry.height > 0 && entry.height <= 40, "One compact project row: " + js(entry));
   }
-  assert.equal((entries.find((e) => e.name === "HRB")).line, "No tasks yet");
-  const pages = await evaluate(`Object.fromEntries([...document.querySelectorAll('#sidebar .wsnav:not(.sheet-only) a')].map((a)=>
+  assert.deepEqual(await evaluate(`(()=>{const button=document.querySelector("#sidebar .side-head .link-btn"),head=button.parentElement;
+    return {text:button.textContent,title:button.title,clipped:head.scrollWidth>head.clientWidth||button.getBoundingClientRect().right>head.getBoundingClientRect().right};})()`),
+  { text: "+ Register project", title: "Register project", clipped: false }, "The sidebar registration button names the action and fits");
+  const pages = await evaluate(`Object.fromEntries([...document.querySelectorAll('#sidebar .wsnav:not(.views) a')].map((a)=>
     [new URL(a.href).searchParams.get('view'),a.querySelector('.n').textContent]))`);
   assert.deepEqual(pages, Object.fromEntries(Object.entries(want.pages).map(([k, v]) => [k, String(v)])));
 }
@@ -288,8 +325,8 @@ async function shellAlignment() {
     const brand=document.querySelector('#top a.brand');
     return {
       brandHref:brand?.getAttribute('href')??null,brandLabel:brand?.getAttribute('aria-label')??null,
-      brand:req('#top a.brand'),sidebar:req('#sidebar'),views:req('#top .views'),
-      firstTab:req('#top .views a:first-child'),main:req('#main'),h1:req('#view h1'),
+      brand:req('#top a.brand'),sidebar:req('#sidebar'),views:req('#sidebar .views'),
+      firstTab:req('#sidebar .views a:first-child'),main:req('#main'),h1:req('#view h1'),
     };})()`);
   assert.equal(boxes.brandHref, "/", "Brand is a home link");
   assert.equal(boxes.brandLabel, "Ori home", "Brand accessible label");
@@ -297,9 +334,10 @@ async function shellAlignment() {
     assert(boxes[key], "Missing visible shell element: " + key);
   }
   assert(Math.abs(boxes.brand.right - boxes.sidebar.right) <= 1, "R1 brand.right === sidebar.right: " + js(boxes));
-  assert(Math.abs(boxes.sidebar.right - 240) <= 1, "R1 sidebar width 240px: " + js(boxes.sidebar));
-  assert(Math.abs(boxes.views.left - boxes.main.left) <= 1, "R1 views.left === main.left: " + js(boxes));
-  assert(Math.abs(boxes.firstTab.left - boxes.h1.left) <= 1, "R2 first top tab left === h1 left: " + js(boxes));
+  assert(Math.abs(boxes.sidebar.right - 236) <= 1, "R1 sidebar width 236px: " + js(boxes.sidebar));
+  assert(boxes.views.right <= boxes.sidebar.right && boxes.views.left >= boxes.sidebar.left, "Views inside sidebar");
+  assert.equal(boxes.firstTab.left, boxes.views.left);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#sidebar .wsnav kbd')].map(k=>k.textContent)"), ["1","2","3","4","5","6"]);
 }
 
 async function views(base, want) {
@@ -307,7 +345,7 @@ async function views(base, want) {
   await viewIs("needs");
   await shellAlignment();
   if (want.open_decisions > 0) {
-    assert.equal(await evaluate("document.querySelector('#top .views a[href=\"/?view=decisions\"] .count-neutral')?.textContent??null"),
+    assert.equal(await evaluate("document.querySelector('#sidebar .views a[href=\"/?view=decisions\"] .count-neutral')?.textContent??null"),
       String(want.open_decisions), "Decisions top-bar count-neutral badge");
   }
   const links = [["decisions", want.open_decisions ? "Decisions " + want.open_decisions : "Decisions"], ["timeline", "Timeline"],
@@ -316,6 +354,10 @@ async function views(base, want) {
     await clickByName("link", name);
     await viewIs(view);
     assert.equal((await query()).view, view);
+    if (want.open_decisions > 0) {
+      const row = { decisions: ".dcard", timeline: ".timeline-event", tasks: ".row", flows: ".qrow", projects: ".workspace-project-row" };
+      await wait(() => evaluate("Boolean(document.querySelector(" + js("#view " + row[view]) + "))"), "Loaded " + view);
+    }
     await checkScreen(NO_DATA);
   }
   const order = ["needs", ...links.map(([view]) => view)];
@@ -352,7 +394,7 @@ async function search(base) {
   for (const modifier of ["ctrlKey", "metaKey"]) {
     assert.equal(await evaluate(`document.body.dispatchEvent(new KeyboardEvent("keydown",
       {key:"k",bubbles:true,cancelable:true,${modifier}:true}))`), false);
-    await wait(() => modalRoot("[data-dialog=search]"), "Search opens with " + modifier);
+    await wait(() => modalRoot("[data-dialog=palette]"), "Commands open with " + modifier);
     assert(await evaluate(`document.querySelector("dialog[open] .close-x").dispatchEvent(new KeyboardEvent("keydown",
       {key:"k",ctrlKey:true,bubbles:true,cancelable:true}))`), "Modal owns the keyboard");
     await escape();
@@ -368,7 +410,115 @@ async function search(base) {
   assert.deepEqual(await query(), { view: "decisions" });
 }
 
+async function commands(base, fixture) {
+  await navigate(base);
+  await viewIs("needs");
+  const command = "dialog[open] [data-dialog=palette] input";
+  const selection = "#command-list [aria-selected=true]";
+  const send = (name) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",
+    {key:${js(name)},bubbles:true,cancelable:true}))`);
+  const expect = (selector) => wait(() => modalRoot(selector), "Opened " + selector);
+  const close = async () => { await escape(); await modalClosed(); };
+  await wait(() => evaluate("document.querySelectorAll('.metric').length === 4"), "Four attention metrics");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.metric a')].map(a=>Object.fromEntries(new URL(a.href).searchParams))"),
+    [{ view: "decisions", scope: "open" }, { view: "tasks", wstatus: "blocked" },
+      { view: "flows", fstate: "waiting" }, { view: "flows", fstate: "active" }]);
+  for (const [index, view] of VIEWS.entries()) {
+    await send(String(index + 1));
+    await viewIs(view);
+  }
+  await escape();
+  await viewIs("flows");
+  await send("p");
+  await viewIs("projects");
+  for (const [shortcut, modal] of [["?", "[data-dialog=help]"], ["N", "[data-form=new-task]"], ["R", "[data-form=register]"]]) {
+    await send(shortcut);
+    await expect(modal);
+    await close();
+  }
+  await send("?");
+  await expect("[data-dialog=help]");
+  const keyList = await evaluate(`(()=>{const root=document.querySelector("[data-dialog=help]");
+    return {title:root.querySelector("h2").textContent,
+      sections:[...root.querySelectorAll("section")].map((e)=>[e.querySelector("h3").textContent,
+        [...e.querySelectorAll(".command-item")].map((r)=>[r.querySelector("span").textContent,r.querySelector("kbd").textContent])]),
+      columns:getComputedStyle(root.querySelector(".shortcut-columns")).gridTemplateColumns.split(" ").length}})()`);
+  assert.equal(keyList.title, "Key list");
+  await checkListedKeys(keyList.sections);
+  await close();
+  await send(":");
+  await expect("[data-dialog=palette]");
+  assert.equal(await evaluate(`document.querySelector("[data-dialog=palette] h2").textContent`), "Command palette");
+  await close();
+  await send("?");
+  await expect("[data-dialog=help]");
+  assert.deepEqual(keyList.sections, KEY_LIST, "Key list columns and rows");
+  assert.equal(keyList.columns, 2, "Two columns on a wide window");
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await wait(async () => await evaluate(`getComputedStyle(document.querySelector("[data-dialog=help] .shortcut-columns")).gridTemplateColumns.split(" ").length`) === 1,
+    "One column at 390");
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await close();
+  const pick = async (term) => {
+    await wait(() => focused(command), "Focus command filter");
+    await type(command, term);
+    await wait(() => evaluate(`document.querySelector("${selection}")?.innerText.includes(${js(term)})`), "Command " + term);
+    await key("Enter", "Enter", 13);
+  };
+  await press(".command-trigger");
+  await pick(fixture.projects.BCN);
+  await wait(async () => (await query()).project === fixture.projects.BCN, "Palette opens project");
+  const openDecision = async () => {
+    const id = fixture.ids.BCN.decisions[0];
+    await send(":");
+    await pick(id);
+    await expect("[data-dialog=decision]");
+    assert.equal((await dialogRoot()).decision, id);
+    await escape();
+  };
+  await openDecision();
+  await modalClosed();
+  await send(":");
+  await pick(fixture.ids.BCN.root);
+  await expect("[data-dialog=task]");
+  await wait(() => modalRoot("[data-focus=task-actions]"), "Task actions ready");
+  assert.equal((await query()).task, fixture.ids.BCN.root);
+  await openDecision();
+  await expect("[data-dialog=task]");
+  assert.equal((await query()).task, fixture.ids.BCN.root);
+  await send("a");
+  await wait(() => focused("[role=menuitem][data-key=s]"), "Change status selected");
+  await send("j");
+  assert(await focused("[role=menuitem][data-key=c]"));
+  await send("k");
+  assert(await focused("[role=menuitem][data-key=s]"));
+  await escape();
+  const focusTitle = () => evaluate("document.querySelector('dialog[open] h2').focus()");
+  await send("s");
+  assert(await focused("select[name=status]"));
+  await focusTitle();
+  for (const [shortcut, form] of [["e", "edit"], ["n", "subtask"], ["l", "link"], ["m", "move"], ["x", "archive"]]) {
+    await send(shortcut);
+    await expect("[data-form=" + form + "]");
+    await escape();
+    await wait(async () => await modalRoot("[data-dialog=task]") && await focused("[data-focus=task-actions]"), "Return from " + form);
+    await focusTitle();
+  }
+  await send("L");
+  await wait(() => focused("textarea[name=text]"), "Append log");
+  assert.equal((await query()).dtab, "log");
+  await focusTitle();
+  await send("c");
+  await wait(() => focused("textarea[name=text]"), "Add note");
+  assert.equal((await query()).dtab, "work");
+  await send("N");
+  assert.equal((await query()).form, undefined, "Editor owns shortcuts");
+  await close();
+}
+
 async function filter() {
+  await press("#sidebar .side-search");
+  assert(await focused("#sidebar .find"));
   const shown = () => evaluate("[...document.querySelectorAll('#sidebar .proj-entry b')].map((b)=>b.textContent)");
   for (const [query, expected] of [["ATL", ["ATL", "ATL2"]], ["HRB", ["HRB"]], ["no such project", []]]) {
     await evaluate("document.querySelector('#sidebar .find').select()");
@@ -410,8 +560,8 @@ async function themeAndBadge(base, fixture, want) {
     label:document.querySelector('#top .theme-btn .theme-label')?.textContent??null,
     stored:sessionStorage.getItem("ori.portal"),
   })`);
-  const LIGHT_BG = "rgb(244, 245, 247)";
-  const DARK_BG = "rgb(14, 18, 23)";
+  const LIGHT_BG = "rgb(246, 247, 249)";
+  const DARK_BG = "rgb(12, 16, 22)";
 
   await setScheme("light");
   await navigate(base);
@@ -525,7 +675,7 @@ async function themeAndBadge(base, fixture, want) {
   // Live Decisions top-bar count tracks answers and reopens.
   await navigate(base);
   await viewIs("needs");
-  const decBadge = () => evaluate("document.querySelector('#top .views a[href=\"/?view=decisions\"] .count-neutral')?.textContent??null");
+  const decBadge = () => evaluate("document.querySelector('#sidebar .views a[href=\"/?view=decisions\"] .count-neutral')?.textContent??null");
   assert.equal(await decBadge(), String(want.open_decisions));
   const decisionId = fixture.ids.BCN.decisions[0];
   await api("task_answer", { project: fixture.projects.BCN, task: decisionId, answer: 1, author: { kind: "owner" } });
@@ -540,7 +690,7 @@ async function sheet(base, fixture, want) {
     await navigate(base);
     await viewIs("needs");
     const browse = ".top .browse";
-    if (width !== PHONE_WIDTH) {
+    if (width !== PHONE_DEVICE_WIDTH) {
       assert.equal(await evaluate(`document.querySelector(${js(browse)}).checkVisibility()`), false);
       assert(await evaluate("document.querySelector('#sidebar').checkVisibility()"));
       return;
@@ -557,9 +707,9 @@ async function sheet(base, fixture, want) {
       new KeyboardEvent("keydown",{key:"k",metaKey:true,bubbles:true,cancelable:true}))`), "Sheet suppresses Search");
     assert.equal(await evaluate("history.state?.sheetMarker"), true, "Opening the sheet adds no history entry");
     assert.deepEqual(await query(), {});
-    const links = await evaluate("[...document.querySelectorAll('#sidebar a')].filter((a)=>a.checkVisibility()&&!a.closest('.projects')).map((a)=>a.firstChild.textContent.trim()||a.innerText.split('\\n')[0])");
+    const links = await evaluate("[...document.querySelectorAll('#sidebar a')].filter((a)=>a.checkVisibility()&&!a.closest('.projects')).map((a)=>a.querySelector('span').textContent)");
     assert.deepEqual(links, VIEWS.map((v) => TITLES[v]));
-    assert(await evaluate("document.querySelector('#sidebar .side-head button').checkVisibility()"), "Register in the sheet");
+    assert(await evaluate("document.querySelector('#sidebar .side-head .link-btn').checkVisibility()"), "Register in the sheet");
     await evaluate("[...document.querySelectorAll('#sidebar a')].filter(e=>e.checkVisibility()).at(-1).focus()");
     await key("Tab", "Tab", 9);
     assert(await evaluate("document.activeElement.matches('#sidebar .sheet-head button')"));
@@ -573,7 +723,7 @@ async function sheet(base, fixture, want) {
     await wait(() => evaluate("!document.querySelector('#sidebar[data-sheet]')"), "Esc closes the sheet");
     assert(await focused(browse), "Focus returns to Browse after Esc");
     await open();
-    await mouse({ x: PHONE_WIDTH - 10, y: 400 });
+    await mouse({ x: PHONE_DEVICE_WIDTH - 10, y: 400 });
     await wait(() => evaluate("!document.querySelector('#sidebar[data-sheet]')"), "Backdrop closes the sheet");
     assert(await focused(browse), "Focus returns to Browse after the backdrop");
     // Check 7: + inside the sheet closes the sheet and opens the form; Esc then closes the form.
@@ -597,6 +747,41 @@ async function sheet(base, fixture, want) {
   }, { phone: true });
 }
 
+/** A press on the sidebar's register button that is still held when the first overview lands keeps its click. */
+async function pressDuringFirstLoad(base, fixture) {
+  const unreadable = fixture.projects.HRB;
+  const REGISTER_BUTTON = `#sidebar button[aria-label="${SIDEBAR_PLUS}"]`;
+  const top = () => evaluate(`document.querySelector(${js(REGISTER_BUTTON)}).getBoundingClientRect().top`);
+  await rename(unreadable, unreadable + "-moved");
+  let paused = false;
+  const first = await interceptRequests("*/api/ProjectService/projectStatus*", () => {
+    if (paused) return "continue";
+    paused = true;
+    return "hold";
+  });
+  try {
+    await navigate(base + "?" + new URLSearchParams({ project: fixture.projects.BCN }));
+    await wait(() => paused, "The first project_status is held");
+    const point = await wait(() => evaluate(`(()=>{const e=document.querySelector(${js(REGISTER_BUTTON)});
+      if(!e?.checkVisibility())return null;const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      return e.contains(document.elementFromPoint(x,y))?{x,y}:null})()`), "The register button before the first overview");
+    const before = await top();
+    const down = { ...point, button: "left", buttons: 1, clickCount: 1 };
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", ...down });
+    await first.release();
+    await pause(HOLD_MS);
+    assert.equal(await top(), before, "The first overview does not move the register button while it is pressed");
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...down, buttons: 0 });
+    await wait(() => modalRoot("[data-form=register]"), "The register dialog opens from the press held across the first overview");
+    await wait(() => evaluate("document.querySelector('#sidebar .side-unavailable')?.innerText.includes('Unavailable projects')"),
+      "The unavailable projects render after the release");
+  } finally {
+    await first.remove();
+    await rename(unreadable + "-moved", unreadable);
+  }
+}
+
 /** P24: an unreadable project shows the daemon's fix text and Retry recovers it. */
 async function readError(base, fixture) {
   const path = fixture.projects.HRB;
@@ -604,16 +789,20 @@ async function readError(base, fixture) {
   await rename(path, path + "-moved");
   try {
     await navigate(base);
-    await wait(() => evaluate(`document.querySelector(${js(entry)})?.innerText.includes(${js(READ_FIX)})`), "Read error with fix text");
-    assert(await evaluate(`document.querySelector(${js(entry + " small.err")}).textContent==='Could not be read'`));
+    await wait(() => evaluate(`document.querySelector(${js(entry + " .err")})?.textContent==='!'`), "Unreadable mark in the sidebar");
+    assert.equal(await evaluate(`Boolean(document.querySelector(${js(entry + " .side-error")}))`), false, "The sidebar carries the mark only");
+    await wait(() => evaluate(`document.querySelector('#view .readerr')?.innerText.includes(${js(READ_FIX)})`), "Read error with fix text in the banner");
+    const banner = await evaluate("document.querySelector('#view .readerr').innerText");
+    assert(!banner.includes("Cannot read the project: "), "The banner states the failure once: " + banner);
+    assert.equal(await evaluate("document.body.innerText.split('Unavailable projects: 1').length - 1"), 1, "The count appears once");
     await checkScreen(fixture.known);
   } finally {
     await rename(path + "-moved", path);
   }
-  await clickByName("button", "Retry");
+  await clickByName("button", "Retry reading HRB");
   await toastShows("HRB is readable again.");
   assert(await evaluate("document.activeElement.matches('#view h1')"));
-  await wait(() => evaluate(`document.querySelector(${js(entry)}).innerText.includes('No tasks yet')`), "Recovered entry");
+  await wait(() => evaluate(`document.querySelector(${js(entry)}).querySelector('.proj') && !document.querySelector(${js(entry + ' .side-error')})`), "Recovered entry");
 }
 
 /** P22 notices for stale and unregistered links; unknown parameters are ignored. */
@@ -668,12 +857,13 @@ async function zoneLabels(base, fixture) {
   await zonesAre(0, "No zone label with the sheet closed");
   await press(".top .browse");
   await wait(() => evaluate("document.querySelector('#sidebar[data-sheet]')?.checkVisibility()"), "Sheet open");
-  await zonesAre(1, "One zone label with the sheet open");
+  await zonesAre(0, "No timestamps in the compact project switcher");
+  await press("#sidebar .side-search");
   const find = "#sidebar .find";
   await type(find, "HRB");
   await zonesAre(0, "No zone label when the sidebar shows no time");
   await evaluate(`(()=>{const f=document.querySelector(${js(find)});f.value='';f.dispatchEvent(new Event('input'))})()`);
-  await zonesAre(1, "The zone label returns with the times");
+  await zonesAre(0, "Clearing a project filter adds no page time");
   await type(find, "HRB");
   await zonesAre(0, "No zone label when the sidebar shows no time");
   await escape();
@@ -682,7 +872,9 @@ async function zoneLabels(base, fixture) {
   await viewport(DESKTOP);
   await zonesAre(0, "The filter still hides every sidebar time at 1440");
   await evaluate(`(()=>{const f=document.querySelector(${js(find)});f.value='';f.dispatchEvent(new Event('input'))})()`);
-  await zonesAre(1, "One zone label at 1440");
+  await zonesAre(0, "No timestamps on the empty project");
+  await navigate(base);
+  await zonesAre(1, "Exactly one zone with recent events");
 }
 
 const stateOf = () => evaluate("history.state");
@@ -765,7 +957,7 @@ async function routerMemory(base, fixture) {
   const link = `#sidebar [data-focus=${js(memory.focus)}]`;
   await evaluate(`history.replaceState({...history.state,...${js(memory)}},'')`);
   await evaluate(`document.querySelector(${js(link)}).focus()`);
-  await evaluate("document.querySelector('#top [data-focus=\"view:timeline\"]').click()");
+  await evaluate("document.querySelector('#sidebar [data-focus=\"view:timeline\"]').click()");
   await viewIs("timeline");
   await evaluate("history.back()");
   await viewIs("decisions");
@@ -779,7 +971,7 @@ async function routerMemory(base, fixture) {
   await wait(() => focused(link), "Focus restored to the sidebar link after a reload");
 
   await evaluate(`history.replaceState({...history.state,pages:"two"},'')`);
-  await evaluate("document.querySelector('#top [data-focus=\"view:timeline\"]').click()");
+  await evaluate("document.querySelector('#sidebar [data-focus=\"view:timeline\"]').click()");
   await viewIs("timeline");
   await evaluate("history.back()");
   await viewIs("decisions");
@@ -805,7 +997,7 @@ async function routerMemory(base, fixture) {
   assert(Number.isInteger(index), "The shell assigns an integer entry index");
   await evaluate(`window.scrollTo(0, ${MEMORY_SCROLL})`);
   await evaluate(`document.querySelector(${js(projectLink)}).focus()`);
-  await evaluate("document.querySelector('#top [data-focus=\"view:timeline\"]').click()");
+  await evaluate("document.querySelector('#sidebar [data-focus=\"view:timeline\"]').click()");
   await viewIs("timeline");
   assert.equal((await stateOf()).index, index + 1, "Pushing the timeline increments the entry index");
   await evaluate("history.back()");
@@ -843,6 +1035,60 @@ async function routerMemory(base, fixture) {
   assert.equal(paged.expanded, first.expanded, "Default expansion");
 }
 
+const OFFLINE_MESSAGE = "Ori daemon is not reachable.";
+
+/** S50: while the daemon cannot be reached the write controls are disabled and write keys open nothing; reconnecting enables them. */
+async function offlineWrites(base, fixture) {
+  const project = fixture.projects.BCN;
+  await navigate(base + "?" + new URLSearchParams({ tproject: project, task: fixture.ids.BCN.root }));
+  await wait(async () => (await dialogRoot())?.dialog === "task", "Task dialog");
+  const controls = `[...document.querySelectorAll("dialog#modal [data-dialog=task] [data-write]")].map((e)=>[e.dataset.action??e.dataset.focus??e.name??e.textContent,e.disabled])`;
+  const edit = `document.querySelector("dialog#modal [data-dialog=task] [data-action=e]")`;
+  assert.equal(await evaluate(edit + ".disabled"), false, "Edit starts enabled");
+  const before = await evaluate(controls);
+  const probe = `document.getElementById("write-probe")`;
+  await evaluate(`(()=>{const b=document.createElement("button");b.id="write-probe";b.type="button";b.setAttribute("data-write","true");
+    document.querySelector("dialog#modal [data-dialog=task]").append(b)})()`);
+  const panel = `document.querySelector(${js("dialog#modal [data-dialog=task] form.task-status")})`;
+  await evaluate(`(()=>{const s=${panel}.querySelector("select[name=status]");
+    s.value=s.options[(s.selectedIndex+1)%s.options.length].value;s.dispatchEvent(new Event("change",{bubbles:true}))})()`);
+  assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), false, "A changed status enables its submit");
+  const unavailable = await interceptRequests("*/api/*Service/*", ({ url }) => {
+    if (!/\/(projectStatus|flowList)$/.test(new URL(url).pathname)) return "continue";
+    return { fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } };
+  });
+  await adminApi(fixture.port)("task_add", { project: fixture.projects.HRB, type: "task", title: "Offline probe", author: { kind: "owner" } });
+  await wait(() => evaluate("!document.querySelector('#banner').hidden"), "Offline banner");
+  assert.equal(await evaluate(edit + ".disabled"), true, "Edit is disabled offline");
+  assert.equal(await evaluate(`document.querySelector("#sidebar .link-btn[title='Register project']").disabled`), true, "Sidebar + Add is disabled offline");
+  const blocked = await evaluate(controls);
+  assert(blocked.length >= 6 && blocked.every(([, disabled]) => disabled), "Write controls disabled " + js(blocked));
+  assert.equal(await evaluate(edit + `.getAttribute("aria-describedby")`), "banner");
+  assert((await evaluate("document.querySelector('#banner').innerText")).includes(OFFLINE_MESSAGE));
+  await evaluate(probe + ".disabled = true");
+  await evaluate(panel + `.querySelector("[data-panel-cancel]").click()`);
+  assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), true, "A reverted status leaves Update disabled");
+  for (const key of ["e", "m", "n", "l", "c"]) {
+    await evaluate(`document.body.dispatchEvent(new KeyboardEvent("keydown",{key:${js(key)},bubbles:true,cancelable:true}))`);
+    assert.equal((await query()).form, undefined, "Key " + key + " opens no form offline");
+  }
+  await evaluate(edit + ".click()");
+  assert.equal((await query()).form, undefined, "A disabled Edit opens nothing");
+  await unavailable.remove();
+  await evaluate("document.querySelector('#banner button').click()");
+  await wait(() => evaluate("document.querySelector('#banner').hidden"), "Banner hidden after reconnecting");
+  await wait(async () => (await evaluate(panel + `.querySelector("select[name=status]").disabled`)) === false, "Status select re-enabled");
+  assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), true, "Update stays disabled after reconnecting");
+  assert.equal(await evaluate(probe + ".disabled"), true, "A control its owner disabled while offline stays disabled");
+  await evaluate(`(()=>{const s=${panel}.querySelector("select[name=status]");
+    s.value=s.options[(s.selectedIndex+1)%s.options.length].value;s.dispatchEvent(new Event("change",{bubbles:true}))})()`);
+  assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), false, "A changed status enables its submit again");
+  await evaluate(panel + `.querySelector("[data-panel-cancel]").click()`);
+  await evaluate(probe + ".remove()");
+  await wait(async () => js(await evaluate(controls)) === js(before), "Write controls back to their state before the loss");
+  assert.equal(await evaluate(edit + `.hasAttribute("aria-describedby")`), false);
+}
+
 /** Check 6: the first load waits for its overview without a banner; non-JSON 503 replies show the offline banner. */
 async function loading(base, fixture) {
   let paused = false;
@@ -855,13 +1101,19 @@ async function loading(base, fixture) {
   await wait(() => paused, "The first project_status is held");
   await pause(HOLD_MS);
   assert.equal(await evaluate("document.querySelectorAll('[data-view]').length"), 0, "No view before the first overview");
-  await wait(() => evaluate("Boolean(document.querySelector('#view > [role=status]'))"), "Connecting status while the first overview is held");
-  assert.equal(await evaluate("document.querySelector('#view > [role=status]')?.textContent"), "Connecting to Ori…");
+  await wait(() => evaluate("Boolean(document.querySelector('#view [role=status]'))"), "Connecting status while the first overview is held");
+  assert.equal(await evaluate("document.querySelector('#view [role=status]')?.textContent"), "Connecting to Ori…");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('#view .loading-queue .panel .skel-line')].map(e=>e.offsetHeight)`),
+    [44, 44, 44, 44], "Four queue placeholders in one panel");
+  assert.equal(await evaluate("document.querySelectorAll('#view .metrics .metric .skel').length"), 8);
   assert(await evaluate("document.querySelector('#banner').hidden"), "No banner during the first load");
+  const sidebarButtonTop = () => evaluate(`document.querySelector('#sidebar button[aria-label="${SIDEBAR_PLUS}"]').getBoundingClientRect().top`);
+  const topBeforeOverview = await sidebarButtonTop();
   await first.release();
   await viewIs("needs");
+  assert.equal(await sidebarButtonTop(), topBeforeOverview, "The first overview does not move the sidebar's register button");
   assert.equal(await evaluate("document.querySelectorAll('[data-view]').length"), 1);
-  assert(await evaluate("document.querySelector('#view > [role=status]') === null"), "Connecting clears once the overview arrives");
+  assert(await evaluate("document.querySelector('#view .page-head [role=status]') === null"), "Connecting clears once the overview arrives");
   assert(await evaluate("document.querySelector('#banner').hidden"), "No banner after the first load");
   await first.remove();
 
@@ -879,9 +1131,9 @@ async function loading(base, fixture) {
   await checkScreen(fixture.known);
   // A view refresh that makes no request (the Needs you mount) does not clear the banner while the overview still
   // fails (3.3 online()).
-  await evaluate("document.querySelector('#top [data-focus=\"view:decisions\"]').click()");
+  await evaluate("document.querySelector('#sidebar [data-focus=\"view:decisions\"]').click()");
   await viewIs("decisions");
-  await evaluate("document.querySelector('#top [data-focus=\"view:needs\"]').click()");
+  await evaluate("document.querySelector('#sidebar [data-focus=\"view:needs\"]').click()");
   await viewIs("needs");
   await pause(HOLD_MS);
   assert(!await evaluate("document.querySelector('#banner').hidden"), "The banner stays while the overview fails");
@@ -890,7 +1142,7 @@ async function loading(base, fixture) {
   await wait(() => evaluate("document.querySelector('#banner').hidden"), "Retry now hides the banner");
 
   // A transient failure of a view's own fetch shows the banner; the overview fetch it queues clears it.
-  await evaluate("document.querySelector('#top [data-focus=\"view:needs\"]').click()");
+  await evaluate("document.querySelector('#sidebar [data-focus=\"view:needs\"]').click()");
   await viewIs("needs");
   await evaluate(`window.bannerShown=false;new MutationObserver(()=>{if(!document.querySelector('#banner').hidden)window.bannerShown=true;})
     .observe(document.querySelector('#banner'),{attributes:true,attributeFilter:['hidden']})`);
@@ -936,13 +1188,37 @@ async function loading(base, fixture) {
   await navigate(base + "?view=needs");
   await wait(() => evaluate("!document.querySelector('#banner').hidden"), "Offline banner on the first load");
   assert.equal(await evaluate("document.querySelectorAll('#banner time').length"), 0, "No time before the first data");
-  assert(await evaluate("document.querySelector('#view > [role=status]') === null"), "Connecting clears on first-load failure");
+  assert(await evaluate("document.querySelector('#view .page-head [role=status]') === null"), "Connecting clears on first-load failure");
   assert.equal(await evaluate("document.querySelector('#banner button')?.textContent"), "Retry now");
   await checkScreen(fixture.known);
   await down.remove();
   await clickByName("button", "Retry now");
   await viewIs("needs");
   await wait(() => evaluate("document.querySelector('#banner').hidden"), "Retry now recovers from first-load failure");
+}
+
+/** `s` on a linked file, which has no download link, does nothing and raises no page error. */
+async function linkedFileKey(base, fixture) {
+  await navigate(base + "?" + new URLSearchParams({ view: "project", project: fixture.projects.BCN, tab: "files" }));
+  const linked = ".file-row:has([data-storage=linked]):not(:has(a[download]))";
+  await wait(() => evaluate(`Boolean(document.querySelector(${js(linked)}))`), "A linked file row");
+  const before = errors.length;
+  await evaluate(`(()=>{const row=document.querySelector(${js(linked)});row.querySelector(".file-name").focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"s",bubbles:true,cancelable:true}))})()`);
+  await evaluate("new Promise((r)=>setTimeout(r,200))");
+  assert.deepEqual(errors.slice(before), [], "No page error for s on a linked file");
+  await navigate(base + "?" + new URLSearchParams({ tproject: fixture.projects.BCN, task: fixture.ids.BCN.root, dtab: "files" }));
+  await wait(async () => (await dialogRoot())?.tab === "files", "Task dialog on Files");
+  await wait(() => evaluate(`Boolean(document.querySelector("dialog#modal " + ${js(linked)}))`), "A linked file row in the dialog");
+  await evaluate(`window.downloads=[];document.addEventListener("click",(e)=>{
+    if(e.target.matches("a[download]")){e.preventDefault();window.downloads.push(e.target.href)}})`);
+  await evaluate(`document.querySelector("dialog#modal " + ${js(linked)} + " .file-name").focus()`);
+  const beforeDialog = errors.length;
+  await key("s", "s", 83);
+  await evaluate("new Promise((r)=>setTimeout(r,200))");
+  assert.equal((await dialogRoot()).tab, "files", "s on a file row without a download link keeps the Files tab");
+  assert.deepEqual(await evaluate("window.downloads"), []);
+  assert.deepEqual(errors.slice(beforeDialog), [], "No page error");
 }
 
 /** Check 9: an open failure shows the error block with Retry and Close; an unknown form is ignored. */
@@ -1047,6 +1323,8 @@ try {
     await viewIs("needs");
     await resetTheme();
     await sidebar(fixture, want);
+    assert.equal(await evaluate(`Promise.all([import("/admin/task.js"), import("/admin/dom.js")]).then(([task, dom]) => task.TASK_TABS[0] === dom.WORK_TAB)`), true,
+      "The first task tab is the default tab constant");
     assert.equal(await badgeText(), String(want.badge));
     await checkScreen(fixture.known);
     await session.previewsActivate();
@@ -1056,6 +1334,7 @@ try {
   await navigate(base);
   await viewIs("needs");
   await filter();
+  await commands(base, fixture);
   await themeAndBadge(base, fixture, want);
   await sheet(base, fixture, want);
   await zoneLabels(base, fixture);
@@ -1065,8 +1344,11 @@ try {
   await doubleClose(base);
   await routerMemory(base, fixture);
   await openFailure(base, fixture);
+  await linkedFileKey(base, fixture);
   await dialogFrame(base);
   await loading(base, fixture);
+  await pressDuringFirstLoad(base, fixture);
+  await offlineWrites(base, fixture);
   // Last: the relative-path fix text depends on the daemon's validation error reaching the portal unchanged.
   await refusedRegistration(base);
   assert.deepEqual(errors, []);

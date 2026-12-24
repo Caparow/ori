@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { adminApi, readRequest, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, PHONE_VIEWPORT_WIDTH, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
+import { adminApi, readRequest, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const OWNER = { kind: "owner" };
@@ -25,7 +26,7 @@ const SETTINGS_PATH = "/api/StatusService/settings";
 const QUERY_PATH = "/api/SearchService/searchQuery";
 const SEMANTIC_TITLE = "Restore interrupted transfers when the laptop wakes up.";
 const SEMANTIC_TEXT = "Restart downloads after notebook sleep";
-const KEY_CODES = { "/": ["Slash", 191], Escape: ["Escape", 27], Enter: ["Enter", 13],
+const KEY_CODES = { "/": ["Slash", 191], Escape: ["Escape", 27], Tab: ["Tab", 9], Enter: ["Enter", 13],
   ArrowUp: ["ArrowUp", 38], ArrowDown: ["ArrowDown", 40] };
 const js = JSON.stringify;
 
@@ -104,11 +105,11 @@ async function click(selector) {
   await mouse(point);
 }
 
-async function key(name) {
+async function key(name, modifiers = 0) {
   const [code, windowsVirtualKeyCode] = KEY_CODES[name];
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode,
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode, modifiers,
     text: name === "/" ? name : name === "Enter" ? "\r" : undefined });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode, modifiers });
 }
 
 async function type(query) {
@@ -165,11 +166,29 @@ async function seedFields(fixture, api) {
   return task;
 }
 
+async function rankedMarkdown(fixture, api, task) {
+  const path = project(fixture);
+  const term = "LanternTransfer";
+  const literal = "**" + term + "**";
+  await api("task_log", { project: path, task, text: "灯 " + literal + " confirmed", author: OWNER });
+  await waitIndex(api, { project: path, text: term, mode: "ranked" },
+    ({ items }) => items.some((hit) => hit.task_id === task && hit.field === "log"));
+  for (const mode of ["ranked", "exact", "regex"]) {
+    await navigate(url(fixture, { project: path, search: term, mode, sfield: "log" }));
+    const row = group(path, task);
+    await ready(row + " mark");
+    assert.equal(await text(row + " mark"), term);
+    const snippet = await text(row + " .search-snippet");
+    assert(snippet.includes("灯 " + (mode === "ranked" ? term : literal)), mode + " " + snippet);
+    assert.equal(new URL(await attr(row + " a", "href"), "http://localhost").searchParams.get("dtab"), "log");
+  }
+}
+
 async function searchContextChange(fixture) {
   const expanded = await evaluate(`(async()=>{
     const {openSearch}=await import("/admin/search.js");
     const vocabulary=await import("/admin/vocabulary.js");
-    const ui={vocabulary,router:{route:()=>({project:null})},projects:{name:()=>"BCN"},
+    const ui={vocabulary,router:{route:()=>({project:null})},projects:{name:()=>"BCN",paths:()=>[]},
       api:{settings:async()=>({semantic_search:false,semantic_fix:"Restart."})}};
     let root;
     const search={search:""};
@@ -191,22 +210,68 @@ async function searchGeometry(width) {
   assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(wrap)})).outlineWidth`), "2px");
   await ready(control("scope-project"));
   const [queryBox] = await session.rects(wrap);
-  const [scopeBox] = await session.rects(options + " > .seg");
+  const [scopeBox] = await session.rects(options + " .search-mode-group");
   assert(scopeBox && Math.abs(queryBox.left - scopeBox.left) <= 1);
-  for (const [selector, countExpected, height] of [[".seg", 2, 32], [".filter-chip", 4, 32],
-    [".search-semantic-info", 1, width <= 760 ? 40 : 32]]) {
+  for (const [selector, countExpected, height] of [[".seg:not(.search-modes)", 2, 28], [".filter-chip", 3, 28],
+    [".search-semantic-info", 1, 28]]) {
     const controls = options + " " + selector;
     assert.equal(await count(controls), countExpected);
     const boxes = await session.rects(controls);
-    for (const box of boxes) assert(Math.abs(box.height - height) <= 1, selector + " " + box.height);
-    if (width === 820 && selector === ".filter-chip") assert(boxes.every(box => Math.abs(box.top - boxes[0].top) <= 1));
+    for (const box of boxes) {
+      if (selector === ".search-semantic-info" ? width > PHONE_VIEWPORT_WIDTH : width > TOUCH_VIEWPORT_WIDTH) {
+        assert(Math.abs(box.height - height) <= 1, selector + " " + box.height);
+      } else {
+        assert(box.height >= TOUCH_HEIGHT - 1, selector + " is 40px high at " + width + ": " + box.height);
+        if (selector === ".search-semantic-info") assert(box.width >= TOUCH_HEIGHT - 1, selector + " is 40px wide at " + width + ": " + box.width);
+      }
+    }
+    assert(boxes.every(box => box.left >= 0 && box.right <= width));
   }
-  if (width === 1440) {
+  if (width === DESKTOP_VIEWPORT_WIDTH) {
     const groups = options + " > :not(.search-settings)";
     assert.equal(await count(groups), 3);
     const boxes = await session.rects(groups);
-    assert(boxes.every(box => Math.abs(box.top - boxes[0].top) <= 1), JSON.stringify(boxes));
+    assert.equal(boxes[0].top, boxes[1].top);
   }
+}
+
+async function shortSearch(fixture) {
+  for (const [width,height] of [[820,320],[800,300],[1024,280],[761,320],[760,320],[390,320],[320,320]]) {
+    await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await navigate(url(fixture,{project:project(fixture),search:"beacon"}));
+    await ready(RESULTS + " .search-hit");
+    await click(control("stype"));
+    await click(control("semantic-info"));
+    for (const facet of ["stype","sfield","sstatus"]) {
+      if (facet !== "stype") await click(control(facet));
+      await ready(control(facet) + "[aria-expanded=true]");
+      const outcome = await evaluate(`(()=>{
+        const results=document.querySelector(".search-results");
+        const footer=document.querySelector(".search-footer").getBoundingClientRect();
+        const dialog=document.querySelector("dialog[open]").getBoundingClientRect();
+        const filters=document.querySelector(".search-filters");
+        const controls=[...filters.querySelectorAll("button:not([hidden]), .search-settings-fix")].filter(e=>e.checkVisibility());
+        const missed=controls.filter(e=>{
+          e.scrollIntoView({block:"center"});
+          const b=e.getBoundingClientRect();
+          return !e.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
+        }).map(e=>e.innerText);
+        return {missed,height:results.clientHeight,footer:footer.bottom<=dialog.bottom};
+      })()`);
+      assert(!outcome.missed.length && outcome.height>=88 && outcome.footer,js({width,height,facet,outcome}));
+      await evaluate(`document.querySelector(${js(INPUT)}).focus()`);
+      await key("ArrowDown");
+      assert(await focused(".search-hit"));
+      assert(await evaluate(`(()=>{
+        const hit=document.activeElement;
+        const area=document.querySelector(".search-results").getBoundingClientRect();
+        return hit.contains(document.elementFromPoint(area.left+20,area.bottom-12));
+      })()`),"The focused hit remains reachable at " + width);
+      await key("ArrowUp");
+      await searchScreen(fixture);
+    }
+  }
+  await cdp("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
 }
 
 async function debounce(fixture) {
@@ -294,7 +359,7 @@ async function openingAndChips(fixture, task, width) {
   assert.equal(await exists(control("scope-project")), false, "The workspace has no current project");
   assert.equal(await exists(control("scope-all")), false, "The workspace shows a scope note without scope buttons");
   assert.equal(await pressed(control("ranked")), "true");
-  assert.equal(await pressed(control("active")), "true");
+  assert.equal(await pressed(control("closed-shown")), "true");
   assert.equal(await attr(control("semantic"), "aria-disabled"), "true");
   assert.equal(await attr(control("semantic"), "aria-describedby"), "search-semantic-fix");
   assert.equal(await visible(control("semantic-info")), true);
@@ -326,11 +391,13 @@ async function openingAndChips(fixture, task, width) {
   assert.equal(await attr(control("semantic-info"), "aria-expanded"), "false");
   assert.equal(await count(FIX), 1);
   const [{ width: actualWidth }] = await session.rects(MODAL);
-  assert.equal(actualWidth, width <= 760 ? width : Math.min(860, width - 40));
+  assert.equal(actualWidth, Math.min(680, .95 * width, width - 32));
   await contains(SEARCH + " .search-footer", "Results open in a new tab");
   await searchScreen(fixture);
   await querySent(() => type(PHRASE), { all: true, text: PHRASE, mode: "ranked" });
   assert(await focused(INPUT), "The non-empty search input has focus");
+  assert.equal(await evaluate(`document.querySelector(${js(SEARCH + " .search-engine")}).textContent`),
+    await evaluate(`document.querySelector(${js(control("ranked"))}).textContent.trim()`), "The footer names the search mode as its button does");
   const refused = await captureRequests(async () => {
     await click(control("semantic"));
     await wait(() => visible(FIX), "Selecting the unavailable mode explains how to enable it");
@@ -357,7 +424,7 @@ async function openingAndChips(fixture, task, width) {
   assert.equal(await text(control("scope-all")), "All projects");
   assert.equal(await exists(SEARCH + " .search-scope-note"), false, "Project search shows the scope buttons instead of the workspace note");
   assert.equal(await pressed(control("scope-project")), "true", "Project pages default to their project");
-  await querySent(() => type(PHRASE), { project: project(fixture), all: undefined, mode: "ranked", active_only: true });
+  await querySent(() => type(PHRASE), { project: project(fixture), all: undefined, mode: "ranked", active_only: false, archived: false });
   await querySent(() => click(control("exact")), { mode: "exact" });
   await querySent(() => click(control("regex")), { mode: "regex" });
   await querySent(() => click(control("ranked")), { mode: "ranked" });
@@ -371,8 +438,8 @@ async function openingAndChips(fixture, task, width) {
   assert.equal(await count(row + " .search-snippet"), 3, "Only the first three matched fields are shown");
   assert.equal(await text(row + " .search-more-matches"), "1 more match in this task");
   assert.equal(await text(row + " .search-where"), "BCN");
-  assert.equal(await text(row + " .chip"), "Planned");
-  if (width === 390) {
+  assert.equal(await text(row + " .chip .chip-label"), "Planned");
+  if (width === PHONE_DEVICE_WIDTH) {
     assert(await evaluate(`(()=>{
       const title=document.querySelector(${js(row + " .search-hit-title")});
       const id=title.firstElementChild.getBoundingClientRect();
@@ -386,7 +453,7 @@ async function openingAndChips(fixture, task, width) {
   assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(row + " mark")})].map((e)=>e.textContent)`),
     [PHRASE, PHRASE, PHRASE], "Highlight offsets include the UTF-8 prefix");
   await searchScreen(fixture);
-  await querySent(() => click(control("active")), { active_only: false });
+  await querySent(() => click(control("closed-hidden")), { active_only: true, archived: undefined });
   for (const [facet, choice, label, field, values] of [
     ["stype", "task", "Type: Task", "type", ["task"]],
     ["sstatus", "planned", "Status: Planned", "status", ["planned"]],
@@ -411,7 +478,7 @@ async function openingAndChips(fixture, task, width) {
   assert.equal(await evaluate("location.href"), searchUrl, "Back restores the search URL");
   assert.equal(await node(INPUT, "value"), PHRASE);
   for (const chip of ["exact", "stype", "sstatus", "sfield"]) assert.equal(await pressed(control(chip)), "true");
-  assert.equal(await pressed(control("active")), "false", "Back restores Hide closed");
+  assert.equal(await pressed(control("closed-hidden")), "true", "Back restores Hide closed");
   await searchScreen(fixture);
   const [box] = await session.rects(MODAL);
   if (box.left > 0) {
@@ -493,14 +560,15 @@ async function resultLinks(fixture, task) {
   await navigate(url(fixture, { project: path, tab: "tasks", mode: "regex", search: "Beacon report|Harbour plan",
     sfield: "file" }));
   const { stored, project: owned } = fixture.artifacts;
-  const storedLink = group(path, stored.task) + " " + file(stored.name);
-  const projectLink = RESULTS + ' [aria-label="Project files"] ' + file(owned.name);
+  const storedLink = RESULTS + " " + file(stored.name) + "[data-project=" + js(path) + "][data-task-id=" + js(stored.task) + "]";
+  const projectLink = RESULTS + ' [aria-label="Stored and linked files"] ' + file(owned.name);
   await ready(storedLink);
   await ready(projectLink);
-  assert.equal(await pressed(control("active")), "true", "Hide closed is enabled by default");
-  assert.equal(await text(RESULTS + " .search-project-files h3"), "Project files");
+  assert.equal(await pressed(control("closed-shown")), "true", "Show closed is pressed by default");
+  assert.equal(await text(RESULTS + " .search-project-files h3"), "STORED & LINKED FILES · 2");
   assert.equal(await text(storedLink + " .search-where"), "File on " + stored.task);
   assert.equal(await text(projectLink + " .search-where"), "Project file in BCN");
+  assert.equal(await text(storedLink + " .search-file-kind"), "Stored");
   assert.equal(await text(storedLink + " mark"), "Beacon report");
   assert.equal(await text(projectLink + " mark"), "Harbour plan");
   await checkLinks();
@@ -517,9 +585,9 @@ async function resultLinks(fixture, task) {
   const urlArtifact = fixture.artifacts.url;
   const location = "https://example.test/charts/beacon";
   await navigate(url(fixture, { ...selected, search: location }));
-  const locationSnippet = group(path, urlArtifact.task) + " " + file(urlArtifact.name) + ' [data-field="location"]';
+  const locationSnippet = RESULTS + " " + file(urlArtifact.name) + ' [data-field="location"]';
   await ready(locationSnippet);
-  assert.equal(await text(locationSnippet), "Location " + location);
+  assert.equal(await text(locationSnippet), "Location\n" + location);
   assert.equal(await text(locationSnippet + " mark"), location);
   await searchScreen(fixture);
 
@@ -531,6 +599,37 @@ async function resultLinks(fixture, task) {
   await checkLinks();
   await opensEntry(fixture, () => click(decisionLink), { project: path, tab: "decisions", tproject: path, decision },
     '[data-dialog=decision][data-decision=' + js(decision) + ']');
+  await searchScreen(fixture);
+}
+
+/** Task groups show the flow mark between the ID and the title, including note-only matches. */
+async function flowMarks(fixture, api) {
+  const path = project(fixture);
+  const scope = { project: path, author: OWNER };
+  const probe = "FlowMarkProbe";
+  const noteProbe = "FlowNoteProbe";
+  const { id: waiting } = await api("task_add", { ...scope, type: "task", title: "Waiting " + probe });
+  await api("flow_start", { ...scope, task: waiting });
+  await api("flow_await", { ...scope, task: waiting, reason: "Await a reply", wait_key: "probe-reply" });
+  const { id: plain } = await api("task_add", { ...scope, type: "task", title: "Plain " + probe });
+  const { id: noted } = await api("task_add", { ...scope, type: "task", title: "Quiet task" });
+  await api("flow_start", { ...scope, task: noted });
+  await api("task_note", { ...scope, task: noted, text: noteProbe });
+  await api("task_note", { ...scope, task: plain, text: noteProbe });
+  await waitIndex(api, { project: path, text: probe, mode: "exact" },
+    ({ items, partial }) => !partial && items.filter((hit) => hit.field === "title").length === 2);
+  await waitIndex(api, { project: path, text: noteProbe, mode: "exact" }, ({ items, partial }) => !partial && items.length === 2);
+  await navigate(url(fixture, { project: path, tab: "tasks", mode: "exact", search: probe }));
+  const mark = (task) => group(path, task) + " > a .search-hit-title > .id + .flow-mark";
+  await ready(mark(waiting));
+  assert.equal(await attr(mark(waiting) + " .flow-dot", "data-state"), "waiting");
+  const label = await attr(mark(waiting), "aria-label");
+  assert(label.includes("probe-reply") && await attr(mark(waiting), "title") === label, "The mark names the wait key: " + label);
+  assert.equal(await attr(mark(plain) + " .flow-dot", "data-state"), "inactive", "A task without a flow shows the no-flow dot");
+  await navigate(url(fixture, { project: path, tab: "tasks", mode: "exact", search: noteProbe }));
+  await ready(group(path, noted));
+  assert.equal(await attr(mark(noted) + " .flow-dot", "data-state"), "running");
+  assert.equal(await attr(mark(plain) + " .flow-dot", "data-state"), "inactive");
   await searchScreen(fixture);
 }
 
@@ -610,7 +709,7 @@ async function partialCoverage(fixture, api) {
   await ownerWrites(api, fixture.projects.HRB, since);
   const known = { ...fixture.known, sha256: [...fixture.known.sha256, stored.sha256] };
   await wait(async () => Boolean(await stat(join(directory, "entered"), { throwIfNoEntry: false })), "Indexer entered the shim");
-  const args = { all: true, text: INDEX_TEXT, mode: "exact", active_only: true };
+  const args = { all: true, text: INDEX_TEXT, mode: "exact", active_only: false, archived: false };
   const rowIsPending = ({ coverage }) => coverage.some((row) => row.project === fixture.projects.HRB && row.partial && row.pending_files > 0);
   const paused = await api("search_query", { ...args, verbose: true });
   assert(rowIsPending(paused), "The selected file is still pending while the indexer is held");
@@ -632,6 +731,236 @@ async function partialCoverage(fixture, api) {
   }, { phone: true });
 }
 
+const UNREADABLE_FILE = "external.md";
+
+/** S50: a source the search could not read is counted in the summary; its project is not named as unsearchable. */
+async function unavailableSources(fixture, api) {
+  const since = new Date().toISOString();
+  const bytes = Buffer.concat([Buffer.from("misleadingterm\n".repeat(5000)), Buffer.from([0x63, 0x61, 0x66, 0xe9])]);
+  const stored = await api("artifact_add", { project: fixture.projects.BCN, name: UNREADABLE_FILE, filename: UNREADABLE_FILE,
+    bytes_base64: bytes.toString("base64"), author: OWNER });
+  await ownerWrites(api, fixture.projects.BCN, since);
+  const known = { ...fixture.known, sha256: [...fixture.known.sha256, stored.sha256] };
+  const args = { all: true, text: PHRASE, mode: "exact", active_only: false, archived: false };
+  const page = await waitIndex(api, args, ({ coverage }) => coverage.some((row) => row.unavailable_count > 0));
+  const total = page.coverage.reduce((sum, row) => sum + row.unavailable_count, 0);
+  assert(page.coverage.every((row) => row.state !== "unavailable"), "No project is unsearchable");
+  await forEachLayout(async () => {
+    await navigate(url(fixture, { sscope: "all", mode: "exact", search: PHRASE }));
+    await contains(SEARCH + " .search-unavailable", "Unavailable sources: " + total);
+    assert.equal(await exists(SEARCH + " .search-read-error"), false, "No project is named as unavailable");
+    await searchScreen({ known });
+  }, { phone: true });
+
+  const SERVER_TOTAL = total + 7;
+  let postData = null;
+  const hold = await session.interceptRequests("*" + QUERY_PATH, (request) => {
+    postData = request.postData;
+    return "hold";
+  });
+  try {
+    await navigate(url(fixture, { sscope: "all", mode: "exact", search: PHRASE }));
+    await wait(() => postData !== null, "Search request held");
+    const reply = await (await fetch(origin(fixture) + QUERY_PATH, {
+      method: "POST", headers: { Origin: origin(fixture), "Content-Type": "application/json" }, body: postData,
+    })).json();
+    await hold.release({ fulfill: { status: 200, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...reply, unavailableCount: SERVER_TOTAL }) } });
+    await contains(SEARCH + " .search-unavailable", "Unavailable sources: " + SERVER_TOTAL);
+  } finally {
+    await hold.remove();
+  }
+}
+
+const CLOSED_PHRASE = "Quillfeather";
+const SHIFT = 8;
+const NO_MATCH = "zzqxnomatch";
+const FILTER_NOUN = "type, status and field filters";
+const NO_MATCH_HINTS = Object.freeze({
+  hidden: "Try Show closed or Show archived, or clear the " + FILTER_NOUN + ".",
+  shown: "Try Show archived or clear the " + FILTER_NOUN + ".",
+  archived: "Try clearing the " + FILTER_NOUN + ".",
+});
+
+/** The three closed states: default request, listed hits, URL forms, history, keyboard, no-match sentences and phone geometry. */
+async function closedStates(fixture, api) {
+  const path = project(fixture);
+  const since = new Date().toISOString();
+  const open = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " open task", author: OWNER })).id;
+  const closed = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " closed task", author: OWNER })).id;
+  await api("task_update", { project: path, task: closed, status: "closed", disposition: "completed", reason: "Done.", author: OWNER });
+  const root = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " archived root", author: OWNER })).id;
+  const child = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " archived child", parent: root, author: OWNER })).id;
+  await api("task_update", { project: path, task: child, status: "closed", disposition: "completed", reason: "Done.", author: OWNER });
+  await api("task_archive", { project: path, task: root, archive_disposition: "completed", reason: "Replaced.", author: OWNER });
+  await ownerWrites(api, path, since);
+  const listed = (id) => exists(group(path, id));
+  const hits = async () => ({ open: await listed(open), closed: await listed(closed), root: await listed(root), child: await listed(child) });
+  const state = async (key) => assert.deepEqual(
+    Object.fromEntries(await Promise.all(["hidden", "shown", "archived"].map(async (name) => [name, await pressed(control("closed-" + name))]))),
+    Object.fromEntries(["hidden", "shown", "archived"].map((name) => [name, String(name === key)])), "Pressed state " + key);
+  const settle = async (expected, what) => wait(async () => JSON.stringify(await hits()) === JSON.stringify(expected), what + " " + JSON.stringify(await hits()));
+  const page = (params) => url(fixture, { project: path, tab: "tasks", ...params });
+
+  await navigate(page({}));
+  await click(TRIGGER);
+  await ready(control("closed-shown"));
+  assert.equal(await attr(SEARCH + " [aria-label='Closed and archived']", "role"), "group");
+  await state("shown");
+  const first = await querySent(() => type(CLOSED_PHRASE), { active_only: false, archived: false });
+  assert.equal(first.text, CLOSED_PHRASE);
+  await settle({ open: true, closed: true, root: false, child: false }, "Default lists closed, not archived");
+  await querySent(() => click(control("closed-hidden")), { active_only: true, archived: undefined });
+  await state("hidden");
+  await settle({ open: true, closed: false, root: false, child: false }, "Hide closed");
+  assert.match(await evaluate("location.search"), /sclosed=hidden/);
+  await querySent(() => click(control("closed-archived")), { active_only: false, archived: undefined });
+  await state("archived");
+  await settle({ open: true, closed: true, root: true, child: true }, "Show archived lists the archived root and child");
+  assert.match(await evaluate("location.search"), /sclosed=archived/);
+  const chipBox = (id) => evaluate(`(()=>{const c=document.querySelector(${js(group(path, id) + " .chip")}),r=c.getBoundingClientRect();
+    return {text:(c.querySelector(".chip-label")??c).innerText,archived:c.classList.contains("chip-archived"),height:r.height,right:r.right}})()`);
+  const archivedChip = await chipBox(root);
+  const statusBox = await chipBox(closed);
+  assert.deepEqual([archivedChip.text, archivedChip.archived], ["Archived", true], "An archived hit shows the Archived chip");
+  assert.deepEqual([statusBox.text, statusBox.archived], ["Closed", false], "A closed hit keeps its status chip");
+  assert(Math.abs(archivedChip.height - statusBox.height) <= 1 && Math.abs(archivedChip.right - statusBox.right) <= 1,
+    "The Archived chip has the status chip's size and right edge: " + JSON.stringify([archivedChip, statusBox]));
+  assert.equal((await chipBox(child)).text, "Archived", "A descendant of an archived root is marked too");
+  await querySent(() => click(control("closed-shown")), { active_only: false, archived: false });
+  await state("shown");
+  assert.doesNotMatch(await evaluate("location.search"), /sclosed=(hidden|archived)/);
+
+  for (const [params, expected] of [[{ sactive: "1" }, "shown"], [{ sclosed: "hidden" }, "hidden"],
+    [{ sclosed: "archived" }, "archived"], [{}, "shown"]]) {
+    await navigate(page({ search: CLOSED_PHRASE, ...params }));
+    await ready(control("closed-shown"));
+    await state(expected);
+    await idle();
+  }
+  const sent = (params, where) => async () => {
+    await navigate(page({ search: CLOSED_PHRASE, ...params }));
+    await idle();
+  };
+  for (const [params, where] of [[{ sclosed: "hidden" }, { active_only: true, archived: undefined }],
+    [{}, { active_only: false, archived: false }]]) {
+    await querySent(sent(params), where);
+  }
+
+  await navigate(page({ search: CLOSED_PHRASE }));
+  await idle();
+  await click(control("closed-hidden"));
+  await idle();
+  await click(control("closed-archived"));
+  await idle();
+  await evaluate("history.back()");
+  await ready(control("closed-hidden"));
+  await state("hidden");
+  await evaluate("history.forward()");
+  await wait(async () => await pressed(control("closed-archived")) === "true", "Forward restores Show archived");
+
+  await evaluate("document.activeElement.blur()");
+  await evaluate(`document.querySelector(${js(control("closed-hidden"))}).focus()`);
+  for (const [next, modifiers, expected] of [["Tab", 0, "closed-shown"], ["Tab", 0, "closed-archived"],
+    ["Tab", SHIFT, "closed-shown"], ["Tab", SHIFT, "closed-hidden"]]) {
+    await key(next, modifiers);
+    assert.equal(await attr(":focus", "data-focus"), "search-" + expected, "Focus moves with Tab and Shift+Tab");
+    assert(await evaluate(`getComputedStyle(document.activeElement).outlineStyle!=="none"||getComputedStyle(document.activeElement).boxShadow!=="none"`),
+      "Visible focus on " + expected);
+  }
+
+  for (const closedState of ["hidden", "shown", "archived"]) {
+    await navigate(page({ search: NO_MATCH, sclosed: closedState === "shown" ? "" : closedState }));
+    await idle();
+    await contains(RESULTS, "No matches for “" + NO_MATCH + "”");
+    assert((await text(RESULTS)).includes(NO_MATCH_HINTS[closedState]), "No-match sentence for " + closedState + ": " + await text(RESULTS));
+    assert(!(await text(RESULTS)).includes("Try Exact text"), "The old Exact text sentence is gone");
+  }
+
+  for (const [width, height] of [[390, 844], [320, 720]]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await navigate(page({ search: CLOSED_PHRASE }));
+    await idle();
+    const geometry = await evaluate(`(()=>{const dialog=document.querySelector(${js(SEARCH)}).getBoundingClientRect(),
+      controls=[...document.querySelectorAll(${js(SEARCH + " .search-options .seg button, " + SEARCH + " .search-options .filter-chip")})]
+        .filter((e)=>e.checkVisibility()).map((e)=>{const r=e.getBoundingClientRect();return {label:e.textContent,height:r.height,left:r.left,right:r.right}});
+      const groups=[...document.querySelectorAll(${js(SEARCH + " .search-options .seg")})].map((e)=>({overflow:e.scrollWidth-e.clientWidth,width:e.getBoundingClientRect().width}));
+      return {dialog:{left:dialog.left,right:dialog.right},controls,groups,page:document.documentElement.scrollWidth-innerWidth}})()`);
+    assert(geometry.page <= 0, "No page overflow at " + width);
+    for (const control of geometry.controls) {
+      assert(control.height >= 39, "Control is 40px at " + width + ": " + js(control));
+      assert(control.left >= geometry.dialog.left - 1 && control.right <= geometry.dialog.right + 1, "Control inside the dialog at " + width + js(control));
+    }
+    for (const group of geometry.groups) assert(group.overflow <= 0, "Group has no overflow at " + width + js(group));
+  }
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+}
+
+const COUNT_TEXT = /^(\d+)(\+?) match(es)?$/;
+const listedResults = () => evaluate(`document.querySelectorAll(${js(RESULTS + " [data-list=items] [data-task-id]")}).length
+  + document.querySelectorAll(${js(RESULTS + " .search-project-files > :not(h3)")}).length`);
+
+/** Closed and status filters agree, Clear resets the filter row, and the total counts listed results. */
+async function filtersAndTotals(fixture) {
+  const path = project(fixture);
+  const page = (params) => url(fixture, { project: path, tab: "tasks", ...params });
+  const query = () => evaluate("Object.fromEntries(new URLSearchParams(location.search))");
+
+  await navigate(page({ search: PHRASE }));
+  await idle();
+  const total = COUNT_TEXT.exec(await text(SEARCH + " .count-neutral"));
+  assert(total, "Match total text: " + await text(SEARCH + " .count-neutral"));
+  assert.equal(Number(total[1]), await listedResults(), "The total counts the results listed, one per task and per file");
+  assert.equal(await exists(control("clear-filters")), false, "No Clear control while the filters are at their defaults");
+
+  await navigate(page({ search: CLOSED_PHRASE, sclosed: "hidden" }));
+  await idle();
+  await click(control("sstatus"));
+  await click(control("sstatus-closed"));
+  await wait(async () => (await query()).sstatus === "closed", "Status Closed is applied");
+  assert.equal((await query()).sclosed ?? "", "", "Choosing Closed while closed tasks are hidden shows them");
+  assert.equal(await pressed(control("closed-shown")), "true");
+  await click(control("sstatus-planned"));
+  await wait(async () => (await query()).sstatus === "closed,planned", "A second status is added");
+  await click(control("closed-hidden"));
+  await wait(async () => (await query()).sclosed === "hidden", "Hide closed is applied");
+  assert.equal((await query()).sstatus, "planned", "Hide closed removes Closed from the status filter");
+  assert.equal(await pressed(control("closed-hidden")), "true");
+
+  await navigate(page({ search: CLOSED_PHRASE, mode: "exact", stype: "task", sstatus: "closed", sfield: "title", sclosed: "archived" }));
+  await idle();
+  assert.equal(await exists(control("clear-filters")), true, "Clear is shown while filters differ from the default");
+  assert.equal(await text(control("clear-filters")), "Clear");
+  await click(control("clear-filters"));
+  await wait(async () => !(await exists(control("clear-filters"))), "Clear leaves the filter row");
+  const reset = await query();
+  for (const key of ["stype", "sstatus", "sfield", "sclosed"]) assert.equal(reset[key] ?? "", "", key + " is reset");
+  assert.equal(reset.mode, "exact", "Clear keeps the match mode");
+  assert.equal(await pressed(control("closed-shown")), "true");
+  assert.equal(await pressed(control("exact")), "true");
+
+  await navigate(page({ search: CLOSED_PHRASE, sclosed: "hidden" }));
+  await ready(control("clear-filters"));
+  await navigate(page({ search: CLOSED_PHRASE, stype: "task" }));
+  await ready(control("clear-filters"));
+
+  for (const [width, height] of [[390, 844], [320, 720]]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await navigate(page({ search: CLOSED_PHRASE, sstatus: "closed,planned" }));
+    await idle();
+    await click(control("sstatus"));
+    const heights = await evaluate(`[...document.querySelectorAll(${js(SEARCH + " #search-facet button")})]
+      .filter((e)=>e.checkVisibility()).map((e)=>({label:e.textContent,height:e.getBoundingClientRect().height}))`);
+    assert(heights.length >= 3, "Facet options and Clear are listed at " + width);
+    for (const button of heights) assert(button.height >= 39, "Facet button is 40px at " + width + ": " + js(button));
+    const outer = await evaluate(`[...document.querySelectorAll(${js(SEARCH + " .search-options .link-btn")})].filter((e)=>e.checkVisibility())
+      .map((e)=>({label:e.textContent,height:e.getBoundingClientRect().height}))`);
+    assert(outer.length >= 1);
+    for (const button of outer) assert(button.height >= 39, "Clear is 40px at " + width + ": " + js(button));
+  }
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+}
+
 async function semanticResults(fixture) {
   const path = project(fixture);
   const api = adminApi(fixture.port);
@@ -640,7 +969,7 @@ async function semanticResults(fixture) {
     title: SEMANTIC_TITLE, author: OWNER });
   await ownerWrites(api, path, since);
   const args = { project: path, text: SEMANTIC_TEXT, mode: "semantic", type: ["task"], field: ["title"],
-    active_only: true, limit: 20 };
+    active_only: false, archived: false, limit: 20 };
   const { items } = await waitIndex(api, args, ({ partial }) => !partial);
   const hit = items.find(({ task_id }) => task_id === task);
   assert(hit, "The first semantic results page includes the seeded title");
@@ -656,7 +985,7 @@ async function semanticResults(fixture) {
     assert.equal(await exists(control("semantic-info")), false, "No semantic-off disclosure when vectors are enabled");
     await querySent(() => click(control("semantic")), args);
     await ready(titleSnippet);
-    assert.equal(await text(titleSnippet), "Title " + hit.snippet);
+    assert.equal(await text(titleSnippet), "Title\n" + hit.snippet);
     assert.equal(await count(titleSnippet + " mark"), 0, "The semantic-only hit has no lexical highlights");
     assert.equal(await pressed(control("semantic")), "true");
     await checkLinks();
@@ -677,9 +1006,15 @@ try {
     await paging(fixture, api);
     await readError(fixture, api);
   }, { phone: true });
+  await shortSearch(fixture);
+  await flowMarks(fixture, api);
+  await rankedMarkdown(fixture, api, task);
   await debounce(fixture);
   await searchContextChange(fixture);
+  await closedStates(fixture, api);
+  await filtersAndTotals(fixture);
   await partialCoverage(fixture, api);
+  await unavailableSources(fixture, api);
   vectors = await startFixture(ori, await mkdir(join(directory, "vectors"), { recursive: true }), ["--search-vectors", "usearch"]);
   await semanticResults(vectors.fixture);
   assert.deepEqual(errors, [], "The original page has no errors");

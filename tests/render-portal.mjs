@@ -2,22 +2,20 @@
 // Captures portal states beside the approved mock as NAME-WIDTH-SCHEME-{portal,mock}.png and asserts contrast,
 // focus visibility and the absence of horizontal overflow on the portal.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CONTRAST_SOURCE } from "./support/design.mjs";
+import { browseMetrics, compareBrowse, overlayState } from "./support/browse.mjs";
 import { stopProcess } from "./support/browser.mjs";
 import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const [, , binary, output] = process.argv;
 assert(binary && output, "usage: node tests/render-portal.mjs ORI OUTPUT");
-const commonGit = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-  cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8",
-}).trim();
-const drafts = join(dirname(commonGit), "docs", "drafts");
-const MOCK = join(drafts, "20261218-ori-portal-mock-v3.html");
-await access(MOCK);
+const MOCK = new URL("../docs/ui/mock.html", import.meta.url);
+await access(fileURLToPath(MOCK));
 const LAYOUTS = Object.freeze([[1440, 900], [820, 1180]]);
 const PHONE = Object.freeze([390, 844]);
 const SCHEMES = Object.freeze(["light", "dark"]);
@@ -36,25 +34,37 @@ const STATUS = TASK + " [data-status-panel]";
 const DECISION = MODAL + " [data-dialog=decision]";
 const SEARCH = MODAL + " [data-dialog=search]";
 const TOAST = "#toasts .toast";
+const GROUP_TOGGLE = "#view .workspace-group-head button.disc";
+const GROUP_COLLAPSED = ".workspace-task-group > .tree[hidden]";
 const TIMELINE = "#view .timeline-event";
 const NEEDS = "#view [data-view=needs] .timeline-mini";
 const js = JSON.stringify;
 
 // Page-side measurements: every visible text run against its effective background, and the document's overflow.
 const MEASURE = `(()=>{
-  const rgba=(c)=>{const m=c.match(/[\\d.]+/g)?.map(Number)??[0,0,0,0];return m.length===3?[...m,1]:m;};
-  const lum=([r,g,b])=>[r,g,b].map((v)=>v/255).map((v)=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
-    .reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
-  const ratio=(a,b)=>{const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);};
+  const canvas=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+  const rgba=(c)=>{canvas.clearRect(0,0,1,1);canvas.fillStyle='#000';canvas.fillStyle=c;canvas.fillRect(0,0,1,1);
+    const [r,g,b,a]=canvas.getImageData(0,0,1,1).data;return [r,g,b,a/255];};
+  ${CONTRAST_SOURCE}
   const background=(e)=>{for(let n=e;n;n=n.parentElement){const c=rgba(getComputedStyle(n).backgroundColor);if(c[3]>=.99)return c;
     if(n.tagName==='DIALOG'&&n.open)break;}return rgba(getComputedStyle(document.body).backgroundColor);};
   const low=[];const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   for(let t=walk.nextNode();t;t=walk.nextNode()){const e=t.parentElement;
     if(!t.data.trim()||!e.checkVisibility({visibilityProperty:true,opacityProperty:true})||e.closest('[inert],[aria-hidden=true]'))continue;
     const s=getComputedStyle(e),size=parseFloat(s.fontSize),large=size>=${LARGE_TEXT_PX}||(size>=${LARGE_BOLD_TEXT_PX}&&Number(s.fontWeight)>=${BOLD});
-    const r=ratio(rgba(s.color),background(e));
+    const r=contrastRatio(rgba(s.color),background(e));
     if(r<(large?${LARGE_TEXT_CONTRAST}:${TEXT_CONTRAST}))low.push({text:t.data.trim().slice(0,40),ratio:Math.round(r*100)/100});}
-  const wide=[...document.querySelectorAll('body *')].filter((e)=>e.checkVisibility()&&e.getBoundingClientRect().right>innerWidth+1)
+  const wide=[...document.querySelectorAll('body *')].filter((e)=>{
+    if(!e.checkVisibility())return false;
+    const tab=e.closest('[role=tab]');
+    if(tab&&tab.ariaSelected==='false'&&getComputedStyle(tab.parentElement).overflowX==='auto')return false;
+    const box=e.getBoundingClientRect();
+    if(tab?.ariaSelected==='true'){
+      const strip=tab.parentElement.getBoundingClientRect();
+      if(box.left<strip.left-1||box.right>strip.right+1)return true;
+    }
+    return box.right>innerWidth+1;
+  })
     .map((e)=>e.tagName+'.'+e.className).slice(0,8);
   return {low,wide,scroll:document.documentElement.scrollWidth,viewport:innerWidth};})()`;
 
@@ -62,12 +72,11 @@ const MEASURE = `(()=>{
 const FOCUS = `(()=>{const active=document.activeElement;
   const e=active.matches('.search-dialog .dlg-title input')?active.closest('.search-input-wrap'):active,s=getComputedStyle(e);
   const rgba=(c)=>c.match(/[\\d.]+/g).map(Number);
-  const lum=([r,g,b])=>[r,g,b].map((v)=>v/255).map((v)=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
-    .reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+  ${CONTRAST_SOURCE}
   let n=e.parentElement;while(n&&rgba(getComputedStyle(n).backgroundColor)[3]===0)n=n.parentElement;
-  const bg=rgba(getComputedStyle(n??document.body).backgroundColor),fg=rgba(s.outlineColor),x=lum(fg),y=lum(bg);
+  const bg=rgba(getComputedStyle(n??document.body).backgroundColor),fg=rgba(s.outlineColor);
   return {element:e.outerHTML.slice(0,80),width:parseFloat(s.outlineWidth),style:s.outlineStyle,
-    ratio:(Math.max(x,y)+.05)/(Math.min(x,y)+.05)};})()`;
+    ratio:contrastRatio(fg,bg)};})()`;
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-render-portal-")));
 await mkdir(output, { recursive: true });
@@ -81,8 +90,6 @@ const ready = (selector) => wait(() => visible(selector), selector);
 const form = (kind) => MODAL + " [data-form=" + kind + "]";
 const card = (id) => ".dcard[data-task-id=" + js(id) + "]";
 const file = (name) => "[data-file=" + js(name) + "]";
-const first = (code) => ({ path: MOCK, code });
-const second = (chip, code = "") => ({ path: MOCK, code: "setState(" + js(chip) + ");" + code });
 
 async function click(selector) {
   await ready(selector);
@@ -110,6 +117,12 @@ async function contents(selector, fragment) {
     selector + " contains " + fragment);
 }
 
+/** The search footer ends with the label of the search mode the driver chose. */
+async function modeLabel(selector, label) {
+  await wait(() => evaluate(query(selector) + "?.innerText.trim().split('\\n').at(-1) === " + js(label)),
+    selector + " ends with the mode " + label);
+}
+
 async function submit(kind) {
   await click(form(kind) + ' [type=submit]:enabled');
 }
@@ -120,16 +133,93 @@ async function disclose(selector, loaded) {
   await evaluate(query(selector) + ".scrollIntoView({block:'nearest'})");
 }
 
+const scrollingOverlays = new Set(["task-work", "task-decisions", "task-log", "flow-running", "flow-waiting",
+  "flow-closed", "edit-conflict", "status-blocked", "status-closed", "help", "search-results"]);
+const portalOnly = ["empty-workspace", "task-loading", "move-mapping", "offline", "remove-link-row", "search-partial",
+  "search-task-path", "search-archived-hit", "stale-link", "status-refusal", "toast-copy-import", "toast-copy-mapping", "toast-copy-path",
+  "toast-reload-draft", "unregistered-link"];
+const captures = new Set();
+// Computed look of the Archived chip on a search hit; the ring is the border (mock) or the inset shadow (portal).
+const archivedChips = new Map();
+const ARCHIVED_CHIP = (selector) => `(()=>{const e=document.querySelector(${js(selector)}),s=getComputedStyle(e);
+  const ring=s.borderTopWidth!=="0px"?s.borderTopColor:s.boxShadow.match(/rgba?\\([^)]*\\)/)[0];
+  return {color:s.color,background:s.backgroundColor,ring,height:e.getBoundingClientRect().height};})()`;
+const measurements = new Map();
+const TWO_FRAMES = "new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))";
+
+// The fixture and the mock word an unreadable project differently and wrap differently. Before measuring, both sides
+// carry the mock's sentence in each read-error banner, so that wrapping is compared on equal text. The result is the
+// largest line count of those banners, or null where the page has none.
+const BANNER_SENTENCE = " could not be read: permission denied opening /Users/alex/work/legacy-sync/.ori/ledger.db. " +
+  "Check the project folder and restore access, or restore the .ori folder and its ledger from a consistent backup, then retry. " +
+  "Its tasks and decisions are missing here.";
+const EQUAL_BANNERS = `(()=>{
+  const banners=[...document.querySelectorAll(".readerr:not(.readerr-toggle):not(.search-read-error)")].filter((banner)=>banner.firstElementChild?.firstElementChild);
+  if(!banners.length)return null;
+  let lines=0;
+  for(const banner of banners){
+    const text=banner.firstElementChild, name=text.firstElementChild;
+    name.textContent="legacy-sync";
+    for(const node of [...text.childNodes])if(node!==name)node.remove();
+    text.append(document.createTextNode(${JSON.stringify(BANNER_SENTENCE)}));
+    const range=document.createRange();range.selectNodeContents(text);
+    lines=Math.max(lines,new Set([...range.getClientRects()].map((rect)=>Math.round(rect.top))).size);
+  }
+  return lines;})()`;
+
+async function storeOrWrite(key, mock, value, compare) {
+  if (!mock) {
+    measurements.set(key, value);
+    return;
+  }
+  const portal = measurements.get(key);
+  const extra = compare ? compare(portal) : {};
+  await writeFile(join(output, key + ".json"), JSON.stringify({ portal, mock: value, ...extra }, null, 2));
+}
+
+async function saveScreenshot(file, options) {
+  assert(!captures.has(file), "Duplicate capture " + file);
+  captures.add(file);
+  const { data } = await cdp("Page.captureScreenshot", options);
+  await writeFile(join(output, file), Buffer.from(data, "base64"));
+}
+
 async function capture(file, selector) {
-  await evaluate("document.fonts.ready.then(()=>new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r))))");
+  await evaluate(`document.fonts.ready.then(()=>${TWO_FRAMES})`);
+  const [, name, width, scheme, client] = file.match(/^(.+)-(\d+)-(light|dark)-(mock|portal)\.png$/);
+  const mock = client === "mock";
+  const paired = overlayState(name) || name.startsWith("toast-") || portalOnly.includes(name);
+  if (Number(width) === LAYOUTS[0][0] && paired && !captures.has(`${name}-${PHONE[0]}-${scheme}-${client}.png`) &&
+      !["task-work","task-timeline","task-files","search","search-similar-meaning-disabled","empty-workspace"].includes(name)) {
+    await layout(...PHONE, scheme);
+    await capture(`${name}-${PHONE[0]}-${scheme}-${client}.png`);
+    if (!mock) await measurePortal(name, PHONE[0], scheme);
+    await layout(...LAYOUTS[0], scheme);
+    await evaluate(TWO_FRAMES);
+  }
+  const bannerLines = await evaluate(EQUAL_BANNERS);
+  const metrics = await browseMetrics(evaluate, name, mock);
+  if (metrics && bannerLines !== null) metrics.bannerLines = bannerLines;
+  if (metrics) {
+    const where = [name, width, scheme].join("-");
+    await storeOrWrite(where, mock, metrics, (portal) => {
+      const differences = compareBrowse(name, portal, metrics, Number(width));
+      if (differences.length) problems.push({ where, check: "browse layout", differences });
+      return { differences };
+    });
+  }
   const options = { format: "png" };
   if (selector) {
     options.clip = await evaluate(`(()=>{const {x,y,width,height}=${query(selector)}.getBoundingClientRect();
       return {x:x+scrollX,y:y+scrollY,width,height,scale:1};})()`);
     options.captureBeyondViewport = true;
   }
-  const { data } = await cdp("Page.captureScreenshot", options);
-  await writeFile(join(output, file), Buffer.from(data, "base64"));
+  await saveScreenshot(file, options);
+  if (["timeline", "project-timeline", "task-timeline"].includes(name)) {
+    await timelinePositions(name, width, scheme, client);
+  } else if (scrollingOverlays.has(name)) {
+    await overlayPositions(name, width, scheme, client);
+  }
 }
 
 async function layout(width, height, scheme) {
@@ -197,10 +287,10 @@ async function leavePortal() {
   const hasDraft = () => evaluate('!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))');
   if (await visible("#view .dcard .confirm") || await hasDraft()) {
     const otherView = ' a:not([aria-current="page"])';
-    let link = "#top .views" + otherView;
+    let link = "#sidebar .wsnav" + otherView;
     if (!await visible(link)) {
       if (!await visible(sheet)) await click("#top .browse");
-      link = sheet + " .wsnav.sheet-only" + otherView;
+      link = sheet + " .wsnav" + otherView;
     }
     await clickWithDiscard(link);
     assert.equal(await hasDraft(), false, "The portal released its page draft");
@@ -223,7 +313,7 @@ async function resetPortalTheme() {
   })()`);
 }
 
-async function pair(name, width, scheme, mock, { portalClip, mockClip, afterClose } = {}) {
+async function portalShot(name, width, scheme, { portalClip, afterClose } = {}) {
   const stem = `${name}-${width}-${scheme}`;
   await resetPortalTheme();
   await capture(stem + "-portal.png", portalClip);
@@ -231,26 +321,455 @@ async function pair(name, width, scheme, mock, { portalClip, mockClip, afterClos
   await measureFocus(name, width, scheme);
   await leavePortal();
   if (afterClose) await afterClose();
-  await navigate(pathToFileURL(mock.path).href);
-  await evaluate(mock.code + "render()");
-  if (mock.after) await evaluate(mock.after);
-  assert(await evaluate("S.notes === false && !document.querySelector('.notes-drawer')"));
-  await capture(stem + "-mock.png", mockClip);
 }
 
-async function desktop(fixture, width, scheme) {
+/** Reloads the mock and returns the helpers that the reference steps share. */
+async function referenceContext(width, scheme) {
+  const reset = async () => {
+    await navigate(MOCK.href);
+    await ready("#web-main [data-kpi]");
+    if (await evaluate("document.documentElement.dataset.theme") !== scheme) await click("#btn-theme");
+  };
+  await reset();
+  const key = (key) => evaluate(`document.body.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:${js(key)}}))`);
+  const mobile = width === PHONE[0];
+  const nav = async (selector) => {
+    if (mobile) await click("#btn-mobile-menu");
+    await click("#web-sidebar " + selector);
+    await ready("#web-sidebar " + selector + ".active");
+  };
+  const view = (name) => nav("[data-nav=" + name + "]");
+  const project = () => nav('[data-open-proj$="/beacon"]');
+  const close = async (layer) => {
+    await click(layer === "drawer" ? "#btn-close-drawer" : "#modal-host [data-close-modal]");
+    assert(!await visible("#" + layer + "-host"));
+  };
+  const shot = async (name, selector, text, clip, offscreen) => {
+    await ready(selector);
+    const state = await evaluate(`(async () => {
+      const element = ${query(selector)};
+      if (${Boolean(clip)} || !element.closest("#web-main")) element.scrollIntoView({block:"nearest", inline:"nearest"});
+      else document.querySelector("#web-main").scrollTo(0, 0);
+      await Promise.all(document.getAnimations().filter(a => a.playState === "running" &&
+        a.effect.getTiming().iterations !== Infinity).map(a => a.finished));
+      const bounds = element.getBoundingClientRect();
+      const top = document.querySelector("#modal-scrim:not([hidden]) #modal-host") ||
+        document.querySelector("#drawer-scrim:not([hidden]) #drawer-host");
+      return {
+        theme: document.documentElement.dataset.theme,
+        mode: document.documentElement.dataset.mode,
+        text: element.innerText,
+        shown: (!top || top.contains(element) || Boolean(element.closest("#toasts"))) && element.checkVisibility({visibilityProperty:true,opacityProperty:true})
+          && (${Boolean(offscreen)} || bounds.top < innerHeight && bounds.bottom > 0 && bounds.left < innerWidth && bounds.right > 0),
+      };
+    })()`);
+    assert.equal(state.mode, "web");
+    assert.equal(state.theme, scheme);
+    assert(state.shown && (!text || state.text.includes(text)), name + " " + selector + " " + state.text);
+    await capture(`${name}-${width}-${scheme}-mock.png`, clip);
+  };
+  const root = '.tree-row[data-open-task$="::BCN-T-1"]';
+  const page = (name, selector, text) => shot(name, "#web-main " + selector, text);
+  const drawer = (name, selector, text) => shot(name, "#drawer-host " + selector, text);
+  const modal = (name, selector, text) => shot(name, "#modal-host " + selector, text);
+  const toast = (name, text) => shot("toast-" + name, "#toasts .toast", text);
+  async function flowFilters() {
+    for (const segment of ["active", "waiting", "running", "paused", "closed", "all"]) {
+      await click("[data-flow-seg=" + segment + "]");
+      await ready("[data-flow-seg=" + segment + "].active");
+      const state = ["all", "active"].includes(segment) ? ".flow-pill" : ".flow-" + segment;
+      await page("all-flows-" + segment, ".list-row " + state);
+    }
+  }
+
+  async function simulatedStates() {
+    for (const [state, name, selector, text] of [
+      ["empty", "calm-unreadable", ".banner.error", "legacy-sync"],
+      ["loading", "loading", ".skeleton"],
+      ["error", "project-read-error", ".banner.error", "SQLite busy"],
+    ]) {
+      if (mobile) await layout(...LAYOUTS[1], scheme);
+      await fill("#sim-state", state, "change");
+      if (mobile) await layout(...PHONE, scheme);
+      await page(name, selector, text);
+      if (state === "error") {
+        await view("decisions");
+        await page("decisions-unreadable", ".decision-unavailable .unavailable-projects", "Unavailable projects");
+        await project();
+        await page("project-unreadable", ".panel.project-callout", "could not be read");
+        await nav('[data-open-proj$="/ori-core"]');
+        if (mobile) await click("#btn-mobile-menu");
+        await shot("project-unreadable-sibling", (mobile ? "#web-sidebar.open" : "#web-sidebar") + " .side-unavailable .unavailable-projects",
+          "Unavailable projects");
+        if (mobile) await click("#btn-mobile-menu");
+        await view("needs");
+      }
+      if (state === "empty") {
+        await click("#web-main .banner.error [data-retry-proj]");
+        await ready("#web-main .empty-state");
+        await wait(async () => await evaluate("document.querySelectorAll('#toasts .toast').length") === 0,
+          "Reconnect toast removed");
+        await page("calm", ".empty-state", "Nothing needs you");
+        assert.equal(await evaluate("document.querySelectorAll('#toasts .toast').length"), 0, "calm capture has no toast");
+      }
+    }
+    if (mobile) await reset();
+  }
+
+  async function emptyProject() {
+    await click("#web-main [data-open-form=register]");
+    await fill("#frm-register [name=path]", "/Users/alex/work/new-project", "input");
+    await fill("#frm-register [name=key]", "NEW", "input");
+    await click("#frm-register [type=submit]");
+    await contents("#web-main .page-title", "new-project");
+    if (!mobile) await toast("register", "Registered /Users/alex/work/new-project");
+    await wait(async () => !(await visible("#toasts .toast")), "Registration toast dismissed");
+    await page("empty-project", ".empty-state");
+  }
+  const tab = async (name) => {
+    await click("#drawer-host [data-insp-tab=" + name + "]");
+    await ready("#drawer-host [data-insp-tab=" + name + "].active");
+  };
+  return { width, scheme, reset, key, mobile, nav, view, project, close, shot, root, page, drawer, modal, toast, flowFilters, simulatedStates, emptyProject, tab };
+}
+
+/** Needs you, decisions, timeline and task tree states shared by every width. */
+async function referenceNeedsTimelineTasks(r) {
+  const { reset, mobile, view, project, shot, root, page, drawer } = r;
+  assert.equal(await evaluate("document.querySelector('#sim-state').value"), "live");
+  await page("needs", ".dec-card.is-open", "ORI-Q-2");
+  await click("#web-main [data-dec-pick]");
+  await page("needs-selected", ".dec-card:has([data-dec-pick].selected)", "Selected");
+  await click("#web-main [data-dec-submit]");
+  await wait(async () => !(await visible("#toasts .toast")), "Reference answer toast dismissed");
+  await page("needs-kept", ".dec-card:has([data-dismiss-kept])", "Dismiss card");
+  await reset();
+  await view("decisions");
+  await page("decisions-matched", ".dec-card.is-open", "Which release verification report");
+  await view("needs");
+  if (mobile) {
+    await click("#btn-mobile-menu");
+    await shot("sheet", "#web-sidebar.open", "Needs you");
+    await click("#btn-mobile-menu");
+  }
+  await view("timeline");
+  await page("timeline", ".tl-item");
+  await click("[data-tl-cat=log]");
+  await page("timeline-logs", "[data-tl-cat=log].active", "Logs");
+  await click("[data-tl-detail]");
+  await page("timeline-details", "dl.tl-meta-drawer", "Revision");
+  await fill("#sel-tl-period", "custom", "change");
+  await page("timeline-range", ".tl-range");
+  await fill("#sel-tl-period", "any", "change");
+  await view("tasks");
+  await page("workspace-tasks", ".tree-row");
+  await click("#web-main [data-toggle-group]");
+  await page("workspace-tasks-collapsed", ".tree-group-head");
+  await click("#web-main [data-toggle-group]");
+  await project();
+  await page("project-tasks", root);
+  await shot("project-rail", "#web-main .rail-stack", "RECENT", "#web-main .rail-stack");
+  await click(root);
+  await drawer("task-work", ".facts-grid", "TYPE");
+}
+
+/** States captured at phone width only. */
+async function referencePhone(r) {
+  const { view, close, shot, page, drawer, modal, flowFilters, simulatedStates, emptyProject, tab } = r;
+  await tab("files");
+  await drawer("task-files", ".file-row");
+  await tab("timeline");
+  await drawer("task-timeline", ".tl-item");
+  await close("drawer");
+  for (const [name, selector] of [["decisions", ".dec-card"], ["timeline", ".tl-item"], ["files", ".file-row"]]) {
+    await click("[data-proj-tab=" + name + "]");
+    await page("project-" + name, selector);
+  }
+  await view("decisions");
+  await page("decisions-open", ".dec-card.is-open");
+  await click("[data-dec-seg=answered]");
+  await page("decisions-answered", ".dec-card.is-answered");
+  await click("[data-dec-reopen]");
+  // The unreadable-project banner pushes the form below the first phone screen.
+  await shot("decision-reopen-review", "#web-main form.dec-reopen-review", undefined, undefined, true);
+  await click("[data-dec-reopen-cancel]");
+  await view("projects");
+  await page("workspace-projects", ".list-row[data-open-proj]");
+  await view("flows");
+  await page("workspace-flows", ".list-row[data-open-task]");
+  await flowFilters();
+  await click("#btn-search");
+  await modal("search", ".search-suggestions");
+  await click("[data-search-mode=semantic]");
+  await modal("search-similar-meaning-disabled", ".banner.warn", "Similar meaning is off");
+  await close("modal");
+  await view("needs");
+  await simulatedStates();
+  await emptyProject();
+}
+
+/** Task drawer tabs, task shortcuts, move, status and the archived branch. */
+async function referenceTaskDrawer(r) {
+  const { key, close, drawer, modal, tab } = r;
+  for (const [name, selector] of [
+    ["decisions", ".dec-card"], ["files", ".file-row"], ["log", "#inp-log-text"], ["timeline", ".tl-item"],
+  ]) {
+    await tab(name);
+    await drawer("task-" + name, selector);
+  }
+  await tab("work");
+  for (const [name, shortcut, selector] of [
+    ["actions", "a", "[data-action-idx]"], ["add-subtask", "n", "#frm-create-task"],
+    ["edit-fields", "e", "#frm-edit-task"], ["link", "l", "#frm-link-task"],
+    ["remove-link-actions", "u", "[data-do-unlink]"],
+    ["archive-warnings", "x", "#frm-archive-task .banner.error"],
+  ]) {
+    await key(shortcut);
+    await modal(name, selector);
+    await close("modal");
+  }
+  await key("m");
+  await fill("#sel-move-proj", "/Users/alex/work/ori-core", "change");
+  await modal("move-warning", "#frm-move-task .banner.warn");
+  await close("modal");
+  for (const status of ["blocked", "closed"]) {
+    await fill("#insp-status-sel", status, "change");
+    assert.equal(await evaluate("document.querySelector('#insp-status-sel').value"), status);
+    await drawer("status-" + status, status === "closed" ? "#insp-disp-sel" : "#insp-status-reason");
+  }
+  await close("drawer");
+  await click('[data-task-seg="archived"]');
+  await click('.tree-row[data-open-task$="::BCN-T-6"]');
+  await drawer("actions-archived", ".banner.warn", "Archived branch");
+  await click("#drawer-host [data-open-form=restore]");
+  await modal("restore", "#frm-restore-task");
+  await close("modal");
+  await close("drawer");
+}
+
+/** Project tabs, artifacts and the decision drawers. */
+async function referenceProjectAndDecisions(r) {
+  const { key, view, close, page, drawer, modal } = r;
+  await click("[data-task-seg=open]");
+  for (const [name, selector] of [["decisions", ".dec-card"], ["timeline", ".tl-item"], ["files", ".file-row"]]) {
+    await click("[data-proj-tab=" + name + "]");
+    await ready("[data-proj-tab=" + name + "].active");
+    await page("project-" + name, selector);
+  }
+  await click('[data-open-artifact*="reviews/report.md"]');
+  await modal("artifact", "pre");
+  await close("modal");
+  await view("decisions");
+  await page("decisions-open", ".dec-card.is-open");
+  await click('.dec-card [data-open-task$="::BCN-Q-2"]');
+  await drawer("decision-dialog", ".dec-card.is-open", "BCN-Q-2");
+  await click("#drawer-host [data-dec-pick]");
+  await drawer("decision-confirm", "[data-dec-pick].selected");
+  await click("#drawer-host [data-dec-toggle-written]");
+  await drawer("written-answer", "[data-dec-text]");
+  await close("drawer");
+  await click("[data-dec-seg=answered]");
+  await page("decisions-answered", ".dec-card.is-answered");
+  await click("[data-dec-reopen]");
+  await page("decision-reopen-review", "form.dec-reopen-review");
+  await click("[data-dec-reopen-cancel]");
+  await click('.dec-card [data-open-task$="::ORI-Q-3"]');
+  await drawer("answered-card", ".dec-answer-box", "Slide-over drawer");
+  await key("a");
+  await modal("decision-reopen", "[data-action-idx]", "Reopen decision");
+  await close("modal");
+  await close("drawer");
+}
+
+/** Workspace projects and flows with the flow drawers. */
+async function referenceWorkspace(r) {
+  const { nav, view, close, page, drawer, flowFilters, tab } = r;
+  await view("projects");
+  await page("workspace-projects", ".list-row[data-open-proj]", "beacon");
+  await view("flows");
+  await page("workspace-flows", ".list-row[data-open-task]");
+  await flowFilters();
+  for (const [state, id] of [["running", "ORI-T-1"], ["waiting", "BCN-T-1"], ["paused", "ORI-P-4"], ["closed", "BCN-S-4"]]) {
+    await click('[data-open-task$="::' + id + '::flow"]');
+    await contents("#drawer-host .dlg-head", id);
+    await ready("#drawer-host [data-insp-tab=flow].active");
+    await ready("#drawer-host .flow-tl-item");
+    await drawer("flow-" + state, ".flow-summary-card .flow-" + state);
+    await close("drawer");
+  }
+  await nav('[data-open-proj$="/ori-core"]');
+  await click('.tree-row[data-open-task$="::ORI-P-4"]');
+  await tab("flow");
+  await ready("#drawer-host .flow-paused");
+  await drawer("flow-non-root", '.dlg-head [data-open-task$="::ORI-T-1"]', "ORI-T-1");
+  await close("drawer");
+}
+
+/** Registration and task forms, help, commands and search. */
+async function referenceDialogs(r) {
+  const { width, scheme, view, project, close, modal } = r;
+  await view("needs");
+  for (const [name, selector] of [["register", "#frm-register"], ["new-task", "#frm-create-task"]]) {
+    await click("#web-main [data-open-form=" + name + "]");
+    await modal(name, selector);
+    await close("modal");
+  }
+  await click("#btn-help");
+  await modal("help", ".dlg-body");
+  await close("modal");
+  await click("#btn-palette");
+  await modal("commands", "[data-pal-idx]");
+  await close("modal");
+  await click("#btn-search");
+  await modal("search", ".search-suggestions");
+  await close("modal");
+  await project();
+  await click("#btn-search");
+  await ready("#modal-host .search-suggestions");
+  await fill("#inp-search-modal", "report", "input");
+  await modal("search-results", ".search-hit");
+  await modeLabel("#modal-host .search-foot", "Best match");
+  await click("[data-search-filter=fField]");
+  await click("[data-search-value=file]");
+  await modal("search-file-hits", ".search-results", "reviews/report.md");
+  await modeLabel("#modal-host .search-foot", "Best match");
+  await close("modal");
+  await click("#btn-search");
+  await ready("#modal-host .search-suggestions");
+  await click("[data-search-mode=semantic]");
+  await modal("search-similar-meaning-disabled", ".banner.warn", "Similar meaning is off");
+  await close("modal");
+  await view("needs");
+  await click("#btn-search");
+  await fill("#inp-search-modal", "Legacy XML webhook", "input");
+  await click("[data-search-closed=archived]");
+  const mockChip = "#modal-host .search-hit .chip-archived";
+  await ready(mockChip);
+  assert.deepEqual(await evaluate(ARCHIVED_CHIP(mockChip)), archivedChips.get(scheme),
+    "Archived chip at " + width + " in " + scheme);
+  await close("modal");
+}
+
+/** Simulated daemon states, the revision conflict and the empty project. */
+async function referenceSimulatedStates(r) {
+  const { close, modal, simulatedStates, emptyProject } = r;
+  await simulatedStates();
+  await fill("#sim-state", "conflict", "change");
+  await click("#web-main .banner.warn [data-open-task]");
+  await click("#drawer-host [data-open-form=edit]");
+  await click("#frm-edit-task [type=submit]");
+  await modal("edit-conflict", ".banner.error", "Revision conflict");
+  await close("modal");
+  await close("drawer");
+  await fill("#sim-state", "live", "change");
+  await emptyProject();
+}
+
+/** Results of each mutation as toasts. */
+async function referenceMutations(r) {
+  const { reset, key, project, root, toast, tab } = r;
+  // Start each mutation from the published fixture so a previous toast cannot cover the result.
+  const inspect = async (id) => {
+    await reset();
+    await project();
+    if (id === "BCN-T-6") await click("[data-task-seg=archived]");
+    await click('.tree-row[data-open-task$="::' + id + '"]');
+    await contents("#drawer-host .dlg-head", id);
+  };
+  for (const [kind, message] of [["note", "Note added"], ["log", "Log entry appended"]]) {
+    await inspect("BCN-T-1");
+    if (kind === "log") await tab("log");
+    await fill("#inp-" + kind + "-text", "Survey complete.", "input");
+    await click("#btn-" + kind + "-add");
+    await toast(kind, message + " to BCN-T-1");
+  }
+  await inspect("BCN-T-1");
+  await fill("#insp-status-sel", "blocked", "change");
+  await click("#btn-insp-status-save");
+  await toast("status", "BCN-T-1 → Blocked");
+  await inspect("BCN-T-1");
+  await key("u");
+  await click("[data-do-unlink]");
+  await toast("remove-link", "Removed link to");
+  await inspect("BCN-T-1");
+  await tab("files");
+  await click('#drawer-host [data-open-artifact*="reviews/report.md"]');
+  await click("#btn-dl-artifact");
+  await toast("download", "Saved local copy");
+  await inspect("BCN-T-6");
+  await key("R");
+  await click("#frm-restore-task [type=submit]");
+  await toast("restore", "Restored BCN-T-6");
+  await inspect("BCN-M-5");
+  await key("x");
+  await click("#frm-archive-task [type=submit]");
+  await toast("archive", "Archived BCN-M-5");
+  await inspect("BCN-M-5");
+  await key("m");
+  await fill("#frm-move-task [name=parent]", "BCN-T-1", "change");
+  await click("#frm-move-task [type=submit]");
+  await toast("move", "Moved BCN-M-5");
+  await reset();
+  await click('[data-dec-pick$="::BCN-Q-2"]');
+  await click('[data-dec-submit$="::BCN-Q-2"]');
+  await toast("answer", "Answered BCN-Q-2");
+  await reset();
+  await fill("#sim-state", "error", "change");
+  await click("[data-readerr-toggle]");
+  await click('[data-retry-proj$="/beacon"]');
+  await toast("readable", "Reconnected beacon");
+  for (const [name, button] of [["edit", null], ["edit-use-saved", "#btn-conflict-reload"], ["edit-overwrite", "#btn-conflict-force"]]) {
+    await reset();
+    if (button) await fill("#sim-state", "conflict", "change");
+    await project();
+    await click(root);
+    await key("e");
+    await fill("#frm-edit-task [name=title]", "Verify release evidence", "input");
+    await click("#frm-edit-task [type=submit]");
+    if (button) await click(button);
+    await toast(name, name === "edit-use-saved" ? "Reloaded latest saved revision" : "Saved changes to BCN-T-1");
+  }
+}
+
+async function reference(width, scheme) {
+  const r = await referenceContext(width, scheme);
+  await referenceNeedsTimelineTasks(r);
+  if (r.mobile) {
+    await referencePhone(r);
+    return;
+  }
+  await referenceTaskDrawer(r);
+  await referenceProjectAndDecisions(r);
+  await referenceWorkspace(r);
+  await referenceDialogs(r);
+  await referenceSimulatedStates(r);
+  await referenceMutations(r);
+}
+
+
+/** Grants the browser permissions and returns the helpers that the portal steps share. */
+async function desktopContext(fixture, width, scheme) {
   const base = "http://127.0.0.1:" + fixture.port + "/";
   const api = adminApi(fixture.port);
   const { projects: { BCN: project, ATL: destination, ATL2: unreadable, HRB: empty }, ids: { BCN: ids }, artifacts } = fixture;
   const stored = file(artifacts.stored.name);
   const modalStored = TASK + " " + stored;
-  const mockProject = 'S.view="project";';
-  const mockTask = (tab, id = "BCN-T-1") => mockProject + "S.dialog={type:'task',id:" + js(id) + ",tab:" + js(tab) + "};";
-  const mockWork = second("flow-root", 'S.dialog.tab="work";');
-  const mockStatus = (to) => "S.statusDraft={id:'BCN-T-1',to:" + js(to) + "};";
-  const mockEdit = 'S.conflict=false;';
-  const mockAnswer = 'S.dialog={type:"task",id:"BCN-Q-9"};';
-  const render = (name, mock, options) => pair(name, width, scheme, mock, options);
+  const render = async (name, options) => {
+    if (width === LAYOUTS[0][0] && (name.startsWith("all-flows-") ||
+        ["timeline-logs", "timeline-details", "empty-project", "loading", "offline", "project-read-error", "decisions-unreadable",
+          "project-unreadable", "project-unreadable-sibling"].includes(name))) {
+      await layout(...PHONE, scheme);
+      await evaluate("window.scrollTo(0, 0)");
+      if (name === "project-unreadable-sibling") {
+        await click("#top .browse");
+        await ready("#sidebar[data-sheet] .side-unavailable .unavailable-projects");
+      }
+      await portalShot(name, PHONE[0], scheme, options);
+      await layout(...LAYOUTS[0], scheme);
+      await evaluate("window.scrollTo(0, 0)");
+    }
+    await portalShot(name, width, scheme, options);
+  };
   const address = (params) => base + "?" + new URLSearchParams(params);
   const show = async (params, selector) => {
     await navigate(address(params));
@@ -261,169 +780,28 @@ async function desktop(fixture, width, scheme) {
   const task = (id, tab = "work", filters = {}) => show({ project, tproject: project, task: id, dtab: tab, ...filters },
     TASK + "[data-tab=" + tab + "]");
   const dialog = (id) => show({ project, tproject: project, decision: id }, DECISION + " " + card(id));
-  const taskForm = (kind, id, selector = form(kind)) => show({ project, tproject: project, task: id, form: kind }, selector);
-  const shot = async (name, mock, action, options) => {
+  const taskForm = async (kind, id, selector = form(kind)) => {
+    await task(id);
+    await click(ACTIONS + " button");
+    const shortcut = { subtask: "n", edit: "e", move: "m", archive: "x", restore: "R", link: "l", unlink: "u" }[kind];
+    await click(ACTIONS + " [data-key=" + shortcut + "]");
+    await ready(selector);
+    await ready(".drawer-context[inert] .task-dialog[data-task=" + js(id) + "]");
+  };
+  const shot = async (name, action, options) => {
     await action();
-    await render(name, mock, options);
+    await render(name, options);
   };
   const add = async (title, fields = {}) => (await api("task_add", { project, type: "task", title, author: OWNER, ...fields })).id;
   const status = (key) => fill(TASK + " select[name=status]", key, "change");
   const changeStatus = () => named(STATUS, "button", "Change status");
-  const toast = async (name, message, mock, action, mockMessage = message) => {
+  const toast = async (name, message, action) => {
     await action();
     await contents(TOAST, message);
     await session.checkToastPaint();
-    await render("toast-" + name, { ...mock, after: "toast(" + js(mockMessage) + ")" });
+    await render("toast-" + name);
   };
 
-  await cdp("Browser.grantPermissions", { origin: new URL(base).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
-  await cdp("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
-
-  await shot("needs", first("S.view='needs';"), async () => {
-    await view("needs", NEEDS);
-    assert.equal(await evaluate("document.querySelectorAll('#view [data-view=needs] .dcard').length"), 6);
-    const { counts } = await api("project_status", { all: true });
-    assert.equal(await evaluate("document.querySelector('#view [data-view=needs] [data-more]:last-child').innerText"),
-      "Show " + (counts.open_decisions - 6) + " more in Decisions");
-    assert.equal(await evaluate(`(()=>{
-      const row=document.querySelector('#view [data-view=needs] .timeline-mini[data-event-type="status"]');
-      if(!row)return false;
-      const id=row.querySelector('.id'), trans=row.querySelector('.timeline-transition');
-      return Boolean(id&&trans&&(id.compareDocumentPosition(trans)&Node.DOCUMENT_POSITION_FOLLOWING));
-    })()`), true, "Needs you Recent changes status row puts ID before status chips");
-  });
-  await shot("decisions-open", first("S.view='decisions';S.dScope='open';"),
-    () => view("decisions", "#view " + card(ids.decisions[0])));
-  await shot("decisions-answered", second("v:tasks", "S.view='decisions';S.dScope='answered';"),
-    () => view("decisions", "#view .answer-line .ans", { scope: "answered" }));
-  await shot("timeline", first("S.view='timeline';"), () => view("timeline", TIMELINE));
-  await shot("timeline-logs", first("S.view='timeline';S.tlTypes.add('log');"), async () => {
-    const entry = "Surveyed the north pier for the harbour beacon.";
-    await api("task_log", { project, task: ids.root, text: entry, author: OWNER });
-    await view("timeline", TIMELINE);
-    await click('#view [data-focus="timeline-type:log"]');
-    await contents(TIMELINE + "[data-event-type=log]", entry);
-  });
-  await shot("timeline-details", { ...first("S.view='timeline';"),
-    after: "document.querySelector('#main .ev details').open=true" }, async () => {
-    await view("timeline", TIMELINE);
-    await disclose(TIMELINE + " details", "dd");
-  });
-
-  await shot("project-tasks", first(mockProject), () => projectTab("tasks", "#view [role=treeitem]"));
-  await shot("project-rail", second("v:tasks", mockProject + "S.ptab='tasks';"),
-    () => projectTab("tasks", "#view aside.rail .timeline-mini"),
-    { portalClip: "#view aside.rail", mockClip: "#main aside.rail" });
-  await shot("project-decisions", first(mockProject + "S.ptab='decisions';"),
-    () => projectTab("decisions", "#view " + card(ids.decisions[0])));
-  await shot("project-timeline", first(mockProject + "S.ptab='timeline';"), () => projectTab("timeline", TIMELINE));
-  await shot("project-files", { ...second("files", "S.dialog=null;S.ptab='files';"),
-    after: "document.querySelector('#main .revs').open=true" }, async () => {
-    await projectTab("files", "#view " + stored);
-    await disclose("#view " + stored + " details", ".file-revision");
-  });
-  await shot("empty-project", second("empty"), () => show({ project: empty }, "#view .project-empty"));
-  await shot("workspace-tasks", second("v:tasks"), () => view("tasks", "#view [role=treeitem]"));
-  await shot("workspace-flows", second("v:flows"), () => view("flows", '#view [data-list=items] .qrow'));
-  await shot("workspace-projects", second("v:projects"), () => view("projects", "#view .workspace-project-row"));
-  for (const segment of ["active", "waiting", "running", "paused", "closed", "all"]) {
-    await shot("all-flows-" + segment, second("v:flows", "S.wsFlows=" + js(segment) + ";"),
-      () => view("flows", "#view [data-list=items] .qrow", { fstate: segment }));
-  }
-
-  let held = false;
-  const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
-    if (readRequest(postData).task !== ids.root) return "continue";
-    held = true;
-    return "hold";
-  });
-  try {
-    await show({ project, tproject: project, task: ids.root }, MODAL + " [data-dialog=loading] .close-x");
-    await wait(() => held, "Loading frame with task_show held");
-    await render("loading", second("loading"), { afterClose: hold.release });
-  } finally {
-    await hold.remove();
-  }
-  await shot("task-work", first(mockTask("work")), () => task(ids.root));
-  await shot("task-decisions", first(mockTask("decisions")), async () => {
-    await task(ids.root, "decisions");
-    await ready(TASK + " " + card(ids.decisions[0]));
-  });
-  await shot("task-files", second("files"), async () => {
-    await task(ids.root, "files");
-    await ready(modalStored);
-  });
-  await shot("task-log", first(mockTask("log")), async () => {
-    await task(ids.spec, "log");
-    await ready(TASK + " [data-log]");
-  });
-  for (const [name, id, chip, state] of [
-    ["running", ids.root, "flow-root", "running"], ["waiting", ids.wait_child, "flow-wait", "waiting"],
-    ["paused", ids.paused, "flow-paused", "paused"], ["non-root", ids.pass_child, "flow-sub", "running"],
-    ["closed", ids.closed_flow, "flow-closed", "closed"],
-  ]) {
-    await shot("flow-" + name, second(chip), async () => {
-      await task(id, "flow");
-      await ready(TASK + " .task-flow-head .fstate[data-state=" + state + "]");
-    });
-  }
-  await shot("task-timeline", first(mockTask("timeline")), async () => {
-    await task(ids.root, "timeline");
-    await ready(TASK + " .timeline-event");
-  });
-  await shot("actions", first(mockTask("work") + "S.menu=true;"), async () => {
-    await task(ids.root);
-    await click(ACTIONS + " button");
-    await ready(ACTIONS + " [role=menuitem]");
-  });
-  await shot("actions-archived", second("restore"), async () => {
-    await task(ids.archived, "work", { filter: "archived" });
-    await ready(TASK + " .task-archived button");
-  });
-  await shot("status-blocked", first(mockTask("work") + mockStatus("blocked")), async () => {
-    await task(ids.root);
-    await status("blocked");
-    await ready(STATUS + ' textarea[placeholder="What is it waiting for?"]');
-  });
-  await shot("status-closed", first(mockTask("work") + mockStatus("closed")), async () => {
-    await task(ids.root);
-    await status("closed");
-    await contents(STATUS, "Closed as");
-  });
-  await shot("status-refusal", second("refusal"), async () => {
-    await task(ids.root);
-    await status("closed");
-    await named(STATUS, "button", "Close task");
-    await ready(STATUS + " .refusal");
-  });
-  await shot("decision-reopen", second("decision-reopen"), async () => {
-    await dialog(ids.answered);
-    await click(DECISION + " [aria-haspopup=menu]");
-    await ready(DECISION + " [role=menuitem][aria-disabled=true]");
-  });
-  await shot("decision-dialog", second("longq", mockAnswer), () => dialog(ids.decisions[0]));
-  await shot("decision-confirm", second("longq", mockAnswer + 'S.pending["BCN-Q-9"]={i:1};'), async () => {
-    await dialog(ids.decisions[0]);
-    await click(DECISION + ' [data-option="1"]');
-    await ready(DECISION + " .confirm");
-  });
-  await shot("written-answer", second("longq", 'S.dialog={type:"task",id:"BCN-Q-10"};S.pending["BCN-Q-10"]={i:0};'),
-    async () => {
-      await dialog(ids.written_open);
-      await click(DECISION + ' [data-option="0"]');
-      await ready(DECISION + " .confirm [name=answer]");
-    });
-  await shot("answered-card", second("longq", 'S.dialog={type:"task",id:"BCN-Q-11"};'), async () => {
-    await dialog(ids.answered);
-    await ready(DECISION + " .answer-line .ans");
-  });
-
-  await shot("register", first("S.dialog={type:'register',path:''};"), () => show({ form: "register" }, form("register")));
-  await shot("new-task", first(mockProject + "S.dialog={type:'new',id:null};"),
-    () => show({ project, form: "new-task" }, form("new-task") + " input[name=title]"));
-  await shot("add-subtask", first(mockProject + "S.dialog={type:'new',id:'BCN-T-1'};"),
-    () => taskForm("subtask", ids.root, form("subtask") + " input[name=title]"));
-  await shot("edit-fields", second("edit-conflict", mockEdit), () => taskForm("edit", ids.root, form("edit") + " output"));
   async function editConflict(id) {
     await taskForm("edit", id, form("edit") + " output");
     await fill(form("edit") + " input[name=title]", "Owner's harbour survey", "input");
@@ -431,8 +809,6 @@ async function desktop(fixture, width, scheme) {
     await submit("edit");
     await ready(form("edit") + " .form-conflict tbody tr");
   }
-  await shot("edit-conflict", second("edit-conflict"), async () => editConflict(await add("Harbour survey in review")));
-
   async function move(cross) {
     const id = await add("Prepare the new survey");
     if (cross) await add("Review the new survey", { parent: id });
@@ -451,42 +827,281 @@ async function desktop(fixture, width, scheme) {
     await submit("move");
     await ready(form("move") + " .form-mapping tbody tr");
   }
-  await shot("move-warning", second("move", "delete S.dialog.result;"), () => move(true));
-  await shot("move-mapping", second("move"), mappedMove);
-  await shot("archive-warnings", second("flow-root", 'S.dialog={type:"archive",id:"BCN-T-1"};'),
-    () => taskForm("archive", ids.root, form("archive") + " .form-archive-blockers.form-conflict"));
-  await shot("restore", second("restore", 'S.menu=false;S.dialog={type:"restore",id:"BCN-T-18"};'),
+
+  await cdp("Browser.grantPermissions", { origin: new URL(base).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+  await cdp("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
+  return { fixture, width, scheme, base, api, project, destination, unreadable, empty, ids, artifacts, stored, modalStored, render, address, show, view, projectTab, task, dialog, taskForm, shot, add, status, changeStatus, toast, editConflict, move, mappedMove };
+}
+
+/** Needs you, decisions and timeline states. */
+async function desktopNeedsDecisionsTimeline(r) {
+  const { api, project, unreadable, ids, view, task, shot, status } = r;
+  await shot("needs", async () => {
+    await view("needs", NEEDS);
+    assert.equal(await evaluate("document.querySelectorAll('#view [data-view=needs] .dcard').length"), 6);
+    const { counts } = await api("project_status", { all: true });
+    assert.equal(await evaluate("document.querySelector('#view [data-view=needs] [data-more]').dataset.more"),
+      String(counts.open_decisions - 6));
+    assert.equal(await evaluate(`(()=>{
+      const row=document.querySelector('#view [data-view=needs] .timeline-mini[data-event-type="status"]');
+      if(!row)return false;
+      const id=row.querySelector('.id'), verb=row.querySelector('.timeline-verb');
+      return Boolean(id&&verb&&/^changed status (from .+ )?to .+ on$/.test(verb.textContent)&&(verb.compareDocumentPosition(id)&Node.DOCUMENT_POSITION_FOLLOWING));
+    })()`), true, "Needs you Recent changes status row reads with the status words before the ID");
+  });
+  const moved = unreadable + "-moved";
+  await rename(unreadable, moved);
+  try {
+    await shot("decisions-open",
+      () => view("decisions", "#view " + card(ids.decisions[0])));
+    await shot("decisions-answered",
+      () => view("decisions", "#view .answer-line .ans", { scope: "answered" }));
+    await shot("decision-reopen-review", async () => {
+      const reopen = "#view [data-focus^='decision-reopen:']";
+      await view("decisions", reopen, { scope: "answered" });
+      await click(reopen);
+      await ready("#view [data-reopen-review]");
+    });
+    // The read errors arrive with the project status, after the events; measure only once the banner stands.
+    const BANNER = "#view .timeline-read-errors .readerr";
+    const timeline = async (filters) => {
+      await view("timeline", TIMELINE, filters);
+      await ready(BANNER);
+    };
+    await shot("timeline-range", async () => {
+      await view("timeline", "#view .timeline-range", { period: "custom" });
+      await ready(BANNER);
+    });
+    await shot("timeline", () => timeline());
+    await shot("timeline-logs", async () => {
+      const entry = "Surveyed the north pier for the harbour beacon.";
+      await api("task_log", { project, task: ids.root, text: entry, author: OWNER });
+      await timeline();
+      await click('#view [data-focus="timeline-type:log"]');
+      await contents(TIMELINE + "[data-event-type=log]", entry);
+    });
+    await shot("timeline-details", async () => {
+      await timeline();
+      await disclose(TIMELINE + " details", "dd");
+    });
+  } finally {
+    await rename(moved, unreadable);
+  }
+}
+
+/** Project tabs and the workspace lists. */
+async function desktopProjectAndWorkspace(r) {
+  const { project, unreadable, empty, ids, stored, show, view, projectTab, shot } = r;
+  await shot("project-tasks", () => projectTab("tasks", "#view [role=treeitem]"));
+  await shot("project-rail",
+    () => projectTab("tasks", "#view aside.rail .timeline-mini"),
+    { portalClip: "#view aside.rail" });
+  await shot("project-decisions",
+    () => projectTab("decisions", "#view " + card(ids.decisions[0])));
+  await shot("project-timeline", () => projectTab("timeline", TIMELINE));
+  await shot("project-files", async () => {
+    await projectTab("files", "#view " + stored);
+    assert.equal(await evaluate(query("#view " + stored + " [data-revision]") + ".ariaExpanded"), "false");
+  });
+  await shot("empty-project", () => show({ project: empty }, "#view .project-empty"));
+  await shot("workspace-tasks", () => view("tasks", "#view [role=treeitem]"));
+  await shot("workspace-tasks-collapsed", async () => {
+    await view("tasks", "#view [role=treeitem]");
+    await click(GROUP_TOGGLE);
+    await wait(() => evaluate("Boolean(" + query(GROUP_COLLAPSED) + ")"), "The first group collapses");
+  });
+  await click(GROUP_TOGGLE);
+  const flowsMoved = unreadable + "-moved";
+  await rename(unreadable, flowsMoved);
+  try {
+    await shot("workspace-flows", () => view("flows", '#view [data-list=items] .qrow'));
+    await shot("workspace-projects", () => view("projects", "#view .workspace-project-row"));
+  } finally {
+    await rename(flowsMoved, unreadable);
+  }
+  for (const segment of ["active", "waiting", "running", "paused", "closed", "all"]) {
+    await shot("all-flows-" + segment,
+      () => view("flows", "#view [data-list=items] .qrow", { fstate: segment }));
+  }
+}
+
+/** Loading states with held requests. */
+async function desktopLoading(r) {
+  const { api, project, ids, render, show, view, task } = r;
+  const boot = await interceptRequests("*/api/ProjectService/projectStatus*", () => "hold");
+  try {
+    await view("needs", "#view .loading-queue");
+    await render("loading");
+  } finally {
+    await boot.remove();
+  }
+  let held = false;
+  const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
+    if (readRequest(postData).task !== ids.root) return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    await show({ project, tproject: project, task: ids.root }, MODAL + " [data-dialog=loading] .close-x");
+    await wait(() => held, "Loading frame with task_show held");
+    await render("task-loading", { afterClose: hold.release });
+  } finally {
+    await hold.remove();
+  }
+}
+
+/** Task drawer tabs, flows, actions, status changes and decision drawers. */
+async function desktopTaskDrawer(r) {
+  const { ids, modalStored, task, dialog, shot, status } = r;
+  await shot("task-work", () => task(ids.root));
+  await shot("task-decisions", async () => {
+    await task(ids.root, "decisions");
+    await ready(TASK + " " + card(ids.decisions[0]));
+  });
+  await shot("task-files", async () => {
+    await task(ids.root, "files");
+    await ready(modalStored);
+  });
+  await shot("task-log", async () => {
+    await task(ids.spec, "log");
+    await ready(TASK + " [data-log]");
+  });
+  for (const [name, id, state] of [
+    ["running", ids.root, "running"], ["waiting", ids.wait_child, "waiting"],
+    ["paused", ids.paused, "paused"], ["non-root", ids.pass_child, "running"],
+    ["closed", ids.closed_flow, "closed"],
+  ]) {
+    await shot("flow-" + name, async () => {
+      await task(id, "flow");
+      await ready(TASK + " .task-flow-head .fstate[data-state=" + state + "]");
+    });
+  }
+  await shot("task-timeline", async () => {
+    await task(ids.spec, "timeline");
+    await ready(TASK + " .timeline-event");
+  });
+  await shot("actions", async () => {
+    await task(ids.root);
+    await click(ACTIONS + " button");
+    await ready(ACTIONS + " [role=menuitem]");
+  });
+  await shot("actions-archived", async () => {
+    await task(ids.archived, "work", { filter: "archived" });
+    await ready(TASK + " .task-archived button");
+  });
+  await shot("status-blocked", async () => {
+    await task(ids.root);
+    await status("blocked");
+    await ready(STATUS + ' textarea[placeholder="What is it waiting for?"]');
+  });
+  await shot("status-closed", async () => {
+    await task(ids.root);
+    await status("closed");
+    await contents(STATUS, "Closed as");
+  });
+  await shot("status-refusal", async () => {
+    await task(ids.root);
+    await status("closed");
+    await named(STATUS, "button", "Close task");
+    await ready(STATUS + " .refusal");
+  });
+  await shot("decision-reopen", async () => {
+    await dialog(ids.answered);
+    await click(DECISION + " [aria-haspopup=menu]");
+    await ready(DECISION + " [role=menuitem][aria-disabled=true]");
+  });
+  await shot("decision-dialog", () => dialog(ids.decisions[0]));
+  await shot("decision-confirm", async () => {
+    await dialog(ids.decisions[0]);
+    await click(DECISION + ' [data-option="1"]');
+    await ready(DECISION + " .confirm");
+  });
+  await shot("written-answer",
+    async () => {
+      await dialog(ids.decisions[0]);
+      await click(DECISION + ' [data-option="0"]');
+      await ready(DECISION + " .confirm [name=answer]");
+    });
+  await shot("answered-card", async () => {
+    await dialog(ids.answered);
+    await ready(DECISION + " .answer-line .ans");
+  });
+}
+
+/** Registration and task forms, conflicts, moves, links and artifacts. */
+async function desktopForms(r) {
+  const { api, project, destination, ids, artifacts, show, task, taskForm, shot, add, editConflict, move, mappedMove } = r;
+  await shot("register", () => show({ form: "register" }, form("register")));
+  await shot("new-task",
+    () => show({ project, form: "new-task" }, form("new-task") + " input[name=title]"));
+  await shot("add-subtask",
+    () => taskForm("subtask", ids.root, form("subtask") + " input[name=title]"));
+  await shot("edit-fields", () => taskForm("edit", ids.root, form("edit") + " output"));
+  await shot("edit-conflict", async () => editConflict(await add("Harbour survey in review")));
+  await shot("move-warning", () => move(true));
+  await shot("move-mapping", mappedMove);
+  await shot("archive-warnings",
+    () => taskForm("archive", ids.root, form("archive") + " .form-archive-blockers[role=alert]"));
+  await shot("restore",
     () => taskForm("restore", ids.archived, form("restore") + " textarea"));
-  await shot("link", first(mockProject + "S.dialog={type:'link',id:'BCN-T-1'};"),
+  await shot("link",
     () => taskForm("link", ids.root, form("link") + " input[name=targets]"));
-  await shot("remove-link-row", second("links", 'S.unlink={id:"BCN-D-6",i:0};'), async () => {
+  await shot("remove-link-row", async () => {
     await task(ids.defect);
     await click(TASK + ' [aria-label=' + js("Remove link blocks " + ids.pass_child) + "]");
     await ready(TASK + " [data-unlink-panel]");
   });
-  await shot("remove-link-actions", second("links", 'S.dialog={type:"unlink",id:"BCN-D-6",back:S.dialog};'),
+  await shot("remove-link-actions",
     () => taskForm("unlink", ids.defect, form("unlink") + " input[name=link]"));
-  await shot("artifact", second("art"), () => show({
+  await shot("artifact", () => show({
     project, tab: "files", tproject: project, artifact: artifacts.stored.name, atask: artifacts.stored.task,
   }, MODAL + " [data-dialog=artifact] .file-preview-body"));
+}
 
+/** Search states, help and commands. */
+async function desktopSearch(r) {
+  const { scheme, api, project, ids, artifacts, show, view, shot, status } = r;
   const search = { project, mode: "regex", search: "Beacon report|Harbour plan", sfield: "file" };
   const fileHit = (name, within = SEARCH) => within + " a[data-artifact=" + js(name) + "]";
-  await shot("search-results", second("search", 'S.search.q="fsync";S.search.scope="project";S.view="project";'), async () => {
+  await shot("search-results", async () => {
     const more = SEARCH + " .search-paging button";
     await show({ project, search: "Beacon report|beacon-report\\.txt|Lantern drawings|Survey note", mode: "regex" },
       more);
     await contents(more, "Load more results");
-    await ready(fileHit(artifacts.stored.name, SEARCH + " .search-task-group"));
-    await contents(SEARCH + " [data-task-id=" + js(ids.milestone) + "] > .search-hit .search-where",
-      " / Release the harbour beacon");
+    await contents(fileHit(artifacts.stored.name) + " .search-where", "File on " + ids.root);
+    await contents(fileHit("Lantern drawings") + " .search-where", "File on " + ids.milestone);
+    await contents(SEARCH + " .search-task-group", "Survey note");
+    await modeLabel(SEARCH + " .search-footer", "Pattern");
   });
-  await shot("search-file-hits", second("search-file"), async () => {
+  await shot("search-task-path", async () => {
+    const path = SEARCH + " .search-task-group[data-task-id=" + js(ids.milestone) + "] .search-where";
+    await show({ project, search: "Commission the lantern", mode: "exact" }, path);
+    await contents(path, " / Release the harbour beacon");
+  });
+  await shot("search-archived-hit", async () => {
+    const chip = SEARCH + " .search-hit .chip-archived";
+    await show({ project, search: "Retire the old foghorn", mode: "exact", sclosed: "archived" }, chip);
+    await contents(chip, "Archived");
+    archivedChips.set(scheme, await evaluate(ARCHIVED_CHIP(chip)));
+  });
+  await shot("help", async () => {
+    await view("needs", NEEDS);
+    await click(".help-trigger");
+    await ready(MODAL + " [data-dialog=help] .shortcut-columns");
+  });
+  await shot("search", () => show({ search: "" }, SEARCH + " .search-suggestions"));
+  await shot("commands", async () => {
+    await view("needs", NEEDS);
+    await click(".command-trigger");
+    await ready(MODAL + " [data-dialog=palette] #command-list [aria-selected=true]");
+  });
+  await shot("search-file-hits", async () => {
     await show(search, fileHit(artifacts.stored.name));
     await ready(fileHit(artifacts.project.name));
+    await modeLabel(SEARCH + " .search-footer", "Pattern");
   });
-  await shot("search-partial", second("search-partial"), async () => {
-    const args = { all: true, mode: "exact", text: "Release the harbour beacon", active_only: true, verbose: true, limit: 20 };
+  await shot("search-partial", async () => {
+    const args = { all: true, mode: "exact", text: "Release the harbour beacon", active_only: false, archived: false, verbose: true, limit: 20 };
     const page = await api.wire("search_query", args);
     const coverage = page.coverage.map((row) => row.project === project
       ? { ...row, partial: true, pendingFiles: "1" } : row);
@@ -501,9 +1116,9 @@ async function desktop(fixture, width, scheme) {
       await partial.remove();
     }
   });
-  await shot("search-similar-meaning-disabled", second("search-semantic-disabled"), async () => {
+  await shot("search-similar-meaning-disabled", async () => {
     const info = SEARCH + ' [data-focus="search-semantic-info"]';
-    await show({ search: "" }, info);
+    await show({ project, search: "" }, info);
     await ready(SEARCH + ' [data-focus="search-semantic"][aria-disabled=true]');
     assert.equal(await evaluate("document.querySelectorAll('#search-semantic-fix').length"), 1);
     assert.equal(await visible(SEARCH + " #search-semantic-fix"), false, "Notice is hidden before disclosure");
@@ -511,11 +1126,16 @@ async function desktop(fixture, width, scheme) {
     await ready(SEARCH + " #search-semantic-fix");
     await contents(SEARCH + " #search-semantic-fix", "Similar meaning is off.");
   });
-  await shot("stale-link", second("missing-task"), () => show({ project, tproject: project, task: "BCN-T-999999" },
+}
+
+/** Stale and unregistered links and the offline state. */
+async function desktopLinksAndOffline(r) {
+  const { api, project, show, view, task, shot, add, status } = r;
+  await shot("stale-link", () => show({ project, tproject: project, task: "BCN-T-999999" },
     "#notice:not([hidden])"));
-  await shot("unregistered-link", second("missing-project"), () => show({ project: join(directory, "legacy-api") },
+  await shot("unregistered-link", () => show({ project: join(directory, "legacy-api") },
     "#notice:not([hidden])"));
-  await shot("offline", second("offline"), async () => {
+  await shot("offline", async () => {
     await view("needs", NEEDS);
     const unavailable = await interceptRequests("*/api/ProjectService/projectStatus", () =>
       ({ fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } }));
@@ -526,116 +1146,260 @@ async function desktop(fixture, width, scheme) {
       await unavailable.remove();
     }
   });
+}
 
+/** Toasts after answering, status, edit, copy, restore and archive. */
+async function desktopMutationToasts(r) {
+  const { project, empty, ids, show, view, task, dialog, taskForm, add, status, changeStatus, toast, editConflict } = r;
   const sample = await add("Complete the harbour survey", { status: "in-progress" });
   const editTitle = form("edit") + " input[name=title]";
   await toast("answer", 'Recorded "Northlight" for ' + ids.decisions[0] + ".",
-    second("longq", mockAnswer + 'tasks["BCN-Q-9"].answer=tasks["BCN-Q-11"].answer;'), async () => {
+    async () => {
       await dialog(ids.decisions[0]);
       await click(DECISION + ' [data-option="1"]');
       await click(DECISION + " .confirm [type=submit]");
-    }, 'Recorded "Size-tiered" for BCN-Q-9.');
+    });
   for (const [name, tab, button, message] of [
     ["note", "work", "Add note", "Note added."], ["log", "log", "Append", "Log entry appended."],
   ]) {
-    await toast(name, message, second("flow-root", "S.dialog.tab=" + js(tab) + ";"), async () => {
+    await toast(name, message, async () => {
       await task(sample, tab);
       await fill(TASK + " textarea[name=text]", "The harbour survey is complete.", "input");
       await named(TASK, "button", button);
       await contents(TASK + " [data-" + name + "]", "The harbour survey is complete.");
     });
   }
-  await toast("status", sample + " is now Blocked.", second("flow-root", 'S.dialog.tab="work";tasks["BCN-T-1"].status="blocked";'),
+  await toast("status", sample + " is now Blocked.",
     async () => {
       await task(sample);
       await status("blocked");
       await changeStatus();
-    }, "BCN-T-1 is now Blocked.");
-  await toast("edit", "Changes saved.", mockWork, async () => {
+    });
+  await toast("edit", "Changes saved.", async () => {
     await taskForm("edit", sample, editTitle);
     await fill(editTitle, "Complete the north pier survey", "input");
     await submit("edit");
   });
-  await toast("edit-overwrite", "Saved over the newer version. Both versions are in history.", mockWork, async () => {
-      await editConflict(sample);
-      await named(form("edit"), "button", "Save mine over it");
-    });
-  await toast("edit-use-saved", "Loaded the saved version. Your draft was discarded.", second("edit-conflict", mockEdit),
+  await toast("edit-overwrite", "Saved over the newer version. Both versions are in history.", async () => {
+    await editConflict(sample);
+    await named(form("edit"), "button", "Save mine (Ctrl+O)");
+  });
+  await toast("edit-use-saved", "Loaded the saved version. Your draft was discarded.",
     async () => {
       await editConflict(await add("Harbour survey awaiting review"));
-      await named(form("edit"), "button", "Use the saved version");
+      await named(form("edit"), "button", "Use saved (Ctrl+R)");
     });
-  await toast("copy-import", "Copied: ori project import SNAPSHOT", second("empty"), async () => {
+  await toast("copy-import", "Copied: ori project import SNAPSHOT", async () => {
     await show({ project: empty }, "#view .project-empty");
     await clickByName("button", "Copy import command");
   });
-  await toast("restore", ids.archived + " restored.", second("restore",
-    'S.menu=false;S.filter="open";tasks["BCN-T-18"].status=tasks["BCN-T-18"].archived.before;tasks["BCN-T-18"].archived=null;'),
+  await toast("restore", ids.archived + " restored.",
     async () => {
       await taskForm("restore", ids.archived, form("restore") + " textarea");
       await submit("restore");
-    }, "BCN-T-18 restored.");
-  await toast("archive", sample + " archived as completed.", second("restore", 'S.filter="open";S.menu=false;'),
+    });
+  await toast("archive", sample + " archived as completed.",
     async () => {
       await taskForm("archive", sample, form("archive") + " [type=submit]:enabled");
       await submit("archive");
-    }, "BCN-T-18 archived as completed.");
+    });
+}
+
+/** Toasts after move, link removal, registration, copy, reconnect and download. */
+async function desktopMoveAndSystemToasts(r) {
+  const { api, project, unreadable, ids, artifacts, modalStored, render, show, view, task, taskForm, add, toast, mappedMove } = r;
   const moving = await add("Move the spare buoy");
-  await toast("move", moving + " moved.", mockWork, async () => {
+  await toast("move", moving + " moved.", async () => {
     await taskForm("move", moving, form("move") + " select[name=parent]");
     await fill(form("move") + " select[name=parent]", ids.root, "change");
     await submit("move");
-  }, "BCN-T-1 moved.");
+  });
   await toast("remove-link", "Removed the link blocks " + ids.pass_child + " from " + ids.defect + ".",
-    second("links", 'tasks["BCN-D-6"].links.splice(1,1);'), async () => {
+    async () => {
       await task(ids.defect);
       await click(TASK + ' [aria-label=' + js("Remove link blocks " + ids.pass_child) + "]");
       const confirm = TASK + " [data-unlink-panel]";
       await ready(confirm);
       await named(confirm, "button", "Remove link");
-    }, "Removed the link blocks BCN-T-14 from BCN-D-6.");
+    });
   const registered = join(project, "..", "New project");
   await mkdir(registered);
-  await toast("register", "Registered " + registered + ".", second("empty"), async () => {
+  await toast("register", "Registered " + registered + ".", async () => {
     await show({ form: "register" }, form("register") + " input[name=project]");
     await fill(form("register") + " input[name=project]", registered, "input");
     await fill(form("register") + " input[name=key]", "NEW", "input");
     await submit("register");
     await ready('#view [data-project=' + js(registered) + '] .project-empty');
-  }, "Registered ~/work/new-project.");
+  });
   const linked = await api("artifact_show", { project, ...artifacts.path });
-  await toast("copy-path", "Copied: " + linked.location, second("files"), async () => {
+  await toast("copy-path", "Copied: " + linked.location, async () => {
     await task(ids.root, "files");
+    await click(TASK + " " + file(artifacts.path.name) + " [data-revision]");
     await clickByName("button", "Copy path");
-  }, "Copied: ~/work/beacon/bench/raw-latency.csv");
-  await toast("copy-mapping", "Copied 2 lines: old ID, new ID.", second("move"), async () => {
+  });
+  await toast("copy-mapping", "Copied 2 lines: old ID, new ID.", async () => {
     await mappedMove();
     await clickByName("button", "Copy the list");
-  }, "Copied 4 lines: old ID, new ID.");
-  await toast("reload-draft", "Reloaded " + moving + ". Your draft was kept.", second("deferred", "S.deferred=false;"),
+  });
+  await toast("reload-draft", "Reloaded " + moving + ". Your draft was kept.",
     async () => {
       await task(moving);
       await fill(TASK + " textarea[name=text]", "Keep the harbour notes.", "input");
       await api("task_update", { project, task: moving, title: "Keep the spare buoy with the beacon", author: AGENT });
       await ready(TASK + " [data-deferred]");
       await named(TASK + " [data-deferred]", "button", "Reload");
-    }, "Reloaded BCN-T-1. Your draft was kept.");
-  await toast("readable", "ATL2 is readable again.", second("readerr", "S.readError=false;S.view='needs';"), async () => {
+    });
+  await toast("readable", "ATL2 is readable again.", async () => {
     const moved = unreadable + "-moved";
     await rename(unreadable, moved);
     const retry = '#view button[aria-label="Retry reading ATL2"]';
     try {
       await view("needs", retry);
+      await render("project-read-error");
+      await view("decisions", "#view .decision-unavailable .unavailable-projects");
+      await render("decisions-unreadable");
+      await show({ project: unreadable }, "#view .panel.project-callout");
+      await render("project-unreadable");
+      await show({ project }, "#sidebar .side-unavailable .unavailable-projects");
+      await render("project-unreadable-sibling");
+      await view("needs", retry);
     } finally {
       await rename(moved, unreadable);
     }
     await click(retry);
-  }, "atlas-cli is readable again.");
-  await toast("download", "Download started: " + artifacts.stored.name, second("files"), async () => {
+  });
+  await toast("download", "Download started: " + artifacts.stored.name, async () => {
     await task(ids.root, "files");
     await ready(modalStored);
+    await click(modalStored + " [data-revision]");
     await named(modalStored, "a", "Download");
-  }, "Download started: reports/fsync-bench.md");
+  });
+}
+
+async function desktop(fixture, width, scheme) {
+  const r = await desktopContext(fixture, width, scheme);
+  await desktopNeedsDecisionsTimeline(r);
+  await desktopProjectAndWorkspace(r);
+  await desktopLoading(r);
+  await desktopTaskDrawer(r);
+  await desktopForms(r);
+  await desktopSearch(r);
+  await desktopLinksAndOffline(r);
+  await desktopMutationToasts(r);
+  await desktopMoveAndSystemToasts(r);
+}
+
+
+function verifyInventory(width, scheme) {
+  const names = (client) => {
+    const suffix = `-${width}-${scheme}-${client}.png`;
+    return [...captures].filter(file => file.endsWith(suffix)).map(file => file.slice(0, -suffix.length));
+  };
+  const portal = names("portal");
+  const mock = names("mock");
+  assert.deepEqual(portal.sort(), [...mock, ...portalOnly].sort(), `Capture inventory at ${width} in ${scheme}`);
+  if (width === PHONE[0]) {
+    for (const client of ["mock", "portal"]) {
+      const suffix = `-${LAYOUTS[0][0]}-${scheme}-${client}.png`;
+      const desktop = [...captures].filter(file => file.endsWith(suffix)).map(file => file.slice(0, -suffix.length));
+      assert.deepEqual(names(client).sort(), [...desktop, "sheet"].sort(), "All desktop cases and the phone sheet");
+    }
+  }
+  console.log(`${scheme} ${width}px: ${portal.length} portal states, ${mock.length} reference states`);
+}
+
+async function reviewIndex() {
+  const links = [...captures].filter(name => name.endsWith("-portal.png")).sort().map(file => {
+    const stem = file.slice(0, -"-portal.png".length);
+    const mock = stem + "-mock.png";
+    const link = (src, label) => `<a href="${src}"><img loading="lazy" src="${src}" alt="${label} ${stem}"></a>`;
+    const metrics = measurements.has(stem) ? ` · <a href="${stem}.json">Measurements</a>` : "";
+    return `<section id="${stem}"><h2><a href="#${stem}">${stem}</a>${metrics}</h2>
+      <div>${captures.has(mock) ? link(mock, "Reference") : "Portal only"}${link(file, "Portal")}</div></section>`;
+  });
+  await writeFile(join(output, "index.html"), `<!doctype html><meta charset="utf-8"><title>Ori · Portal review</title>
+    <style>body{font:14px system-ui;color-scheme:light dark}div{display:grid;grid-template-columns:1fr 1fr;gap:8px}img{width:100%;height:auto}h2{font-size:14px}</style>
+    <h1>Reference and live portal</h1><p>Reference on the left, live portal on the right. Select an image to inspect at full size.</p>
+    ${links.join("\n")}`);
+}
+
+async function overlayPositions(name, width, scheme, client) {
+  const mock = client === "mock";
+  const drawer = name.startsWith("task-") || name.startsWith("flow-") || name.startsWith("status-");
+  const frame = mock ? drawer ? "#drawer-host" : "#modal-host" : "dialog[open]";
+  const body = query(frame + (name === "search-results" ? " .search-results" : " .dlg-body"));
+  const start = await evaluate(body + ".scrollTop");
+  for (const position of ["middle", "boundary", "end"]) {
+    const scroll = await evaluate(`(async()=>{
+      const b=${body},box=b.getBoundingClientRect();
+      const max=b.scrollHeight-b.clientHeight;
+      const boundaries=[...b.querySelectorAll("section, article, li, form, label, button, .panel, .flow-tl-item")]
+        .filter(el=>el.checkVisibility()).map(el=>el.getBoundingClientRect().top-box.top+b.scrollTop)
+        .filter(y=>y>0 && y<max);
+      const boundary=boundaries.find(y=>y>=max/2) ?? boundaries.at(-1) ?? max;
+      const requested={middle:max/2,boundary,end:max}[${js(position)}];
+      b.scrollTop=requested;
+      await ${TWO_FRAMES};
+      const hit=b.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
+      return {requested,max,y:b.scrollTop,hit,height:b.clientHeight};
+    })()`);
+    const pair = [name, position, width, scheme].join("-");
+    assert(Math.abs(scroll.y - scroll.requested) <= 1, pair + " " + js(scroll));
+    if (!mock) assert(scroll.height > 0 && scroll.hit, pair + " " + js(scroll));
+    await storeOrWrite(pair, mock, scroll);
+    await saveScreenshot(pair + "-" + client + ".png", { format: "png" });
+  }
+  await evaluate(body + ".scrollTop=" + start);
+}
+
+async function timelinePositions(stem, width, scheme, client) {
+  const mock = client === "mock";
+  const task = stem.startsWith("task-");
+  const viewport = task ? (mock ? "#drawer-host .dlg-body" : "dialog[open] .dlg-body") : mock ? "#web-main" : "html";
+  if (!mock) {
+    const panel = task ? "dialog[open] .dlg-body" : "#view";
+    const earlier = panel + ' [data-focus="timeline-load-older"]';
+    while (!await visible(panel + " .timeline-day:nth-child(3)")) {
+      const before = await evaluate("document.querySelectorAll(" + js(panel + " .timeline-event") + ").length");
+      assert(await visible(earlier), stem + " requires a complete second day of events");
+      await click(earlier);
+      await wait(() => evaluate("document.querySelectorAll(" + js(panel + " .timeline-event") + ").length>" + before),
+        "Load real older events for " + stem);
+    }
+  }
+  for (const position of ["middle", "boundary", "end", "top"]) {
+    const scroll = await evaluate(`(async()=>{
+      const container=${query(viewport)};
+      container.scrollTop=0;
+      const days=[...container.querySelectorAll("${mock ? ".tl-day-head" : ".timeline-day-heading"}")];
+      const max=container.scrollHeight-container.clientHeight;
+      const top=container===document.documentElement?document.querySelector('#top').offsetHeight:container.getBoundingClientRect().top;
+      const boundary=days.length>1?days[1].getBoundingClientRect().top-top+8:null;
+      const y={top:0,middle:max/2,boundary:boundary??0,end:max}[${js(position)}];
+      container.scrollTop=y;
+      await new Promise(r=>requestAnimationFrame(r));
+      const visible=days.find(day=>day.getBoundingClientRect().bottom>top);
+      const bar=document.querySelector("#top");
+      const headerHit=bar && bar.contains(document.elementFromPoint(innerWidth/2,bar.offsetHeight/2));
+      const second=days[1];
+      const hit=second && second.contains(document.elementFromPoint(second.getBoundingClientRect().left+20,top+8));
+      return {y:container.scrollTop,requested:y,max,boundary,days:days.length,heading:visible?.innerText,hit,headerHit,
+        delta:visible?visible.getBoundingClientRect().top-top:null,articles:container.querySelectorAll("${mock ? ".tl-item" : ".timeline-event"}").length};
+    })()`);
+    const { y, requested, max, articles } = scroll;
+    assert(articles > 0 && Math.abs(y - Math.min(max, Math.max(0, requested))) <= 1, stem + " " + position);
+    if (!mock && !task) assert(scroll.headerHit, stem + " header obscured at " + position);
+    if (!mock && position === "boundary") {
+      assert(scroll.days > 1 && y > 0 && y < max && scroll.hit && Math.abs(scroll.delta) <= 1, stem + " " + js(scroll));
+    }
+    if (position === "top") assert.equal(y, 0);
+    else {
+      if (position === "end") assert.equal(y, max);
+      const pair = [stem, position, width, scheme].join("-");
+      await saveScreenshot(pair + "-" + client + ".png", { format: "png" });
+      await storeOrWrite(pair, mock, scroll);
+    }
+  }
 }
 
 let failure;
@@ -645,7 +1409,7 @@ try {
     for (const scheme of SCHEMES) {
       const fixtureDirectory = join(directory, "fixture-" + width + "-" + scheme);
       await mkdir(fixtureDirectory);
-      const started = await startFixture(resolve(binary), fixtureDirectory, []);
+      const started = await startFixture(resolve(binary), fixtureDirectory, ["--timeline-days"]);
       try {
         if (width === LAYOUTS[0][0]) {
           const base = "http://127.0.0.1:" + started.fixture.port + "/";
@@ -658,10 +1422,18 @@ try {
           await layout(...PHONE, scheme);
           await navigate(base);
           await ready(NEEDS + '[data-event-type="status"]');
-          await phoneShot("needs", "#view [data-view=needs]");
-          await navigate(base + "?view=timeline");
-          await ready(TIMELINE);
-          await phoneShot("timeline");
+          await phoneShot("needs");
+          // The mock's timeline lists an unreadable project beside the events, so the fixture has one too.
+          const unreadableAtlas = started.fixture.projects.ATL2;
+          await rename(unreadableAtlas, unreadableAtlas + "-moved");
+          try {
+            await navigate(base + "?view=timeline");
+            await ready(TIMELINE);
+            await ready("#view .timeline-read-errors .readerr");
+            await phoneShot("timeline");
+          } finally {
+            await rename(unreadableAtlas + "-moved", unreadableAtlas);
+          }
           await cdp("Browser.grantPermissions", { origin: new URL(base).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
           await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.HRB }));
           await ready("#view .project-empty");
@@ -669,8 +1441,8 @@ try {
           await contents(TOAST, "Copied: ori project import SNAPSHOT");
           await session.checkToastPaint();
           await phoneShot("toast-copy-import");
-          await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.ATL2, tab: "tasks" }));
-          await ready("#view aside.rail .timeline-mini[data-event-type=status]");
+          await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.BCN, tab: "tasks" }));
+          await ready("#view aside.rail .timeline-mini");
           await phoneShot("project-rail", "#view aside.rail");
           await navigate(base + "?search=");
           const info = SEARCH + ' [data-focus="search-semantic-info"]';
@@ -682,14 +1454,56 @@ try {
           await leavePortal();
           await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.BCN, tab: "tasks" }));
           await ready("#view [role=treeitem]");
-          await pair("project-tasks", PHONE[0], scheme, first("S.view='project';"));
+          await portalShot("project-tasks", PHONE[0], scheme);
           const project = started.fixture.projects.BCN;
           await navigate(base + "?" + new URLSearchParams({ project, tproject: project, task: started.fixture.ids.BCN.root }));
           await ready(TASK + " .task-work");
-          await pair("task-work", PHONE[0], scheme, second("flow-root", 'S.dialog.tab="work";'));
+          await portalShot("task-work", PHONE[0], scheme);
+          for (const [dtab, selector] of [["files", ".file-row"], ["timeline", ".timeline-event"]]) {
+            await navigate(base + "?" + new URLSearchParams({ project, tproject: project, task: dtab === "timeline" ? started.fixture.ids.BCN.spec : started.fixture.ids.BCN.root, dtab }));
+            await ready(TASK + " " + selector);
+            await portalShot("task-" + dtab, PHONE[0], scheme);
+          }
           await navigate(base + "?view=tasks");
           await ready("#view [role=treeitem]");
-          await pair("workspace-tasks", PHONE[0], scheme, second("v:tasks"));
+          await portalShot("workspace-tasks", PHONE[0], scheme);
+          await navigate(base + "?view=tasks");
+          await ready("#view [role=treeitem]");
+          await click(GROUP_TOGGLE);
+          await wait(() => evaluate("Boolean(" + query(GROUP_COLLAPSED) + ")"), "The first group collapses");
+          await portalShot("workspace-tasks-collapsed", PHONE[0], scheme);
+          await click(GROUP_TOGGLE);
+          for (const [name, params, selector] of [
+            ["project-decisions", { project, tab: "decisions" }, ".dcard"],
+            ["project-timeline", { project, tab: "timeline" }, ".timeline-event"],
+            ["project-files", { project, tab: "files" }, ".file-row"],
+          ]) {
+            await navigate(base + "?" + new URLSearchParams(params));
+            await ready("#view " + selector);
+            await portalShot(name, PHONE[0], scheme);
+          }
+          // The mock lists an unreadable project in the decisions states, so the fixture has one too.
+          const unreadable = started.fixture.projects.ATL2;
+          await rename(unreadable, unreadable + "-moved");
+          try {
+            for (const [name, params, selector] of [
+              ["decisions-open", { view: "decisions" }, ".dcard"],
+              ["decisions-answered", { view: "decisions", scope: "answered" }, ".answer-line .ans"],
+              ["workspace-flows", { view: "flows" }, ".qrow"],
+              ["workspace-projects", { view: "projects" }, ".workspace-project-row"],
+              ["timeline-range", { view: "timeline", period: "custom" }, ".timeline-range"],
+            ]) {
+              await navigate(base + "?" + new URLSearchParams(params));
+              await ready("#view " + selector);
+              await portalShot(name, PHONE[0], scheme);
+            }
+            await navigate(base + "?" + new URLSearchParams({ view: "decisions", scope: "answered" }));
+            await click("#view [data-focus^='decision-reopen:']");
+            await ready("#view [data-reopen-review]");
+            await portalShot("decision-reopen-review", PHONE[0], scheme);
+          } finally {
+            await rename(unreadable + "-moved", unreadable);
+          }
         }
         await layout(width, height, scheme);
         await desktop(started.fixture, width, scheme);
@@ -699,7 +1513,7 @@ try {
           await ready(NEEDS);
           await click(".top .browse");
           await ready("#sidebar[data-sheet]");
-          await pair("sheet", PHONE[0], scheme, second("sheet"));
+          await portalShot("sheet", PHONE[0], scheme);
         }
       } finally {
         await started.stop();
@@ -718,28 +1532,96 @@ try {
       assert.equal(emptyDaemon.exitCode, null, emptyLog);
       return emptyLog.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
     }, "Empty daemon listens");
-    for (const [width, height] of LAYOUTS) {
+    for (const [width, height] of [...LAYOUTS, PHONE]) {
       for (const scheme of SCHEMES) {
         await layout(width, height, scheme);
         await navigate(emptyBase);
         await ready("#view .empty-workspace");
-        await pair("empty-workspace", width, scheme, second("empty-workspace"));
+        await portalShot("empty-workspace", width, scheme);
       }
     }
     const calmProject = join(directory, "HRB-calm");
     await mkdir(calmProject);
     await adminApi(new URL(emptyBase).port)("project_add", { project: calmProject, key: "HRB" });
-    for (const [width, height] of LAYOUTS) {
+    const unreadable = join(directory, "legacy-sync");
+    await mkdir(unreadable);
+    await adminApi(new URL(emptyBase).port)("project_add", { project: unreadable, key: "LSY" });
+    for (const [width, height] of [...LAYOUTS, PHONE]) {
       for (const scheme of SCHEMES) {
         await layout(width, height, scheme);
+        await rename(unreadable, unreadable + "-moved");
+        try {
+          await navigate(emptyBase);
+          await ready("#view .queue .needs-read-errors .readerr");
+          await portalShot("calm-unreadable", width, scheme);
+        } finally {
+          await rename(unreadable + "-moved", unreadable);
+        }
         await navigate(emptyBase);
         await ready("#view [data-calm]");
-        await pair("calm", width, scheme, second("calm"));
+        await portalShot("calm", width, scheme);
       }
+    }
+    const api = adminApi(new URL(emptyBase).port);
+    const beacon = join(directory, "beacon");
+    await mkdir(beacon);
+    await api("project_add", { project: beacon, key: "BCN" });
+    const project = join(directory, "ori-core");
+    await mkdir(project);
+    await api("project_add", { project, key: "ORI" });
+    const { id: parent } = await api("task_add", { project, type: "task",
+      title: "Unify Web Portal & TUI interaction model", author: OWNER });
+    const { id: needed } = await api("task_add", { project, parent, type: "decision",
+      title: "Default timeline view: include or exclude top-level task Logs?",
+      desc: "Ori's timeline currently excludes `log` events by default unless explicitly toggled, keeping high-signal status/decision changes clean.",
+      options: ["Keep Logs opt-in via filter chip (matches CLI & MCP default)", "Show Logs by default and add a 'Hide logs' toggle"],
+      author: { kind: "agent", agent: "design-agent", session: "ux-02" } });
+    const { id: verify } = await api("task_add", { project: beacon, type: "task",
+      title: "Verify v2.4 release evidence & retry timeout handling", author: OWNER });
+    const { id: leading } = await api("task_add", { project: beacon, parent: verify, type: "decision", title: "Which release verification report should ship with v2.4?",
+      desc: "The full chaos benchmark report is 18 pages including raw histogram tables. The executive summary covers every release gate in 2 pages with links to the raw SHA-256 artifacts.",
+      options: ["Ship Executive Summary + artifact hashes", "Ship Full 18-page benchmark report",
+        "Ship Summary now and publish Full report to docs portal"], author: { kind: "agent", agent: "reviewer", session: "rel-17" } });
+    // The mock lists an unreadable project in these states, so the fixture has one too.
+    await rename(unreadable, unreadable + "-moved");
+    try {
+      for (const [width, height] of [...LAYOUTS, PHONE]) {
+        for (const scheme of SCHEMES) {
+          await layout(width, height, scheme);
+          await navigate(emptyBase + "?view=decisions");
+          await ready("#view " + card(leading));
+          await portalShot("decisions-matched", width, scheme);
+          await navigate(emptyBase);
+          const decision = "#view " + card(needed);
+          await click(decision + " [data-option='1']");
+          await ready(decision + " .confirm button[type=submit]:enabled");
+          await evaluate("window.scrollTo(0,0)");
+          await capture(`needs-selected-${width}-${scheme}-portal.png`);
+          await measurePortal("needs-selected", width, scheme);
+          await measureFocus("needs-selected", width, scheme);
+          await click(decision + " button[type=submit]");
+          await contents(decision, "Dismiss card");
+          await click(TOAST + " .toast-close");
+          await evaluate("window.scrollTo(0,0)");
+          await portalShot("needs-kept", width, scheme);
+          await api("task_reopen", { project, task: needed, author: OWNER });
+        }
+      }
+    } finally {
+      await rename(unreadable + "-moved", unreadable);
     }
   } finally {
     await stopProcess(emptyDaemon, "SIGINT");
   }
+  for (const [width, height] of [...LAYOUTS, PHONE]) {
+    for (const scheme of SCHEMES) {
+      await layout(width, height, scheme);
+      await reference(width, scheme);
+      verifyInventory(width, scheme);
+    }
+  }
+  await reviewIndex();
+  console.log(`Captured ${captures.size} images in ${output}`);
   assert.deepEqual(session.errors, []);
   assert.deepEqual(problems, [], js(problems, null, 1));
 } catch (error) {

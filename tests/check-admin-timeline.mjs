@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { stopProcess } from "./support/browser.mjs";
+import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, STAGE_MAX_WIDTH, TABLET_VIEWPORT_WIDTH } from "./support/design.mjs";
 import { adminApi, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
@@ -12,7 +13,6 @@ const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-timelin
 const session = portalSession(directory);
 const { evaluate, wait, navigate, forEachLayout, captureRequests, interceptRequests, checkScreen, previewsActivate } = session;
 const OWNER = Object.freeze({ kind: "owner" });
-const PHONE_WIDTH = 390;
 const EMPTY_KNOWN = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
 const VIEW = "#view [data-view=timeline]";
 const ROWS = VIEW + " .timeline-event";
@@ -102,6 +102,13 @@ async function importDateOnly(api, fixture) {
   return date;
 }
 
+const STATUS_WORDS = Object.freeze({ planned: "Planned", "in-progress": "In progress", blocked: "Blocked", paused: "Paused", closed: "Closed" });
+
+function statusSentence(event) {
+  const to = event.new_status === "closed" && event.patch?.disposition === "rejected" ? "Rejected" : STATUS_WORDS[event.new_status];
+  return event.previous_status ? "changed status from " + STATUS_WORDS[event.previous_status] + " to " + to + " on" : "changed status to " + to + " on";
+}
+
 function expectedVerb(event) {
   const fixed = {
     note: "added a note to", log: "logged progress on", task_answer: "answered", task_reopen: "reopened the decision",
@@ -112,10 +119,11 @@ function expectedVerb(event) {
     flow_budget_adopt: "set a budget on", import: "imported",
   };
   switch (event.type) {
-    case "status": return [event.previous_status, event.new_status].filter(Boolean).join(" to ");
+    case "status": return statusSentence(event);
+    case "flow_await": return event.author?.kind === "owner" ? "are waiting for a reply on" : fixed.flow_await;
     case "created": return event.task_type === "decision" ? "asked" : "created";
-    case "artifact_add":
-    case "artifact_replace": return "stored a new revision of " + event.artifact_change.name + " on";
+    case "artifact_add": return "stored " + event.artifact_change.name + " on";
+    case "artifact_replace": return "replaced " + event.artifact_change.name + " on";
     case "artifact_link": return "linked " + event.artifact_change.name + " on";
     case "artifact_remove": return "removed " + event.artifact_change.name + " from";
     case "flow_pass_reserve": return "started pass " + event.key + " on";
@@ -155,6 +163,57 @@ async function projectTabs(base, fixture) {
     assert.equal(await pressed("#project-panel " + chip("status")), "false");
   }
   await navigate(base);
+}
+
+async function dayBoundaries(base, fixture) {
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.root;
+  for (const params of [{ view: "timeline" }, { project, tab: "timeline" }, { project, tproject: project, task, dtab: "timeline" }]) {
+    await navigate(base + "?" + new URLSearchParams(params));
+    const root = params.task ? "dialog[open] .dlg-body" : "#view";
+    await ready(root + " .timeline-event");
+    const offsets = await evaluate(`(()=>{
+      const root=document.querySelector(${js(root)});
+      const drawer=root.matches('.dlg-body');
+      const scroll=drawer?root:document.scrollingElement;
+      const top=drawer?root.getBoundingClientRect().top:document.querySelector('#top').getBoundingClientRect().bottom;
+      const day=root.querySelector('.timeline-day');
+      const heading=day.firstElementChild;
+      const at=day.getBoundingClientRect().top-top+scroll.scrollTop;
+      const inspect=(y)=>{
+        scroll.scrollTop=y;
+        const rect=heading.getBoundingClientRect();
+        return {delta:rect.top-top,hit:heading.contains(document.elementFromPoint(rect.left+120,top+10))};
+      };
+      const offset=drawer?206:at+160;
+      if (!drawer) {
+        scroll.scrollTop=scroll.scrollHeight;
+        const bar=document.querySelector("#top");
+        if (!bar.contains(document.elementFromPoint(innerWidth/2,top/2))) throw Error("Top bar left the scrollport");
+      }
+      const first=inspect(offset);
+      day.querySelector('summary').click();
+      return [first,inspect(offset),inspect(at+30)];
+    })()`);
+    await evaluate("document.querySelector(" + js(root + " .timeline-event summary") + ").focus()");
+    for (const modifiers of [0, 8]) {
+      for (let i = 0; i < 30; i++) {
+        for (const type of ["keyDown", "keyUp"]) {
+          await session.cdp("Input.dispatchKeyEvent", { type, key:"Tab", code:"Tab", windowsVirtualKeyCode:9, modifiers });
+        }
+        const obscured = await evaluate(`(()=>{
+          const el=document.activeElement;
+          if(!el.closest(".timeline-event"))return null;
+          const box=el.getBoundingClientRect(),hit=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+          return el.contains(hit)?null:[el.tagName,el.className,box.y,hit?.className];
+        })()`);
+        assert.equal(obscured, null, js({ params, modifiers, i, obscured }));
+      }
+    }
+    for (const { delta, hit } of offsets) {
+      assert(Math.abs(delta) <= 1 && hit, "Sticky date flush to scrollport " + js({ params, delta, hit }));
+    }
+  }
 }
 
 async function projectHistory(base, fixture) {
@@ -229,12 +288,13 @@ async function projectHistory(base, fixture) {
 async function markdownRows() {
   assert.deepEqual(await evaluate(`(async()=>{
     const {eventRow}=await import("/admin/timeline.js");
-    const ui={projects:{name:()=>"Beacon"},router:{route:()=>({project:null}),href:()=>"/"}};
+    const vocabulary=await import("/admin/vocabulary.js");
+    const ui={vocabulary,projects:{name:()=>"Beacon",key:()=>"BCN"},router:{route:()=>({project:null}),href:()=>"/"}};
     return ["note","log"].flatMap(type=>[true,false].map(mini=>{
       const row=eventRow(ui,{type,task_id:"BCN-T-1",author:{kind:"owner"},text:"**Report** [source](https://example.org)"},{mini});
       return [row.querySelector(".md-prose strong")?.textContent,row.querySelectorAll("a").length];
     }));
-  })()`), [["Report", 0], ["Report", 1], ["Report", 0], ["Report", 1]]);
+  })()`), [[null, 0], ["Report", 1], [null, 0], ["Report", 1]]);
 }
 
 async function projectFilterOffline(base, fixture) {
@@ -274,24 +334,22 @@ async function defaultTimeline(base, fixture, expected) {
     await ready(LOAD);
     await loadOlder();
   }
-  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(row(status) + " [data-status]")})].map(e=>e.dataset.status)`),
-    [status.previous_status, status.new_status], "Both status chips");
   assert.match(await text(row(status) + " blockquote, " + row(status) + " .timeline-quote"), /^Waiting for the replacement motor\.$/);
   const line = await evaluate(`(()=>{
     const e=document.querySelector(${js(row(status))}), l=e.querySelector('.timeline-line'), q=e.querySelector('.timeline-quote');
     return {actor:l.querySelector(".actor").textContent, id:l.querySelector(".timeline-target .id").textContent,
-      arrow:l.querySelector(".timeline-transition .faint[aria-hidden=true]").textContent,
-      spoken:l.querySelector(".timeline-transition .sr").textContent, quote:l.contains(q), below:q.getBoundingClientRect().top>=l.getBoundingClientRect().bottom-1,
-      chips:[...l.querySelectorAll('[data-status]')].length};
+      verb:l.querySelector(".timeline-verb").textContent, quote:l.contains(q),
+      below:q.getBoundingClientRect().top>=l.getBoundingClientRect().bottom-1, chips:l.querySelectorAll('[data-status]').length};
   })()`);
-  assert.equal(line.chips, 2);
+  assert.equal(line.chips, 0);
   assert.equal(line.actor, status.author.kind === "owner" ? "You" : status.author.agent);
   assert.equal(line.id, status.task_id);
-  assert.deepEqual([line.arrow, line.spoken], ["→", " to "]);
+  assert.equal(line.verb, statusSentence(status));
   await ready(row(status) + " summary svg");
   assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(row(status) + " details")})).opacity`), "1");
   assert(await evaluate(`[...document.querySelectorAll(${js(ROWS)})].every(row=>
-    row.querySelector(".timeline-glyph svg") && !row.querySelector(".timeline-glyph").textContent.includes("●"))`));
+    row.querySelector(".timeline-tag").getBoundingClientRect().width===66 &&
+    row.querySelector(".timeline-tag").getBoundingClientRect().height===20 && getComputedStyle(row.querySelector(".timeline-glyph"),"::after").width==="8px")`));
   assert(!line.quote && line.below, "The quoted reason sits below the first line");
   await click(row(status) + " summary");
   const details = await text(row(status) + " details[open]");
@@ -304,9 +362,9 @@ async function defaultTimeline(base, fixture, expected) {
   await checkScreen(fixture.known);
   assert.equal(await evaluate("document.querySelectorAll('#view [data-zone]:not([hidden])').length"), 1);
   await previewsActivate();
-  const panel = await evaluate("Math.round(document.querySelector('#view .panel').getBoundingClientRect().width)");
-  assert.equal(panel, await evaluate("innerWidth") >= 1440 ? 1036 : panel, "The panel is 1036 px wide at 1440, as in the mock");
-  assert(panel <= 1036);
+  const panel = await evaluate("Math.round(document.querySelector('#view .timeline-day').getBoundingClientRect().width)");
+  assert(panel <= STAGE_MAX_WIDTH);
+  if (await evaluate("innerWidth") === DESKTOP_VIEWPORT_WIDTH) assert.equal(panel, 1148, "Day cards fill the stage");
 
   await click(LOGS);
   await wait(async () => {
@@ -328,7 +386,7 @@ async function allHistory(base, fixture, expected, dateOnly) {
       ?[...n.querySelectorAll('[data-status]')].map(c=>c.dataset.status).join(' to '):n.innerText.replace(/\\s+/g,' '))]))`);
   for (const event of expected) {
     const author = event.author?.kind === "owner" ? "You" : event.author?.agent ?? "Unknown";
-    const target = event.task_id ? [event.task_id, event.task_title].filter(Boolean).join(" ") : "Project files";
+    const target = event.task_id ? [event.task_id, event.task_title].filter(Boolean).join(" ") : "Project";
     assert.deepEqual(seen[event.event_id], [author, expectedVerb(event), target], event.type + " " + event.event_id);
   }
 
@@ -365,7 +423,7 @@ async function allHistory(base, fixture, expected, dateOnly) {
   assert.equal(await evaluate(`document.querySelector(${js(row(dated))}).closest('.timeline-day').querySelector('h2 time').dateTime`), dateOnly);
   const undated = { event_id: fixture.ids.BCN.undated_log };
   assert.equal(await text(row(undated) + " .timeline-missing-time"), "—");
-  assert.equal(await evaluate(`document.querySelector(${js(row(undated))}).closest('.timeline-day').querySelector('h2').textContent`), "Undated");
+  assert.equal(await evaluate(`document.querySelector(${js(row(undated))}).closest('.timeline-day').querySelector('h2').textContent`), "Undated1 event");
 
   const long = expected.find((event) => event.type === "note" && event.truncated && event.text.startsWith("Long survey note."));
   const quote = row(long) + " .timeline-quote";
@@ -455,9 +513,11 @@ async function periodAndTasks(base, fixture) {
   }
   await fill(PERIOD, "custom", "change");
   await ready(VIEW + " .timeline-range:not([hidden])");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(".timeline-range label")].map(e=>e.firstChild.textContent)`),
+    ["From", "To (exclusive)"], "The custom period says its end is exclusive");
   const controls = await session.rects(".timeline-filters :is(.filter-chip,.input-wrap,select,.ctrl-input)");
   assert.equal(controls.length, 11);
-  assert(controls.every(box => Math.abs(box.height - 32) <= 1), js(controls));
+  assert(controls.every(box => Math.abs(box.height - 30) <= 1), js(controls));
   assert.equal(await evaluate("document.querySelectorAll('.timeline-filters .filter-chip svg').length"), 7);
   const from = await evaluate(`(()=>{
     const d=new Date(${js(fixture.dates.start)});
@@ -610,11 +670,11 @@ async function projectPills() {
     const target=row.querySelector('.timeline-target');
     const first=(target.querySelector('.id') ?? target).getBoundingClientRect();
     const box=pill.getBoundingClientRect();
-    return { id: row.dataset.eventId, together: box.top < first.bottom && first.top < box.bottom,
+    return { id: row.dataset.eventId, single: row.querySelectorAll(".timeline-project").length === 1 && pill.closest("summary") !== null,
       fits: row.scrollWidth <= row.clientWidth && box.right <= innerWidth };
   })`);
   assert(rows.length > 0);
-  for (const row of rows) assert(row.together && row.fits, "Project beside the ID without overflow " + js(row));
+  for (const row of rows) assert(row.single && row.fits, "One project in the metadata control without overflow " + js(row));
 }
 
 async function phoneTimeline(base, fixture) {
@@ -622,14 +682,140 @@ async function phoneTimeline(base, fixture) {
   await ready("#top .browse");
   await click("#top .browse");
   await ready('#sidebar[data-sheet="open"]');
-  await ready('#sidebar .wsnav.sheet-only a[href="/?view=timeline"]');
-  await click('#sidebar .wsnav.sheet-only a[href="/?view=timeline"]');
+  await ready('#sidebar .wsnav a[href="/?view=timeline"]');
+  await click('#sidebar .wsnav a[href="/?view=timeline"]');
   await ready(ROWS);
   assert.equal(await query("view"), "timeline");
   await projectPills();
   assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "No horizontal overflow");
   await checkScreen(fixture.known);
   await previewsActivate();
+}
+
+const FORMAT_AT = "2026-03-05T14:05:00Z";
+const SECOND = 1000;
+
+/** Clock text is 24-hour whatever the locale, and under a minute reads "just now". */
+async function timeFormats(base) {
+  await navigate(base);
+  const rendered = await evaluate(`(async () => {
+    const { time } = await import("/admin/dom.js");
+    const at = Date.parse(${js(FORMAT_AT)});
+    const clock = (now, locale) => ({ locale, zone: "UTC", date: (value) => new Date(value), now: () => now });
+    const text = (format, now, locale) => time(${js(FORMAT_AT)}, clock(now, locale), { format }).textContent;
+    return {
+      clock: ["en-US", "en-GB", "de-DE"].map((locale) => text("clock", at, locale)),
+      datetime: text("datetime", at, "en-US"),
+      relative: [-40, -29, 0, 29, 40, 59, 60, 89, 119, 120, 3600].map((seconds) => text("relative", at + seconds * ${SECOND}, "en-US")),
+    };
+  })()`);
+  assert.deepEqual(rendered.clock, ["14:05", "14:05", "14:05"], "Clock text is HH:MM in every locale");
+  assert.match(rendered.datetime, /14:05$/, "Date and time end in the 24-hour clock: " + rendered.datetime);
+  assert(!/[AP]M/i.test(rendered.datetime), "No day period: " + rendered.datetime);
+  assert.deepEqual(rendered.relative, ["just now", "just now", "just now", "just now", "just now", "just now",
+    "1 min ago", "1 min ago", "1 min ago", "2 min ago", "1 h ago"], "Relative time floors to whole minutes");
+}
+
+/** Exact sentences of file, status and rejected-close events, and the rail line of the newest one. */
+/** A status key outside the vocabulary fails fast instead of printing "undefined". */
+async function unknownStatus() {
+  const outcome = await evaluate(`import("/admin/timeline.js").then(({ statusWord }) => {
+    try { statusWord({ planned: "Planned" }, "stalled"); return "returned"; } catch (error) { return error.name + ": " + error.message; }
+  })`);
+  assert.equal(outcome, "RangeError: Unknown status: stalled");
+}
+
+async function sharedSentences() {
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/rejected-task.json", import.meta.url), "utf8"));
+  const rendered = await evaluate(`(async () => {
+    const { statusChip } = await import("/admin/dom.js");
+    const { eventRow } = await import("/admin/timeline.js");
+    const vocabulary = await import("/admin/vocabulary.js");
+    const { task, status_event, reopen_event } = ${js(fixture)};
+    const ui = { vocabulary, router: { href: () => "/" }, projects: { name: () => "Harbor" },
+      clock: { locale: "en", zone: "UTC", date: value => new Date(value), now: Date.now } };
+    const line = event => eventRow(ui, event, { mini: true }).querySelector(".timeline-mini-line");
+    const file = { ...status_event, type: "artifact_add", new_status: undefined, revision: 9,
+      artifact_change: { name: "f.txt", revision: 7, previous_revision: 6 } };
+    const revisions = event => [...eventRow(ui, event, { mini: false }).querySelectorAll("details dt")]
+      .filter(e => e.textContent === "Revision").map(e => e.nextElementSibling.textContent);
+    const verb = event => line(event).querySelector(".timeline-verb").textContent;
+    return {
+      words: { task: statusChip(vocabulary, task).querySelector(".chip-label").textContent, status_event: verb(status_event), reopen_event: verb(reopen_event) },
+      missing: verb({ ...status_event, new_status: undefined }),
+      waiting: line({ ...status_event, type: "flow_await" }).textContent,
+      fileRevision: revisions(file),
+      fileWithoutRevision: revisions({ ...file, revision: undefined }),
+    };
+  })()`);
+  assert.deepEqual(rendered.words, fixture.expected);
+  assert.equal(rendered.missing, "changed status of");
+  assert.equal(rendered.waiting, "You are waiting for a reply on " + fixture.status_event.task_id);
+  assert.deepEqual(rendered.fileRevision, ["r9"], "A file event reads the revision the server serves for the file");
+  assert.deepEqual(rendered.fileWithoutRevision, [], "No revision is borrowed from the artifact change");
+}
+
+async function eventSentenceLiterals(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const scope = { project, author: OWNER };
+  const { id: task } = await api("task_add", { ...scope, type: "task", title: "Sentence task" });
+  const store = (revision, text) => api("artifact_add", { ...scope, task, name: "sentence-file.txt", filename: "sentence-file.txt",
+    bytes_base64: Buffer.from(text).toString("base64"), if_revision: revision });
+  await store(undefined, "first");
+  const current = (await api("artifact_list", { project, limit: 200 })).items.find((file) => file.name === "sentence-file.txt");
+  await store(current.revision, "second");
+  await api("artifact_link", { ...scope, task, name: "sentence-link", location: "https://example.test/sentence" });
+  const link = (await api("artifact_list", { project, limit: 200 })).items.find((file) => file.name === "sentence-link");
+  await api("artifact_remove", { ...scope, task, name: "sentence-link", if_revision: link.revision });
+  await api("task_update", { ...scope, task, status: "in-progress" });
+  await api("task_update", { ...scope, task, status: "blocked", reason: "Waiting." });
+  await api("task_update", { ...scope, task, status: "closed", disposition: "rejected", reason: "No longer needed." });
+  await navigate(address(base, { tl_task: task, tl_project: project, types: ALL_TYPES }));
+  await ready(ROWS);
+  while (await exists(LOAD)) await loadOlder();
+  const lines = await evaluate(`[...document.querySelectorAll(${js(ROWS)})].map((e)=>
+    [e.dataset.eventType,e.querySelector(".timeline-verb").innerText.replace(/\\s+/g," ")])`);
+  const sentences = Object.fromEntries(lines.map(([type, verb]) => [type + "|" + verb, true]));
+  for (const expected of ["status|changed status from Planned to In progress on", "status|changed status from In progress to Blocked on",
+    "status|changed status from Blocked to Rejected on", "artifact_add|stored sentence-file.txt on",
+    "artifact_replace|replaced sentence-file.txt on", "artifact_link|linked sentence-link on",
+    "artifact_remove|removed sentence-link from"]) {
+    assert(Object.hasOwn(sentences, expected), "Timeline sentence " + expected + " in " + js(lines));
+  }
+  await navigate(base);
+  const mini = '#view [data-view=needs] .timeline-mini[data-event-type="status"][data-task-id=' + js(task) + "]";
+  await ready(mini);
+  assert.equal(await text(mini + " .timeline-mini-line"), "You changed status from Blocked to Rejected on " + task);
+}
+
+/** The previous side of a status sentence maps a rejected close like the new side; revisions read r<N>. */
+async function reopenedStatus(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const scope = { project, author: OWNER };
+  const { id: task } = await api("task_add", { ...scope, type: "task", title: "Reopened task" });
+  await api("task_update", { ...scope, task, status: "closed", disposition: "rejected", reason: "No longer needed." });
+  await api("task_update", { ...scope, task, status: "planned", reason: "Needed again." });
+  const filters = { tl_task: task, tl_project: project, types: ALL_TYPES };
+  const reopened = '[data-event-type="status"]:has(.timeline-verb)';
+  const sentence = async () => {
+    await ready(ROWS);
+    return (await evaluate(`[...document.querySelectorAll(${js(ROWS + reopened)})].map((e)=>e.querySelector(".timeline-verb").innerText.replace(/\\s+/g," "))`))[0];
+  };
+  await navigate(address(base, filters));
+  assert.equal(await sentence(), "changed status from Rejected to Planned on", "Reopening retains the rejected disposition");
+  const revision = await evaluate(`document.querySelector(${js(ROWS + reopened + " details dd:nth-of-type(3)")}).textContent`);
+  assert.match(revision, /^r\d+$/, "The Revision row reads r<N>");
+  assert((await text(ROWS + reopened + " .timeline-project")).endsWith(" · " + revision));
+  const details = await evaluate(`Object.fromEntries([...document.querySelector(${js(ROWS + reopened)}).querySelectorAll("details dt")]
+    .map(e=>[e.textContent,e.nextElementSibling.textContent]))`);
+  assert.deepEqual([details["Previous status"], details["Previous disposition"], details["New status"]],
+    ["closed", "rejected", "planned"], "Event details show the stored status keys " + js(details));
+
+  const sentences = await evaluate(`Promise.all([import("/admin/timeline.js"), import("/admin/vocabulary.js")]).then(([{ statusSentence }, vocabulary]) =>
+    [{ previous_disposition: "rejected" }, {}, { previous_disposition: "completed" }].map((extra) =>
+      statusSentence({ vocabulary }, { new_status: "planned", previous_status: "closed", ...extra })))`);
+  assert.deepEqual(sentences, ["changed status from Rejected to Planned on", "changed status from Closed to Planned on",
+    "changed status from Closed to Planned on"]);
 }
 
 async function startEmpty() {
@@ -664,7 +850,7 @@ async function emptyStates(empty) {
   try {
     await navigate(empty.base + "?" + new URLSearchParams({ project: empty.project, tab: "timeline" }));
     await contains(panel, "Nothing has happened in this project yet.");
-    assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(panel)})).maxWidth`), "1000px");
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(panel)})).maxWidth`), "none", "Timeline uses the shared stage width");
     assert.equal(await exists(panel + " .timeline-event"), false);
     await checkScreen(EMPTY_KNOWN);
     await previewsActivate();
@@ -762,18 +948,21 @@ try {
   await projectHistory(base, fixture);
   await projectTabs(base, fixture);
   await markdownRows();
+  await timeFormats(base);
+  await sharedSentences();
   await projectFilterOffline(base, fixture);
   await forEachLayout(async ({ width, scheme }) => {
-    if (width === PHONE_WIDTH) {
+    await dayBoundaries(base, fixture);
+    if (width === PHONE_DEVICE_WIDTH) {
       await phoneTimeline(base, fixture);
       assert.deepEqual(session.errors, []);
       return;
     }
     await defaultTimeline(base, fixture, expected);
-    if (width === 820) {
+    if (width === TABLET_VIEWPORT_WIDTH) {
       await projectPills();
-      const boxes = await session.rects(".timeline-filters > button, .timeline-filters > label");
-      assert.equal(boxes.length, 9);
+      const boxes = await session.rects(".timeline-filters > button:not([hidden]), .timeline-filters > label");
+      assert.equal(boxes.length, 10);
       assert.equal(new Set(boxes.map(box => Math.round((box.top + box.bottom) / 2))).size, 2);
       const shortRow = ROWS + "[data-task-id=" + js(fixture.ids.BCN.chain[0]) + "]";
       await ready(shortRow);
@@ -781,21 +970,23 @@ try {
         const row=document.querySelector(${js(shortRow)});
         const line=row.querySelector('.timeline-line');
         const actor=line.querySelector('.actor').getBoundingClientRect();
-        const project=line.querySelector('.timeline-project').getBoundingClientRect();
+        const project=line.querySelector('.timeline-target').getBoundingClientRect();
         const summary=row.querySelector('details summary').getBoundingClientRect();
         return { pad: parseFloat(getComputedStyle(line).paddingInlineEnd), summary: summary.width,
-          sameLine: Math.abs(actor.top - project.top) < 6, clears: project.right <= summary.left };
+          aligned: actor.left >= line.querySelector(".timeline-tag").getBoundingClientRect().right, clears: project.right <= summary.left };
       })()`);
-      assert(closed.pad < 76 && closed.pad > closed.summary,
+      assert(closed.pad <= 108 && closed.pad > closed.summary,
         "Timeline line reserves only the Details toggle plus a gap: " + js(closed));
-      assert(closed.sameLine && closed.clears,
-        "Short Timeline row at 820 stays on one line and clears Details: " + js(closed));
+      assert(closed.aligned && closed.clears,
+        "Timeline actor follows its tag at 820 and project clears Details: " + js(closed));
       await click(shortRow + " summary");
       await ready(shortRow + " details[open]");
       assert.equal(await evaluate(`parseFloat(getComputedStyle(document.querySelector(${js(shortRow + " .timeline-line")})).paddingInlineEnd)`),
         0, "Row without a closed Details toggle reserves no end padding");
       await click(shortRow + " summary");
       await wait(() => evaluate(`!document.querySelector(${js(shortRow + " details")}).open`), "Details closed");
+      await click(".timeline-filters .btn");
+      await wait(async () => await pressed(LOGS) === "false" && await query("types") === null, "Reset restores default categories");
     }
     await allHistory(base, fixture, expected, dateOnly);
     await decisionsAndStale(base, api);
@@ -811,6 +1002,26 @@ try {
   await workspaceFailure(base);
   await livePanel(base, api, fixture, false);
   await livePanel(base, api, fixture, true);
+  const agent = "developer-with-a-very-long-name-in-team".repeat(3);
+  await api("task_add", {project:fixture.projects.BCN, type:"task", title:"Read every author name",
+    author:{kind:"agent", agent, session:"survey"}});
+  for (const width of [1440, 820, 390, 320]) {
+    await session.cdp("Emulation.setDeviceMetricsOverride", {width, height:650, deviceScaleFactor:1, mobile:false});
+    await navigate(base + "?view=timeline");
+    await ready(ROWS);
+    assert(await evaluate(`[...document.querySelectorAll(".timeline-event .actor")].some(el=>el.innerText.includes(${js(agent)})
+      && el.scrollWidth<=el.clientWidth+1) && document.documentElement.scrollWidth<=innerWidth`), "Full agent name at " + width);
+  }
+  const target = fixture.ids.BCN.root;
+  const project = fixture.projects.BCN;
+  await api("artifact_link", {project,task:target,name:"Long source label".repeat(6),location:"https://example.test/source.md",author:OWNER});
+  await navigate(base + "?" + new URLSearchParams({project,tproject:project,task:target,dtab:"timeline"}));
+  await ready(".task-dialog .timeline-verb .id");
+  assert(await evaluate(`[...document.querySelectorAll(".task-dialog .timeline-line")].every(el=>
+    el.scrollWidth<=el.clientWidth+1)`), "Timeline wraps long file names at 320px");
+  await eventSentenceLiterals(base, api, fixture);
+  await reopenedStatus(base, api, fixture);
+  await unknownStatus();
   assert.deepEqual(session.errors, []);
   console.log("Timeline event verbs, dates, filters, paging, details, empty states and live refresh verified.");
 } finally {

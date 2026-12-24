@@ -1,15 +1,14 @@
 // Project task tree: rows with fixed marker columns, expansion, selection, keyboard, filter and paging.
-import { el, ico, inputWithClear, needsInput, statusChip, statusOptions, taskTags, waitLabel } from "/admin/dom.js";
+import { positionFlowHint, childProgress, el, flowIndicator, flowTooltip, inputWithClear, needsInput, statusChip, statusOptions, taskFlow, taskTags } from "/admin/dom.js";
 
 const PAGE_LIMIT = 256;
 const CURSOR_STALE = "cursor_stale";
 const STALE_RESTARTS = 3;
 const DEBOUNCE_MS = 150;
-const DEEP_GUIDE = 6;
-const PHONE_QUERY = "(max-width: 760px)";
 const FILTER_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
 const FILTER_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
-const FLOW_FILTERS = Object.freeze({ running: "Flow running", waiting: "Waiting", paused: "Flow paused", closed: "Flow closed" });
+const NO_FLOW = "absent";
+const HINT_PAGE_FRACTION = 0.9;
 const DEFAULT_FILTER = "open";
 const EXPANDED_KEY = "tree.expanded";
 const SELECTION_KEY = "tree.selection";
@@ -17,8 +16,6 @@ const ROW_FOCUS = "tree:";
 const FILTER_FOCUS = "tree-filter:";
 const SUBFILTER_FOCUS = "tree-subfilter:";
 const FILTER_PLACEHOLDER = "Filter by ID, title, description, requirements or notes";
-const PHONE_PLACEHOLDER = "Filter by ID, title or notes";
-const FLOW_TITLES = Object.freeze({ running: "Flow running", paused: "Flow paused", closed: "Flow closed" });
 const CLOSED = "closed";
 const DECISION = "decision";
 const ACTIONS = Object.freeze({ select: "select", toggle: "toggle", open: "open" });
@@ -40,7 +37,7 @@ function subfiltersOf(ui, route) {
     text: textOf(route),
     type: f.ptype && f.ptype !== DECISION && Object.hasOwn(ui.vocabulary.kinds, f.ptype) ? f.ptype : "",
     status: f.pstatus && Object.hasOwn(ui.vocabulary.status, f.pstatus) ? f.pstatus : "",
-    flow: f.pflow && Object.hasOwn(FLOW_FILTERS, f.pflow) ? f.pflow : "",
+    flow: f.pflow && f.pflow !== NO_FLOW && Object.hasOwn(ui.vocabulary.flows, f.pflow) ? f.pflow : "",
     roots: f.proot === "1",
   };
 }
@@ -49,24 +46,20 @@ function needs(row) {
   return row.type !== DECISION && row.needs_input === true;
 }
 
-function flowDot(flow) {
-  if (flow === null) return null;
-  const title = flow.state === "waiting" ? waitLabel(flow.wait, false) : FLOW_TITLES[flow.state];
-  return el("span", { class: "flowdot", "data-state": flow.state, role: "img", title, "aria-label": title });
-}
-
 export function maxIdWidth(rows) {
   return rows.length ? Math.max(...rows.map((row) => row.id.length)) + "ch" : null;
 }
 
 /**
- * Rows of one project's tree in task_list order (a parent before its children); each row carries `flow`
- * ({state, wait} or null). `expanded` is a Set of IDs that this function changes in place when a branch is toggled;
+ * Rows of one project's tree in task_list order (a parent before its children).
+ * `expanded` is a Set of IDs that this function changes in place when a branch is toggled;
  * `selection` is the selected ID or null. onActivate(row, action) reports "select", "toggle" and "open".
- * Returns the `role=group` element holding the rows; collapsed branches stay in it, hidden.
+ * Returns the `role=group` element holding the rows; collapsed branches stay in it, hidden. The last visible row
+ * carries `data-last`, which removes its separator.
  */
 export function treeRows(ui, rows, { project, expanded, selection, onActivate }) {
   const depths = new Map();
+  const branches = new Map();
   const items = new Map();
   const parents = new Map();
   for (const row of rows) {
@@ -82,42 +75,78 @@ export function treeRows(ui, rows, { project, expanded, selection, onActivate })
     "data-component": "tree-rows",
     "data-project": project,
     "data-list": "items",
-  }, [...items.values()]);
+  });
+  for (const row of rows) {
+    const target = branches.get(row.parent) ?? group;
+    const item = items.get(row.id);
+    if (row.has_children) {
+      const branch = el("div", { class: "tree-branch" }, item,
+        el("span", { class: "guide", "aria-hidden": "true", style: { "--d": String(depths.get(row.id)) } }));
+      branches.set(row.id, branch);
+      target.append(branch);
+    } else target.append(item);
+  }
+  const hint = el("div", { class: "flow-hint", popover: "auto", role: "tooltip" });
+  const hide = () => { if (hint.matches(":popover-open")) hint.hidePopover(); };
+  let hovering = false;
+  function describe(item, hover) {
+    hovering = hover;
+    const button = item.querySelector(".flow-info");
+    hide();
+    hint.textContent = item.getAttribute("aria-description");
+    button.after(hint);
+    hint.showPopover({ source: button });
+    positionFlowHint(hint);
+    hint.scrollTop = 0;
+  }
+  group.addEventListener("focusin", (event) => {
+    if (event.target.matches(".row:focus-visible")) describe(event.target, false);
+  });
+  group.addEventListener("focusout", hide);
+  group.addEventListener("pointerover", (event) => {
+    const button = event.target.closest(".flow-info");
+    if (event.pointerType === "mouse" && button && !button.contains(event.relatedTarget) &&
+      !(button === hint.previousElementSibling && hint.matches(":popover-open"))) describe(button.closest(".row"), true);
+  });
+  group.addEventListener("pointerout", (event) => {
+    if (event.pointerType !== "mouse" || !hovering || !hint.matches(":popover-open")) return;
+    const button = hint.previousElementSibling;
+    const inside = target => hint.contains(target) || button.contains(target);
+    if (inside(event.target) && !inside(event.relatedTarget)) hide();
+  });
+  hint.addEventListener("mousedown", event => event.preventDefault());
   const state = { selection: items.has(selection) ? selection : null };
   const byItem = new Map(rows.map((row) => [items.get(row.id), row]));
   const shown = () => [...items.values()].filter((item) => !item.hidden);
 
   function layout() {
+    let last = null;
     for (const row of rows) {
       const owner = parents.get(row.id);
       const item = items.get(row.id);
       item.hidden = owner !== undefined && (items.get(owner).hidden || !expanded.has(owner));
+      item.toggleAttribute("data-last", false);
+      if (!item.hidden) last = item;
       if (row.has_children) {
         const open = String(expanded.has(row.id));
         item.setAttribute("aria-expanded", open);
         const disc = item.querySelector(".disc");
         disc.setAttribute("aria-expanded", open);
+        disc.textContent = expanded.has(row.id) ? "▾" : "▸";
         disc.setAttribute("aria-label", (expanded.has(row.id) ? "Collapse " : "Expand ") + row.id);
       }
     }
+    last?.toggleAttribute("data-last", true);
   }
 
-  /** Selected row: aria-selected, the one visible tabindex=0 and the darker guide of its subtree. */
+  /** Selection and the one visible tab stop. */
   function mark() {
-    for (const guide of group.querySelectorAll(".guide.sel")) guide.classList.remove("sel");
     const visible = shown();
     const selected = state.selection === null ? null : items.get(state.selection);
     const focusable = selected !== null && !selected.hidden ? selected : visible[0] ?? null;
     for (const item of items.values()) {
       item.setAttribute("aria-selected", String(item === selected));
       item.setAttribute("tabindex", item === focusable ? "0" : "-1");
-    }
-    if (selected === null || selected.hidden) return;
-    const depth = depths.get(state.selection);
-    const order = [...items.keys()];
-    for (const id of order.slice(order.indexOf(state.selection) + 1)) {
-      if (depths.get(id) <= depth) break;
-      items.get(id).querySelector(`.guide[data-level="${depth}"]`)?.classList.add("sel");
     }
   }
 
@@ -143,9 +172,15 @@ export function treeRows(ui, rows, { project, expanded, selection, onActivate })
   }
 
   group.addEventListener("click", (event) => {
+    if (event.target.closest("a, .flow-hint")) return;
     const item = event.target.closest("[role=treeitem]");
     if (item === null || !items.has(item.dataset.taskId)) return;
     const row = byItem.get(item);
+    if (event.target.closest(".flow-info")) {
+      select(item, true);
+      describe(item, false);
+      return;
+    }
     const disc = event.target.closest("button.disc") !== null;
     if (disc && row.has_children) toggle(row);
     select(item, true);
@@ -154,19 +189,27 @@ export function treeRows(ui, rows, { project, expanded, selection, onActivate })
   });
   group.addEventListener("keydown", (event) => {
     // Modified keys belong to the browser, for example Alt+← and Cmd+← for Back.
-    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    if (event.altKey || event.metaKey || event.ctrlKey || event.target.closest("a")) return;
     const item = event.target.closest("[role=treeitem]");
     if (item === null || !items.has(item.dataset.taskId)) return;
     const row = byItem.get(item);
+    if ((event.key === "PageUp" || event.key === "PageDown") && item.contains(hint) &&
+      hint.matches(":popover-open") && hint.scrollHeight > hint.clientHeight) {
+      event.preventDefault();
+      hint.scrollTop += (event.key === "PageUp" ? -1 : 1) * Math.floor(hint.clientHeight * HINT_PAGE_FRACTION);
+      return;
+    }
     const visible = shown();
     const index = visible.indexOf(item);
     const owner = parents.get(row.id);
     let target = null;
     switch (event.key) {
       case "ArrowDown":
+      case "j":
         target = visible[index + 1] ?? null;
         break;
       case "ArrowUp":
+      case "k":
         target = visible[index - 1] ?? null;
         break;
       case "Home":
@@ -194,6 +237,7 @@ export function treeRows(ui, rows, { project, expanded, selection, onActivate })
     }
     event.preventDefault();
     if (target !== null) select(target, true);
+    if (target === item || event.key === " ") describe(item, false);
   });
   layout();
   mark();
@@ -201,32 +245,29 @@ export function treeRows(ui, rows, { project, expanded, selection, onActivate })
 }
 
 function rowItem(ui, row, depth, project) {
-  const guides = Array.from({ length: depth }, (_, level) => el("span", {
-    class: level >= DEEP_GUIDE ? "guide guide-deep" : "guide",
-    "aria-hidden": "true",
-    "data-level": String(level),
-    style: { "--k": String(level) },
-  }));
+  const flow = taskFlow(row);
+  const { marker, label } = flowIndicator(ui.vocabulary.flows, flow);
+  const stateText = flowTooltip(ui.vocabulary.flows, flow, label);
   const disc = row.has_children
-    ? el("button", { type: "button", class: "disc", tabindex: "-1" }, ico("chevronRight"))
-    : el("span", { class: "disc leaf", "aria-hidden": "true" });
-  const line = row.desc ? row.desc.split("\n")[0] : "";
+    ? el("button", { type: "button", class: "disc", tabindex: "-1" })
+    : el("span", { class: "disc leaf", "aria-hidden": "true" }, "·");
   return el("div", {
     class: "row" + (row.status === CLOSED ? " closed" : "") + (row.context ? " context" : ""),
     role: "treeitem",
     "aria-level": String(depth + 1),
+    "aria-description": stateText,
     "data-task-id": row.id,
     "data-focus": ROW_FOCUS + project + "#" + row.id,
     style: { "--d": String(depth) },
   },
-  el("span", { class: "gut" }, flowDot(row.flow)),
-  el("span", { class: "cell" }, guides, el("span", { class: "indent" }), disc,
+  el("span", { class: "cell" }, disc,
     el("span", { class: "rowmain" },
-      el("span", { class: "id" }, row.id),
-      el("span", { class: "title" }, row.title),
-      line ? el("span", { class: "desc" }, line) : null)),
+      el("span", { class: "row-key" }, el("span", { class: "id" }, row.id),
+        el("button", { class: "flow-info", type: "button", tabindex: "-1", "aria-label": stateText }, marker)),
+      el("span", { class: "title", title: row.title }, row.title))),
   el("span", { class: "row-secondary" },
-    el("span", { class: "meta" }, taskTags(ui.vocabulary, row), needs(row) ? needsInput() : null),
+    el("span", { class: "meta" }, childProgress(row), taskTags(ui.vocabulary, row),
+      needs(row) ? needsInput() : null),
     statusChip(ui.vocabulary, { status: row.status, type: row.type, resolution: null, disposition: row.disposition })));
 }
 
@@ -252,20 +293,18 @@ function storedSelections(storage) {
 
 /**
  * The project's Tasks tab: filter, subfilters, Open/All/Archived, the tree and its paging footer. Requests per
- * refresh: one task_list per loaded page. Flow markers come from the overview.
+ * refresh: one task_list per loaded page.
  */
 export function mountTree(ui, root, route) {
   const project = route.project;
   const doc = root.ownerDocument;
   const win = doc.defaultView;
-  const phone = win.matchMedia(PHONE_QUERY);
   const state = {
     route,
     query: subfiltersOf(ui, route),
     rows: [],
     cursor: null,
     pages: 1,
-    flows: new Map(),
     overrides: new Map(),
     sessionOverrides: new Map(),
     expanded: new Set(),
@@ -301,7 +340,8 @@ export function mountTree(ui, root, route) {
   const input = el("input", {
     type: "text",
     value: state.query.text,
-    placeholder: phone.matches ? PHONE_PLACEHOLDER : FILTER_PLACEHOLDER,
+    placeholder: "Filter tasks…",
+    "aria-description": FILTER_PLACEHOLDER,
     "aria-label": "Filter tasks",
     "data-focus": "tree-text",
     autocomplete: "off",
@@ -316,10 +356,6 @@ export function mountTree(ui, root, route) {
       }
     },
   });
-  const syncPlaceholder = () => {
-    input.placeholder = phone.matches ? PHONE_PLACEHOLDER : FILTER_PLACEHOLDER;
-  };
-  phone.addEventListener("change", syncPlaceholder);
   const inputWrap = inputWithClear(input, clearText, { searchIcon: true });
 
   const show = el("div", { class: "seg", role: "group", "aria-label": "Show" }, Object.keys(FILTER_VIEWS).map((key) =>
@@ -337,12 +373,12 @@ export function mountTree(ui, root, route) {
       "data-focus": SUBFILTER_FOCUS + key,
       onChange: () => changeSubfilter(key, control.value),
     }, Object.entries({ "": any, ...labels }).map(([value, text]) => el("option", { value, selected: value === current }, text)));
-    return el("label", {}, label, control);
+    return el("label", {}, el("span", { class: "sr" }, label), control);
   }
   const clearBtn = el("button", {
     type: "button",
     class: "link-btn",
-    "data-focus": SUBFILTER_FOCUS + "clear",
+    "data-focus": SUBFILTER_FOCUS + "clear", "data-clear-filters": true,
     onClick: () => clearAllFilters(),
   }, "Clear");
   const expandAllBtn = el("button", {
@@ -353,9 +389,10 @@ export function mountTree(ui, root, route) {
     onClick: () => toggleAllBranches(),
   }, "Collapse all");
   const subfilters = el("div", { class: "tree-subfilters" },
-    subfilterSelect("Type", "ptype", "Any type", typeLabels, state.query.type),
-    subfilterSelect("Status", "pstatus", "Any status", Object.fromEntries(statusOptions(ui.vocabulary)), state.query.status),
-    subfilterSelect("Flow", "pflow", "Any flow", FLOW_FILTERS, state.query.flow),
+    subfilterSelect("Status", "pstatus", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary)), state.query.status),
+    subfilterSelect("Type", "ptype", "All types", typeLabels, state.query.type),
+    subfilterSelect("Flow", "pflow", "Any flow",
+      Object.fromEntries(Object.entries(ui.vocabulary.flows).filter(([key]) => key !== NO_FLOW)), state.query.flow),
     el("button", {
       type: "button",
       class: "filter-chip",
@@ -363,28 +400,19 @@ export function mountTree(ui, root, route) {
       "aria-pressed": String(state.query.roots),
       onClick: () => changeSubfilter("proot", state.query.roots ? "" : "1"),
     }, "Top-level only"),
-    clearBtn,
-    el("span", { class: "subfilters-end" }, expandAllBtn));
+    clearBtn);
 
   const tree = el("div", { class: "tree", role: "tree", "aria-label": ui.projects.name(project) + " tasks" });
   const foot = el("div", { class: "more-row" });
-  root.replaceChildren(el("div", { class: "panel tree-panel", "data-component": "tree", "data-project": project },
-    el("div", { class: "tree-tools" }, inputWrap.wrap, show,
-      el("button", {
-        type: "button",
-        class: "btn primary",
-        onClick: () => ui.dialogs.openForm("new-task", Object.freeze({ project, task: null, path: null })),
-      }, ico("plus"), el("span", {}, "New task"))),
-    subfilters,
-    el("div", { class: "tree-cols", "aria-hidden": "true" }, el("span", {}), el("span", { class: "col-task" }, "Task"),
-      el("span", {}), el("span", { class: "col-status" }, "Status")),
-    tree,
-    foot));
+  root.replaceChildren(el("div", { class: "tree-panel", "data-component": "tree", "data-project": project },
+    el("div", { class: "tree-tools" }, inputWrap.wrap, show, subfilters),
+    el("div", { class: "panel" }, tree, foot),
+    el("div", { class: "subfilters-end" }, expandAllBtn)));
   updateClearButton();
 
   function updateClearButton() {
     const q = state.query;
-    clearBtn.hidden = !(q.text || q.type || q.status || q.flow || q.roots);
+    clearBtn.hidden = !(q.filter !== DEFAULT_FILTER || q.text || q.type || q.status || q.flow || q.roots);
   }
 
   function updateExpandAllButton() {
@@ -423,7 +451,7 @@ export function mountTree(ui, root, route) {
 
   function clearAllFilters() {
     const filters = { ...state.route.filters };
-    for (const key of ["q", "ptype", "pstatus", "pflow", "proot"]) delete filters[key];
+    for (const key of ["filter", "q", "ptype", "pstatus", "pflow", "proot"]) delete filters[key];
     invalidate();
     if (ui.router.go({ ...state.route, filters }, { replace: false })) focusByKey("tree-text");
   }
@@ -598,8 +626,6 @@ export function mountTree(ui, root, route) {
       ...row,
       has_children: !state.query.roots && row.has_children,
       parent: state.query.roots ? null : row.parent,
-      desc: state.query.roots && row.next ? [row.next, row.desc].filter(Boolean).join(" · ") : row.desc,
-      flow: state.flows.get(row.id) ?? null,
     }));
     if (rows.length) {
       tree.replaceChildren(treeRows(ui, rows, {
@@ -618,17 +644,15 @@ export function mountTree(ui, root, route) {
     if (again !== undefined) again.focus();
   }
 
-  async function reload(flows, change) {
+  async function reload(change) {
     cancelDebounce();
     const gen = state.requestGen;
     const query = { ...state.query };
     const loaded = await load(state.pages, query);
     if (gen !== state.requestGen || state.disposed || !change.canApply()) return;
     state.rows = loaded.rows;
-    state.sessionOverrides.clear();
     state.cursor = loaded.cursor;
     state.pages = loaded.pages;
-    state.flows = new Map(flows.filter((flow) => flow.project === project).map((flow) => [flow.task_id, flow]));
     render();
   }
 
@@ -676,12 +700,11 @@ export function mountTree(ui, root, route) {
         state.first = false;
         state.pages = restore();
       }
-      await reload(change.overview.flows, change);
+      await reload(change);
     },
     dispose() {
       state.disposed = true;
       invalidate();
-      phone.removeEventListener("change", syncPlaceholder);
       root.replaceChildren();
     },
   };

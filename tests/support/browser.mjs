@@ -12,6 +12,18 @@ export async function stopProcess(proc, signal) {
   await done;
 }
 
+// A suite's uncaught failure goes to stdout as well, so a log captured with `| tee` is never empty. The suites' finally
+// blocks have run by then; the browser a failed session left behind is killed by its exit hook, the fixture by the
+// closed stdin pipe.
+process.on("uncaughtException", (error) => {
+  console.log("UNCAUGHT " + (error?.stack ?? error));
+  process.exit(1);
+});
+
+const CDP_DEADLINE_MS = 60000;
+const WAIT_DEADLINE_MS = 15000;
+const POLL_INTERVAL_MS = 50;
+
 export function browserSession(directory) {
   let chrome, ws;
   const errors = [];
@@ -22,13 +34,14 @@ export function browserSession(directory) {
   let prompts = 0;
   let mainFrameNavigations = 0;
   let captureCoverage;
-  async function wait(check, description) {
-    const deadline = Date.now() + 15000;
+  const wait = (check, description) => waitWithin(WAIT_DEADLINE_MS, check, description);
+  async function waitWithin(deadlineMs, check, description) {
+    const deadline = Date.now() + deadlineMs;
     let value;
     do {
       value = await check();
       if (value) return value;
-      await pause(50);
+      await pause(POLL_INTERVAL_MS);
     } while (Date.now() < deadline);
     const body = ws?.readyState === 1
       ? await evaluate("document.body?.innerText?.slice(-1400)")
@@ -38,7 +51,12 @@ export function browserSession(directory) {
   function cdp(method, params = {}) {
     const id = ++seq;
     return new Promise((done, fail) => {
-      pending.set(id, { done, fail });
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        fail(Error("No reply to CDP " + method + " within " + CDP_DEADLINE_MS + " ms: " +
+          (params.expression ?? JSON.stringify(params)).slice(0, 300)));
+      }, CDP_DEADLINE_MS);
+      pending.set(id, { done: (v) => { clearTimeout(timer); done(v); }, fail: (e) => { clearTimeout(timer); fail(e); } });
       ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -70,10 +88,13 @@ export function browserSession(directory) {
       "--disable-gpu",
       "--no-first-run",
       "--disable-background-networking",
+      "--use-mock-keychain",
+      "--password-store=basic",
       "--remote-debugging-port=0",
       "--user-data-dir=" + profile,
       "about:blank",
     ], { stdio: "ignore" });
+    process.once("exit", () => chrome.kill("SIGKILL"));
     const port = await wait(async () => {
       if (chrome.exitCode != null) throw Error("Chrome exited " + chrome.exitCode);
       return (await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "")).split(
@@ -93,6 +114,7 @@ export function browserSession(directory) {
       if (v.id) {
         const p = pending.get(v.id);
         pending.delete(v.id);
+        if (p === undefined) throw new Error("Reply to an unknown request id " + v.id + ": " + data);
         if (v.error) p.fail(Error(v.error.message));
         else p.done(v.result);
       }
@@ -123,6 +145,9 @@ export function browserSession(directory) {
       deviceScaleFactor: 1,
       mobile: false,
     });
+    if (process.env.ORI_TEST_CPU_THROTTLE) {
+      await cdp("Emulation.setCPUThrottlingRate", { rate: Number(process.env.ORI_TEST_CPU_THROTTLE) });
+    }
   }
   /** Queue one expected prompt, answered with accept; returns the expectation, whose `answered` turns true. */
   function expectDialog({ accept }) {
@@ -140,7 +165,7 @@ export function browserSession(directory) {
       await stopProcess(chrome, "SIGTERM");
     }
   }
-  return { wait, cdp, evaluate, startBrowser, close, errors, expectDialog,
+  return { wait, waitWithin, cdp, evaluate, startBrowser, close, errors, expectDialog,
     mainFrameNavigations() { return mainFrameNavigations; },
     prompts() { return prompts; },
     captureCoverage() { return captureCoverage(); } };

@@ -1,4 +1,4 @@
-import { dialogHead, el, ico, inputWithClear, operationError, plural, statusChip } from "/admin/dom.js";
+import { dialogHead, el, flowMark, ico, inputWithClear, operationError, plural, statusChip, taskFlow, WORK_TAB } from "/admin/dom.js";
 
 const MODES = Object.freeze({
   ranked: "Best match", exact: "Exact text", regex: "Pattern", semantic: "Similar meaning",
@@ -15,7 +15,6 @@ const FIELD_ARGUMENTS = Object.freeze({
 const PROJECT = "project";
 const ALL = "all";
 const RANKED = "ranked";
-const EXACT = "exact";
 const SEMANTIC = "semantic";
 const SEARCH = "search";
 const QUERY = "search_query";
@@ -39,6 +38,24 @@ const PLACEHOLDER = "Search tasks, decisions, notes, logs and stored files";
 const PHONE_PLACEHOLDER = "Search tasks, notes, logs, files";
 const MANAGED_STORAGE_KEY = /^storage\/[0-9a-f]{64}\//;
 
+const CLOSED = Object.freeze({ hidden: "Hide closed", shown: "Show closed", archived: "Show archived" });
+const SUGGESTION_LIMIT = 5;
+const LOG_TAB = "log";
+const SHOWN = "shown";
+const HIDDEN = "hidden";
+const CLOSED_STATUS = "closed";
+const FILTER_NOUN = "type, status and field filters";
+
+function noMatchHint(closed) {
+  const clear = "clear the " + FILTER_NOUN + ".";
+  if (closed === "hidden") return " Try Show closed or Show archived, or " + clear;
+  return closed === SHOWN ? " Try Show archived or " + clear : " Try " + clear.replace("clear", "clearing");
+}
+
+function closedState(params) {
+  return params.sclosed === "hidden" || params.sclosed === "archived" ? params.sclosed : SHOWN;
+}
+
 function searchState(route, facets) {
   const params = route.search;
   return {
@@ -46,7 +63,7 @@ function searchState(route, facets) {
     project: route.project,
     scope: route.project === null || params.sscope === ALL ? ALL : PROJECT,
     mode: Object.hasOwn(MODES, params.mode) ? params.mode : RANKED,
-    active: params.sactive !== "0",
+    closed: closedState(params),
     values: Object.fromEntries(Object.entries(facets).map(([key, options]) =>
       [key, (params[key] ?? "").split(",").filter((value) => Object.hasOwn(options, value))])),
   };
@@ -61,7 +78,8 @@ function queryArgs(state) {
     ...(stype.length ? { type: stype } : {}),
     ...(sstatus.length ? { status: sstatus } : {}),
     ...(field.length ? { field } : {}),
-    active_only: state.active,
+    active_only: state.closed === "hidden",
+    ...(state.closed === SHOWN ? { archived: false } : {}),
   };
 }
 
@@ -92,6 +110,11 @@ function markedSnippet(root, hit) {
   }
   parts.push(decoder.decode(bytes.subarray(from)));
   if (hit.snippet_truncated_end) parts.push("…");
+  if (root.dataset.mode === RANKED) {
+    for (let i = 0; i < parts.length; i++) {
+      if (typeof parts[i] === "string") parts[i] = parts[i].replace(/(^|\n)#{1,6}\s+|\*\*|`+/g, "$1");
+    }
+  }
   return parts;
 }
 
@@ -112,7 +135,7 @@ function snippets(root, hits, task) {
     const systemField = hit.field === "session" || hit.field === "working_revision";
     const label = hit.field === FILE ? "Line " + hit.line : hit.source_label;
     return el("span", { class: "search-snippet", "data-field": hit.field },
-      el("b", { class: "faint" }, label), systemField ? null : [" ", markedSnippet(root, hit)]);
+      el("b", { class: "faint" }, label), systemField ? null : el("span", {}, markedSnippet(root, hit)));
   });
   const remaining = visible.length - SNIPPET_LIMIT;
   if (remaining > 0) parts.push(el("span", { class: "search-more-matches" },
@@ -122,55 +145,55 @@ function snippets(root, hits, task) {
 
 function fileResult(ui, root, hits) {
   const hit = hits[0];
-  const { project, artifact, task_id, source_kind } = hit;
+  const { project, artifact, task_id } = hit;
   const href = resultHref(ui, "files", { kind: "artifact", project, name: artifact, task: task_id });
   return el("a", {
     class: "search-hit search-file-hit", href, target: "_blank", rel: "noopener",
-    "data-focus": href, "data-project": project, "data-artifact": artifact,
+    "data-focus": href, "data-project": project, "data-task-id": task_id, "data-artifact": artifact,
   },
   el("span", { class: "search-hit-title" },
     el("span", { class: "search-file-kind", "aria-hidden": "true" },
-      source_kind === "artifact" && /^https?:\/\//i.test(hit.location) ? "URL" : "FILE"),
-    el("span", { class: "id" }, artifact)),
+      hit.location && !MANAGED_STORAGE_KEY.test(hit.location) ? "Linked" : "Stored"),
+    el("span", { class: "id" }, artifact), hit.revision ? el("span", { class: "id" }, "r", hit.revision) : null),
   linkEnd(null),
   el("span", { class: "search-where" }, task_id === null
     ? "Project file in " + ui.projects.name(project) : "File on " + task_id),
   snippets(root, hits, false));
 }
 
+function taskFlowMark(ui, hits, decision) {
+  return decision ? null : flowMark(ui.vocabulary.flows, taskFlow(hits[0]));
+}
+
 function taskResult(ui, root, group, ancestors) {
-  const { project, task_id, task_title, task_status, task_type } = group.task;
+  const { project, task_id, task_title, task_status, task_type, task_archived } = group.task;
   const decision = task_type === DECISION;
   const dialog = decision ? { kind: DECISION, project, id: task_id }
-    : { kind: "task", project, id: task_id, tab: "work" };
+    : { kind: "task", project, id: task_id, tab: group.hits[0].field === LOG_TAB ? LOG_TAB : WORK_TAB };
   const href = resultHref(ui, decision ? "decisions" : "tasks", dialog);
   return el("div", { class: "search-task-group", "data-project": project, "data-task-id": task_id },
     el("a", { class: "search-hit", href, target: "_blank", rel: "noopener", "data-focus": href },
-      el("span", { class: "search-hit-title" }, el("span", { class: "id" }, task_id), task_title),
-      linkEnd(statusChip(ui.vocabulary, { status: task_status, type: task_type, resolution: null })),
+      el("span", { class: "search-hit-title" }, el("span", { class: "id" }, task_id), taskFlowMark(ui, group.hits, decision), task_title),
+      linkEnd(task_archived ? el("span", { class: "chip chip-archived" }, "Archived")
+        : statusChip(ui.vocabulary, { status: task_status, type: task_type, resolution: null })),
       el("span", { class: "search-where" }, [ui.projects.name(project), ...ancestors].join(" / ")),
       snippets(root, group.hits, true)),
-    [...group.files.values()].map((hits) => fileResult(ui, root, hits)));
+    );
 }
 
 function groupHits(items) {
   const tasks = new Map();
   const files = new Map();
   for (const hit of items) {
-    let fileGroups = files;
-    if (hit.task_id !== null) {
+    if (hit.artifact !== null) {
+      const key = JSON.stringify([hit.project, hit.task_id, hit.artifact]);
+      if (!files.has(key)) files.set(key, []);
+      files.get(key).push(hit);
+    } else {
       const key = JSON.stringify([hit.project, hit.task_id]);
-      if (!tasks.has(key)) tasks.set(key, { task: hit, hits: [], files: new Map() });
-      const group = tasks.get(key);
-      if (hit.artifact === null) {
-        group.hits.push(hit);
-        continue;
-      }
-      fileGroups = group.files;
+      if (!tasks.has(key)) tasks.set(key, { task: hit, hits: [] });
+      tasks.get(key).hits.push(hit);
     }
-    const key = JSON.stringify([hit.project, hit.artifact]);
-    if (!fileGroups.has(key)) fileGroups.set(key, []);
-    fileGroups.get(key).push(hit);
   }
   return { tasks, files };
 }
@@ -190,8 +213,10 @@ async function taskPath(ui, hit) {
   }
 }
 
-function coverageNotices(ui, coverage) {
-  return coverage.flatMap((row) => {
+function coverageNotices(ui, coverage, unavailable) {
+  const counted = unavailable > 0
+    ? [el("div", { class: "search-unavailable", role: "status" }, "Unavailable sources: " + unavailable)] : [];
+  return counted.concat(coverage.flatMap((row) => {
     const name = ui.projects.name(row.project);
     if (row.state === UNAVAILABLE) {
       return [el("div", { class: "search-read-error readerr", role: "status", "data-project": row.project },
@@ -200,7 +225,7 @@ function coverageNotices(ui, coverage) {
     return row.partial ? [el("div", {
       class: "search-partial", role: "status", "data-project": row.project,
     }, name + " is still indexing; results may be incomplete.")] : [];
-  });
+  }));
 }
 
 export function openSearch(ui, host, params) {
@@ -212,6 +237,7 @@ export function openSearch(ui, host, params) {
   let items = new Map();
   let paths = new Map();
   let coverage = [];
+  let unavailableSources = 0;
   let cursor = null;
   let stale = false;
   let failure = null;
@@ -237,7 +263,9 @@ export function openSearch(ui, host, params) {
   const title = bar.querySelector(".dlg-title");
   const query = inputWithClear(input, () => change({ search: "" }, true),
     { searchIcon: true, extraClass: "search-input-wrap" });
-  title.prepend(query.wrap);
+  const matchCount = el("span", { class: "count-neutral" });
+  const engine = el("span", { class: "search-engine" });
+  title.prepend(query.wrap, matchCount);
   const closeButton = title.querySelector(".close-x");
   closeButton.replaceChildren(el(KBD, { class: KBD }, "Esc"));
   const controls = el("div", { class: "search-options" });
@@ -245,11 +273,9 @@ export function openSearch(ui, host, params) {
   const notices = el("div", { class: "search-notices" });
   const results = el("div", { class: "search-results", id: RESULTS_ID });
   const foot = el("div", { class: "search-footer" },
-    el("span", {}, newTabIcon(), " Results open in a new tab"),
-    el("span", {}, el(KBD, { class: KBD }, "↑"), " ", el(KBD, { class: KBD }, "↓"), " move"),
-    el("span", {}, el(KBD, { class: KBD }, "Enter"), " open"),
-    el("span", {}, el(KBD, { class: KBD }, "Esc"), " close"));
-  root.append(bar, controls, facetPanel, notices, results, foot);
+    el("span", {}, "↗ Results open in a new tab"),
+    el("span", {}, "↑ ↓ navigate · ↵ open · Esc close"), engine);
+  root.append(bar, el("div", { class: "search-filters" }, controls, facetPanel, notices), results, foot);
   drawControls();
   drawResults();
   host.show(root, { size: SEARCH });
@@ -321,8 +347,14 @@ export function openSearch(ui, host, params) {
         }, { class: "filter-chip", "aria-pressed": String(chosen.length > 0),
           "aria-expanded": String(facet === key), "aria-controls": facetPanel.id });
       });
-      chips.push(action("Hide closed", "active", () => change({ sactive: state.active ? "0" : "1" }, false),
-        { class: "filter-chip", "aria-pressed": String(state.active) }));
+      const closed = el("div", { class: "seg", role: "group", "aria-label": "Closed and archived" },
+        Object.entries(CLOSED).map(([key, label]) => action(label, "closed-" + key, () => change({
+          sclosed: key === SHOWN ? "" : key,
+          ...key === HIDDEN ? { sstatus: state.values.sstatus.filter((value) => value !== CLOSED_STATUS).join(",") } : {},
+        }, false), { "aria-pressed": String(state.closed === key) })));
+      const modified = Object.values(state.values).some((values) => values.length) || state.closed !== SHOWN;
+      const clear = modified ? action("Clear", "clear-filters",
+        () => change({ stype: "", sstatus: "", sfield: "", sclosed: "" }, false), { class: "link-btn" }) : null;
       const semanticInfo = semanticOff
         ? action(ico("help"), "semantic-info", () => {
           semanticHelp = !showFix;
@@ -342,7 +374,7 @@ export function openSearch(ui, host, params) {
         ? el("p", { class: "search-settings-fix", id: SEMANTIC_FIX_ID, role: "status" }, "Similar meaning is off. ",
           settings.semantic_fix.split("`").map((part, index) => index % 2 ? el("code", {}, part) : part))
         : null;
-      controls.replaceChildren(scope, modeGroup, el("div", { class: "search-filter-group" }, chips),
+      controls.replaceChildren(modeGroup, scope, el("div", { class: "search-filter-group" }, chips, closed, clear),
         el("div", { hidden: !showFix, class: "search-settings" }, fix));
       facetPanel.hidden = facet === null;
       if (facet === null) {
@@ -354,7 +386,8 @@ export function openSearch(ui, host, params) {
         const pressed = selected.includes(key);
         return action(label, facet + "-" + key, () => {
           const values = pressed ? selected.filter((value) => value !== key) : [...selected, key];
-          change({ [facet]: values.join(",") }, false);
+          const showsClosed = facet === "sstatus" && !pressed && key === CLOSED_STATUS && state.closed === HIDDEN;
+          change({ [facet]: values.join(","), ...showsClosed ? { sclosed: "" } : {} }, false);
         }, { class: "filter-chip", "aria-pressed": String(pressed) });
       });
       const label = el("span", { class: "search-facet-label" }, FACETS[facet]);
@@ -368,7 +401,7 @@ export function openSearch(ui, host, params) {
     const hasFilters = Object.values(state.values).some((values) => values.length);
     return el("p", { class: "search-message muted" }, "No matches for “" + state.query.trim() + "”",
       state.scope === PROJECT ? " in " + ui.projects.name(state.project) : null, ".",
-      state.mode === EXACT ? null : " Try Exact text for code or IDs.",
+      noMatchHint(state.closed),
       state.scope === PROJECT ? [" ", action("Search all projects", "expand-scope",
         () => change({ sscope: ALL }, false), { class: "link-btn" })] : null,
       hasFilters ? [" ", action("Clear filters", "clear", () => change({ stype: "", sstatus: "", sfield: "" }, false),
@@ -377,18 +410,30 @@ export function openSearch(ui, host, params) {
 
   function drawResults() {
     preserveFocus([results], () => {
-      notices.replaceChildren(...coverageNotices(ui, coverage));
+      root.dataset.mode = state.mode;
+      const { tasks, files } = groupHits(items.values());
+      const listed = tasks.size + files.size;
+      matchCount.textContent = listed + (cursor ? "+ matches" : listed === 1 ? " match" : " matches");
+      matchCount.hidden = !state.query.trim();
+      engine.textContent = MODES[state.mode];
+      notices.replaceChildren(...coverageNotices(ui, coverage, unavailableSources));
       const pending = timer !== null || loading || (settings === null && Boolean(state.query.trim()));
       results.setAttribute("aria-busy", String(pending));
       if (!state.query.trim()) {
         results.replaceChildren(el("p", { class: "search-message muted" },
-          "Search by ID, title, notes, logs or stored file contents. One result per task; matched fields are listed under it."));
+          "Search by ID, title, notes, logs or stored file contents. One result per task; matched fields are listed under it."),
+          el("div", { class: "search-suggestions" }, ui.projects.paths().slice(0, SUGGESTION_LIMIT).map((path) => {
+            const term = ui.projects.key(path) ?? ui.projects.name(path);
+            return el("button", { class: "filter-chip", type: "button", onClick: () => {
+              change({ search: term }, true);
+              input.focus();
+            } }, term);
+          })));
         return;
       }
-      const { tasks, files } = groupHits(items.values());
       const groups = [...tasks].map(([key, group]) => taskResult(ui, root, group, paths.get(key)));
-      const projectFiles = files.size ? el("section", { class: "search-project-files", "aria-label": "Project files" },
-        el("h3", {}, "Project files"), [...files.values()].map((hits) => fileResult(ui, root, hits))) : null;
+      const projectFiles = files.size ? el("section", { class: "search-project-files", "aria-label": "Stored and linked files" },
+        el("h3", { class: "search-heading" }, "Stored & linked files · ", files.size), [...files.values()].map((hits) => fileResult(ui, root, hits))) : null;
       const paging = stale
         ? el("div", { class: "search-partial search-stale", role: "status" },
           el("span", {}, "The results changed while you were paging."),
@@ -404,7 +449,7 @@ export function openSearch(ui, host, params) {
         failure === null ? null : operationError("Ori could not search.", failure),
         empty && pending ? el("p", { class: "search-message muted", role: "status" }, "Searching…") : null,
         empty && !pending ? emptyResult() : null,
-        el("div", { "data-list": "items" }, groups), projectFiles, paging,
+        el("div", { "data-list": "items" }, tasks.size ? el("h3", { class: "search-heading" }, "Tasks & decisions · ", tasks.size) : null, groups), projectFiles, paging,
       ].filter(Boolean));
     }, input);
   }
@@ -437,6 +482,7 @@ export function openSearch(ui, host, params) {
       for (const [key, path] of resolved) paths.set(key, path);
       for (const hit of page.items) items.set(hit.hit, hit);
       coverage = page.coverage;
+      unavailableSources = page.unavailable_count;
       cursor = page.next_cursor;
     } catch (error) {
       if (!ui.api.isError(error, null)) throw error;
@@ -462,6 +508,7 @@ export function openSearch(ui, host, params) {
     items = new Map();
     paths = new Map();
     coverage = [];
+    unavailableSources = 0;
     cursor = null;
     stale = false;
     failure = null;

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -36,17 +37,18 @@ ADMIN = Path(__file__).resolve().parents[1] / "src/admin"
 # Plan 3.5: /admin/portal.css concatenates these files in this order.
 CSS_ORDER = ("tokens", "base", "shell", "tree", "project", "needs", "workspace", "decision", "timeline", "dialog",
              "forms", "files", "search")
-MODULES = ("app", "api", "dom", "tree", "project", "decision", "needs", "workspace", "timeline", "task", "forms",
+MODULES = ("app", "commands", "api", "dom", "rail", "tree", "project", "decision", "needs", "workspace", "timeline", "task", "forms",
            "files", "search")
 # Plan 3.3 import graph; vocabulary is the daemon's /admin/vocabulary.js.
 IMPORTS = {
-    "app": {"api", "dom", "project", "needs", "workspace", "decision", "timeline", "task", "forms", "files", "search",
+    "app": {"commands", "api", "dom", "project", "needs", "workspace", "decision", "timeline", "task", "forms", "files", "search",
             "vocabulary"},
-    "project": {"dom", "tree", "timeline", "decision", "files"},
-    "needs": {"dom", "decision", "timeline"},
-    "task": {"dom", "decision", "timeline", "files"},
+    "project": {"dom", "tree", "timeline", "decision", "files", "rail"},
+    "rail": {"dom", "timeline"},
+    "needs": {"dom", "decision", "rail"},
+    "task": {"dom", "decision", "timeline", "files", "forms"},
     "workspace": {"dom", "tree"},
-    **{name: {"dom"} for name in ("decision", "timeline", "files", "forms", "search", "tree")},
+    **{name: {"dom"} for name in ("decision", "timeline", "files", "forms", "search", "tree", "commands")},
     "api": {"../../api/browser.mjs"},
     "dom": set(),
 }
@@ -77,18 +79,21 @@ WORD = re.compile(r"(?<![\w-])[a-zA-Z]+(?![\w-])")
 REDUCED_MOTION = "@media(prefers-reduced-motion:reduce)"
 # Plan 3.2 homes for shared and module-owned classes and ids.
 HOMES = {
-    **{name: "base" for name in (".btn", ".link-btn", ".icon-btn", ".close-x", ".page-head", ".panel", ".calm", ".seg",
-                                 ".cols", ".rail", ".rail-sec", ".chip", ".need", ".tag", ".sev", ".who", ".actor", ".fstate",
+    **{name: "base" for name in (".btn", ".link-btn", ".close-x", ".page-head", ".panel", ".calm", ".seg",
+                                 ".cols", ".rail", ".rail-title", ".rail-sec", ".rail-budget", ".rail-meta", ".rail-project", ".chip", ".need", ".tag", ".sev", ".who", ".actor", ".fstate",
                                  ".meter", ".qrow", ".path", ".refusal", ".readerr", ".menu", ".tabs", ".zone",
                                  ".count-you", ".count-neutral", ".tabcount", ".kbd", ".kbd-hint", ".id", ".muted", ".faint",
                                  ".sr", ".chip-fit", ".ico", ".md-prose", ".skel", ".budget-due", ".input-wrap",
                                  ".input-clear", ".ctrl-select", ".ctrl-input", ".filter-chip")},
     **{name: "base" for name in (".tree", ".tree-tools", ".tree-cols", ".more-row", ".empty-tree", ".mark",
                                  ".hint", ".panel-head", ".ctx")},
+    ".disc": "tree",
     ".search-input-wrap": "search",
+    ".metric": "needs", ".metrics": "needs",
     ".toast": "shell",
     ".toast-close": "shell",
-    **{name: "dialog" for name in ("#modal", ".task-work", ".dlg-frame", ".dlg-head", ".dlg-title", ".dlg-sub", ".dlg-body",
+    **{name: "dialog" for name in ("#modal", ".drawer-context", ".task-relation", ".task-links", ".task-section", ".task-section-head",
+                                   ".task-form", ".task-errors", ".task-work", ".dlg-frame", ".dlg-head", ".dlg-title", ".dlg-sub", ".dlg-body",
                                    ".dlg-foot")},
 }
 ANCHOR = re.compile(r"[.#][\w-]+")
@@ -118,6 +123,10 @@ PARAMETERS = {
 CONTRAST_TEXT = 4.5
 CONTRAST_UI = 3.0
 SEPARATION = 1.2
+CONTENT_WORDS = re.compile(r"""content:\s*["']([^"']*[A-Za-z][^"']*)["']""")
+SCALE_PREFIXES = {"w-": "weight", "text-": "size", "r-": "radius", "ctrl-h": "height"}
+DECORATIVE_SIZE = "ctrl-h-xs"  # 24px also sizes avatars, icons and skeleton lines that are not controls
+SCALE_TOKEN = re.compile(r"--([a-z]+-[\w-]+):(\d[\d.]*(?:px)?);")
 TOKEN = re.compile(r"--([\w-]+):light-dark\((#[0-9A-Fa-f]{6}),(#[0-9A-Fa-f]{6})\)")
 
 
@@ -364,6 +373,39 @@ def named_colour(body):
                 None)
 
 
+def scale_tokens(root):
+    """kind -> {literal value: token name} for the weight, text size, radius and control height scales."""
+    scale = {kind: {} for kind in SCALE_PREFIXES.values()}
+    for name, value in SCALE_TOKEN.findall((root / "tokens.css").read_text()):
+        kind = next((kind for prefix, kind in SCALE_PREFIXES.items() if name.startswith(prefix)), None)
+        if kind is not None and value != "0" and name != DECORATIVE_SIZE:
+            scale[kind][value] = name
+    return scale
+
+
+def scale_literal(body, scale):
+    """(property, literal, token) of the first declaration that writes a value a scale token already holds."""
+    for declaration in body.split(";"):
+        name, _, value = declaration.partition(":")
+        name, parts = name.strip(), value.split()
+        if name == "font-weight":
+            checks = [("weight", part) for part in parts]
+        elif name == "font-size":
+            checks = [("size", part) for part in parts]
+        elif re.fullmatch(r"border(-[a-z]+)*-radius", name):
+            checks = [("radius", part) for part in parts]
+        elif name in ("height", "min-height"):
+            checks = [("height", part) for part in parts]
+        elif name == "font":
+            checks = [("weight" if part.isdigit() else "size", part.split("/")[0]) for part in parts]
+        else:
+            continue
+        for kind, part in checks:
+            if part in scale[kind]:
+                return name, part, scale[kind][part]
+    return None
+
+
 def class_emitters(root):
     emitters = {}
     for module in MODULES:
@@ -381,6 +423,7 @@ def class_emitters(root):
 def check_styles(root):
     defined = {}
     anchors = {}
+    scale = scale_tokens(root)
     for name in CSS_ORDER:
         for context, selector, body in css_rules((root / f"{name}.css").read_text()):
             where = (context, selector)
@@ -392,6 +435,12 @@ def check_styles(root):
                 require(not COLOUR.search(body), "colour", f"colour literal in {name}.css {selector}")
                 word = named_colour(body)
                 require(word is None, "colour", f"named colour {word} in {name}.css {selector}")
+                words = CONTENT_WORDS.search(body)
+                require(words is None, "css text", f"{selector} in {name}.css writes the text {words and words.group(1)!r}")
+                literal = scale_literal(body, scale)
+                require(literal is None, "token literal",
+                        f"{selector} in {name}.css writes {literal and literal[0]}:{literal and literal[1]}, "
+                        f"use var(--{literal and literal[2]})")
             subject = re.split(r"[\s>+~]+", selector)[-1]
             if TREE_BOXES.search(subject) and "::" not in subject and not re.search(r":(before|after)\b", subject):
                 require(not WIDTH_PROPERTIES.search(body), "tree box", f"{selector} in {name}.css changes the box width")
@@ -484,14 +533,25 @@ PROBES = (
      "\n@media (MAX-WIDTH:760px){.probe{color:var(--ink)}}\n@media (max-width:760px){.probe{color:var(--ink)}}\n"),
     ("colour", "base.css", "\n.probe{color: red}\n"),
     ("colour", "base.css", "\n.probe{background: rebeccapurple}\n"),
+    ("css text", "base.css", "\n.probe::after{content:\"Selected\"}\n"),
+    ("token literal", "base.css", "\n.probe{font-weight:600}\n"),
+    ("token literal", "base.css", "\n.probe{border-radius:0 6px 6px 0}\n"),
+    ("token literal", "base.css", "\n.probe{font:600 10px var(--mono)}\n"),
+    ("token literal", "base.css", "\n.probe{font:var(--w-medium) 12.5px/1.4 var(--ui)}\n"),
+    ("token literal", "base.css", "\n.probe{min-height:40px}\n"),
+    ("token literal", "base.css", "\n.probe{font-size:12px}\n"),
+    ("token literal", "base.css", "\n.probe{font:10.5px var(--mono)}\n"),
+    ("token literal", "base.css", "\n.probe{font-size:13px}\n"),
+    ("token literal", "base.css", "\n.probe{font:11px var(--mono)}\n"),
+    ("token literal", "base.css", "\n.probe{font-size:15px}\n"),
     ("tree box", "tree.css", "\n.row.probe{margin-left:4px}\n"),
     ("tree box", "tree.css", "\n.rowmain.probe{margin-left:4px}\n"),
     ("tree box", "tree.css", "\n@container tree (max-width: 680px){.row.probe{margin-left:4px}}\n"),
     ("colour", "base.css", "\n@container tree (max-width: 680px){.probe{color:red}}\n"),
     ("home", "forms.css", "\n.find{display:none}\n", ("shell.css", r"^\.find\{[^}]*\}\n")),
     ("home", "forms.css", "\n@media (max-width:760px){.find{display:none}}\n"),
-    ("home", "project.css", "\n.project-flows .probe,.needs-flows .probe{display:none}\n",
-     ("needs.css", r"^\.needs-flows [^\n]*\n")),
+    ("home", "project.css", "\n.project-tabs .probe,.rail-budget .probe{display:none}\n",
+     ("base.css", r"^\.rail-budget [^\n]*\n")),
 )
 
 
@@ -515,20 +575,18 @@ def check_contrast():
     """Text reaches 4.5:1, non-text control/focus lines reach 3.0:1 on all surfaces, and --muted stays 1.2x --faint."""
     tokens = {name: (light, dark) for name, light, dark in TOKEN.findall((ADMIN / "tokens.css").read_text())}
     backgrounds = ["surface", "canvas", "raised", "hover", *sorted(name for name in tokens if name.endswith("-soft"))]
-    assert len(backgrounds) == 11, backgrounds
+    assert len(backgrounds) == 12, backgrounds
     failures = []
     for scheme, index in (("light", 0), ("dark", 1)):
         pairs = [("faint", background) for background in backgrounds] + [
-            ("on-you", "you"), ("toast-ink", "toast-bg"), ("toast-action", "toast-bg"),
+            ("on-you", "you"), ("ink", "raised"), ("accent", "raised"),
         ]
         for text, background in pairs:
             ratio = contrast(tokens[text][index], tokens[background][index])
             print(f"contrast {scheme} --{text} on --{background}: {ratio:.2f}")
             if ratio < CONTRAST_TEXT:
                 failures.append(f"{scheme} --{text} on --{background} {ratio:.2f}")
-        ui_pairs = [(token, background) for token in ("control-line", "focus") for background in backgrounds] + [
-            ("toast-focus", "toast-bg"),
-        ]
+        ui_pairs = [(token, background) for token in ("control-line", "focus") for background in backgrounds]
         for ui_token, background in ui_pairs:
             ratio = contrast(tokens[ui_token][index], tokens[background][index])
             print(f"contrast ui {scheme} --{ui_token} on --{background}: {ratio:.2f}")
@@ -712,6 +770,40 @@ def check(binary, root):
                 time.sleep(.01)
         with closing(sqlite3.connect((a/".ori/ledger.db").as_uri()+"?mode=ro",uri=True)) as db:
             assert db.execute("SELECT count(*) FROM work_nodes WHERE kind='task'").fetchone()==(2,)
+        # An API upload that is begun and never finished stays resumable: there is no expiry.
+        scope = dict(project=str(a))
+        begun = rpc("ArtifactService/artifactUploadBegin", dict(scope, name="abandon"))["upload"]
+        chunk = b"abc"
+        rpc("ArtifactService/artifactUploadChunk", dict(scope, upload=begun["upload"], offset=0,
+                                                        bytesBase64=b64encode(chunk).decode(), sha256=sha256(chunk).hexdigest()))
+        resting = rpc("ArtifactService/artifactUploadStatus", dict(scope, upload=begun["upload"]))["upload"]
+        assert int(resting["nextOffset"]) == 3 and resting.get("revision") is None, resting
+        assert (a/".ori/storage/.staging"/begun["upload"]).stat().st_size == 3
+        rpc("ArtifactService/artifactShow", dict(scope, name="abandon"), status=404)
+        again = rpc("ArtifactService/artifactUploadBegin", dict(scope, name="abandon"))["upload"]
+        assert again["upload"] != begun["upload"], again
+        # A body cut short by a half-closed socket discards its staging like a full disconnect.
+        halfclosed = socket.create_connection(("127.0.0.1", int(cli[2])), timeout=5)
+        query = urlencode(dict(scope, name="halfclosed", filename="half.bin"))
+        halfclosed.sendall((f"POST /admin/api/artifacts/upload?{query} HTTP/1.1\r\nHost: 127.0.0.1:{cli[2]}\r\nOrigin: {url}\r\n"
+                            "Content-Type: application/octet-stream\r\nContent-Length: 900000\r\n\r\n").encode() + raw[:300000])
+        with closing(sqlite3.connect((a/".ori/ledger.db").as_uri()+"?mode=ro",uri=True)) as db:
+            pending = lambda: db.execute("SELECT upload,next_offset FROM artifact_uploads WHERE name='halfclosed'").fetchone()
+            deadline = time.monotonic()+5
+            while not ((row := pending()) and row[1]>0):
+                assert time.monotonic() < deadline, "first chunk of the half-closed upload was never acknowledged"
+                time.sleep(.01)
+            stage = a/".ori/storage/.staging"/row[0]
+            halfclosed.shutdown(socket.SHUT_WR)
+            halfclosed.close()
+            deadline = time.monotonic()+5
+            while pending() or stage.exists():
+                assert time.monotonic() < deadline, "half-closed upload retained its row or private staging"
+                time.sleep(.01)
+        rpc("ArtifactService/artifactShow", dict(scope, name="halfclosed"), status=404)
+        fresh = request("artifacts/upload?"+urlencode(dict(scope, name="halfclosed", filename="half.bin")), b"again",
+                        headers={"Content-Type":"application/octet-stream"})
+        assert fresh["sha256"] == sha256(b"again").hexdigest(), fresh
         a.rename(root/"offline")
         page = status()
         assert page.counts.projects == 2 and page.counts.openTasks == 1
