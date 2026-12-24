@@ -1,10 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createAgentSession,
@@ -20,6 +21,7 @@ import { ActivityService, DecisionService, ProjectService, TaskService, Author, 
 import { workspaceAttention } from "../dist/ui/browse.js";
 import { fixture, until } from "../../tests/fixture.mjs";
 import ori from "../dist/index.js";
+import { fakeTheme } from "./ui-support.mjs";
 
 const CREATE = "mcp__ori__task_add";
 const owner = new Author("owner", undefined, undefined);
@@ -140,7 +142,7 @@ async function setup(
   const statuses = [];
   const views = [];
   let badge;
-  const theme = { fg: (_, s) => s, bg: (_, s) => s, bold: s => s };
+  const theme = fakeTheme("plain");
   const tui = { terminal: { rows: 40 }, requestRender() {} };
   const uiContext = {
     ...(border ? {
@@ -236,8 +238,12 @@ test("stock pane saves a choice and CLI answers after reopening and toggling wak
   const f = await setup(t);
   await f.ask({ options: ["ship", "hold"] });
   const id = f.entries("ori-watch-v1")[0].data.id;
-  const { pane, close } = await f.open("1–9 choose");
+  const { pane, close } = await f.open("w answer");
+  pane.handleInput("\r");
+  await until(() => pane.render(140).join("\n").includes("1–9 choose"), "decision reader");
   pane.handleInput("2");
+  pane.handleInput("\u0013");
+  await until(() => pane.render(140).join("\n").includes("⌃S confirm"), "answer review");
   pane.handleInput("\u0013");
   await until(() => f.entries("ori-answer-v1").length === 1, "pane answer");
   await f.session.waitForIdle();
@@ -298,14 +304,14 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
   await until(() => badge() === (local ? "🧙 1" : "🧙 2"), "scoped counter");
   assert(screen().includes("[Needs you]"));
   assert.equal(screen().includes("Other question"), !local);
-  assert(screen().includes(local ? "All Projects  [project]" : "[All Projects]"));
+  assert(screen().includes(local ? "All Projects  [project" : "[All Projects]"));
   assert.equal(screen().includes("⇥ project"), local);
-  pane.handleInput("\x1b[C");
-  await until(() => screen().includes("[Tasks]") && !screen().includes("Loading…"), "tasks");
+  pane.handleInput("4");
+  await until(() => screen().includes(local ? "[Tasks]" : "[All tasks]") && !screen().includes("Loading…"), "tasks");
   pane.handleInput("\t");
-  await until(() => screen().includes("[All Projects]") && screen().includes("[Tasks]"), "workspace tasks");
+  await until(() => screen().includes("[All Projects]") && screen().includes("[All tasks]"), "workspace tasks");
   if (local) {
-    pane.handleInput("\x1b[D");
+    pane.handleInput("2");
     await until(() => screen().includes("Other question"), "workspace decisions");
     assert.equal(badge(), "🧙 1");
     pane.handleInput("\t");
@@ -316,6 +322,19 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
   await close();
   await answer(f, "ORI-Q-1");
   await until(() => badge() === (local ? "🧙" : "🧙 1"), "remaining scoped count");
+});
+
+test("the badge marks an unreadable project in an unregistered directory", async t => {
+  const f = await setup(t, { border: true, mcp: false, directory: f => f.dir });
+  const lost = join(f.dir, "lost");
+  await mkdir(lost);
+  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("LOST", lost));
+  await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title: "Local question" }));
+  await rename(lost, lost + "-moved");
+  const { close } = await f.open("Local question");
+  await until(() => f.badge.renderCompact(12) === "🧙 1 (!)", "badge with unreadable mark");
+  await close();
 });
 
 test("registering a deeper project during refresh keeps parent rows out of the new scope", async t => {
@@ -349,7 +368,7 @@ test("registering a deeper project during refresh keeps parent rows out of the n
     return response;
   });
   const f = await setup(t, { mcp: false, directory: f => join(f.project, "nested", "src") });
-  const view = await f.open("No items");
+  const view = await f.open("Nothing needs you right now");
   await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title: "Parent question" }));
   await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori" && view.pane.render(140).join("\n").includes("Parent question"),
@@ -363,17 +382,48 @@ test("registering a deeper project during refresh keeps parent rows out of the n
   await until(() => held !== undefined, "held project status");
   assert.equal(held, f.project);
   await until(() => lists >= before + 2, "manual and coalesced refresh");
-  assert(view.pane.render(140).join("\n").includes("[project]"));
+  assert(view.pane.render(140).join("\n").includes("[project"));
   await view.close();
-  const fresh = await f.open("[nested]");
+  const fresh = await f.open("[nested");
   gate.resolve();
   const screen = () => fresh.pane.render(140).join("\n");
   await until(() => !screen().includes("Loading…"), "nested scope");
   assert(!screen().includes("Parent question"), screen());
-  assert(screen().includes("No items"));
+  assert(screen().includes("Nothing needs you right now"));
   assert.equal(f.statuses.at(-1)[1], "🧙 /ori");
   assert(!f.warnings.some(message => message.includes("AbortError")));
   await fresh.close();
+});
+
+test("a nested unregistered ledger is not scoped to the outer project", async t => {
+  const directory = f => {
+    const nested = join(f.project, "nested");
+    mkdirSync(join(nested, ".ori"), { recursive: true });
+    writeFileSync(join(nested, ".ori", "ledger.db"), "");
+    return join(nested, "src");
+  };
+  const f = await setup(t, { mcp: false, directory });
+  await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title: "Outer question" }));
+  const view = await f.open("[All Projects]");
+  const screen = view.pane.render(140).join("\n");
+  assert(!screen.includes("Outer question"), screen);
+  assert(!screen.includes("All Projects  [project"), screen);
+  await view.close();
+});
+
+test("a registered project with an unreadable ledger stays scoped", async t => {
+  const f = await setup(t, { mcp: false, directory: f => join(f.project, "src") });
+  const data = join(f.project, ".ori");
+  await chmod(data, 0o000);
+  try {
+    const view = await f.open("could not be read");
+    const screen = view.pane.render(140).join("\n");
+    assert(screen.includes("All Projects  [project (!)]  ⇥ project"), screen);
+    await view.close();
+  } finally {
+    await chmod(data, 0o700);
+  }
 });
 
 test("renaming the working directory keeps the pane open and warns once while using workspace counts", async t => {
@@ -392,7 +442,7 @@ test("renaming the working directory keeps the pane open and warns once while us
   await rename(directory(f), moved);
   await ask(other, "Other question");
   await until(() => badge() === "🧙 2", "workspace count after rename");
-  assert(local.pane.render(140).join("\n").includes("All Projects  [project]"));
+  assert(local.pane.render(140).join("\n").includes("All Projects  [project"));
   await local.close();
   const workspace = await f.open("Other question");
   assert(workspace.pane.render(140).join("\n").includes("[All Projects]"));
@@ -405,7 +455,7 @@ test("renaming the working directory keeps the pane open and warns once while us
   await until(() => badge() === "🧙", "working project count after restore");
   await ask(f.project, "Restored question");
   const restored = await f.open("Restored question");
-  assert(restored.pane.render(140).join("\n").includes("All Projects  [project]"));
+  assert(restored.pane.render(140).join("\n").includes("All Projects  [project"));
   await restored.close();
 });
 
@@ -424,15 +474,15 @@ test("the live badge shares project reads, toggles inline and preserves editing 
   assert(f.views[0].retainEditorBorders);
   gate.resolve();
   const shows = text => f.pane?.render(120).join("\n").includes(text);
-  await until(() => shows("No items"), "initial attention");
+  await until(() => shows("Nothing needs you right now"), "initial attention");
   assert.equal(reads, 1);
   assert.equal(f.badge.renderCompact(4), "🧙");
   const { task } = await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title: "Which bridge?" }));
-  await until(() => f.badge.renderCompact(4) === "🧙 1" && shows("a answer"), "decision count");
+  await until(() => f.badge.renderCompact(4) === "🧙 1" && shows("w answer"), "decision count");
   assert.equal(f.badge.renderCompact(2), "🧙");
   assert.equal(reads, 2);
-  for (const key of "aWest") f.pane.handleInput(key);
+  for (const key of "wWest") f.pane.handleInput(key);
   f.pane.handleInput("\x1bOS");
   await until(() => f.views.length === 2 && shows("West"), "maximize keeps draft");
   assert(f.views[1].fullscreen);
@@ -469,7 +519,7 @@ test("changes during a workspace read coalesce without publishing the stale coun
     return response;
   });
   const f = await setup(t, { mcp: false });
-  const { close } = await f.open("No items");
+  const { close } = await f.open("Nothing needs you right now");
   const add = title => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title }));
   const initial = reads;
@@ -489,8 +539,8 @@ test("changes during a workspace read coalesce without publishing the stale coun
   await close();
 });
 
-test("the badge counts decisions and all waiting pages only with complete workspace data", async () => {
-  const status = { counts: { openDecisions: 15n }, countsComplete: true };
+test("the badge shows the attention total of the server whatever the flow pages hold", async () => {
+  const status = { counts: { openDecisions: 15n, blocked: 2n, attention: 19n }, countsComplete: true, projects: [] };
   const second = { items: [{}] };
   const client = {
     projects: { projectStatusJson: async () => status },
@@ -501,12 +551,12 @@ test("the badge counts decisions and all waiting pages only with complete worksp
     } },
   };
   const count = async () => (await workspaceAttention(client)).count;
-  assert.equal(await count(), 17n);
+  assert.equal(await count(), 19n);
   status.countsComplete = false;
-  assert.equal(await count(), undefined);
+  assert.equal(await count(), 19n);
   status.countsComplete = true;
   second.unavailable = [{ project: "/missing" }];
-  assert.equal(await count(), undefined);
+  assert.equal(await count(), 19n);
 });
 
 test("a change frame invalidates a delayed badge before the coalesced refresh", async t => {
@@ -534,7 +584,7 @@ test("a change frame invalidates a delayed badge before the coalesced refresh", 
     return response;
   });
   const f = await setup(t, { mcp: false });
-  const { close } = await f.open("No items");
+  const { close } = await f.open("Nothing needs you right now");
   hold = true;
   const add = title => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title }));
@@ -637,12 +687,12 @@ test("answer during a busy turn appends one visible message and preserves hook o
   });
   const run = f.session.prompt("independent work");
   await until(() => f.requests.length === 3, "busy provider");
-  const view = await f.open("a answer");
+  const view = await f.open("w answer");
   await f.client.decisions.taskAnswerJson(
     new DecisionService.methods.taskanswer.In(new Answer_Literal("ship"), owner, undefined, f.project, undefined, undefined, id),
   );
   // Finish the stream refresh before testing the order of simultaneous turn_end drafts.
-  await until(() => view.pane.render(120).join("\n").includes("No items in this view"), "answer reached the pane");
+  await until(() => view.pane.render(120).join("\n").includes("Nothing needs you right now"), "answer reached the pane");
   await view.close();
   await f.session.prompt("/ori wake on");
   f.session.clearQueue();
@@ -1236,4 +1286,13 @@ test("abort cancels verification backoff and leaves no unverified watch", async 
   assert.equal(reads, 1);
   assert.equal(f.entries("ori-watch-v1").length, 0);
   assert.deepEqual(f.errors, []);
+});
+
+test("the badge counts open decisions and blocked tasks", async t => {
+  const f = await setup(t, { border: true, mcp: false });
+  await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title: "Which bridge?" }));
+  await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "task", status: "blocked", title: "Stuck" }));
+  await until(() => f.badge.renderCompact(8) === "🧙 2", "decision plus blocked task");
 });

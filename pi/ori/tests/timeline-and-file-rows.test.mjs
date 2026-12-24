@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { input, ArtifactService, FlowService, ProjectService, TaskService } from "ori-api";
+import { browse, inspect, initialRoute, DEFAULT_SEARCH, NO_TIMELINE_FILTER } from "../dist/ui/browse.js";
+import { FILTER_SHEETS } from "../dist/ui/filters.js";
+import { fileSourceLine } from "../dist/ui/vocabulary.js";
+import { add, enter, listing as start, owner, right, ui } from "./ui-support.mjs";
+import { fixture } from "../../tests/fixture.mjs";
+
+test("the timeline lists day headings", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Work", { status: "in-progress" });
+  const rows = (await browse(fx.client, { ...start, project: fx.project, view: "Timeline" })).rows;
+  assert(rows.length > 0);
+  for (const row of rows) assert.equal(row.section, "Today");
+  const view = ui(t, fx);
+  await view.ready("Work");
+  view.send("3");
+  await view.ready("[Timeline]");
+  await view.ready("Today");
+});
+
+test("a timeline page fills with the chosen groups when the newest server events belong to others", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Which?", { type: "decision", options: ["a", "b"] });
+  for (let i = 0; i < 30; i++) await add(client, project, "Plain " + i, {});
+  const route = { ...start, project, view: "Timeline", timeline: { ...NO_TIMELINE_FILTER, groups: ["decisions"] } };
+  const page = await browse(client, route);
+  assert.equal(page.rows.length, 1);
+  assert(page.rows[0].title.includes("asked"), page.rows[0].title);
+  const all = await browse(client, { ...start, project, view: "Timeline" });
+  assert.equal(all.rows.length, 25);
+  const older = await browse(client, { ...start, project, view: "Timeline" }, all.nextCursor);
+  assert.equal(older.rows.length, 6);
+});
+
+test("timeline rows read clock first and give file sentences", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const task = await add(client, project, "Work", { status: "in-progress" });
+  const link = { project, author: owner, name: "report.md", location: "https://example.org/r" };
+  const first = await client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In, { ...link, task: task.id }));
+  await client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In, { ...link, name: "plan.md" }));
+  const rows = (await browse(client, { ...start, project, view: "Timeline" })).rows;
+  const titles = rows.map(row => row.title);
+  for (const text of titles) assert.match(text, /^\d\d:\d\d  You /, text);
+  assert(titles.some(text => text.includes("You linked report.md on " + task.id)), titles.join("\n"));
+  assert(titles.some(text => text.includes("You linked plan.md on Project")), titles.join("\n"));
+  assert(first.artifact.name === "report.md");
+});
+
+test("file rows carry a source line", async t => {
+  assert.equal(fileSourceLine("You", "sha256:0123456789abcdef", 40), "You  sha256:0123456789abcdef");
+  const clipped = fileSourceLine("You", "https://example.org/a/very/long/address", 20);
+  assert(clipped.length <= 20 && clipped.startsWith("You  ") && clipped.endsWith("…"), clipped);
+  assert.equal(fileSourceLine("A".repeat(30), "x", 20), "A".repeat(30));
+  const fx = await fixture(t);
+  await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
+    { project: fx.project, author: owner, name: "Report", location: "https://example.org/report" }));
+  const rows = (await browse(fx.client, { ...start, project: fx.project, view: "Files" })).rows;
+  assert.equal(rows[0].subtitle, "You  https://example.org/report");
+  const view = ui(t, fx);
+  await view.ready("Nothing needs you right now");
+  view.choose("Project files");
+  await view.ready("Report");
+  assert(view.screen().includes("You  https://example.org/report"), view.screen());
+});
+
+test("task reader sections follow Work, Decisions, Files, Log, Flow, Timeline", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const root = await add(client, project, "Root", { status: "in-progress", desc: "Describe" });
+  await add(client, project, "Which?", { parent: root.id, type: "decision", options: ["a", "b"] });
+  await client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
+    { project, task: root.id, author: owner, name: "r.md", location: "https://example.org/r" }));
+  await client.tasks.taskLogJson(input(TaskService.methods.tasklog.In, { project, task: root.id, text: "Logged", author: owner }));
+  await client.flows.flowStartJson(input(FlowService.methods.flowstart.In, { project, task: root.id, author: owner }));
+  const rows = (await browse(client, { ...start, project })).rows;
+  const detail = await inspect(client, rows.find(row => row.id === root.id), false);
+  const labels = detail.sections.map(section => section.label);
+  const order = ["Description", "Decision", "File", "Log", "Flow", "Timeline"].map(label => labels.indexOf(label));
+  assert(order.every(index => index >= 0), labels.join(","));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, labels.join(","));
+});
+
+test("narrow rows keep the status chip when it fits and never lose the title", async t => {
+  const fx = await fixture(t);
+  const other = join(fx.dir, "other", "harbour");
+  await mkdir(other, { recursive: true });
+  await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("FIRETETHER", other));
+  await add(fx.client, other, "Inspect the harbour wall", { status: "in-progress" });
+  const view = ui(t, fx, { currentProject: () => undefined });
+  await view.ready("Inspect the harbour wall");
+  view.send("4");
+  await view.ready("[All tasks]");
+  for (const width of [48, 60, 80]) {
+    const line = view.pane.render(width).find(text => text.includes("FIRETETHER") || text.includes("FIRETET"));
+    assert(line, view.pane.render(width).join("\n"));
+    assert(line.includes(width === 48 ? "Inspect t" : "Inspect the"), width + ": " + line);
+    if (width === 80) assert(line.includes("In progress"), line);
+  }
+});
+
+test("resetting search filters keeps the mode", () => {
+  const sheet = FILTER_SHEETS.Search;
+  const route = { view: "Search", search: { mode: "exact", visibility: "hidden", type: "defect", status: "closed", field: "Titles" } };
+  sheet.clear(route);
+  assert.deepEqual(route.search, { ...DEFAULT_SEARCH, mode: "exact" });
+  assert.equal(sheet.resettable(route), false);
+  route.search = { ...route.search, type: "task" };
+  assert.equal(sheet.resettable(route), true);
+});

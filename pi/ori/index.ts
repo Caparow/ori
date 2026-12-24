@@ -1,8 +1,8 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { mixColors, parseColor, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { Changes, Daemon, suggestedProject } from "ori-api";
-import { workspaceAttention } from "./ui/browse.js";
-import { createWorkbench, createWorkbenchSession } from "./ui/index.js";
+import { UNREADABLE_TAB, workspaceAttention } from "./ui/browse.js";
+import { createWorkbench, createWorkbenchSession, type Clock } from "./ui/index.js";
 import type { Presentation } from "./ui/render.js";
 import { Wake } from "./wake.js";
 import { CREATE } from "./watches.js";
@@ -62,8 +62,8 @@ function launcher(ui: ExtensionContext["ui"], toggle: () => void) {
     repaint();
   }
   return {
-    update(count?: bigint) {
-      const next = count && count > 0n ? ICON + " " + count : ICON;
+    update(count?: bigint, unavailable?: bigint) {
+      const next = ICON + (count && count > 0n ? " " + count : "") + (unavailable && unavailable > 0n ? " " + UNREADABLE_TAB : "");
       if (next === label) return;
       label = next;
       repaint();
@@ -74,6 +74,14 @@ function launcher(ui: ExtensionContext["ui"], toggle: () => void) {
     },
   };
 }
+
+const ANIMATION_OFF = "off";
+const TIMER_CLOCK: Clock = {
+  every(callback, ms) {
+    const timer = setInterval(callback, ms);
+    return () => clearInterval(timer);
+  },
+};
 
 class Session {
   readonly calls = new Map<string, string>();
@@ -96,6 +104,7 @@ class Session {
     private readonly pi: ExtensionAPI,
     readonly ctx: ExtensionContext,
     private readonly daemon: Daemon,
+    private readonly animate: boolean,
   ) {
     try {
       this.wake = new Wake(pi, ctx, signal => daemon.client(signal), this.lifetime.signal);
@@ -142,7 +151,8 @@ class Session {
   private refreshAttention() {
     let project: string | undefined;
     try {
-      project = suggestedProject(this.ctx.cwd, this.changes.projects);
+      const found = suggestedProject(this.ctx.cwd, this.changes.projects);
+      project = found && "project" in found ? found.project : undefined;
       this.directoryError = undefined;
     } catch (error) {
       const message = String(error);
@@ -177,7 +187,7 @@ class Session {
             controller.signal.throwIfAborted();
             continue;
           }
-          this.badge.update(result.count);
+          this.badge.update(result.count, result.unavailable);
           return result;
         }
       } catch (error) {
@@ -227,10 +237,13 @@ class Session {
             theme,
             keybindings,
             currentProject: () => this.project,
+            workingDirectory: () => this.ctx.cwd,
             session: this.drafts,
             done: close,
             toggleSize: () => finish?.(presentation === "inline" ? "maximized" : "inline"),
             online: this.changes.online,
+            animate: this.animate,
+            clock: TIMER_CLOCK,
             client: signal => this.daemon.client(signal),
             workspaceAttention: () => this.readAttention(),
           });
@@ -250,7 +263,7 @@ export default function ori(pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     session?.dispose();
     session = undefined;
-    if (ctx.mode === "tui") session = new Session(pi, ctx, new Daemon(process.env.ORI_PORT, fetch));
+    if (ctx.mode === "tui") session = new Session(pi, ctx, new Daemon(process.env.ORI_PORT, fetch), process.env.ORI_ANIMATION !== ANIMATION_OFF);
   });
   pi.on("session_shutdown", () => {
     session?.dispose();

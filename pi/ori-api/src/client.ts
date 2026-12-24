@@ -10,8 +10,8 @@ import {
   decodeFailure,
   type Failure,
 } from "../contract/index.js";
-import { realpathSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export const READ_RETRY_MS = [500, 1000, 2000, 5000] as const;
 const DEFAULT_PORT = 7319;
@@ -40,15 +40,23 @@ export class Refusal extends Error {
   }
 }
 
-export function suggestedProject(cwd: string, projects: readonly string[]): string | undefined {
-  const here = realpathSync(cwd);
-  let best: string | undefined;
-  for (const project of projects) {
-    const path = relative(project, here);
-    if (!isAbsolute(project) || path === ".." || path.startsWith(".." + sep) || isAbsolute(path)) continue;
-    if (best === undefined || project.length > best.length) best = project;
+export type ContainingProject = { project: string } | { unregistered: string };
+
+const LEDGER_MARKER = join(".ori", "ledger.db");
+
+// The server's rule (containing_project): the nearest ancestor that is registered or holds a ledger decides.
+export function suggestedProject(cwd: string, projects: readonly string[]): ContainingProject | undefined {
+  for (let dir = realpathSync(cwd); ; dir = dirname(dir)) {
+    if (projects.includes(dir)) return { project: dir };
+    try {
+      lstatSync(join(dir, LEDGER_MARKER));
+      return { unregistered: dir };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    }
+    if (dirname(dir) === dir) return undefined;
   }
-  return best;
 }
 
 export interface Clients {

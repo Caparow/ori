@@ -1,24 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
-import { Daemon, input, ArtifactService, FlowService, ProjectService, TaskService } from "ori-api";
-import { browse, inspect } from "../dist/ui/browse.js";
+import { Answer_Choice, Daemon, input, ActivityService, ArtifactService, DecisionService, FlowService, ProjectService, SearchService, StatusService, TaskService, TextChange } from "ori-api";
+import { browse, inspect, initialRoute, DEFAULT_SEARCH, NO_TASK_FILTERS, NO_TIMELINE_FILTER } from "../dist/ui/browse.js";
+import { FILTER_SHEETS } from "../dist/ui/filters.js";
 import { createWorkbenchSession } from "../dist/ui/index.js";
-import { readTask } from "../dist/ui/ledger.js";
-import { add, owner, ui } from "./ui-support.mjs";
+import { describe, readTask } from "../dist/ui/ledger.js";
+import { add, back, counted, down, enter, esc, f2, listing as start, owner, registerProject, right, save, search, ui, unwrapped } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
-
-const back = "\x7f", f2 = "\x1bOQ";
-const right = "\x1b[C", down = "\x1b[B", esc = "\x1b", save = "\x13", enter = "\r";
-const start = { view: "Tasks", finished: false, allDecisions: false, query: "" };
 
 test("attention preview and detail show the complete question", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "A".repeat(1200) + " urgent?", { type: "decision", options: ["yes", "no"] });
   const { ready, send, screen } = ui(t, fx);
-  await ready("1–9 choose");
+  await ready("ORI-Q-1");
   send("\x1b[6~");
   assert(screen().includes("urgent?"), screen());
   send(enter);
@@ -31,11 +28,11 @@ test("task opened from Timeline refreshes status and title from the current reco
   const task = await add(client, project, "Initial", { status: "in-progress" });
   const { ready, send, screen, pane } = ui(t, fx, { currentProject: () => undefined });
   await ready("Initial");
-  send(right, right, right);
+  send("3");
   await ready("[Timeline]");
   send(enter, enter);
   await ready("Initial");
-  assert(screen().includes("in-progress"));
+  assert(screen().includes("In progress"));
   await client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, {
     project, task: task.id, title: "Updated", ifRevision: task.revision, author: owner,
   }));
@@ -43,7 +40,7 @@ test("task opened from Timeline refreshes status and title from the current reco
   await ready("Updated");
   assert(screen().includes("Updated"));
   assert(!screen().includes("Initial"));
-  send("n");
+  send("N");
   assert(screen().includes("Select a project"));
 });
 
@@ -51,17 +48,19 @@ test("written reply and edited choice have separate drafts", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Proceed?", { type: "decision", options: ["yes", "no"] });
   const { ready, send, screen } = ui(t, fx);
-  await ready("a answer");
-  send("a", ..."Custom", f2);
-  await ready("a answer");
+  await ready("Proceed?");
+  send(enter);
+  await ready("w answer");
+  send("w", ..."Custom", f2);
+  await ready("w answer");
   send("2", "e", f2);
-  await ready("a answer");
-  send("a");
+  await ready("w answer");
+  send("w");
   assert(screen().includes("Custom"));
   send(f2);
-  await ready("a answer");
+  await ready("w answer");
   send("2", "e", ..." thanks", f2);
-  await ready("a answer");
+  await ready("w answer");
   send("2", "e");
   assert(screen().includes("no thanks"));
 });
@@ -69,48 +68,49 @@ test("written reply and edited choice have separate drafts", async t => {
 test("supporting views never create tasks or implicitly select a project", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Boat", { status: "in-progress" });
-  const { ready, send, screen } = ui(t, fx, { currentProject: () => undefined });
+  const { ready, send, screen, choose } = ui(t, fx, { currentProject: () => undefined });
   await ready("Boat");
-  send("v");
+  choose("Project files");
   await ready("Files");
-  send("n", ..."Boat", save, save);
+  send("N", ..."Dock", save, save);
   await until(() => !screen().includes("Saving…"), "submission finished");
   await ready("Files");
   assert.equal((await browse(fx.client, start)).rows.length, 1);
   assert(!screen().includes("n new"));
-  send(right);
+  send("1");
   await ready("[Needs you]");
-  send("n");
+  send("N");
   assert(screen().includes("Select a project"));
-  send(right, right);
-  for (const view of ["Timeline", "Flows", "Search"]) {
-    send(right);
-    await ready("[" + view + "]");
-    send("n");
+  for (const [key, view] of [["3", "[Timeline]"], ["5", "[All flows]"], ["/", "‹ Search ›"]]) {
+    send(key, ...(key === "/" ? ["Boat", enter] : []));
+    await ready(view);
+    send("N");
     assert(!screen().includes("n new") && !screen().includes("New task"));
   }
 });
 
 test("identical project basenames and decision IDs remain distinguishable when choosing", async t => {
   const fx = await fixture(t);
-  const other = join(fx.dir, "second", "project");
+  const other = join(fx.dir, "second-" + "x".repeat(90), "project");
   await mkdir(other, { recursive: true });
   await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("ORI", other));
   for (const project of [fx.project, other]) {
     await add(fx.client, project, "Proceed?", { type: "decision", options: ["yes", "no"] });
   }
   const { ready, send, screen } = ui(t, fx, { currentProject: () => undefined });
-  await ready("1–9 choose");
+  await ready("Proceed?");
   const rows = screen().split("\n").filter(line => line.includes("ORI-Q-1")).slice(0, 2);
   const shown = new Set();
   for (let i = 0; i < 2; i++) {
+    send(enter);
+    await ready("1–9 choose");
     send("2");
     assert(screen().includes("▸ 2  no"));
-    shown.add([fx.project, other].find(path => screen().includes(path)));
-    send(back);
-    await ready("1–9 choose");
+    shown.add([fx.project, other].find(path => unwrapped(screen()).includes(path)));
+    send(back, back);
+    await ready("Proceed?");
     send(down);
-    await ready("1–9 choose");
+    await ready("Proceed?");
   }
   assert.deepEqual(shown, new Set([fx.project, other]));
   assert.notEqual(rows[0].replace("▌", " "), rows[1]);
@@ -122,17 +122,17 @@ test("file detail includes earlier revision metadata", async t => {
   const { artifact } = await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In, link));
   const current = await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
     { ...link, ifRevision: artifact.revision, location: "https://example.org/second" }));
-  const { ready, send, screen } = ui(t, fx);
-  await ready("No items");
+  const { ready, send, screen, choose } = ui(t, fx);
+  await ready("Nothing needs you right now");
   send("p");
   await ready("↵ open");
   send(enter);
-  await ready("No items");
-  send("v");
+  await ready("[Tasks]");
+  choose("Project files");
   await ready("Report");
   send(enter);
-  assert(screen().includes("Revision " + current.artifact.revision));
-  assert(screen().includes("Revision " + artifact.revision));
+  assert(screen().includes("r" + current.artifact.revision));
+  assert(screen().includes("r" + artifact.revision));
 });
 
 async function lastEvent(client, project, task) {
@@ -145,29 +145,36 @@ test("workspace decisions preserve option positions and distinguish literal digi
   const { project, client } = fx;
   const q = await add(client, project, "Which ferry?", { type: "decision", options: ["Same", "Same"] });
   const { ready, send, screen, pane, tui } = ui(t, fx, { currentProject: () => undefined });
+  await ready("Which ferry?");
+  send(enter);
   await ready("1–9 choose");
   send("2");
   assert.match(screen(), /▸ 2  Same/);
   send(enter);
   assert.equal((await readTask(client, project, q.id)).task.resolution, "open");
   send(save);
+  assert.match(screen(), /⌃S confirm/);
+  assert.equal((await readTask(client, project, q.id)).task.resolution, "open");
+  send(save);
   await ready("Saved " + q.id);
+  assert.match(screen(), /Saved \S+ · r\d+/);
+  assert(!screen().includes("revision"), screen());
   const saved = (await readTask(client, project, q.id)).task;
   assert.equal(saved.chosenOption, 2n);
   assert.equal(saved.answerer.kind, "owner");
-  send(right);
-  await ready("[Tasks]");
-  send(right);
+  send("4");
+  await ready("[All tasks]");
+  send("2");
   await ready("[Decisions]");
-  send("f");
-  await ready("u reopen");
-  send("u", ..."Verify tides", save);
+  send("v", "v");
+  await ready("R reopen");
+  send("R", ..."Verify tides", save);
   assert.match(screen(), /⌃S confirm/);
   send(save);
-  await ready("1–9 choose");
+  await ready("Saved " + q.id);
   assert.equal((await lastEvent(client, project, q.id)).reason, "Verify tides");
-  send("a", "2", save, save);
-  await ready("u reopen");
+  send("w", "2", save, save);
+  await ready("R reopen");
   const answer = (await readTask(client, project, q.id)).task;
   assert.equal(answer.answer, "2");
   assert.equal(answer.chosenOption, undefined);
@@ -177,10 +184,10 @@ test("workspace decisions preserve option positions and distinguish literal digi
     assert.equal(lines.length, height - 4);
     for (const line of lines) assert.equal(visibleWidth(line), width);
   }
-  send("u", save);
+  send("R", save);
   assert.match(screen(), /⌃S confirm/);
   send(save);
-  await ready("1–9 choose");
+  await ready("Saved " + q.id);
   assert.equal((await lastEvent(client, project, q.id)).reason, undefined);
 });
 
@@ -190,10 +197,10 @@ test("multiline notes resume across dismissal and stale choices never write", as
   const root = await add(client, project, "Beacon", { status: "in-progress" });
   const first = ui(t, fx);
   await first.ready("Beacon");
-  first.send("m", ..."Alpha", enter, ..."Bravo", esc);
+  first.send("c", ..."Alpha", enter, ..."Bravo", esc);
   const { ready, send, pane, screen } = ui(t, fx, { session: first.session });
   await ready("Beacon");
-  send("m");
+  send("c");
   assert.match(screen(), /Draft restored/);
   send(save, save);
   await ready("Saved " + root.id);
@@ -202,7 +209,7 @@ test("multiline notes resume across dismissal and stale choices never write", as
   const question = await add(client, project, "Which lighthouse?", { parent: root.id, type: "decision", options: ["First", "Second"] });
   pane.refresh();
   await ready("Which lighthouse?");
-  send("\x1b[A");
+  send("\x1b[A", enter);
   await ready("1–9 choose");
   send("1");
   assert.match(screen(), /▸ 1  First/);
@@ -219,7 +226,9 @@ test("a terminal too small to show the choice cannot submit it", async t => {
   const fx = await fixture(t);
   const question = await add(fx.client, fx.project, "Which way?", { type: "decision", options: ["east", "west"] });
   const { send, ready, tui, pane } = ui(t, fx);
-  await ready("a answer");
+  await ready("Which way?");
+  send(enter);
+  await ready("w answer");
   tui.terminal.rows = 10;
   assert(pane.render(32).join("").includes("enlarge terminal"));
   send("2", save);
@@ -239,8 +248,10 @@ test("small forms keep the cursor and last line visible through resizing", async
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Which way?", { type: "decision" });
   const { send, ready, tui, pane } = ui(t, fx);
-  await ready("a answer");
-  send("a", ..."X\r".repeat(8), ..."LAST");
+  await ready("Which way?");
+  send(enter);
+  await ready("w answer");
+  send("w", ..."X\r".repeat(8), ..."LAST");
   for (const [columns, rows] of [[32, 14], [106, 32], [24, 14], [40, 18]]) {
     tui.terminal.rows = rows;
     const lines = pane.render(columns);
@@ -254,8 +265,8 @@ test("undo never transfers answer text into the reason field", async t => {
   const fx = await fixture(t);
   const question = await add(fx.client, fx.project, "Which way?", { type: "decision" });
   const { send, ready } = ui(t, fx);
-  await ready("a answer");
-  send("a", ..."West", "\t", "\x1b[45;5u", save, save);
+  await ready("w answer");
+  send("w", ..."West", "\t", "\x1b[45;5u", save, save);
   await ready("Saved " + question.id);
   const { task } = await readTask(fx.client, fx.project, question.id);
   assert.equal(task.answer, "West");
@@ -274,10 +285,10 @@ test("abandoning a lost request requires confirmation and preserves the draft fo
     return fetch(url, init);
   });
   const { send, ready, screen } = ui(t, fx, { client: signal => daemon.client(signal) });
-  await ready("a answer");
-  send("a", ..."West", save, save);
+  await ready("w answer");
+  send("w", ..."West", save, save);
   await ready("Delivery uncertain");
-  send("!", back, "a");
+  send("!", back, "w");
   assert(!screen().includes("Written answer"));
   assert.equal((await readTask(fx.client, fx.project, question.id)).task.resolution, "open");
   send("!", "d");
@@ -286,8 +297,8 @@ test("abandoning a lost request requires confirmation and preserves the draft fo
   assert.equal(attempts.length, 1);
   send("!", "d", save);
   assert.equal(attempts.length, 1);
-  await ready("a answer");
-  send("a");
+  await ready("w answer");
+  send("w");
   assert(screen().includes("West"));
   send(..." now", save, save);
   await ready("Saved " + question.id);
@@ -315,7 +326,7 @@ test("lost response retries the exact key and only appends one note", async t =>
   });
   const { send, ready } = ui(t, fx, { client: signal => daemon.client(signal) });
   await ready("Jetty");
-  send("m", ..."Mooring checked", save, save);
+  send("c", ..."Mooring checked", save, save);
   await ready("Delivery uncertain");
   send("!", save);
   await ready("Saved " + task.id);
@@ -328,15 +339,22 @@ test("lost response retries the exact key and only appends one note", async t =>
 test("complete long fields, child decisions, search, waiting flows and file revisions", async t => {
   const { project, client } = await fixture(t);
   const desc = "🛟".repeat(3100);
-  const parent = await add(client, project, "Lifeboat", { desc });
+  const acceptance = "⚓".repeat(3100);
+  const next = "⛵".repeat(3100);
+  const parent = await add(client, project, "Lifeboat", { desc, acceptance, next: new TextChange(next) });
+  const finding = await add(client, project, "Leak", { type: "defect", evidence: "🌊".repeat(3100) });
+  const complete = (await readTask(client, project, parent.id)).task;
+  assert.equal(complete.acceptance, acceptance);
+  assert.equal(complete.next, next);
+  assert.equal((await readTask(client, project, finding.id)).task.evidence, "🌊".repeat(3100));
   const task = parent.id;
   const options = Array.from({ length: 100 }, (_, i) => "Long label ".repeat(7) + i);
   const question = await add(client, project, "Pick equipment", { type: "decision", parent: task, options });
   assert.deepEqual((await readTask(client, project, question.id)).options, options);
   const route = { ...start, project };
   const list = await browse(client, route);
-  assert.equal(list.rows.length, 1);
-  const detail = await inspect(client, list.rows[0], false);
+  assert.equal(list.rows.length, 2);
+  const detail = await inspect(client, list.rows.find(item => item.id === task), false);
   assert.equal(detail.record.task.desc, desc);
   assert(detail.sections.some(section => section.body.includes(question.id)));
   const flow = await client.flows.flowStartJson(input(FlowService.methods.flowstart.In, { project, task, author: owner }));
@@ -365,7 +383,7 @@ test("compact footer keeps actions and dismissal visible", async t => {
   const { ready, pane, tui, send } = ui(t, fx);
   tui.terminal.rows = 22;
   await ready("Review the release");
-  send(right);
+  send("4");
   await ready("[Tasks]");
   const footer = pane.render(57).slice(-3, -1);
   assert(footer.some(line => line.includes("⎋ close")), footer.join("\n"));
@@ -381,6 +399,8 @@ test("a late option stays visible on resizing a long record", async t => {
   const options = Array.from({ length: 14 }, (_, i) => "岸壁 " + (i + 1) + "  " + "wide ".repeat(8));
   await add(fx.client, fx.project, "Which quay?", { type: "decision", options, desc: "Outline ".repeat(650) });
   const { ready, pane, tui, send } = ui(t, fx);
+  await ready("Which quay?");
+  send(enter);
   await ready("1–9 choose");
   send("9", down, down, down);
   for (const [width, rows] of [[105, 32], [57, 22], [39, 16], [92, 27]]) {
@@ -398,7 +418,7 @@ test("active task tree and derived attention survive overlapping root and decisi
   const items = (await browse(client, start)).rows;
   assert.deepEqual(items.map(row => [row.title, row.depth]), [["Parent", 0], ["Child", 1]]);
   const needs = (await browse(client, { ...start, view: "Needs you" })).rows;
-  assert.equal(needs.find(item => item.id === root.id).state, "needs input");
+  assert.equal(needs.find(item => item.id === root.id).section, "In progress");
 });
 
 test("project tabs focus existing projects and close only additional tabs", async t => {
@@ -410,7 +430,7 @@ test("project tabs focus existing projects and close only additional tabs", asyn
   await add(fx.client, other, "Away task");
   const { ready, screen, send, session } = ui(t, fx);
   await ready("All Projects  [project]");
-  send(right);
+  send("4");
   await ready("Home task");
   assert(!screen().includes("Away task"));
   send("P");
@@ -460,7 +480,7 @@ test("a newly registered working project becomes a single pinned tab on reopenin
   await ready("project  [nested]");
   send(esc);
   const reopened = ui(t, fx, { currentProject, session });
-  await reopened.ready("No items");
+  await reopened.ready("Nothing needs you right now");
   assert.match(reopened.screen().split("\n")[1], /All Projects  \[nested\]/);
   reopened.send("P", "\t");
   await reopened.ready("[All Projects]");
@@ -481,21 +501,19 @@ test("the offline picker returns to the working project after first connection",
   assert.deepEqual(session.projects, []);
   await ready("All Projects  [project]");
   send("\x1b[D");
-  await ready("No items");
+  await ready("Nothing needs you right now");
   assert.match(screen().split("\n")[1], /All Projects  \[project\]/);
 });
 
 test("project-specific creation, task editing and status review are distinct writes", async t => {
   const fx = await fixture(t);
-  const { send, ready, screen } = ui(t, fx);
-  await ready("No items");
+  const { send, ready, screen, choose } = ui(t, fx);
+  await ready("Nothing needs you right now");
   send("p");
   await ready("↵ open");
   send(enter);
-  await ready("No items");
-  send(right);
   await ready("[Tasks]");
-  send("n", ..."New port", "\t", ..."Logbook", save);
+  send("N", ..."New port", "\t", ..."Logbook", save);
   assert.match(screen(), /New port/);
   send(save);
   await ready("Saved ORI-T-1");
@@ -504,17 +522,18 @@ test("project-specific creation, task editing and status review are distinct wri
   await ready("New port authority");
   send("s", right, "\t", ..."Beginning review", save, save);
   await ready("Saved ORI-T-1");
-  await ready("in-progress");
+  await ready("In progress");
   assert.equal((await lastEvent(fx.client, fx.project, "ORI-T-1")).payload.patch.reason, "Beginning review");
   send("s", right, "\t", " ", save);
   assert.match(screen(), /⌃S confirm/);
   send(save);
   await ready("Saved ORI-T-1");
-  await ready("blocked");
+  await ready("Blocked");
   assert.equal((await lastEvent(fx.client, fx.project, "ORI-T-1")).payload.patch.reason, undefined);
-  send("c", ..."Survey", save, save);
-  await ready("Saved ORI-T-2");
-  send("q", ..."Proceed?", "\t", ..."Yes", enter, ..."No", save, save);
+  send("n", ..."Survey", save, save);
+  await ready("Saved ORI-S-2");
+  choose("New decision");
+  send(..."Proceed?", "\t", ..."Yes", enter, ..."No", save, save);
   await ready("Saved ORI-Q-3");
   const { client, project } = fx;
   const decision = await readTask(client, project, "ORI-Q-3");
@@ -529,13 +548,13 @@ test("files can be opened at project and selected task scopes", async t => {
   const link = { project: fx.project, author: owner, name: "Tides", location: "https://example.org/harbour" };
   await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In, link));
   await add(fx.client, fx.project, "Boat", { status: "in-progress" });
-  const { send, ready } = ui(t, fx);
+  const { send, ready, choose } = ui(t, fx);
   await ready("Boat");
   send("p");
   await ready("↵ open");
   send(enter);
   await ready("Boat");
-  send("v");
+  choose("Project files");
   await ready("Tides");
 });
 
@@ -566,7 +585,9 @@ for (const reordered of [false, true]) {
     const { project, client } = fx;
     const question = await add(client, project, "Direction?", { type: "decision", options: ["east", "west"] });
     const { send, ready, pane, screen } = ui(t, fx);
-    await ready("a answer");
+    await ready("Direction?");
+    send(enter);
+    await ready("w answer");
     send("2", "e", ..." custom");
     await client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, {
       project, task: question.id, author: owner, ifRevision: question.revision,
@@ -575,11 +596,11 @@ for (const reordered of [false, true]) {
     pane.refresh();
     await ready("Changed elsewhere");
     send(f2);
-    await ready("a answer");
+    await ready("w answer");
     send("1", "e");
     assert(!screen().includes("west custom"));
     send(f2);
-    await ready("a answer");
+    await ready("w answer");
     send("2", "e");
     assert(screen().includes("west custom"));
     assert(screen().includes("Changed elsewhere"));
@@ -600,8 +621,8 @@ test("a written answer remains available for comparison after conflict and dismi
   const { project, client } = fx;
   const question = await add(client, project, "Which berth?", { type: "decision" });
   const { send, ready, pane, session } = ui(t, fx);
-  await ready("a answer");
-  send("a", ..."Berth one");
+  await ready("w answer");
+  send("w", ..."Berth one");
   await client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, {
     project, task: question.id, author: owner, ifRevision: question.revision, title: "New berth?",
   }));
@@ -609,8 +630,8 @@ test("a written answer remains available for comparison after conflict and dismi
   await ready("Changed elsewhere");
   pane.dispose();
   const second = ui(t, fx, { session });
-  await second.ready("a answer");
-  second.send("a");
+  await second.ready("w answer");
+  second.send("w");
   assert.match(second.screen(), /Berth one/);
   second.send(save);
   assert.doesNotMatch(second.screen(), /⌃S confirm/);
@@ -622,8 +643,8 @@ test("closing a parent makes a pending answer read-only even without child revis
   const root = await add(client, project, "Proposed trip", { status: "in-progress" });
   const question = await add(client, project, "Select ship", { type: "decision", parent: root.id });
   const { ready, pane, send } = ui(t, fx);
-  await ready("a answer");
-  send("a", ..."Sloop");
+  await ready("w answer");
+  send("w", ..."Sloop");
   const parent = (await readTask(client, project, root.id)).task;
   await client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, {
     project, task: root.id, author: owner, ifRevision: parent.revision, status: "closed", reason: "Declined", disposition: "rejected",
@@ -687,8 +708,8 @@ test("a delayed selection cannot overwrite the next preview", async t => {
     return response;
   });
   const { send, ready, screen } = ui(t, fx, { client: signal => daemon.client(signal) });
-  await ready("No items");
-  send(right);
+  await ready("Nothing needs you right now");
+  send("4");
   await until(() => release !== undefined, "First task held");
   send(down);
   await ready(second.title + " details");
@@ -710,3 +731,954 @@ test("Backspace restores selection and preview scroll after expanded detail", as
   send(back);
   assert.equal(screen(), before);
 });
+
+test("a top-level branch archives through the actions menu and restores from Archived", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const root = await add(client, project, "Harbour", { status: "in-progress" });
+  await add(client, project, "Pier", { parent: root.id });
+  const { ready, send, screen, choose, pane } = ui(t, fx);
+  await ready("Harbour");
+  send("4");
+  await ready("[Tasks]");
+  await ready("e edit");
+  choose("Archive branch");
+  assert.match(screen(), /Archive branch {2}· {2}1\/2 {2}Archived as/);
+  send(right);
+  assert(screen().includes("←  Cancelled  →"), screen());
+  send(save);
+  assert.match(screen(), /⌃S confirm/);
+  send(save);
+  await ready("Saved ");
+  const archived = (await readTask(client, project, root.id)).task;
+  assert.equal(archived.archived, true);
+  assert.equal(archived.disposition, "cancelled");
+  await ready("No items");
+  send("v", "v");
+  await ready("Archived");
+  await ready("Harbour");
+  await ready("Archived as Cancelled");
+  const row = (await browse(client, { ...start, project, tasks: "archived" })).rows[0];
+  const section = (await inspect(client, row, false)).sections.find(item => item.label === "Archived");
+  assert.equal(section.body, "Archived as Cancelled by You. It returns as In progress.");
+  send(down);
+  await ready("Pier");
+  await ready("Read only");
+  send("?");
+  assert(!screen().includes("Archive branch") && !screen().includes("Restore branch"), screen());
+  send(back, "\x1b[A");
+  await ready("Archived as Cancelled");
+  assert(screen().includes("R restore branch"), screen());
+  choose("Restore branch");
+  send(save);
+  assert.match(screen(), /⌃S confirm/);
+  send(save);
+  await ready("Saved ");
+  const restored = (await readTask(client, project, root.id)).task;
+  assert.equal(restored.archived, false);
+  assert.equal(restored.status, "in-progress");
+  pane.dispose();
+});
+
+test("archive is offered only on top-level tasks and refusals keep the draft", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const root = await add(client, project, "Quay", { status: "in-progress" });
+  await add(client, project, "Mooring", { parent: root.id });
+  const { ready, send, screen, choose, pane } = ui(t, fx);
+  await ready("Quay");
+  send("4");
+  await ready("[Tasks]");
+  send(down);
+  await ready("Mooring");
+  await ready("e edit");
+  send("?");
+  assert(screen().includes("Edit task") && !screen().includes("Archive branch"), screen());
+  send(back, "\x1b[A");
+  await ready("e edit");
+  await client.flows.flowStartJson(input(FlowService.methods.flowstart.In, { project, task: root.id, author: owner }));
+  pane.refresh();
+  await ready("e edit");
+  choose("Archive branch");
+  send(save, save);
+  await ready("Close the open flow first");
+  assert.equal((await readTask(client, project, root.id)).task.archived, false);
+  assert(screen().includes("Archive branch"));
+  pane.setOnline(false);
+  send(f2);
+  send("?");
+  assert(screen().includes("Open detail") && !screen().includes("Archive branch"), screen());
+});
+
+test("a Restore draft is not marked changed by a refresh", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const root = await add(client, project, "Lagoon", { status: "in-progress" });
+  await client.tasks.taskArchiveJson(input(TaskService.methods.taskarchive.In, {
+    project, task: root.id, author: owner, archiveDisposition: "completed",
+  }));
+  const { ready, send, screen, choose, pane } = ui(t, fx);
+  await ready("Nothing needs you right now");
+  send("4");
+  await ready("[Tasks]");
+  send("v", "v");
+  await ready("Lagoon");
+  await ready("Archived as Completed");
+  choose("Restore branch");
+  assert.match(screen(), /Restore branch/);
+  pane.refresh();
+  await ready("Restore branch");
+  await ready("1/1");
+  assert(!screen().includes("Changed elsewhere"), screen());
+});
+
+test("choice labels come from the shared vocabulary", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Jetty", { status: "in-progress" });
+  const { ready, send, screen } = ui(t, fx);
+  await ready("Jetty");
+  send("4");
+  await ready("[Tasks]");
+  await ready("e edit");
+  send("s");
+  assert(screen().includes("←  In progress  →"), screen());
+  send(right, right, right, "\t", "\t");
+  assert(screen().includes("←  Completed  →"), screen());
+});
+
+test("edit writes next step, assignee and acceptance and clears next step", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const root = await add(client, project, "Dock", { status: "in-progress" });
+  const { ready, send } = ui(t, fx);
+  await ready("Dock");
+  send("4");
+  await ready("[Tasks]");
+  await ready("e edit");
+  send("e", "\t", "\t", ..."Dredge", "\t", ..."Ada", "\t", ..."Depth 5 m", save, save);
+  await ready("Saved " + root.id);
+  const saved = (await readTask(client, project, root.id)).task;
+  assert.equal(saved.next, "Dredge");
+  assert.equal(saved.assignee, "Ada");
+  assert.equal(saved.acceptance, "Depth 5 m");
+  await ready("e edit");
+  send("e", "\t", "\t", ...Array(6).fill(back), save, save);
+  await until(async () => (await readTask(client, project, root.id)).task.next === undefined, "next step cleared");
+  assert.equal((await readTask(client, project, root.id)).task.assignee, "Ada");
+});
+
+test("finding fields appear only for findings", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const defect = await add(client, project, "Crack", { type: "defect", status: "in-progress" });
+  await add(client, project, "Mast", { status: "in-progress" });
+  const { ready, send, screen } = ui(t, fx);
+  await ready("Crack");
+  send("4");
+  await ready("[Tasks]");
+  const pick = async title => {
+    for (let i = 0; i < 8 && !screen().split("\n").some(line => line.includes("▌") && line.includes(title)); i++) {
+      send(i < 4 ? down : "\x1b[A");
+    }
+    await ready(title);
+    await ready("e edit");
+  };
+  await pick("Crack");
+  send("e", "\t", "\t", "\t", "\t", "\t");
+  assert.match(screen(), /6\/\d+ {2}Severity/);
+  send(right);
+  assert(screen().includes("←  Low  →"), screen());
+  send(save, save);
+  await ready("Saved " + defect.id);
+  assert.equal((await readTask(client, project, defect.id)).task.severity, "low");
+  await ready("e edit");
+  await pick("Mast");
+  send("e");
+  for (let i = 0; i < 10; i++) {
+    assert(!screen().includes("Severity"), screen());
+    send("\t");
+  }
+});
+
+test("the Blocking field offers Yes and No", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const defect = await add(client, project, "Crack", { type: "defect", status: "in-progress" });
+  const { ready, send, screen } = ui(t, fx);
+  await ready("Crack");
+  send("4");
+  await ready("[Tasks]");
+  await ready("e edit");
+  send("e", "\t", "\t", "\t", "\t", "\t", "\t", "\t");
+  assert.match(screen(), /8\/\d+ {2}Blocking/);
+  send(right);
+  assert(screen().includes("←  Yes  →"), screen());
+  send(save, save);
+  await ready("Saved " + defect.id);
+  assert.equal((await readTask(client, project, defect.id)).task.blocking, true);
+});
+
+test("adoption keeps external values of untouched new fields", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const item = await add(client, project, "Slip", { status: "in-progress" });
+  const external = (revision, fields) => client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In,
+    { project, task: item.id, author: owner, ifRevision: revision, ...fields }));
+  const { ready, send, pane } = ui(t, fx);
+  await ready("Slip");
+  send("4");
+  await ready("[Tasks]");
+  await ready("e edit");
+  send("e", "\t", "\t", ..."Haul out");
+  await external(item.revision, { acceptance: "Depth 5 m" });
+  pane.refresh();
+  await ready("Changed elsewhere");
+  send("\x12", save, save);
+  await ready("Saved " + item.id);
+  const adopted = (await readTask(client, project, item.id)).task;
+  assert.equal(adopted.acceptance, "Depth 5 m");
+  assert.equal(adopted.next, "Haul out");
+  await ready("e edit");
+  send("e", "\t", "\t", "\t", "\t", ..." mine");
+  await external(adopted.revision, { acceptance: "Theirs" });
+  pane.refresh();
+  await ready("Changed elsewhere");
+  send("\x12", save, save);
+  await ready("Saved " + item.id);
+  assert.equal((await readTask(client, project, item.id)).task.acceptance, "Depth 5 m mine");
+});
+
+test("create sets type and status", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const { ready, send, screen } = ui(t, fx);
+  await ready("Nothing needs you right now");
+  send("4");
+  await ready("[Tasks]");
+  send("N", ..."Ferry", "\t", "\t");
+  assert(screen().includes("←  Task  →"), screen());
+  send(right);
+  assert(screen().includes("←  Milestone  →"), screen());
+  send("\t", right);
+  assert(screen().includes("←  In progress  →"), screen());
+  send(save, save);
+  await ready("Saved ORI-M-1");
+  const saved = (await readTask(client, project, "ORI-M-1")).task;
+  assert.equal(saved.type_, "milestone");
+  assert.equal(saved.status, "in-progress");
+});
+
+test("detail lays out next step, assignee, acceptance, links and logs", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const text = "🛟".repeat(3100);
+  const timelines = [];
+  const daemon = new Daemon(fx.port, async (url, init) => {
+    if (url.endsWith("/timeline")) timelines.push(JSON.parse(init.body));
+    return fetch(url, init);
+  });
+  const watched = daemon.client(new AbortController().signal);
+  const root = await add(client, project, "Berth", {
+    desc: "Quay wall", next: new TextChange("Dredge"), assignee: new TextChange("Ada"), acceptance: "Depth 5 m",
+  });
+  const other = await add(client, project, "Slipway");
+  const quiet = await add(client, project, "Mooring");
+  const child = await add(client, project, "Bollard", { parent: root.id });
+  await client.tasks.taskLinkJson(input(TaskService.methods.tasklink.In,
+    { project, task: root.id, relation: "block", targets: [other.id], author: owner }));
+  await client.tasks.taskLogJson(input(TaskService.methods.tasklog.In, { project, task: root.id, text, author: owner }));
+  const rows = (await browse(client, { ...start, project })).rows;
+  const row = id => rows.find(item => item.id === id);
+  const sections = async id => (await inspect(watched, row(id), false)).sections;
+  const detail = await sections(root.id);
+  assert.deepEqual(detail.map(section => section.label), ["Assignee", "Next step", "Description", "Acceptance", "Blocks", "Log", "Timeline", "Timeline"]);
+  assert.equal(detail.find(section => section.label === "Blocks").body, other.id);
+  assert.equal(detail.find(section => section.label === "Log").body, text);
+  const blocked = (await sections(other.id)).find(section => section.label === "Blocked by");
+  assert.equal(blocked.body, root.id);
+  timelines.length = 0;
+  for (const id of [child.id, quiet.id]) assert(!(await sections(id)).some(section => section.label === "Log"));
+  assert.equal(timelines.filter(body => body.event?.includes("log")).length, 0);
+});
+
+test("two menu-only actions run the selected entry", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Harbour", { status: "in-progress" });
+  const { ready, send, screen, choose } = ui(t, fx);
+  await ready("Harbour");
+  send("4");
+  await ready("[Tasks]");
+  await ready("e edit");
+  choose("Filters");
+  assert.match(screen(), /Filters {2}· {2}1\/4 {2}Type/);
+  assert(!screen().includes("Archive branch"), screen());
+});
+
+test("decision segments cycle Open, Answered, All", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Open crossing?", { type: "decision", options: ["a", "b"] });
+  const closed = await add(client, project, "Settled crossing?", { type: "decision", options: ["a", "b"] });
+  await client.decisions.taskAnswerJson(input(DecisionService.methods.taskanswer.In, {
+    project, task: closed.id, author: owner, answer: new Answer_Choice(1n), ifRevision: undefined, requestKey: undefined,
+  }));
+  const { ready, send, screen } = ui(t, fx);
+  await ready("Open crossing?");
+  send("2");
+  await ready("Open");
+  await ready("Open crossing?");
+  assert(!screen().includes("Settled crossing?"), screen());
+  send("v");
+  await ready("Files  Answered");
+  await ready("Settled crossing?");
+  assert(!screen().includes("Open crossing?"), screen());
+  send("v");
+  await ready("Files  All");
+  await ready("Open crossing?");
+  assert(screen().includes("Settled crossing?"), screen());
+  send("v");
+  await ready("Open");
+});
+
+test("flow segments", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const flow = async (title, finish) => {
+    const task = await add(client, project, title, { status: "in-progress" });
+    const started = await client.flows.flowStartJson(input(FlowService.methods.flowstart.In, { project, task: task.id, author: owner }));
+    if (finish === "waiting") {
+      await client.flows.flowAwaitJson(input(FlowService.methods.flowawait.In, {
+        project, task: task.id, author: owner, ifRevision: started.flow.revision, waitKey: "crew", reason: "Need crew", checkpoint: "x",
+      }));
+    } else if (finish === "paused") {
+      await client.flows.flowPauseJson(input(FlowService.methods.flowpause.In, {
+        project, task: task.id, author: owner, ifRevision: started.flow.revision, checkpoint: "x",
+      }));
+    } else if (finish === "closed") {
+      await client.flows.flowCloseJson(input(FlowService.methods.flowclose.In, {
+        project, task: task.id, author: owner, ifRevision: started.flow.revision, outcome: "done",
+      }));
+    }
+  };
+  await flow("Dredging run", "running");
+  await flow("Crew wait", "waiting");
+  await flow("Dock pause", "paused");
+  await flow("Retired run", "closed");
+  const { ready, send, screen } = ui(t, fx);
+  await ready("Dredging run");
+  send("5");
+  await ready("Files  Active");
+  await ready("Crew wait");
+  assert(screen().includes("Dredging run") && !screen().includes("Retired run"), screen());
+  send("v");
+  await ready("Files  Waiting");
+  await ready("Crew wait");
+  assert(!screen().includes("Dredging run") && !screen().includes("Retired run"), screen());
+  send("v");
+  await ready("Files  Running");
+  await ready("Dredging run");
+  for (const other of ["Crew wait", "Dock pause", "Retired run"]) assert(!screen().includes(other), screen());
+  send("v");
+  await ready("Files  Paused");
+  await ready("Dock pause");
+  for (const other of ["Dredging run", "Crew wait", "Retired run"]) assert(!screen().includes(other), screen());
+  send("v");
+  await ready("Files  Closed");
+  await ready("Retired run");
+  assert(!screen().includes("Dredging run") && !screen().includes("Crew wait") && !screen().includes("Dock pause"), screen());
+  send("v");
+  await ready("Files  All");
+  await ready("Retired run");
+  assert(screen().includes("Dredging run") && screen().includes("Crew wait"), screen());
+});
+
+test("task filters narrow rows with tree context and clear", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const parent = await add(client, project, "Pier works", { status: "planned" });
+  await add(client, project, "Cracked bollard", { parent: parent.id, type: "defect", status: "blocked" });
+  await add(client, project, "Skiff", {});
+  const narrowed = await browse(client, { ...start, project, filters: { ...NO_TASK_FILTERS, type: "defect" } });
+  assert.deepEqual(narrowed.rows.map(row => [row.title, row.context]), [["Pier works", true], ["Cracked bollard", false]]);
+  const { ready, send, screen, choose, session } = ui(t, fx);
+  await ready("Cracked bollard");
+  send("4");
+  await ready("Open");
+  await ready("Skiff");
+  await ready("e edit");
+  choose("Filters");
+  send(right, right, right, right, right);
+  assert(screen().includes("←  Defect  →"), screen());
+  send(save);
+  await ready("Files  Open · Defect");
+  await ready("Cracked bollard");
+  assert(screen().includes("Pier works") && !screen().includes("Skiff"), screen());
+  await ready("e edit");
+  choose("Clear filters");
+  await ready("Skiff");
+  assert(screen().includes("Files  Open") && !screen().includes("Defect"), screen());
+  assert(screen().includes("Cracked bollard") && screen().includes("Pier works"));
+  assert.equal(session.drafts.size, 0);
+});
+
+async function pickRow({ ready, send, screen }, title) {
+  for (let i = 0; i < 8 && !screen().split("\n").some(line => line.includes("▌") && line.includes(title)); i++) {
+    send(i < 4 ? down : "\x1b[A");
+  }
+  await ready(title);
+  await ready("e edit");
+}
+
+const linksOf = async (client, project, task) => (await client.tasks.taskLinksJson(input(TaskService.methods.tasklinks.In,
+  { project, task, cursor: undefined }))).items.map(link => [link.source, link.target, link.relation]);
+
+test("link outgoing and incoming relations", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const a = await add(client, project, "Alpha", { status: "in-progress" });
+  const b = await add(client, project, "Bravo", { status: "in-progress" });
+  const c = await add(client, project, "Charlie", { status: "in-progress" });
+  const sent = counted(fx, "/taskLink");
+  const view = ui(t, fx, { client: sent.client });
+  const { ready, send, screen, choose } = view;
+  await ready("Alpha");
+  send("4");
+  await ready("[Tasks]");
+  await pickRow(view, "Alpha");
+  choose("Link to another task");
+  send("\t", ...b.id, save, save);
+  await ready("Saved " + a.id);
+  assert(!screen().includes("· revision"), screen());
+  assert.deepEqual(await linksOf(client, project, a.id), [[a.id, b.id, "block"]]);
+  await ready("e edit");
+  await pickRow(view, "Charlie");
+  choose("Link to another task");
+  send(right, "\t", ...(a.id + ", " + b.id), save);
+  await ready("Enter one source task ID for this relation");
+  assert.equal(sent.bodies.length, 1);
+  send(...Array((a.id + ", " + b.id).length).fill(back), ...a.id, save, save);
+  await ready("Saved " + c.id);
+  assert.deepEqual(await linksOf(client, project, c.id), [[a.id, c.id, "block"], ]);
+  assert(sent.bodies[1].ifRevision == null);
+  assert.equal(String(sent.bodies[0].ifRevision), String(a.revision));
+  await ready("e edit");
+  choose("Link to another task");
+  send("\t", save);
+  await ready("Enter at least one task ID");
+  assert.equal(sent.bodies.length, 2);
+});
+
+test("remove a link requires review and unlinks from the source", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const a = await add(client, project, "Alpha", { status: "in-progress" });
+  const b = await add(client, project, "Bravo", { status: "in-progress" });
+  await add(client, project, "Charlie", { status: "in-progress" });
+  await client.tasks.taskLinkJson(input(TaskService.methods.tasklink.In,
+    { project, task: a.id, relation: "block", targets: [b.id], author: owner }));
+  const sent = counted(fx, "/taskUnlink");
+  const view = ui(t, fx, { client: sent.client });
+  const { ready, send, screen, choose } = view;
+  await ready("Alpha");
+  send("4");
+  await ready("[Tasks]");
+  await pickRow(view, "Charlie");
+  send("?");
+  assert(!screen().includes("Remove a link…"), screen());
+  send(back);
+  await pickRow(view, "Bravo");
+  choose("Remove a link…");
+  assert(screen().includes("Blocked by " + a.id), screen());
+  send(save);
+  assert.match(screen(), /⌃S confirm/);
+  assert.deepEqual(await linksOf(client, project, b.id), [[a.id, b.id, "block"]]);
+  send(save);
+  await ready("Saved " + b.id);
+  assert(!screen().includes("· revision"), screen());
+  assert.deepEqual(await linksOf(client, project, b.id), []);
+  assert.equal(sent.bodies[0].task, a.id);
+  assert(sent.bodies[0].ifRevision == null);
+});
+
+test("lost log reply retries the identical request and appends once", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const task = await add(client, project, "Jetty", { status: "in-progress" });
+  const calls = [];
+  const daemon = new Daemon(fx.port, async (url, init) => {
+    const response = await fetch(url, init);
+    if (url.endsWith("/taskLog")) {
+      calls.push(init.body);
+      if (calls.length === 1) {
+        await response.text();
+        throw new Error("Reply dropped");
+      }
+    }
+    return response;
+  });
+  const { send, ready, choose } = ui(t, fx, { client: signal => daemon.client(signal) });
+  await ready("Jetty");
+  await ready("e edit");
+  choose("Append root log");
+  send(..."Mooring checked", save, save);
+  await ready("Delivery uncertain");
+  send("!", save);
+  await ready("Saved " + task.id);
+  assert.equal(calls[1], calls[0]);
+  const { events } = await client.tasks.taskHistoryJson(input(TaskService.methods.taskhistory.In, { project, task: task.id }));
+  assert.equal(events.filter(event => event.type_ === "log").length, 1);
+});
+
+test("log is offered only on top-level tasks", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const root = await add(client, project, "Quay", { status: "in-progress" });
+  await add(client, project, "Mooring", { parent: root.id });
+  const view = ui(t, fx);
+  const { ready, send, screen } = view;
+  await ready("Quay");
+  send("4");
+  await ready("[Tasks]");
+  await pickRow(view, "Quay");
+  send("?");
+  assert(screen().includes("Append root log"), screen());
+  send(back);
+  await pickRow(view, "Mooring");
+  send("?");
+  assert(screen().includes("Edit task") && !screen().includes("Append root log"), screen());
+});
+
+const readerLines = screen => screen().split("\n").filter(line => line.startsWith("│ ") && line.trimEnd().endsWith(" │"))
+  .map(line => {
+    const inner = line.trimEnd().slice(2, -2);
+    const cut = inner.indexOf(" │ ");
+    return (cut < 0 ? inner : inner.slice(cut + 3)).trimEnd();
+  });
+
+function assertIndentedPath(screen, path) {
+  const inner = readerLines(screen);
+  const first = inner.findIndex(line => line.startsWith("/"));
+  const lines = [];
+  for (let i = first, joined = ""; first >= 0 && joined !== path && i < inner.length; i++) {
+    lines.push(inner[i]);
+    joined += inner[i].trim();
+  }
+  assert(lines.length > 1, inner.join("\n"));
+  assert(!lines[0].startsWith(" "));
+  for (const line of lines.slice(1)) assert.match(line, /^ {2}\S/);
+  assert.equal(lines.map(line => line.trim()).join(""), path);
+  return inner.length - first - lines.length;
+}
+
+async function longProject(fx) {
+  const other = join(fx.dir, "second-" + "x".repeat(90), "project");
+  await mkdir(other, { recursive: true });
+  await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("ORI", other));
+  return other;
+}
+
+test("a wrapped project path continues on indented lines", async t => {
+  const fx = await fixture(t);
+  const other = await longProject(fx);
+  await add(fx.client, other, "Proceed?", { type: "decision", options: ["yes", "no"] });
+  const { ready, send, screen } = ui(t, fx, { currentProject: () => undefined });
+  await ready("Proceed?");
+  send(enter);
+  await ready("1–9 choose");
+  send("2");
+  assert(screen().includes("▸ 2  no"));
+  assertIndentedPath(screen, other);
+});
+
+test("the project preview and the review heading indent a wrapped path", async t => {
+  const fx = await fixture(t);
+  const other = await longProject(fx);
+  const a = await add(fx.client, other, "Alpha", { status: "in-progress" });
+  const b = await add(fx.client, other, "Bravo", { status: "in-progress" });
+  const view = ui(t, fx, { currentProject: () => undefined });
+  const { ready, send, screen, choose } = view;
+  await ready("Alpha");
+  send("p");
+  await ready("[All projects]");
+  send(down);
+  await ready("second-");
+  assertIndentedPath(screen, other);
+  const joined = readerLines(screen).map(line => line.trim()).join("");
+  assert.equal(joined.split(other).length - 1, 1, screen());
+  send("\r");
+  await ready("[Tasks]");
+  await pickRow(view, "Alpha");
+  choose("Link to another task");
+  send("\t", ...b.id, save);
+  await ready("Review");
+  assertIndentedPath(screen, other);
+  const inner = readerLines(screen);
+  assert(inner.some(line => line === a.id || line.trim() === a.id), inner.join("\n"));
+});
+
+const header = screen => screen().split("\n")[2];
+const day = (date) => date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+
+test("timeline filter reads only the logs of one task", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const a = await add(client, project, "Anchor", { status: "in-progress" });
+  await client.tasks.taskLogJson(input(TaskService.methods.tasklog.In, { project, task: a.id, text: "Anchor log", author: owner }));
+  const b = await add(client, project, "Buoy", { status: "in-progress" });
+  await client.tasks.taskNoteJson(input(TaskService.methods.tasknote.In, { project, task: b.id, text: "Buoy note", author: owner }));
+  const timeline = { ...NO_TIMELINE_FILTER, groups: ["logs"], task: a.id };
+  const rows = (await browse(client, { ...start, project, view: "Timeline", timeline })).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, "log");
+  assert.equal(rows[0].id, a.id);
+  const { ready, send, screen, choose } = ui(t, fx);
+  await ready("Anchor");
+  send("3");
+  await ready("[Timeline]");
+  await ready("Buoy");
+  choose("Filters");
+  send(right, "\t", right, "\t", right, "\t", right, "\t", right, "\t", right, "\t", right, "\t", ...a.id, save);
+  await ready("Anchor log");
+  assert(header(screen).includes("Logs · " + a.id), screen());
+  assert(!screen().includes("Buoy"), screen());
+  choose("Clear filters");
+  await ready("Buoy");
+  assert(!header(screen).includes("Logs"), screen());
+});
+
+test("timeline period validates local dates and excludes the end", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Anchor", { status: "in-progress" });
+  const { items: [created] } = await client.activity.timelineJson(input(ActivityService.methods.timeline.In, { project, limit: 1n }));
+  const recorded = new Date(created.recordedAt);
+  const today = day(recorded);
+  const tomorrow = day(new Date(recorded.getFullYear(), recorded.getMonth(), recorded.getDate() + 1));
+  const midnight = new Date(recorded.getFullYear(), recorded.getMonth(), recorded.getDate()).toISOString();
+  assert.equal((await browse(client, { ...start, project, view: "Timeline", timeline: { ...NO_TIMELINE_FILTER, until: midnight } })).rows.length, 0);
+  const { ready, send, screen, choose } = ui(t, fx);
+  await ready("Anchor");
+  send("3");
+  await ready("[Timeline]");
+  await ready("Anchor");
+  choose("Filters");
+  const fields = Array(8).fill("\t");
+  send(...fields, ..."2026-02-30", save);
+  assert(screen().includes("Period from"), screen());
+  assert(screen().includes("YYYY-MM-DD"), screen());
+  assert(screen().includes("Filters"), screen());
+  send(...Array(10).fill(back), ...today, "\t", ...today, save);
+  assert(screen().includes("Start time must precede end time"), screen());
+  send(...Array(10).fill(back), ...tomorrow, save);
+  await ready("from " + today + " 00:00");
+  assert(header(screen).includes("before " + tomorrow + " 00:00"), screen());
+  assert(screen().includes("Anchor"));
+});
+
+test("opening a project from the project list opens its Tasks view", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Anchor", { status: "in-progress" });
+  const other = await registerProject(fx, join(fx.dir, "other"), "OTH");
+  await add(fx.client, other, "Elsewhere", { status: "in-progress" });
+  const view = ui(t, fx);
+  const { ready, send, screen } = view;
+  await ready("Anchor");
+  await search(view, "Anchor");
+  send("p");
+  await ready("Register project…");
+  send("\x1b[A", enter);
+  await ready("[other]");
+  await ready("[Tasks]");
+  assert(screen().includes("Elsewhere"), screen());
+});
+
+test("the footer offers N new only where a project is in scope", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Anchor", { status: "in-progress" });
+  const all = ui(t, fx, { currentProject: () => undefined });
+  await all.ready("Anchor");
+  assert(!all.screen().includes("N new"), all.screen());
+  const scoped = ui(t, fx);
+  await scoped.ready("Anchor");
+  assert(scoped.screen().includes("N new"), scoped.screen());
+});
+
+test("a timeline Task ID filter stays with its project tab", async t => {
+  const fx = await fixture(t);
+  const task = await add(fx.client, fx.project, "Anchor", { status: "in-progress" });
+  const other = await registerProject(fx, join(fx.dir, "other"), "OTH");
+  const session = createWorkbenchSession();
+  session.projects.push(other);
+  const { ready, send, screen, choose } = ui(t, fx, { session });
+  await ready("Anchor");
+  send("3");
+  await ready("[Timeline]");
+  choose("Filters");
+  send(...Array(7).fill("\t"), ...task.id, save);
+  await ready(task.id);
+  send("\t");
+  await ready("[other]");
+  await ready("0/0");
+  assert(!screen().includes("could not be loaded"), screen());
+  assert(!screen().includes(task.id), screen());
+});
+
+test("Tab cycles the project tabs in the Files view and the hint stays", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Anchor", { status: "in-progress" });
+  const other = await registerProject(fx, join(fx.dir, "other"), "OTH");
+  const session = createWorkbenchSession();
+  session.projects.push(other);
+  const { ready, send, screen } = ui(t, fx, { session });
+  await ready("Anchor");
+  send("6");
+  await ready("[Files]");
+  assert(screen().includes("⇥ project"), screen());
+  send("\t");
+  await ready("[other]");
+  await ready("[Files]");
+});
+
+test("Decisions only hides task creation and keeps Lifecycle off", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Anchor", { status: "in-progress" });
+  await add(client, project, "Proceed?", { type: "decision", options: ["yes", "no"] });
+  const route = { ...start, project, view: "Timeline" };
+  const sheet = FILTER_SHEETS.Timeline.open(route);
+  const groups = ["Status", "Notes", "Logs", "Decisions", "Files", "Flows", "Lifecycle"];
+  for (const field of sheet.fields.filter(item => groups.includes(item.label))) field.value = field.label === "Decisions" ? "on" : "off";
+  FILTER_SHEETS.Timeline.apply(route, sheet);
+  const sentences = (await browse(client, route)).rows.map(row => row.title);
+  assert(sentences.some(text => text.includes("asked ")), sentences.join("\n"));
+  assert(!sentences.some(text => text.includes("created ")), sentences.join("\n"));
+  const reopened = Object.fromEntries(FILTER_SHEETS.Timeline.open(route).fields.filter(item => groups.includes(item.label)).map(item => [item.label, item.value]));
+  assert.deepEqual(reopened, { Status: "off", Notes: "off", Logs: "off", Decisions: "on", Files: "off", Flows: "off", Lifecycle: "off" });
+});
+
+test("Task ID is offered only in a project tab", () => {
+  const labels = project => FILTER_SHEETS.Timeline.open({ view: "Timeline", project, timeline: NO_TIMELINE_FILTER }).fields.map(field => field.label);
+  assert(!labels(undefined).includes("Task ID"));
+  assert(labels("/work/harbour").includes("Task ID"));
+});
+
+test("search facets narrow type, field and closed tasks", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Lifeboat drill", {});
+  await add(client, project, "Lifeboat leak", { type: "defect", desc: "Lifeboat hull" });
+  await add(client, project, "Lifeboat retired", { status: "closed", disposition: "completed" });
+  const scrapped = await add(client, project, "Lifeboat scrapped", {});
+  await client.tasks.taskArchiveJson(input(TaskService.methods.taskarchive.In, {
+    project, task: scrapped.id, author: owner, archiveDisposition: "cancelled",
+  }));
+  const route = { ...start, project, view: "Search", query: "Lifeboat" };
+  const titles = async search => (await browse(client, { ...route, search })).rows.map(row => row.title);
+  await until(async () => (await titles(DEFAULT_SEARCH)).length > 0, "indexed");
+  assert(!(await titles(DEFAULT_SEARCH)).includes("Lifeboat scrapped"));
+  const view = ui(t, fx);
+  const { ready, send, screen, choose } = view;
+  await ready("Nothing needs you right now");
+  await search(view, "Lifeboat");
+  await ready("Lifeboat drill");
+  assert(screen().includes("Lifeboat retired") && !screen().includes("Lifeboat scrapped"), screen());
+  choose("Filters");
+  send("\t", "\t", right, right, right, right, " ", save);
+  await ready("Lifeboat leak");
+  assert(header(screen).includes("Lifeboat · closed shown · Defect"), screen());
+  assert(!screen().includes("Lifeboat drill"), screen());
+  choose("Filters");
+  send("\t", "\t", "\t", "\t", right, " ", save);
+  await ready("Lifeboat · closed shown · Defect · Descriptions");
+  const hits = (await browse(client, { ...route, search: { ...DEFAULT_SEARCH, type: ["defect"], field: ["Descriptions"] } })).rows;
+  assert(hits.length > 0 && hits.every(row => row.state === "description"));
+  choose("Clear filters");
+  await ready("Lifeboat drill");
+  choose("Filters");
+  send("\t", right, save);
+  await ready("closed hidden");
+  assert(!screen().includes("Lifeboat retired") && !screen().includes("Lifeboat scrapped"), screen());
+  choose("Filters");
+  send("\t", right, save);
+  await ready("archived shown");
+  assert(screen().includes("Lifeboat scrapped"), screen());
+  choose("Clear filters");
+  await ready("Lifeboat retired");
+  assert(!header(screen).includes("archived"), screen());
+});
+
+test("similar meaning without vectors shows the daemon's fix and does not query", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Lifeboat drill", {});
+  const settings = await client.status.settingsJson(input(StatusService.methods.settings.In, {}));
+  assert.equal(settings.semanticSearch, false);
+  const sent = counted(fx, "/searchQuery");
+  const view = ui(t, fx, { client: sent.client });
+  const { ready, send, choose } = view;
+  await ready("Nothing needs you right now");
+  await search(view, "Lifeboat");
+  await until(() => sent.bodies.length > 0, "first query");
+  const before = sent.bodies.length;
+  choose("Filters");
+  send(right, right, right, save);
+  await ready(settings.semanticFix);
+  assert.equal(sent.bodies.length, before);
+});
+
+test("an invalid pattern shows the refusal", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Lifeboat drill", {});
+  const expected = await client.search.searchQueryJson(input(SearchService.methods.searchquery.In, { project, text: "(", mode: "regex" }))
+    .then(() => assert.fail("pattern accepted"), error => describe(error));
+  const view = ui(t, fx);
+  const { ready, send, choose } = view;
+  await ready("Nothing needs you right now");
+  await search(view, "Lifeboat");
+  choose("Filters");
+  send(right, right, save);
+  send("/", ..."(", enter);
+  await ready(expected);
+});
+
+const revisionOf = async (client, project, id) =>
+  String((await client.tasks.taskShowJson(input(TaskService.methods.taskshow.In, { project, task: id }))).task.revision);
+
+test("unlinking an outgoing edge is guarded by the source revision", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const a = await add(client, project, "Alpha", { status: "in-progress" });
+  const b = await add(client, project, "Bravo", { status: "in-progress" });
+  await client.tasks.taskLinkJson(input(TaskService.methods.tasklink.In,
+    { project, task: a.id, relation: "block", targets: [b.id], author: owner }));
+  const expected = await revisionOf(client, project, a.id);
+  const sent = counted(fx, "/taskUnlink");
+  const view = ui(t, fx, { client: sent.client });
+  const { ready, send, screen, choose } = view;
+  await ready("Alpha");
+  send("4");
+  await ready("[Tasks]");
+  await pickRow(view, "Alpha");
+  choose("Remove a link…");
+  assert(screen().includes(b.id), screen());
+  send(save, save);
+  await ready("Saved " + a.id);
+  assert.equal(sent.bodies[0].task, a.id);
+  assert.equal(String(sent.bodies[0].ifRevision), expected);
+});
+
+test("the three closed stops and a closed status send the intended query", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Lifeboat drill", {});
+  await add(client, project, "Lifeboat retired", { status: "closed", disposition: "completed" });
+  const scrapped = await add(client, project, "Lifeboat scrapped", {});
+  await client.tasks.taskArchiveJson(input(TaskService.methods.taskarchive.In, {
+    project, task: scrapped.id, author: owner, archiveDisposition: "cancelled",
+  }));
+  const sent = counted(fx, "/searchQuery");
+  const view = ui(t, fx, { client: sent.client });
+  const { ready, send, screen, choose } = view;
+  await ready("Nothing needs you right now");
+  await search(view, "Lifeboat");
+  await ready("Lifeboat retired");
+  const last = () => sent.bodies.at(-1);
+  assert.equal(last().activeOnly, false);
+  assert.equal(last().archived, false);
+  const apply = async (keys, label) => {
+    const before = sent.bodies.length;
+    choose("Filters");
+    send(...keys, save);
+    await until(() => sent.bodies.length > before, "query after " + label);
+    await ready(label);
+  };
+  await apply(["\t", right], "closed hidden");
+  assert.equal(last().activeOnly, true);
+  assert(last().archived == null);
+  assert(!screen().includes("Lifeboat retired"), screen());
+  await apply(["\t", right], "archived shown");
+  assert.equal(last().activeOnly, false);
+  assert(last().archived == null);
+  assert(screen().includes("Lifeboat scrapped"), screen());
+  choose("Clear filters");
+  await ready("Lifeboat retired");
+  await apply(["\t", right, "\t", "\t", right, right, right, right, " "], "Closed");
+  assert.equal(last().activeOnly, false);
+  assert.equal(last().archived, false);
+  assert(screen().includes("Lifeboat retired"), screen());
+  assert(!header(screen).includes("closed hidden"), screen());
+});
+
+test("a task ID does not carry into All Projects", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const a = await add(client, project, "Anchor", { status: "in-progress" });
+  const sent = counted(fx, "/timeline");
+  const timeline = { ...NO_TIMELINE_FILTER, task: a.id };
+  await browse(sent.client(new AbortController().signal), { ...start, project: undefined, view: "Timeline", timeline });
+  assert.equal(sent.bodies.length, 1);
+  assert(sent.bodies[0].task == null, JSON.stringify(sent.bodies[0]));
+  assert.deepEqual(FILTER_SHEETS.Timeline.labels({ view: "Timeline", project: undefined, timeline }), []);
+  await browse(sent.client(new AbortController().signal), { ...start, project, view: "Timeline", timeline });
+  assert.equal(sent.bodies[1].task, a.id);
+});
+
+test("applying the unchanged timeline sheet sends no event filter", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Anchor", { status: "in-progress" });
+  const sent = counted(fx, "/timeline");
+  const view = ui(t, fx, { client: sent.client });
+  const { ready, send, choose } = view;
+  await ready("Anchor");
+  send("3");
+  await ready("[Timeline]");
+  await ready("Anchor");
+  const before = sent.bodies.length;
+  choose("Filters");
+  send(save);
+  await until(() => sent.bodies.length > before, "timeline reload");
+  assert(sent.bodies.at(-1).event == null, JSON.stringify(sent.bodies.at(-1)));
+});
+
+test("the project preview shows a path that fits its list row", async t => {
+  const fx = await fixture(t);
+  const short = "/private/tmp/o-" + Math.random().toString(36).slice(2, 8);
+  await mkdir(short, { recursive: true });
+  t.after(() => rm(short, { recursive: true, force: true }));
+  await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SHORT", short));
+  const { ready, send, screen } = ui(t, fx, { currentProject: () => undefined });
+  await ready("Nothing needs you right now");
+  send("p");
+  await ready("[All projects]");
+  const label = short.split("/").at(-1);
+  for (let i = 0; i < 3 && !screen().split("\n").some(line => line.includes("▌") && line.includes(label)); i++) send(down);
+  await ready(short);
+  const preview = readerLines(screen).join("\n");
+  assert.equal(preview.split(short).length - 1, 1, screen());
+});
+
+for (const [kind, location] of [["path", "/" + "x".repeat(60) + "/" + "y".repeat(60) + "/report.md"], ["URL", "https://example.org/" + "z".repeat(120)]]) {
+  test("a long file " + kind + " location continues on indented lines", async t => {
+    const fx = await fixture(t);
+    await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
+      { project: fx.project, author: owner, name: "Report", location }));
+    const { ready, send, screen, choose } = ui(t, fx);
+    await ready("Nothing needs you right now");
+    choose("Project files");
+    await ready("Report");
+    send(enter);
+    await ready("Location");
+    const inner = readerLines(screen);
+    const first = inner.findIndex(line => line.startsWith("Location"));
+    const lines = [inner[first]];
+    for (let i = first + 1, joined = inner[first].replace(/^Location\s*/, ""); joined !== location && i < inner.length; i++) {
+      lines.push(inner[i]);
+      joined += inner[i].trim();
+    }
+    assert(lines.length > 1, inner.join("\n"));
+    for (const line of lines.slice(1)) assert.match(line, /^ {2}\S/, inner.join("\n"));
+    assert.equal(lines.map(line => line.trim()).join("").replace(/^Location/, ""), location);
+  });
+}

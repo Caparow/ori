@@ -26,8 +26,9 @@ const daemon = new Daemon(process.env.ORI_PORT, fetch);
 const stop = new AbortController();
 const client = daemon.client(stop.signal);
 const { projects } = await client.projects.projectListJson(input(ProjectService.methods.projectlist.In, {}));
-const project = suggestedProject(process.cwd(), projects);
-if (!project) throw new Error("Choose a registered Ori project");
+const found = suggestedProject(process.cwd(), projects);
+if (!found || !("project" in found)) throw new Error("Choose a registered Ori project");
+const { project } = found;
 
 try {
   const results = await pages(cursor =>
@@ -43,7 +44,7 @@ try {
 
 `Daemon` uses IPv4 loopback on port 7319 by default. Pass an explicit port string to override it. Call `stop.abort()` to cancel outstanding requests. The named clients share one transport and preserve bigint revisions. Use `client.tasks` for task edits and `client.decisions` for listing and answering decisions. `Refusal` carries a decoded ledger failure and HTTP status. Transport and protocol errors remain separate.
 
-`suggestedProject` finds the deepest registered ancestor of a directory without registering it. Identify a task by its canonical project and public ID. `input` lets you omit optional generated input fields. `pages` follows cursors through empty pages and restarts once after a stale cursor. A second stale cursor returns the daemon error to the caller. Use `complete` for a truncated field and `remainder` for a continuation token. The Ori source tree includes a TypeScript example at `pi/ori-api/tests/consumer.mts`.
+`suggestedProject` applies the daemon's rule without registering anything: the nearest ancestor of a directory that is registered or holds a ledger decides. It returns `{ project }` for a registered directory, `{ unregistered }` for a ledger that is not registered, and nothing when no ancestor qualifies. Identify a task by its canonical project and public ID. `input` lets you omit optional generated input fields. `pages` follows cursors through empty pages and restarts once after a stale cursor. A second stale cursor returns the daemon error to the caller. Use `complete` for a truncated field and `remainder` for a continuation token. The Ori source tree includes a TypeScript example at `pi/ori-api/tests/consumer.mts`.
 
 ## Subscribe to changes
 

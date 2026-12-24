@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { render } from "../dist/ui/render.js";
+import { initialRoute, UNREADABLE_CHIP } from "../dist/ui/browse.js";
+import { FLOW_GLYPHS, FLOW_ROLES, STATUS_GLYPHS, STATUS_ROLES } from "../dist/ui/vocabulary.js";
 
 const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { getThemeByName } = await import(new URL("./modes/interactive/theme/theme.js", sdk));
@@ -9,12 +11,12 @@ const { getThemeByName } = await import(new URL("./modes/interactive/theme/theme
 function tasks() {
   const rows = ["Ship the release", "Inspect the harbour", "Review the manifest"].map((title, i) => ({
     id: "FIRETETHER-T-" + (123 + i), project: "/workspace/harbour", title,
-    state: "in-progress", depth: i, target: { kind: "task" },
+    state: "in-progress", chip: { glyph: "◐", word: "In progress", role: "text", wordOnly: true }, depth: i, target: { kind: "task" },
   }));
   return {
-    presentation: "inline", projects: [undefined],
-    page: { route: { view: "Tasks" }, list: { rows, warnings: [] }, index: 0, scroll: 0, expanded: false },
-    online: true, busy: false, message: "", footer: ["↵ detail", "? actions", "⎋ close"],
+    presentation: "inline", projects: [undefined], registered: [], attention: {}, unreadable: new Set(),
+    page: { route: { ...initialRoute(undefined), view: "Tasks" }, list: { rows, warnings: [] }, index: 0, scroll: 0, expanded: false },
+    online: true, busy: false, frame: undefined, message: "", footer: ["↵ detail", "? actions", "⎋ close"],
   };
 }
 
@@ -39,13 +41,14 @@ function frame(screen, width, height) {
 test("project targets distinguish duplicate names and retain the active tab at narrow widths", () => {
   const screen = tasks();
   screen.projects = [undefined, "/working/harbour", "/other/harbour"];
+  screen.registered = screen.projects.slice(1);
   screen.page.route.project = screen.projects[2];
   const wide = frame(screen, 120, 16);
   assert.deepEqual(wide.at("All Projects"), { kind: "scope", index: 0 });
-  assert.deepEqual(wide.at("#1 harbour"), { kind: "scope", index: 1 });
+  assert.deepEqual(wide.at("working/harbour"), { kind: "scope", index: 1 });
   assert.deepEqual(wide.at("⇥ project"), { kind: "scope", index: 0 });
   const narrow = frame(screen, 38, 14);
-  assert(narrow.rows[1].includes("[#2 harbour]"), narrow.rows[1]);
+  assert(narrow.rows[1].includes("[other/harbour]"), narrow.rows[1]);
   assert(!narrow.hits.some(hit => hit.target.kind === "scope"));
 });
 
@@ -55,22 +58,22 @@ test("inline and maximized hits match visible cells after resize and selection",
   screen.detail = { sections: [{ label: "Note", body: "Read here" }] };
   const wide = frame(screen, 110, 12);
   assert.deepEqual(wide.at("[F4 Maximize]"), { kind: "maximize" });
-  assert.deepEqual(wide.at("Timeline"), { kind: "tab", index: 3 });
+  assert.deepEqual(wide.at("Timeline"), { kind: "tab", index: 2 });
   assert.deepEqual(wide.at("FIRETETHER-T-124"), { kind: "row", index: 1 });
   assert.deepEqual(wide.at("Inspect the harbour"), { kind: "row", index: 1 });
   assert.deepEqual(wide.at("Read here"), { kind: "reader" });
   screen.presentation = "maximized";
   const small = frame(screen, 48, 12);
   assert.deepEqual(small.at("[F4 Restore]"), { kind: "maximize" });
-  assert.deepEqual(small.at("‹"), { kind: "tab", index: 0 });
-  assert.deepEqual(small.at("›"), { kind: "tab", index: 2 });
-  assert.deepEqual(small.at("Review the manifest"), { kind: "row", index: 2 });
+  assert.deepEqual(small.at("‹"), { kind: "tab", index: 2 });
+  assert.deepEqual(small.at("›"), { kind: "tab", index: 4 });
+  assert.deepEqual(small.at("FIRETETHER-T-125"), { kind: "row", index: 2 });
   assert(!small.hits.some(hit => hit.target.kind === "row" && hit.target.index === 0));
 });
 
 test("wrapped shortcuts keep original action indices and leave room for content", () => {
   const screen = tasks();
-  screen.footer = ["↵ detail", "↑↓ select", "←→ tabs", "e edit", "n new", "m note", "p project", "/ search", "r refresh", "? actions", "⎋ close"];
+  screen.footer = ["↵ detail", "↑↓ select", "1–6 views", "e edit", "N new", "c note", "p project", "/ search", "r refresh", "? actions", "⎋ close"];
   const { at } = frame(screen, 60, 16);
   screen.footer.forEach((label, index) => assert.deepEqual(at(label), { kind: "hint", index }));
   screen.message = "Unavailable";
@@ -89,8 +92,8 @@ test("wrapped shortcuts keep original action indices and leave room for content"
 
 test("browse shortcuts keep their cells while detail actions load", () => {
   const screen = tasks();
-  const navigation = ["↵ detail", "↑↓ select", "←→ tabs"];
-  const common = ["p project", "/ search", "⇞⇟ scroll", "n new", "v files", "r refresh", "? actions", "⎋ close"];
+  const navigation = ["↵ detail", "↑↓ select", "1–6 views"];
+  const common = ["p project", "/ search", "⇞⇟ scroll", "N new", "v files", "r refresh", "? actions", "⎋ close"];
   const positions = (width, edits) => {
     screen.footer = [...navigation, ...edits, ...common];
     const panel = frame(screen, width, 16);
@@ -101,11 +104,11 @@ test("browse shortcuts keep their cells while detail actions load", () => {
     });
   };
   for (const width of [57, 60, 96, 110, 120, 130, 140, 160]) {
-    assert.deepEqual(positions(width, []), positions(width, ["e edit", "s status", "m note"]), String(width));
+    assert.deepEqual(positions(width, []), positions(width, ["e edit", "s status", "c note"]), String(width));
   }
-  screen.footer = [...navigation, "1–9 choose", "a answer", ...common];
+  screen.footer = [...navigation, "1–9 choose", "w answer", ...common];
   const compact = frame(screen, 60, 14);
-  for (const label of ["1–9 choose", "a answer", "? actions", "⎋ close"]) compact.at(label);
+  for (const label of ["1–9 choose", "w answer", "? actions", "⎋ close"]) compact.at(label);
 });
 
 test("a stale form keeps its field and controls when no reader rows remain", () => {
@@ -130,7 +133,7 @@ test("scrolling a menu or wrapped options targets only visible items", () => {
   delete screen.menu;
   screen.choice = 2;
   screen.page.scroll = -1;
-  screen.detail = { sections: [], record: { task: {}, options: ["One", "Two", "港 ".repeat(15) + "Final pier"] } };
+  screen.detail = { sections: [], record: { task: { type_: "task", status: "planned" }, options: ["One", "Two", "港 ".repeat(15) + "Final pier"] } };
   const choice = frame(screen, 38, 14);
   assert.deepEqual(choice.at("▸ 3"), { kind: "choice", index: 2 });
   assert.deepEqual(choice.at("Final pier"), { kind: "choice", index: 2 });
@@ -153,14 +156,14 @@ test("long task IDs stay readable without leaking terminal controls", () => {
   }
 });
 
-test("a long event state stays separated from the ID when the project column does not fit", () => {
+test("a long event state is shortened before the project label is dropped", () => {
   const screen = tasks();
   screen.page.route.view = "Timeline";
-  screen.page.list.rows[0].state = "flow_pass_reserve";
+  screen.page.list.rows[0].chip = { word: "flow_pass_reserve", role: "muted" };
   for (const width of [96, 97, 120, 160]) {
     const lines = render(screen, getThemeByName("dark"), width, 24).lines.map(stripTerminalSequences);
     const metadata = lines.find(line => line.includes("▌ FIRETETHER-T-123")).split(" │ ")[0];
-    if (width <= 97) assert.match(metadata, /FIRETETHER-T-123  +flow_pass_\w+…$/);
+    if (width <= 120) assert.match(metadata, /FIRETETHER-T-123  +harbour  +flo\w*…$/);
     else assert.match(metadata, /  flow_pass_reserve$/);
   }
 });
@@ -216,4 +219,29 @@ test("selected task metadata and actions use the text colour on the light highli
   for (const width of [60, 110]) check(width, "FIRETETHER-T-123");
   screen.menu = { items: [{ key: "e", label: "Edit task", group: "Task" }], index: 0 };
   check(60, "Edit task");
+});
+
+test("every status and flow state has a colour role", () => {
+  for (const key of Object.keys(STATUS_GLYPHS)) assert(STATUS_ROLES[key], key);
+  for (const key of Object.keys(FLOW_GLYPHS)) assert(FLOW_ROLES[key], key);
+  assert(UNREADABLE_CHIP.role);
+});
+
+test("child progress stays beside a truncated title", () => {
+  const screen = tasks();
+  screen.page.list.rows[0] = { ...screen.page.list.rows[0], depth: 0, title: "Launch the harbour booking service for the entire northern fleet", progress: "[0/3]" };
+  for (const width of [60, 80, 110]) {
+    const { rows } = frame(screen, width, 14);
+    assert(rows.some(line => line.includes("Laun") && line.includes("[0/3]")), width + ":\n" + rows.join("\n"));
+  }
+});
+
+test("a wrapped section value continues under its value", () => {
+  const screen = tasks();
+  screen.detail = { sections: [{ label: "Waiting for", body: "await: access-code  Need the access code from the harbour master before the crew can sail" }] };
+  const { rows } = frame(screen, 60, 24);
+  const at = rows.findIndex(row => row.includes("Waiting for"));
+  assert(at >= 0, rows.join("\n"));
+  const indent = rows[at].indexOf("await:");
+  assert(rows[at + 1].startsWith("│" + " ".repeat(indent - 1)) && rows[at + 1][indent] !== " ", rows.join("\n"));
 });

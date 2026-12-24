@@ -5,15 +5,12 @@ import { ArtifactChange, Daemon, EventData_File, EventData_Pass, EventData_Updat
 import { readTask } from "../dist/ui/ledger.js";
 import { inspect } from "../dist/ui/browse.js";
 import { fixture, until } from "../../tests/fixture.mjs";
-import { add, owner, ui } from "./ui-support.mjs";
-
-const right = "\x1b[C", down = "\x1b[B", esc = "\x1b", enter = "\r", save = "\x13";
-const back = "\x7f", home = "\x1b[H", end = "\x1b[F", f2 = "\x1bOQ";
+import { add, back, down, end, enter, esc, f2, home, owner, right, save, ui } from "./ui-support.mjs";
 
 test("Esc dismisses any layer and preserves edited text", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Gate?", { type: "decision", options: ["West", "East"] });
-  for (const keys of [[right, right, enter], ["?"], ["/", "j"], ["p"], ["1"], ["a", "?"], ["a", "X", save]]) {
+  for (const keys of [["3", enter], ["?"], ["/", "j"], ["p"], [enter, "1"], ["w", "?"], ["w", "X", save]]) {
     let closed = false;
     const view = ui(t, fx, { done() { closed = true; view.pane.dispose(); } });
     await view.ready("Gate?");
@@ -23,7 +20,23 @@ test("Esc dismisses any layer and preserves edited text", async t => {
     }
     view.send(esc);
     assert(closed, JSON.stringify(keys));
-    if (keys[0] === "a") assert.equal([...view.session.drafts.values()][0].fields[0].value, keys[1]);
+    if (keys[0] === "w") assert.equal([...view.session.drafts.values()][0].fields[0].value, keys[1]);
+  }
+});
+
+test("Esc closes Ori from a filter sheet", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Gate?", { type: "decision", options: ["West", "East"] });
+  for (const [key, entry] of [["4", "Filters"], ["3", "Filters"], ["/", "Filters"]]) {
+    let closed = false;
+    const view = ui(t, fx, { done() { closed = true; view.pane.dispose(); } });
+    await view.ready("Gate?");
+    view.send(key, ...(key === "/" ? ["Gate", enter] : []));
+    await view.ready("");
+    view.choose(entry);
+    assert(view.screen().includes(entry + "  ·"), view.screen());
+    view.send(esc);
+    assert(closed, entry);
   }
 });
 
@@ -41,7 +54,7 @@ test("Esc during save keeps the exact request for explicit retry", async t => {
   const client = signal => daemon.client(signal);
   const first = ui(t, fx, { client });
   await first.ready("Gate?");
-  first.send("a", ..."West", save, save);
+  first.send("w", ..."West", save, save);
   await until(() => calls.length, "answer pending");
   first.send("\x1bOS");
   assert(first.screen().includes("Saving…"));
@@ -69,8 +82,8 @@ async function timeline(t, respond) {
     return fetch(url, init);
   });
   const view = ui(t, fx, { client: signal => daemon.client(signal) });
-  await view.ready("No items");
-  view.send(right, right, right);
+  await view.ready("Nothing needs you right now");
+  view.send("3");
   return { ...view, reads, fx };
 }
 
@@ -88,7 +101,7 @@ test("paging takes priority over a head refresh and keeps the displayed cursor",
   assert(screen().includes("1/25+"));
   send("]", "]");
   assert(pending.aborted);
-  await ready("Entry 1");
+  await ready("Entry 5");
   assert.equal(reads.length, 3);
   assert(reads[2].cursor);
   assert(screen().includes("New activity"));
@@ -130,8 +143,8 @@ test("Timeline shows prose before fetching a complete event, preserving the prev
     return fetch(url, init);
   });
   const { ready, send, screen } = ui(t, fx, { client: signal => daemon.client(signal) });
-  await ready("No items");
-  send(right, right, right);
+  await ready("Nothing needs you right now");
+  send("3");
   await ready("Inspect the quay");
   assert.equal(reads.length, 0);
   assert.match(screen(), /First line.*\n.*Second line/);
@@ -157,7 +170,7 @@ test("reconnecting Timeline restores the event selected offline and returns to i
   await add(fx.client, fx.project, "Second", { desc: "Second detail" });
   const { pane, ready, send, screen } = ui(t, fx);
   await ready("First");
-  send(right, right, right);
+  send("3");
   await ready("Second detail");
   pane.setOnline(false);
   send(down);
@@ -181,8 +194,8 @@ test("Timeline expands a pinned update into readable prose", async t => {
     desc: "Harbour\n- New **lights**\n" + "Docks ".repeat(300) + "\nFinal buoy",
   }));
   const { ready, send, screen } = ui(t, fx);
-  await ready("No items");
-  send(right, right, right);
+  await ready("Nothing needs you right now");
+  send("3");
   await ready("Changed");
   send(enter);
   await ready("Harbour");
@@ -192,7 +205,7 @@ test("Timeline expands a pinned update into readable prose", async t => {
 });
 
 test("event sections preserve generated values and expand technical fields", async () => {
-  const event = { payload: new EventData_Pass("review", 9007199254740993n, "Review\n- Check proofs", undefined) };
+  const event = { type_: "flow_pass_reserve", payload: new EventData_Pass("review", 9007199254740993n, "Review\n- Check proofs", undefined) };
   const row = { target: { kind: "event", event }, title: "Proofs" };
   const preview = await inspect({}, row, false);
   assert(preview.sections.some(s => s.body === "9007199254740993"));
@@ -219,17 +232,17 @@ test("Back from a complete event restores the preview and scroll without loading
   const desc = Array.from({ length: 53 }, (_, i) => "Sample " + i).join("\n");
   await add(fx.client, fx.project, "Ship arrival", { desc });
   const { ready, send, screen } = ui(t, fx);
-  await ready("No items");
-  send(right, right, right);
+  await ready("Nothing needs you right now");
+  send("3");
   await ready("Sample 0");
-  send("\x1b[6~");
+  send("\x1b[6~", "\x1b[6~");
   const preview = screen();
   assert(!preview.includes("Sample 0"));
   send(enter);
   await ready("Sample 0");
   assert(screen().includes("Ship arrival"));
   send(back);
-  await ready("Ship arrival");
+  await ready("You created");
   assert.equal(screen(), preview);
 });
 
@@ -274,6 +287,7 @@ test("Timeline paints one page, coalesces changes and keeps older history stable
   const gate = Promise.withResolvers();
   const view = await timeline(t, async n => { if (n === 1) await gate.promise; });
   const { reads, pane, send, ready, screen } = view;
+  const pageReads = () => reads.filter(read => read.limit === "25");
   await until(() => reads.length, "first timeline request");
   for (let n = 0; n < 6; n++) pane.refresh();
   assert.equal(reads.length, 1);
@@ -283,7 +297,7 @@ test("Timeline paints one page, coalesces changes and keeps older history stable
   assert.equal(Number(reads[0].limit), 25);
   assert(screen().includes("25+"));
   send(end, down, down, "]");
-  await ready("Entry 1");
+  await ready("ORI-T-5");
   assert.equal(reads.length, 3);
   assert(reads[2].cursor);
   pane.refresh();
@@ -292,10 +306,10 @@ test("Timeline paints one page, coalesces changes and keeps older history stable
   await ready("[Tasks]");
   send(back);
   await ready("New activity");
-  assert.equal(reads.length, 3);
+  assert.equal(pageReads().length, 3);
   send(back, "r");
   await ready("Entry 30");
-  assert.equal(reads.length, 4);
+  assert.equal(pageReads().length, 4);
   assert(!reads[3].cursor);
 });
 
@@ -321,7 +335,7 @@ test("an older page failure keeps rows, stale cursor restarts once, leaving canc
   assert(screen().includes("Entry 30"));
   send("r");
   await until(() => pending, "held Timeline read");
-  send(right);
+  send("5");
   await ready("[Flows]");
   assert(pending.aborted);
 });
@@ -331,12 +345,12 @@ test("left backs out and right opens from actions, expanded events and the proje
   await add(fx.client, fx.project, "Inspect the locks");
   const { ready, send, screen } = ui(t, fx);
   const left = "\x1b[D";
-  await ready("No items");
+  await ready("Nothing needs you right now");
   send("p");
   await ready("↵ open");
   send(right);
-  await ready("No items");
-  send(right, right, right);
+  await ready("[Tasks]");
+  send("3");
   await ready("[Timeline]");
   send("?");
   await ready("Open detail");
@@ -353,15 +367,27 @@ test("left backs out and right opens from actions, expanded events and the proje
   assert(screen().includes("[Timeline]"));
 });
 
+test("Backspace at the top level leaves the workbench open and Esc closes it", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Active", { status: "in-progress" });
+  let closed = false;
+  const { send, ready } = ui(t, fx, { done() { closed = true; } });
+  await ready("Active");
+  send(back);
+  assert.equal(closed, false);
+  send(esc);
+  assert.equal(closed, true);
+});
+
 test("browse keys never capture editor text, Backspace unwinds detail but not tab switches", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Active", { status: "in-progress" });
   let closed = false;
   const { send, ready, screen } = ui(t, fx, { done() { closed = true; } });
   await ready("Active");
-  send(right);
+  send("4");
   await ready("[Tasks]");
-  send(enter, back, "m", ..."jk?1", back);
+  send(enter, back, "c", ..."jk?1", back);
   assert(screen().includes("jk?"));
   send(f2);
   await ready("Active");
@@ -370,14 +396,14 @@ test("browse keys never capture editor text, Backspace unwinds detail but not ta
   send(back);
   assert(!closed);
   send(back);
-  assert(closed);
+  assert(!closed);
 });
 
 test("inline controls use painted rows, wheel direction and the current presentation", async t => {
   const fx = await fixture(t);
   for (const title of ["First", "Second", "Third"]) await add(fx.client, fx.project, title);
   const { ready, send, screen, pane, tui } = ui(t, fx, { size: "inline" });
-  await ready("No items");
+  await ready("Nothing needs you right now");
   assert(screen().includes("F4 Maximize"), screen());
   assert(screen().split("\n").length < tui.terminal.rows * 0.75);
   const { point, click } = mouse(pane, screen);
@@ -394,9 +420,9 @@ test("inline controls use painted rows, wheel direction and the current presenta
   await ready("2/3");
   click("↓ select");
   await ready("3/3");
-  click("←→ tabs");
+  click("1–6 views");
   await ready("[Needs you]");
-  click("→ tabs");
+  click("Tasks");
   await ready("[Tasks]");
   send(end);
   await ready("3/3");
@@ -420,7 +446,7 @@ test("inline controls use painted rows, wheel direction and the current presenta
 test("allocation keeps clicks on a matching frame and clears them after a resize", async t => {
   const fx = await fixture(t);
   const { pane, ready, tui } = ui(t, fx);
-  await ready("No items");
+  await ready("Nothing needs you right now");
   const root = pane.view("inline");
   assert.equal(root.capturesViewportInput, true);
   const lines = root.render(106);
@@ -456,21 +482,25 @@ function mouse(pane, screen) {
 test("mouse choices stage without writing and a dragged or invalidated save does nothing", async t => {
   const fx = await fixture(t);
   const decision = await add(fx.client, fx.project, "Destination?", { type: "decision", options: ["North", "South"] });
-  const { pane, ready, screen } = ui(t, fx);
+  const { pane, ready, screen, send } = ui(t, fx);
   const { point, click } = mouse(pane, screen);
+  await ready("Destination?");
+  send(enter);
   await ready("South");
   click("South");
   await ready("▸ 2  South");
   for (const action of ["drag", "refresh"]) {
-    const save = point("⌃S save");
+    const save = point("⌃S review");
     pane.handleMouse({ ...save, type: "press" });
     if (action === "drag") pane.handleMouse({ ...save, type: "drag" });
     else pane.refresh();
-    await ready("⌃S save");
+    await ready("⌃S review");
     pane.handleMouse({ ...save, type: "click" });
-    await ready("⌃S save");
+    await ready("⌃S review");
   }
-  click("⌃S save");
+  click("⌃S review");
+  await ready("⌃S confirm");
+  click("⌃S confirm");
   await ready("Saved");
   assert.equal((await readTask(fx.client, fx.project, decision.id)).task.chosenOption, 2n);
 });
@@ -501,7 +531,7 @@ test("browse arrows keep their cells while a selection loads", async t => {
   const { pane, ready, send } = ui(t, fx, { client: signal => daemon.client(signal), size: "inline" });
   const arrows = () => [160, 140, 130, 120, 110, 106, 60, 57].map(width => {
     const lines = pane.render(width);
-    return [width, ...["↑↓ select", "←→ tabs"].map(label => {
+    return [width, ...["↑↓ select", "1–6 views"].map(label => {
       const y = lines.findIndex(line => line.includes(label));
       assert(y >= 0, lines.join("\n"));
       return [lines[y].indexOf(label), y];
@@ -544,8 +574,8 @@ test("an expanded task event has a clickable Enter shortcut to the related task"
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Inspect the locks");
   const { pane, ready, send } = ui(t, fx);
-  await ready("No items");
-  send(right, right, right);
+  await ready("Nothing needs you right now");
+  send("3");
   await ready("Inspect the locks");
   send(enter);
   await ready("⌫ back");

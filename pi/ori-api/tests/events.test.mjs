@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, symlink } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { Changes, Daemon, TaskService, suggestedProject, Refusal } from "ori-api";
@@ -12,9 +12,23 @@ test("deepest registered ancestor uses path boundaries and the actual working tr
   const link = join(project, "link");
   await mkdir(here, { recursive: true });
   await symlink(here, link);
-  assert.equal(suggestedProject(link, [nested, project]), nested);
-  assert.equal(suggestedProject(link, [join(project, "nest")]), undefined);
-  assert.equal(suggestedProject(link, [join(project, "other-tree")]), undefined);
+  assert.deepEqual(suggestedProject(link, [nested, project]), { project: nested });
+  assert.deepEqual(suggestedProject(link, [join(project, "nest")]), { unregistered: project });
+  assert.deepEqual(suggestedProject(link, [join(project, "other-tree")]), { unregistered: project });
+});
+
+test("the nearest directory that is registered or holds a ledger decides the project", async t => {
+  const { project } = await fixture(t);
+  const nested = join(project, "nested");
+  const here = join(nested, "inside");
+  await mkdir(join(nested, ".ori"), { recursive: true });
+  await writeFile(join(nested, ".ori", "ledger.db"), "");
+  await mkdir(here, { recursive: true });
+  assert.deepEqual(suggestedProject(here, [project]), { unregistered: nested });
+  assert.deepEqual(suggestedProject(here, [project, nested]), { project: nested });
+  assert.deepEqual(suggestedProject(nested, [project]), { unregistered: nested });
+  assert.deepEqual(suggestedProject(project, [project]), { project });
+  assert.deepEqual(suggestedProject(here, []), { unregistered: nested });
 });
 
 test("HTTP failures preserve typed refusals and distinguish protocol errors", async t => {

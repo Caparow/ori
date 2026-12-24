@@ -1,13 +1,21 @@
 import { CURSOR_MARKER, Editor, Key, matchesKey, type TUI } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { activeFields, type Draft } from "./edit.js";
+import { activeFields, chosenLabels, chosenValues, choiceLabel, VALUE_SEPARATOR, type Draft, type Field, type FieldSet } from "./edit.js";
 
-export class Form {
+function multipleLine(field: Field, fields: readonly Field[]): string[] {
+  const focused = field.choices![field.cursor ?? 0];
+  const chosen = chosenValues(field);
+  const count = chosen.length ? " (" + chosen.length + ")" : "";
+  return ["←  " + field.label + ": " + focused.label + (chosen.includes(focused.value) ? " ✓" : "") + count + "  →", "Chosen: " + chosenLabels(field),
+    ...(field.note ? [field.note([...fields])] : [])];
+}
+
+export class Form<T extends FieldSet = Draft> {
   private readonly editors: Editor[];
   private position = 0;
   stale = false;
 
-  constructor(tui: TUI, theme: Theme, readonly draft: Draft) {
+  constructor(tui: TUI, theme: Theme, readonly draft: T) {
     const accent = (text: string) => theme.fg("accent", text);
     const dim = (text: string) => theme.fg("dim", text);
     this.editors = draft.fields.map(field => {
@@ -20,6 +28,7 @@ export class Form {
       editor.setText(field.value);
       editor.onChange = () => {
         field.value = editor.getExpandedText();
+        field.derive?.(field.value, draft.fields);
         draft.dirty = true;
       };
       return editor;
@@ -45,11 +54,31 @@ export class Form {
       return;
     }
     const { choices, value } = this.field;
-    if (choices) {
+    if (choices && this.field.multiple) {
+      const field = this.field;
+      const step = matchesKey(data, Key.right) || matchesKey(data, Key.down) ? 1
+        : matchesKey(data, Key.left) || matchesKey(data, Key.up) ? -1 : 0;
+      const cursor = field.cursor ?? 0;
+      if (step) field.cursor = (cursor + step + choices.length) % choices.length;
+      else if (data === " ") {
+        const chosen = new Set(chosenValues(field));
+        const target = choices[cursor].value;
+        if (!chosen.delete(target)) chosen.add(target);
+        field.value = choices.filter(choice => chosen.has(choice.value)).map(choice => choice.value).join(VALUE_SEPARATOR);
+        field.derive?.(field.value, this.draft.fields);
+        this.draft.dirty = true;
+      } else if (matchesKey(data, Key.delete) || data === "x") {
+        field.value = "";
+        field.derive?.(field.value, this.draft.fields);
+        this.draft.dirty = true;
+      }
+    } else if (choices) {
       const step = matchesKey(data, Key.right) || matchesKey(data, Key.down) ? 1
         : matchesKey(data, Key.left) || matchesKey(data, Key.up) ? -1 : 0;
       if (step) {
-        this.field.value = choices[(choices.indexOf(value) + step + choices.length) % choices.length];
+        const values = choices.map(choice => choice.value);
+        this.field.value = values[(values.indexOf(value) + step + values.length) % values.length];
+        this.field.derive?.(this.field.value, this.draft.fields);
         this.draft.dirty = true;
       }
     } else if (matchesKey(data, Key.enter)) {
@@ -62,7 +91,8 @@ export class Form {
   render(width: number, height: number) {
     const fields = activeFields(this.draft);
     const label = this.draft.action + "  ·  " + (this.position + 1) + "/" + fields.length + "  " + this.field.label;
-    const body = this.field.choices ? ["←  " + this.field.value + "  →"] : this.editor.render(width);
+    const body = this.field.multiple ? multipleLine(this.field, this.draft.fields)
+      : this.field.choices ? ["←  " + choiceLabel(this.field) + "  →"] : this.editor.render(width);
     if (body.length < height) return [label, ...body];
     const count = height - 1;
     const cursor = body.findIndex(line => line.includes(CURSOR_MARKER));

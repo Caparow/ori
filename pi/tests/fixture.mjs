@@ -15,6 +15,8 @@ export async function until(check, label) {
   }
 }
 
+const LISTENING = /Ori listening on (http:\/\/127\.0\.0\.1:\d+)\//;
+
 export async function fixture(t) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "ori-pi-")));
   const project = join(dir, "project");
@@ -34,9 +36,9 @@ export async function fixture(t) {
   });
   await until(() => {
     if (proc.exitCode !== null) throw new Error(log);
-    return log.includes("Ori listening on ");
+    return LISTENING.test(log);
   }, "Ori listening");
-  const origin = log.match(/Ori listening on (http:\/\/127\.0\.0\.1:\d+)\//)[1];
+  const origin = log.match(LISTENING)[1];
   const port = new URL(origin).port;
   const daemon = new Daemon(port, fetch);
   const client = daemon.client(new AbortController().signal);
