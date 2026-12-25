@@ -60,6 +60,13 @@ pub(crate) fn author_label(author: &Value) -> String {
     }
 }
 
+pub(crate) fn project_name(project: &str) -> &str {
+    std::path::Path::new(project)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(project)
+}
+
 pub(crate) fn display_status(row: &Value) -> Option<&str> {
     let status = row["status"].as_str()?;
     if row["type"] == "decision" {
@@ -380,6 +387,20 @@ const KINDS: &[(&str, &str)] = &[
     ("backlog_item", "Backlog item"),
     ("decision", "Decision"),
 ];
+
+pub(crate) fn filter_value(field: &str, label: &str) -> &'static str {
+    KINDS
+        .iter()
+        .map(|&(key, name)| ("type", key, name))
+        .chain(
+            STATUS
+                .iter()
+                .map(|&(key, name, _, _)| ("status", key, name)),
+        )
+        .chain(FLOWS.iter().map(|&(key, name)| ("flow_state", key, name)))
+        .find_map(|(filter, key, name)| (filter == field && name == label).then_some(key))
+        .unwrap_or_else(|| panic!("task filter label {field}={label}"))
+}
 
 pub(crate) fn kind_label(key: &str) -> &str {
     KINDS

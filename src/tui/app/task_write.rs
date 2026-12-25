@@ -1,10 +1,11 @@
 use super::{
-    App, Form, Layer, Mode, Pending, Query, TaskWrite, author_label, owner_id, task_label,
+    App, CHOOSE_PROJECT_FIRST, Form, Layer, Mode, Pending, Query, TaskWrite, author_label,
+    owner_id, task_label,
 };
 use crate::error::ErrorCode;
 use crate::operations::into_arguments;
 use crate::tui::form::{
-    MoveResult, Refusal, RequestKey, disposition_label, link_peer, link_relation,
+    CHOICE_HINT, MoveResult, Refusal, RequestKey, disposition_label, link_peer, link_relation,
 };
 use crate::tui::service::{EditLatest, ServiceError, TaskWriteDetails, TaskWriteRequest};
 use crate::vocabulary::status_label;
@@ -129,7 +130,7 @@ impl App {
         let choose = project.is_none();
         let project = project
             .or_else(|| options.first().cloned())
-            .context("Choose a project first")?;
+            .context(CHOOSE_PROJECT_FIRST)?;
         let mut form = Form::create(
             &project,
             self.label(&project),
@@ -142,7 +143,7 @@ impl App {
                 0,
                 crate::tui::form::Field::text("project", "Project", &project, true)
                     .choice(options.iter())
-                    .with_hint("←→ change"),
+                    .with_hint(CHOICE_HINT),
             );
         }
         self.set_mode(Mode::form(form));
@@ -173,7 +174,7 @@ impl App {
         project: Option<String>,
         record: &Value,
     ) -> Result<()> {
-        let project = project.context("Choose a project first")?;
+        let project = project.context(CHOOSE_PROJECT_FIRST)?;
         let task = owner_id(record).as_str().context("Select a task first")?;
         let scope = json!({"project":project,"task":task});
         let pending = Pending::Prepare {
@@ -266,13 +267,10 @@ impl App {
             .filter(|row| row["id"] != scope["task"])
             .count();
         if descendants > 0 {
-            let noun = if descendants == 1 {
-                "descendant"
-            } else {
-                "descendants"
-            };
-            form.title
-                .push_str(&format!(" and its {descendants} {noun}"));
+            form.title.push_str(&format!(
+                " and its {}",
+                crate::vocabulary::counted(descendants as u64, "descendant")
+            ));
         }
         task.branch = branch;
         task.candidates = candidates;
@@ -328,11 +326,7 @@ impl App {
                             .as_str()
                             .context("Missing prior status")?,
                     );
-                    let actor = if crate::tui::app::event_author(&event)["kind"] == "owner" {
-                        "You".into()
-                    } else {
-                        author_label(crate::tui::app::event_author(&event))
-                    };
+                    let actor = author_label(crate::tui::app::event_author(&event));
                     let age = event["recorded_at"]
                         .as_str()
                         .and_then(|time| time.parse().ok())
@@ -377,6 +371,12 @@ impl App {
     pub(in crate::tui) fn link_confirmation(&self) -> &LinkConfirmation {
         self.link_confirmation
             .as_ref()
+            .expect("remove-link confirmation")
+    }
+
+    fn link_confirmation_mut(&mut self) -> &mut LinkConfirmation {
+        self.link_confirmation
+            .as_mut()
             .expect("remove-link confirmation")
     }
 
@@ -434,10 +434,7 @@ impl App {
     }
 
     pub(in crate::tui) fn toggle_unlink_code(&mut self) {
-        let confirmation = self
-            .link_confirmation
-            .as_mut()
-            .expect("remove-link confirmation");
+        let confirmation = self.link_confirmation_mut();
         confirmation.show_code = !confirmation.show_code;
     }
 
@@ -445,10 +442,7 @@ impl App {
         if self.refuse_offline_write() {
             return Ok(());
         }
-        let confirmation = self
-            .link_confirmation
-            .as_mut()
-            .expect("remove-link confirmation");
+        let confirmation = self.link_confirmation_mut();
         confirmation.refusal = None;
         confirmation.show_code = false;
         if let Some(revision) = confirmation.revision {
@@ -474,10 +468,7 @@ impl App {
     }
 
     pub(super) fn unlink_source_read(&mut self, source: &Value) -> Result<()> {
-        let confirmation = self
-            .link_confirmation
-            .as_mut()
-            .expect("remove-link confirmation");
+        let confirmation = self.link_confirmation_mut();
         ensure!(
             source["id"] == confirmation.link["source"]
                 && (source["project"].is_null() || source["project"] == confirmation.project),
@@ -492,10 +483,7 @@ impl App {
     }
 
     pub(super) fn refuse_unlink(&mut self, error: &anyhow::Error) {
-        let confirmation = self
-            .link_confirmation
-            .as_mut()
-            .expect("remove-link confirmation");
+        let confirmation = self.link_confirmation_mut();
         confirmation.refusal = Some(Refusal::from_error(error));
         confirmation.show_code = false;
     }
@@ -553,11 +541,7 @@ impl App {
             ));
             return;
         }
-        let actor = if author["kind"] == "owner" {
-            "You".into()
-        } else {
-            author_label(&author)
-        };
+        let actor = author_label(&author);
         if !form.open_conflict(latest, actor, changed)
             && let Err(error) = self.submit()
         {

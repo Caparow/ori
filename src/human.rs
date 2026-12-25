@@ -1,18 +1,13 @@
-use crate::{operations::Output, vocabulary};
+use crate::{
+    operations::Output,
+    vocabulary::{self, project_name},
+};
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 use std::io::Write;
-use std::path::Path;
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or("")
-}
-
-fn project_name(project: &str) -> &str {
-    Path::new(project)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(project)
 }
 
 fn task(out: &mut impl Write, row: &Value) -> Result<()> {

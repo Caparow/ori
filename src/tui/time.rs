@@ -52,7 +52,7 @@ impl LocalTime {
     pub fn exact_with_utc(&self, instant: &str) -> String {
         match instant.parse::<Timestamp>() {
             Ok(at) => format!(
-                "{} · {at}",
+                "{} · {instant}",
                 at.to_zoned_datetime(self.zone.clone()).strftime("%F %T")
             ),
             Err(_) => instant.to_owned(),
@@ -136,6 +136,20 @@ pub(super) fn relative(instant: &str, now: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_time_keeps_the_stored_utc_instant() {
+        let time = LocalTime::new(TimeZone::UTC);
+        for s in [
+            "2026-12-17T22:23:40.930Z",
+            "2026-12-17T22:23:40.930000000Z",
+            "2026-12-17T22:23:40.000Z",
+            "2026-12-17T22:23:40.416Z",
+            "2026-12-17T22:23:40.123456789Z",
+        ] {
+            assert_eq!(time.exact_with_utc(s), format!("2026-12-17 22:23:40 · {s}"));
+        }
+    }
 
     #[test]
     fn offset_label_and_local_date() {

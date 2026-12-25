@@ -51,7 +51,7 @@ pub(super) async fn follow(port: u16, updates: mpsc::Sender<Update>) {
     let mut known = HashMap::new();
     let mut failures = 0;
     let mut online = None;
-    let url = format!("http://127.0.0.1:{port}/admin/api/events");
+    let url = format!("{}{}", crate::daemon::origin(port), crate::daemon::EVENTS);
     while !updates.is_closed() {
         let result = async {
             let mut stream = client.get(&url).send().await?.error_for_status()?;
@@ -154,7 +154,10 @@ pub(super) async fn follow(port: u16, updates: mpsc::Sender<Update>) {
                 .and_then(|e| e.downcast_ref::<reqwest::Error>())
                 .is_some_and(|e| e.is_connect());
             let message = if disconnected {
-                format!("Ori is not running on 127.0.0.1:{port}. Start it with ori serve.")
+                format!(
+                    "Ori is not running on {}. Start it with ori serve.",
+                    crate::daemon::address(port)
+                )
             } else if let Some(error) = result
                 .as_ref()
                 .err()

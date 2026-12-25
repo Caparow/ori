@@ -3,6 +3,16 @@ use crate::vocabulary::{DECISION_EVENT_VERBS, EVENT_VERBS, OWNER_EVENT_VERBS};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
+const DECISIONS_OPEN: &str = "decisions_open";
+const IN_PROGRESS_ROOTS: &str = "in_progress_roots";
+
+pub(in crate::tui) const NEEDS_SECTIONS: [(&str, &str); 4] = [
+    (DECISIONS_OPEN, "Decisions"),
+    ("blocked", "Blocked"),
+    ("waiting", "Waiting on a reply"),
+    (IN_PROGRESS_ROOTS, "In progress"),
+];
+
 pub(in crate::tui) fn artifact_summary(event: &Value) -> Option<String> {
     let change = &event["artifact_change"];
     let name = change["name"].as_str()?;
@@ -361,9 +371,9 @@ impl App {
                 .join(", ");
             let and_more = if unavailable.len() > 3 { ", …" } else { "" };
             let total = projects.len();
-            let noun = if total == 1 { "project" } else { "projects" };
+            let projects = crate::vocabulary::counted(total as u64, "project");
             let mut message = format!(
-                "{} of {total} {noun} unavailable: {names}{and_more}.",
+                "{} of {projects} unavailable: {names}{and_more}.",
                 unavailable.len()
             );
             for row in &unavailable {
@@ -395,18 +405,17 @@ impl App {
         let open_decisions = data["counts"]["open_decisions"]
             .as_u64()
             .context("Missing or invalid counts.open_decisions in workspace overview")?;
-        let blocked = data["counts"]["blocked"]
+        data["counts"]["blocked"]
             .as_u64()
             .context("Missing or invalid counts.blocked in workspace overview")?;
         let mut seen = std::collections::HashSet::new();
-        let mut counts = [0; 4];
-        for (group, key) in ["decisions_open", "blocked", "waiting", "in_progress_roots"]
-            .into_iter()
-            .enumerate()
-        {
+        let mut counts = [0; NEEDS_SECTIONS.len()];
+        for (group, (key, title)) in NEEDS_SECTIONS.into_iter().enumerate() {
+            let decisions = key == DECISIONS_OPEN;
+            let roots = key == IN_PROGRESS_ROOTS;
             let first = self.rows.len();
             for value in data[key].as_array().into_iter().flatten() {
-                if group == 3 && value["type"] == "decision" {
+                if roots && value["type"] == "decision" {
                     continue;
                 }
                 let project = &value["project"];
@@ -415,32 +424,27 @@ impl App {
                     continue;
                 }
                 counts[group] += 1;
-                if group == 0 && counts[group] > self.decision_limit {
+                if decisions && counts[group] > self.decision_limit {
                     continue;
                 }
                 let mut row = value.clone();
-                row["queue"] = if group == 3 { "in_progress" } else { key }.into();
+                row["queue"] = if roots { "in_progress" } else { key }.into();
                 self.rows.push(row);
+            }
+            let count = counts[group];
+            if decisions {
+                counts[group] = open_decisions as usize;
             }
             if first == self.rows.len() {
                 continue;
             }
-            let count = counts[group];
-            self.rows[first]["section"] = match group {
-                0 => format!("Decisions  {open_decisions} open, oldest first"),
-                1 => format!("Blocked  {blocked}"),
-                2 => format!("Waiting on a reply  {count}"),
-                _ => format!("In progress  {count} top-level"),
-            }
-            .into();
-            if group == 0 && open_decisions > count.min(self.decision_limit) as u64 {
+            self.rows[first]["section"] = title.into();
+            if decisions && open_decisions > count.min(self.decision_limit) as u64 {
                 let more = open_decisions - count.min(self.decision_limit) as u64;
-                self.rows.push(
-                    json!({"title":format!("{more} more in Decisions"),"more_decisions":true}),
-                );
+                self.rows
+                    .push(json!({"title":format!("{more} more in {title}"),"more_decisions":true}));
             }
         }
-        counts[0] = open_decisions as usize;
         self.loc.owner["needs_counts"] = json!(counts);
         Ok(())
     }

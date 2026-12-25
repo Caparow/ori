@@ -57,6 +57,11 @@ const MIN_TASK_TITLE_CELLS: usize = 8;
 const SHORT_TERMINAL_HEIGHT: u16 = 16;
 /// Below this width (book T4) the view bar and the clear hint use their short names.
 const NARROW_WIDTH: u16 = 90;
+const PROJECT_OWNER: &str = "Project";
+const SEPARATOR: &str = " · ";
+const MIN_TERMINAL_WIDTH_FOR_ANSWER_MODAL: u16 = 80;
+const MIN_TERMINAL_HEIGHT_FOR_MODAL: u16 = 18;
+const MIN_TERMINAL_WIDTH_FOR_MODAL: u16 = 60;
 /// From this width (book T20) rows keep their right-hand fields on the title line.
 const WIDE_ROW_WIDTH: u16 = 100;
 const KEYS_MODAL_COLUMNS: u16 = 160;
@@ -111,6 +116,15 @@ fn panel<'a>(title: &'a str, p: &Palette) -> Block<'a> {
         .borders(Borders::TOP)
         .border_style(p.style(Role::Faint))
 }
+fn outline(frame: &mut Frame, rect: Rect, role: Role, p: &Palette) {
+    frame.buffer_mut().set_style(rect, p.box_fill());
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(p.style(role)),
+        rect,
+    );
+}
 fn clear(frame: &mut Frame, area: Rect, p: &Palette) {
     frame.render_widget(ratatui::widgets::Clear, area);
     p.fill(frame.buffer_mut(), area);
@@ -125,20 +139,14 @@ fn range(index: usize, len: usize, height: u16) -> std::ops::Range<usize> {
 fn cursor_line(left: String, right: String, style: Style) -> Line<'static> {
     Line::from(vec![Span::raw(left), styled("▏", style), Span::raw(right)])
 }
-enum BudgetFormat {
-    Task,
-}
 
-fn budget_summary(budget: &serde_json::Value, format: BudgetFormat) -> String {
+fn budget_summary(budget: &serde_json::Value) -> String {
     let used = budget["used"].as_u64().expect("budget usage");
     let open = budget["open"].as_u64().expect("open passes");
     let finished = used.saturating_sub(open);
     let cap = budget["cap"].as_u64();
     let limit = cap.map(|cap| format!(" of {cap}")).unwrap_or_default();
-    let unit = match format {
-        BudgetFormat::Task => " rounds used",
-    };
-    let mut summary = format!("{finished}{limit}{unit}");
+    let mut summary = format!("{finished}{limit} rounds used");
     if open > 0 {
         summary.push_str(&format!(", {open} in progress"));
     }
@@ -387,8 +395,10 @@ pub(super) fn draw(
     let overlay_area = content;
     let modal = matches!(app.content_layer(), Layer::Search | Layer::Commands)
         || layer == Layer::Keys
-        || matches!(&app.mode, Mode::Form(form) if app.content_layer() == Layer::Form && (form.kind != FormKind::Answer || area.width >= 80));
-    let modal = modal && area.height >= 18 && area.width >= 60;
+        || matches!(&app.mode, Mode::Form(form) if app.content_layer() == Layer::Form && (form.kind != FormKind::Answer || area.width >= MIN_TERMINAL_WIDTH_FOR_ANSWER_MODAL));
+    let modal = modal
+        && area.height >= MIN_TERMINAL_HEIGHT_FOR_MODAL
+        && area.width >= MIN_TERMINAL_WIDTH_FOR_MODAL;
     if modal {
         let mut background_hits = Vec::new();
         let background = DrawContext::new(p, false);
@@ -744,11 +754,7 @@ fn browse(
     if app.projects.is_empty()
         && matches!(
             app.loc.view,
-            View::Workspace
-                | View::AllTasks(_)
-                | View::AllFlows(_)
-                | View::Projects
-                | View::ActiveProjects
+            View::Workspace | View::AllTasks(_) | View::AllFlows(_) | View::Projects(_)
         )
     {
         if app.loc.view == View::Workspace {
@@ -828,7 +834,7 @@ fn browse(
             workspace::flows(frame, app, main, segment, hits, p, now);
             return None;
         }
-        View::Projects | View::ActiveProjects if app.loc.project.is_none() => {
+        View::Projects(_) if app.loc.project.is_none() => {
             workspace::projects(frame, app, main, hits, p, now);
             return None;
         }
@@ -873,7 +879,8 @@ fn browse(
     if !app.rows.is_empty() {
         if app.loc.view == View::History {
             let history = task::History::measure(&app.rows, &app.loc.owner, now);
-            let reason = |index: usize| {
+            let extras = workspace::columns(list, 3, list.width);
+            let extra_text = |index: usize| {
                 let row = &app.rows[index];
                 let event = row.get("event").unwrap_or(row);
                 if app.loc.owner["show_details"] == true && index == app.loc.index {
@@ -888,7 +895,16 @@ fn browse(
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             };
-            let height = |i: usize| 1 + reason(i).map_or(0, |s| s.lines().count() as u16);
+            let paragraphs: Vec<_> = (0..app.rows.len())
+                .map(|index| {
+                    let paragraph = timeline::details(extra_text(index)?, extras.width);
+                    let height = paragraph
+                        .line_count(extras.width)
+                        .min(usize::from(list.height)) as u16;
+                    Some((paragraph, height))
+                })
+                .collect();
+            let height = |i: usize| 1 + paragraphs[i].as_ref().map_or(0, |(_, h)| *h);
             for (index, y) in workspace::window(app.rows.len(), app.loc.index, list.height, height)
             {
                 let Some(data) = app.rows.get(index) else {
@@ -902,13 +918,12 @@ fn browse(
                 );
                 p.select(frame.buffer_mut(), r, index == app.loc.index);
                 hits.push((r, Hit::Open(index)));
-                if let Some(text) = reason(index)
+                if let Some((paragraph, height)) = &paragraphs[index]
                     && y + 1 < list.height
                 {
-                    let mut extra =
-                        workspace::below(workspace::columns(list, 3, list.width), y + 1);
-                    extra.height = extra.height.min(text.lines().count() as u16);
-                    frame.render_widget(Paragraph::new(text), extra);
+                    let mut extra = workspace::below(extras, y + 1);
+                    extra.height = extra.height.min(*height);
+                    frame.render_widget(paragraph, extra);
                     hits.push((extra, Hit::Open(index)));
                 }
             }
@@ -1015,7 +1030,7 @@ mod budget_summary_tests {
 
     #[test]
     fn in_progress_part_appears_only_when_a_pass_is_open() {
-        let summary = |budget| budget_summary(&budget, BudgetFormat::Task);
+        let summary = |budget| budget_summary(&budget);
         assert_eq!(
             summary(json!({"used":3,"open":1,"cap":8})),
             "2 of 8 rounds used, 1 in progress"

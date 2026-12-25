@@ -224,10 +224,6 @@ fn age(value: &Value, now: Timestamp) -> String {
     super::super::time::relative(text(value), now)
 }
 
-fn actor(value: &Value) -> String {
-    author_label(value)
-}
-
 fn section(rows: &mut Vec<Row>, label: impl Into<String>) {
     if !rows.is_empty() {
         rows.push(Row::plain(""));
@@ -390,7 +386,7 @@ fn head(
         };
         segments.push(vec![
             part(verb, Role::Muted),
-            actor_part(actor(author), author),
+            actor_part(author_label(author), author),
             part(format!(" {}", age(at, now)), Role::Muted),
         ]);
     }
@@ -401,7 +397,7 @@ fn head(
     let mut metadata = Vec::new();
     for (index, segment) in segments.into_iter().enumerate() {
         if index > 0 {
-            metadata.push(part(" · ", Role::Muted));
+            metadata.push(part(SEPARATOR, Role::Muted));
         }
         metadata.extend(segment);
     }
@@ -660,7 +656,7 @@ fn work_columns(
             };
             for note in notes.iter().rev().take(shown) {
                 rows.push(Row::parts(vec![
-                    actor_part(actor(&note["author"]), &note["author"]),
+                    actor_part(author_label(&note["author"]), &note["author"]),
                     part(format!(" {}", age(&note["recorded_at"], now)), Role::Muted),
                 ]));
                 rows.push(Row::plain(text(&note["text"])));
@@ -687,7 +683,6 @@ fn technical_details_hint() -> Row {
     Row::parts(vec![bold("i"), part(" details", Role::Muted)])
 }
 
-const FACT_SEPARATOR: &str = " · ";
 const FLOW_TIMELINE_HEADING: &str = "Flow timeline";
 const ROUND_COLUMN_WIDTH: usize = 4;
 const CLOCK_COLUMNS: usize = 5;
@@ -698,8 +693,8 @@ fn break_between_facts(facts: &[String], width: usize) -> Vec<Row> {
     let mut lines: Vec<String> = Vec::new();
     for fact in facts {
         match lines.last_mut() {
-            Some(line) if line.width() + FACT_SEPARATOR.width() + fact.width() <= width => {
-                line.push_str(FACT_SEPARATOR);
+            Some(line) if line.width() + SEPARATOR.width() + fact.width() <= width => {
+                line.push_str(SEPARATOR);
                 line.push_str(fact);
             }
             _ => lines.push(fact.clone()),
@@ -790,10 +785,7 @@ fn flow(
         facts.push(format!("Budget shared with {root}"));
     }
     if budget["used"].is_u64() {
-        facts.push(format!(
-            "shared budget: {}",
-            budget_summary(budget, BudgetFormat::Task)
-        ));
+        facts.push(format!("shared budget: {}", budget_summary(budget)));
         if let Some(deadline) = budget["deadline"].as_str() {
             facts.push(format!("Deadline {}", time.deadline(deadline)));
         }
@@ -956,7 +948,6 @@ pub(super) fn file_kind(row: &Value) -> &'static str {
 }
 
 const DIGEST_HEX_DIGITS: usize = 8;
-const PROJECT_OWNER: &str = "Project";
 const MIN_FILE_NAME_COLUMNS: usize = 12;
 const MAX_FILE_NAME_COLUMNS: usize = 28;
 
@@ -1017,7 +1008,7 @@ fn file_facts(file: &Value, now: Timestamp, widths: [usize; 4]) -> String {
 
 /// The line under a file's name: the author in full, then the hash or the address, cut with an ellipsis.
 fn file_detail_line(file: &Value, width: usize) -> String {
-    let author = actor(&file["author"]);
+    let author = author_label(&file["author"]);
     let tail = match file["sha256"].as_str() {
         Some(digest) if file["source"] == "stored" => digest_label(digest),
         _ => file_location(file).to_owned(),
@@ -1089,7 +1080,7 @@ fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Ve
                         format!("\n  {}", crate::vocabulary::counted(count, "revision")),
                         Role::Accent,
                     ),
-                    part(" · ", Role::Muted),
+                    part(SEPARATOR, Role::Muted),
                     bold("s"),
                     part(" save a copy", Role::Muted),
                 ]);
@@ -1223,7 +1214,7 @@ fn file_details(
             } else {
                 String::new()
             },
-            actor(&published["author"]),
+            author_label(&published["author"]),
             age(&published["recorded_at"], now)
         )),
         Row::plain(""),
@@ -1273,7 +1264,7 @@ fn file_details(
             rows.push(Row::muted(format!(
                 "  r{number}{digest} · {} · {}",
                 time.exact_with_utc(text(&version["recorded_at"])),
-                actor(&version["author"])
+                author_label(&version["author"])
             )));
         }
         if row["more"] == true {
@@ -1299,7 +1290,7 @@ fn log(task: &Inspector, time: &super::super::time::LocalTime) -> Vec<Row> {
             ..Row::heading(format!(
                 "{}  {}",
                 time.clock(instant),
-                actor(crate::tui::app::event_author(event))
+                author_label(crate::tui::app::event_author(event))
             ))
         });
         rows.push(Row::plain(text(&event["text"])));
@@ -1567,13 +1558,7 @@ pub(super) fn render(
         let summary = head(frame, &mut inner, task, &project, p, now);
         let used = inner.y - outer.y + 1;
         let rect = Rect::new(outer.x, outer.y, outer.width, used.min(outer.height));
-        frame.buffer_mut().set_style(rect, p.box_fill());
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(p.style(Role::Faint)),
-            rect,
-        );
+        outline(frame, rect, Role::Faint, p);
         take_rows(&mut area, rect.height);
         summary
     } else {

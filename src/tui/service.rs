@@ -1,4 +1,5 @@
 mod http;
+use super::app::CHOOSE_PROJECT_FIRST;
 use super::form::TaskWrite;
 use crate::error::ErrorCode;
 use crate::native_client::{FileTransfer, OperationClient, transfer_file};
@@ -381,7 +382,7 @@ impl TaskList {
 }
 
 async fn read_task(
-    client: &Http,
+    client: &impl OperationClient,
     project: &str,
     id: &Value,
     tab: super::app::TaskTab,
@@ -510,7 +511,7 @@ async fn read_loaded(
     Ok(data)
 }
 
-async fn decision(client: &Http, owner: Map<String, Value>) -> Result<Value> {
+async fn decision(client: &impl OperationClient, owner: Map<String, Value>) -> Result<Value> {
     let mut record = client.operation("task_show", owner.clone()).await?;
     ensure!(record["type"] == "decision", "Expected a decision");
     complete_fields(
@@ -1043,7 +1044,7 @@ async fn transfer(
     let project = args
         .remove("project")
         .and_then(|v| v.as_str().map(str::to_owned))
-        .context("Choose a project first")?;
+        .context(CHOOSE_PROJECT_FIRST)?;
     let file = args
         .remove("file")
         .and_then(|s| s.as_str().map(str::to_owned))

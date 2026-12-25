@@ -1,13 +1,6 @@
 use super::*;
 use serde_json::Value;
 
-fn line(frame: &mut Frame, rect: Rect, text: &str, style: Style) {
-    frame.render_widget(
-        Paragraph::new(styled(tree::summary_line(text, rect.width), style)),
-        rect,
-    );
-}
-
 pub(super) fn context_path(app: &App, row: &Value, project: bool, width: u16) -> String {
     let mut parts = Vec::new();
     if project && let Some(path) = row["project"].as_str().or(app.loc.project.as_deref()) {
@@ -130,7 +123,7 @@ fn right_column(
             let assignee = row["assignee"].as_str().unwrap_or(UNASSIGNED);
             let mut parts = vec![(assignee.to_owned(), Role::Muted)];
             if app.loc.project.is_none() {
-                parts.push((" · ".to_owned(), Role::Muted));
+                parts.push((SEPARATOR.to_owned(), Role::Muted));
                 parts.push((project.to_owned(), Role::Ident));
             }
             parts
@@ -143,7 +136,7 @@ fn right_column(
                     status_role(status),
                 )];
                 if app.loc.project.is_none() {
-                    parts.push((" · ".to_owned(), Role::Muted));
+                    parts.push((SEPARATOR.to_owned(), Role::Muted));
                     parts.push((project.to_owned(), Role::Ident));
                 }
                 parts
@@ -171,7 +164,7 @@ pub(super) fn severity_label(severity: &str) -> String {
 fn with_project(app: &App, project: &str, part: (String, Role)) -> Vec<(String, Role)> {
     let mut parts = vec![part];
     if app.loc.project.is_none() {
-        parts.push((" · ".to_owned(), Role::Muted));
+        parts.push((SEPARATOR.to_owned(), Role::Muted));
         parts.push((project.to_owned(), Role::Ident));
     }
     parts
@@ -182,37 +175,19 @@ struct Group {
     rows: Vec<usize>,
 }
 
-fn groups(app: &App, inbox: bool) -> Vec<Group> {
+fn groups(app: &App) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
-    if inbox {
-        let noun = match app.loc.view {
-            View::Inbox(crate::tui::app::DecisionFilter::Open) => "open",
-            View::Inbox(crate::tui::app::DecisionFilter::Answered) => "answered",
-            _ => "decision",
-        };
+    if let View::Inbox(filter) = app.loc.view {
+        let hint = filter.order_hint(app);
+        let separator = if hint.is_empty() { "" } else { SEPARATOR };
         groups.extend(
             app.grouped_decisions(&app.rows)
                 .into_iter()
                 .map(|(project, rows)| Group {
                     heading: format!(
-                        "{} · {} {noun}{}{}",
+                        "{}{SEPARATOR}{}{separator}{hint}",
                         app.label(project),
-                        rows.len(),
-                        if rows.len() == 1 || noun != "decision" {
-                            ""
-                        } else {
-                            "s"
-                        },
-                        match app.loc.view {
-                            View::Inbox(crate::tui::app::DecisionFilter::Open) => " · oldest first",
-                            View::Inbox(crate::tui::app::DecisionFilter::Answered)
-                                if app.list_complete() =>
-                                " · newest answer first",
-                            View::Inbox(crate::tui::app::DecisionFilter::Answered)
-                                if !app.next.is_null() =>
-                                " · more pages available",
-                            _ => "",
-                        }
+                        filter.count_label(rows.len()),
                     ),
                     rows,
                 }),
@@ -256,7 +231,7 @@ pub(super) fn unavailable_line(
         .map(|row| app.label(row["project"].as_str().expect("project path")))
         .collect::<Vec<_>>()
         .join(", ");
-    line(
+    workspace::text(
         frame,
         rect,
         &format!(" ! {} · {names}", unavailable_title(projects.len())),
@@ -340,7 +315,7 @@ pub(super) fn unavailable_layer(frame: &mut Frame, app: &App, area: Rect, p: &Dr
         p.select(frame.buffer_mut(), block, index == cursor);
         y += heading_rows + detail_rows;
     }
-    line(
+    workspace::text(
         frame,
         Rect::new(inner.x + 1, inner.bottom() - 1, text_width, 1),
         UNAVAILABLE_LAYER_KEYS,
@@ -369,7 +344,7 @@ pub(super) fn render(
         && is_short(frame.area())
     {
         let rect = row_within(area, 1);
-        line(
+        workspace::text(
             frame,
             rect,
             if rect.x == 0 {
@@ -401,23 +376,14 @@ pub(super) fn render(
             hits,
             p,
         );
-        let hint = match state {
-            crate::tui::app::DecisionFilter::Open => "oldest first",
-            crate::tui::app::DecisionFilter::Answered if app.list_complete() => {
-                "newest answer first"
-            }
-            crate::tui::app::DecisionFilter::Answered if !app.next.is_null() => {
-                "more pages available"
-            }
-            _ => "",
-        };
+        let hint = state.order_hint(app);
         let x = x
             + 2
             + tabs
                 .iter()
                 .map(|(tab, _)| tab.width() as u16 + 3)
                 .sum::<u16>();
-        line(
+        workspace::text(
             frame,
             Rect::new(
                 rect.x + x.min(rect.width),
@@ -435,14 +401,7 @@ pub(super) fn render(
     } else {
         1
     };
-    let unreadable: Vec<&Value> = app
-        .overview
-        .as_ref()
-        .map(|overview| overview.projects())
-        .into_iter()
-        .flatten()
-        .filter(|row| row["error"].is_object() && app.in_scope(row))
-        .collect();
+    let unreadable = app.unavailable_rows();
     if !unreadable.is_empty() {
         let notice = app.loc.owner["unavailable_notice"].as_str().unwrap_or("");
         for project in unreadable.into_iter().filter(|_| !collapsed) {
@@ -476,7 +435,7 @@ pub(super) fn render(
             y += block.height;
         }
         if notice.contains("previously loaded work") {
-            line(
+            workspace::text(
                 frame,
                 row_within(area, y),
                 "  Showing previously loaded work.",
@@ -497,7 +456,7 @@ pub(super) fn render(
                     .as_ref()
                     .is_some_and(|overview| !overview.status["in_progress_roots"].is_array()))
         {
-            line(
+            workspace::text(
                 frame,
                 row_within(area, y),
                 " Loading…",
@@ -547,7 +506,7 @@ pub(super) fn render(
                 return;
             }
             let indent = if inbox { browse_indent(area) } else { 2 };
-            line(
+            workspace::text(
                 frame,
                 row_within(area, y),
                 &format!("{}{}", " ".repeat(indent.into()), heading.trim_start()),
@@ -583,7 +542,7 @@ pub(super) fn render(
     if height < 3 {
         return;
     }
-    let groups = groups(app, inbox);
+    let groups = groups(app);
     let rows = groups
         .iter()
         .flat_map(|group| {
@@ -641,11 +600,11 @@ pub(super) fn render(
             let label = if inbox {
                 row.heading.to_owned()
             } else {
-                let title = row.heading.split("  ").next().unwrap_or("");
-                if matches!(
-                    title,
-                    "Decisions" | "Blocked" | "Waiting on a reply" | "In progress"
-                ) {
+                let title = row.heading;
+                if crate::tui::app::NEEDS_SECTIONS
+                    .iter()
+                    .any(|&(_, name)| name == title)
+                {
                     title.to_uppercase()
                 } else {
                     title.to_owned()
@@ -661,7 +620,7 @@ pub(super) fn render(
             let second = (row_height > 1).then(|| row_within(area, y + 1));
             draw_row(frame, app, rect, (data, id_column), second, p, now);
         } else {
-            line(
+            workspace::text(
                 frame,
                 rect,
                 &format!(
@@ -688,7 +647,15 @@ pub(super) fn render(
         let labels = rest
             .iter()
             .filter(|row| row.group_start && !row.heading.is_empty())
-            .map(|row| row.heading.split("  ").next().expect("section title"))
+            .map(|row| {
+                if inbox {
+                    row.heading
+                        .split_once("  ")
+                        .map_or(row.heading, |(prefix, _)| prefix)
+                } else {
+                    row.heading
+                }
+            })
             .collect::<Vec<_>>();
         let count = rest
             .iter()
@@ -699,11 +666,11 @@ pub(super) fn render(
         } else {
             format!(": {}", labels.join(", "))
         };
-        let noun = if count == 1 { "row" } else { "rows" };
-        line(
+        let rows = crate::vocabulary::counted(count as u64, "more row");
+        workspace::text(
             frame,
             row_within(area, area.height - 1),
-            &format!("   ↓ {count} more {noun}{tail}"),
+            &format!("   ↓ {rows}{tail}"),
             p.style(Role::Muted),
         );
     }

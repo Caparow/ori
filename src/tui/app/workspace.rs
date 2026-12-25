@@ -1,4 +1,6 @@
-use super::{App, Layer, Pending, REGISTER_ROW_FIELD, View, list_identity, owner_id};
+use super::{
+    App, Layer, Pending, ProjectSegment, REGISTER_ROW_FIELD, View, list_identity, owner_id,
+};
 use crate::operations::into_arguments;
 use crate::tui::{Command, Navigation};
 use crate::tui::{
@@ -105,14 +107,6 @@ const FILTER_OPTIONS: &[(&str, &str, &[&str])] = &[
 
 const TEXT_FILTER_KEY: &str = "text";
 
-fn filter_value(key: &str, value: &str) -> String {
-    match (key, value) {
-        ("type", "Subtask") => "sub_task".into(),
-        ("status", "In progress") => "in-progress".into(),
-        _ => value.to_ascii_lowercase().replace(' ', "_"),
-    }
-}
-
 pub(in crate::tui) fn active_filters(owner: &Value) -> Vec<String> {
     TaskFilters::from_owner(owner).active()
 }
@@ -210,7 +204,7 @@ impl TaskFilters {
             args[key] = if key == "root" {
                 true.into()
             } else {
-                filter_value(key, value).into()
+                crate::vocabulary::filter_value(key, value).into()
             };
         }
         if self.root.is_none()
@@ -462,12 +456,12 @@ impl App {
                 });
                 self.status = format!("{} shown, all loaded", self.rows.len());
             }
-            View::Projects | View::ActiveProjects => {
+            View::Projects(_) => {
                 self.rows = overview
                     .projects()
                     .iter()
                     .filter(|row| {
-                        self.loc.view == View::Projects
+                        self.loc.view == View::Projects(ProjectSegment::Registered)
                             || row["error"].is_object()
                             || row["open_tasks"].as_u64().expect("project open tasks") > 0
                             || overview.flows.iter().any(|flow| {
@@ -483,12 +477,12 @@ impl App {
                         .position(|tab| row["project"] == *tab)
                         .unwrap_or(usize::MAX)
                 });
-                self.status = if self.loc.view == View::Projects {
+                self.status = if self.loc.view == View::Projects(ProjectSegment::Registered) {
                     format!("{} registered", self.rows.len())
                 } else {
                     format!("{} with open work", self.rows.len())
                 };
-                if self.loc.view == View::Projects {
+                if self.loc.view == View::Projects(ProjectSegment::Registered) {
                     self.rows
                         .push(json!({REGISTER_ROW_FIELD: true, "name": REGISTER_ROW_FIELD}));
                 }
@@ -500,7 +494,8 @@ impl App {
             .iter()
             .position(|row| list_identity(row) == selected)
             .unwrap_or_else(|| {
-                let action_rows = usize::from(self.loc.view == View::Projects);
+                let action_rows =
+                    usize::from(self.loc.view == View::Projects(ProjectSegment::Registered));
                 index.min(self.rows.len().saturating_sub(1 + action_rows))
             })
             .min(self.rows.len().saturating_sub(1));
@@ -733,4 +728,64 @@ pub(super) fn flatten(rows: Vec<&Value>, collapsed: &HashSet<TaskKey>) -> Vec<Va
         visible.push(item);
     }
     visible
+}
+
+#[test]
+fn task_filter_arguments_and_labels() {
+    let expected = [
+        (
+            "type",
+            &[
+                ("Task", "task"),
+                ("Milestone", "milestone"),
+                ("Defect", "defect"),
+                ("Pull request", "pull_request"),
+                ("Subtask", "sub_task"),
+                ("Backlog item", "backlog_item"),
+            ][..],
+        ),
+        (
+            "status",
+            &[
+                ("Planned", "planned"),
+                ("In progress", "in-progress"),
+                ("Blocked", "blocked"),
+                ("Paused", "paused"),
+                ("Closed", "closed"),
+            ],
+        ),
+        (
+            "flow_state",
+            &[
+                ("Waiting", "waiting"),
+                ("Running", "running"),
+                ("Paused", "paused"),
+                ("Closed", "closed"),
+            ],
+        ),
+        ("root", &[("Top-level only", "true")]),
+    ];
+    assert_eq!(FILTER_OPTIONS.len(), expected.len());
+    for ((key, _, options), (field, arguments)) in FILTER_OPTIONS.iter().zip(expected) {
+        assert_eq!(*key, field);
+        assert_eq!(options.len(), arguments.len() + 1);
+        assert_eq!(options[0], "Any");
+        let any = json!({(field):"Any"});
+        assert_eq!(
+            TaskFilters::from_owner(&any).arguments(),
+            json!({"exclude_decisions":true})
+        );
+        assert!(active_filters(&any).is_empty());
+        for (&option, &(label, value)) in options[1..].iter().zip(arguments) {
+            assert_eq!(option, label);
+            let owner = json!({(field):option});
+            let args = if field == "root" {
+                json!({"exclude_decisions":true,"root":true})
+            } else {
+                json!({"exclude_decisions":true,"tree_context":true,(field):value})
+            };
+            assert_eq!(TaskFilters::from_owner(&owner).arguments(), args, "{label}");
+            assert_eq!(active_filters(&owner), [label]);
+        }
+    }
 }

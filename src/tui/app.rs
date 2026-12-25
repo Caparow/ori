@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const CHOOSE_PROJECT_FIRST: &str = "Choose a project first";
 const TOAST_DURATION: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -104,8 +105,11 @@ mod navigation;
 pub(super) mod search;
 mod task_write;
 mod tree;
+mod validate;
 mod workspace;
 pub(super) use inspector::{Entry, Inspector, InspectorAction, TaskTab, WorkSection};
+pub(super) use validate::validate_reply;
+use validate::{validate_events, validate_list, validate_page, validate_task};
 pub(super) use workspace::{FlowSegment, TASK_SEGMENTS, active_filters};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
@@ -122,6 +126,47 @@ pub(super) enum DecisionFilter {
     Answered,
     All,
 }
+
+impl DecisionFilter {
+    pub(super) fn count_label(self, count: usize) -> String {
+        match self {
+            Self::Open => format!("{count} open"),
+            Self::Answered => format!("{count} answered"),
+            Self::All => crate::vocabulary::counted(count as u64, "decision"),
+        }
+    }
+
+    pub(super) fn order_hint(self, app: &App) -> &'static str {
+        match self {
+            Self::Open => "oldest first",
+            Self::Answered if app.list_complete() => "newest answer first",
+            Self::Answered if !app.next.is_null() => MORE_PAGES,
+            _ => "",
+        }
+    }
+}
+
+const MORE_PAGES: &str = "more pages available";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProjectSegment {
+    Active,
+    Registered,
+}
+
+pub(super) const PROJECT_SEGMENTS: [(&str, ProjectSegment, Command); 2] = [
+    (
+        "With open work",
+        ProjectSegment::Active,
+        Command::Navigate(Navigation::ActiveProjects),
+    ),
+    (
+        "All registered",
+        ProjectSegment::Registered,
+        Command::Navigate(Navigation::Projects),
+    ),
+];
+
 pub(super) const DECISION_SEGMENTS: [(&str, DecisionFilter); 3] = [
     ("Open", DecisionFilter::Open),
     ("Answered", DecisionFilter::Answered),
@@ -131,7 +176,6 @@ pub(super) const DECISION_SEGMENTS: [(&str, DecisionFilter); 3] = [
 pub(super) enum View {
     Workspace,
     Tree(TaskFilter),
-    ActiveProjects,
     Timeline,
     File,
     AllTasks(TaskFilter),
@@ -139,7 +183,7 @@ pub(super) enum View {
     ProjectFiles,
     Inbox(DecisionFilter),
     Decision,
-    Projects,
+    Projects(ProjectSegment),
     Task,
     History,
     HistoryEvent,
@@ -154,7 +198,7 @@ impl View {
             },
             Self::Workspace => "Needs you",
             Self::Timeline => "Timeline",
-            Self::ActiveProjects => "All projects",
+            Self::Projects(ProjectSegment::Active) => "All projects",
             Self::AllTasks(_) => "All tasks",
             Self::AllFlows(_) => "All flows",
             Self::ProjectFiles => "Files",
@@ -165,7 +209,7 @@ impl View {
                 _ => "All decisions",
             },
             Self::Decision => "Decision",
-            Self::Projects => "All projects",
+            Self::Projects(ProjectSegment::Registered) => "All projects",
             Self::Task => "Task",
             Self::History => "History",
             Self::HistoryEvent => "Event details",
@@ -523,293 +567,8 @@ pub(super) fn owner_id(row: &Value) -> &Value {
 pub(super) fn task_label(row: &Value) -> String {
     owner_id(row).as_str().unwrap_or_default().to_owned()
 }
-pub(super) use crate::vocabulary::display_status;
+pub(super) use crate::vocabulary::{display_status, project_name};
 
-pub(super) fn validate_reply(reply: Reply) -> Result<Reply> {
-    match &reply {
-        Reply::Overview(overview) => {
-            ensure!(
-                overview.status["counts"]["open_decisions"].is_u64(),
-                "Missing or invalid counts.open_decisions in workspace overview"
-            );
-            ensure!(
-                overview.status["counts"]["blocked"].is_u64(),
-                "Missing or invalid counts.blocked in workspace overview"
-            );
-            ensure!(
-                overview.status["counts"]["attention"].is_u64(),
-                "Missing or invalid counts.attention in workspace overview"
-            );
-            for row in overview.status["projects"]
-                .as_array()
-                .context("Missing workspace projects")?
-            {
-                ensure!(row["project"].is_string(), "Invalid workspace project");
-                let error = &row["error"];
-                ensure!(
-                    error.is_null() || error["message"].is_string() && error["fix"].is_string(),
-                    "Invalid project error"
-                );
-                if error.is_null() {
-                    for field in ["open_tasks", "open_decisions", "blocked", "attention"] {
-                        ensure!(
-                            row[field].is_u64(),
-                            "Missing or invalid {field} in a workspace project"
-                        );
-                    }
-                }
-            }
-            for flow in &overview.flows {
-                validate_flow(flow)?;
-            }
-            for field in ["blocked", "in_progress_roots", "decisions_open", "recent"] {
-                if !overview.status[field].is_null() {
-                    ensure!(
-                        overview.status[field]
-                            .as_array()
-                            .is_some_and(|rows| rows.iter().all(Value::is_object)),
-                        "Invalid workspace {field}"
-                    );
-                }
-            }
-        }
-        Reply::TaskWriteDetails(details) => {
-            validate_row(&details.record)?;
-            ensure!(details.record["id"].is_string(), "Missing task ID");
-            for row in &details.links {
-                validate_link(row)?;
-            }
-            for row in details.candidates.iter().chain(&details.branch) {
-                ensure!(row["id"].is_string(), "Invalid task ID");
-            }
-        }
-        Reply::EditLatest(latest) => ensure!(latest.record["id"].is_string(), "Missing edit ID"),
-        Reply::Settings(settings) => ensure!(
-            settings.semantic_search || settings.semantic_fix.is_some(),
-            "Missing search fix"
-        ),
-        Reply::Data(_) => {}
-    }
-    Ok(reply)
-}
-
-fn validate_flow(flow: &Value) -> Result<()> {
-    ensure!(flow["state"].is_string(), "Invalid flow state");
-    let budget = &flow["budget"];
-    ensure!(
-        budget.is_null()
-            || budget["used"].is_u64()
-                && budget["open"].is_u64()
-                && (budget["cap"].is_null() || budget["cap"].is_u64()),
-        "Invalid flow budget"
-    );
-    Ok(())
-}
-
-fn validate_link(row: &Value) -> Result<()> {
-    ensure!(
-        row["source"].is_string() && row["target"].is_string() && row["relation"].is_string(),
-        "Invalid link"
-    );
-    Ok(())
-}
-
-fn validate_row(row: &Value) -> Result<()> {
-    ensure!(row.is_object(), "Invalid page row");
-    for field in [
-        "project",
-        "title",
-        "status",
-        "type",
-        "resolution",
-        "answered_at",
-        "created_at",
-        "task_id",
-        "event_id",
-    ] {
-        ensure!(
-            row[field].is_null() || row[field].is_string(),
-            "Invalid {field}"
-        );
-    }
-    ensure!(
-        row["revision"].is_null() || row["revision"].is_u64(),
-        "Invalid revision"
-    );
-    if let Some(answered) = row["answered_at"].as_str() {
-        ensure!(
-            answered.parse::<jiff::Timestamp>().is_ok(),
-            "Invalid answer timestamp"
-        );
-    }
-    Ok(())
-}
-
-fn validate_page(data: &Value, list: TaskList) -> Result<()> {
-    let cursor = &data["next_cursor"];
-    ensure!(
-        cursor.is_null() || cursor.is_object() || cursor.is_string(),
-        "Invalid page cursor"
-    );
-    let items = &data[list.rows()];
-    let rows = items.as_array().context("Missing page rows")?;
-    for row in rows {
-        validate_row(row)?;
-        match list {
-            TaskList::Children | TaskList::Decisions | TaskList::OpenDecisions => {
-                ensure!(row["id"].is_string(), "Invalid task ID")
-            }
-            TaskList::Files => ensure!(row["name"].is_string(), "Invalid file name"),
-            TaskList::Links => validate_link(row)?,
-            TaskList::History => ensure!(
-                row["id"].is_null() || row["id"].is_u64(),
-                "Invalid history ID"
-            ),
-            _ => {}
-        }
-    }
-    if matches!(list, TaskList::Timeline | TaskList::Log) {
-        validate_events(items)?;
-    }
-    Ok(())
-}
-
-fn validate_task(data: &Value, list: TaskList) -> Result<()> {
-    validate_row(&data["record"])?;
-    ensure!(data["record"]["id"].is_string(), "Invalid task record");
-    ensure!(
-        data["work"].is_null() || data["work"].is_object(),
-        "Invalid task work"
-    );
-    if !data["flow"].is_null() {
-        validate_flow(&data["flow"])?;
-    }
-    if !data["page"].is_null() || list != TaskList::OpenDecisions {
-        validate_page(&data["page"], list)?;
-    }
-    for (key, list) in [
-        ("children", TaskList::Children),
-        ("links", TaskList::Links),
-        ("history", TaskList::History),
-    ] {
-        if !data["work"][key].is_null() {
-            validate_page(&data["work"][key], list)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_list(data: &Value, view: &View) -> Result<()> {
-    match view {
-        View::Timeline => validate_page(data, TaskList::Timeline),
-        View::ProjectFiles => validate_page(data, TaskList::Files),
-        View::Inbox(_) => validate_page(data, TaskList::Decisions),
-        View::AllTasks(_) => {
-            validate_page(data, TaskList::Children)?;
-            for row in data["items"].as_array().context("Missing tasks")? {
-                ensure!(row["project"].is_string(), "Missing workspace task project");
-            }
-            Ok(())
-        }
-        View::History if data["items"].is_array() => validate_events(&data["items"]),
-        View::History => validate_page(data, TaskList::History),
-        View::Decision => {
-            ensure!(data["id"].is_string(), "Invalid decision ID");
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn validate_events(items: &Value) -> Result<()> {
-    for row in items.as_array().context("Missing timeline items")? {
-        ensure!(
-            row["type"].as_str().is_some_and(|s| !s.is_empty()),
-            "Missing timeline event type"
-        );
-        ensure!(
-            row["event_id"].as_str().is_some_and(|s| !s.is_empty()),
-            "Missing timeline event ID"
-        );
-        for (value, fields) in [
-            (
-                row,
-                &[
-                    "task_id",
-                    "task_type",
-                    "title",
-                    "task_title",
-                    "question",
-                    "project",
-                    "recorded_at",
-                    "recorded_date",
-                    "previous_status",
-                    "new_status",
-                    "key",
-                    "wait_key",
-                    "reason",
-                    "source_project",
-                    "source_id",
-                    "answer",
-                    "text",
-                    "outcome",
-                    "checkpoint",
-                    "assignment",
-                    "result",
-                    "next",
-                    "description",
-                    "desc",
-                    "deadline",
-                ][..],
-            ),
-            (&row["author"], &["kind", "agent", "session"]),
-            (&row["artifact_change"], &["name"]),
-            (&row["wait"], &["key"]),
-        ] {
-            for &field in fields {
-                ensure!(
-                    value[field].is_null() || value[field].is_string(),
-                    "Invalid timeline {field}"
-                );
-            }
-        }
-        for field in ["recorded_at", "deadline"] {
-            if let Some(value) = row[field].as_str() {
-                ensure!(
-                    value.parse::<jiff::Timestamp>().is_ok(),
-                    "Invalid timeline {field}"
-                );
-            }
-        }
-        if let Some(date) = row["recorded_date"].as_str() {
-            ensure!(
-                date.parse::<jiff::civil::Date>().is_ok(),
-                "Invalid timeline recorded_date"
-            );
-        }
-        for field in ["author", "wait", "artifact_change"] {
-            ensure!(
-                row[field].is_null() || row[field].is_object(),
-                "Invalid timeline {field}"
-            );
-        }
-        for (value, field) in [(row, "revision"), (row, "cap")] {
-            ensure!(
-                value[field].is_null() || value[field].is_u64(),
-                "Invalid timeline {field}"
-            );
-        }
-        if matches!(row["type"].as_str(), Some("task_link" | "task_unlink")) {
-            for field in ["source", "target", "relation"] {
-                ensure!(
-                    row["link"][field].is_string(),
-                    "Invalid timeline link {field}"
-                );
-            }
-        }
-    }
-    Ok(())
-}
 pub(super) fn author_label(author: &Value) -> String {
     if author["kind"] == "owner" {
         "You".into()
@@ -820,17 +579,15 @@ pub(super) fn author_label(author: &Value) -> String {
     }
 }
 #[cfg(test)]
-pub(super) use navigation::event_summary as event_label;
+pub(super) use navigation::event_summary;
 pub(super) use navigation::{
-    event_author, event_detail, event_name, event_target, history_row, status_event_target,
-    timed_event, timeline_action,
+    NEEDS_SECTIONS, event_author, event_detail, event_name, event_target, history_row,
+    status_event_target, timed_event, timeline_action,
 };
-pub(super) fn project_name(s: &str) -> &str {
-    std::path::Path::new(s)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(s)
+pub(super) fn unavailable_sources(count: u64) -> String {
+    format!("Unavailable sources: {count}")
 }
+
 pub(super) fn unavailable_title(count: usize) -> String {
     format!("Unavailable projects: {count}")
 }
@@ -2192,7 +1949,7 @@ impl App {
     }
     pub fn error(&mut self, s: impl Into<String>) {
         let s = s.into();
-        if s == "Choose a project first" {
+        if s == CHOOSE_PROJECT_FIRST {
             self.prompt = Some(s);
             return;
         }
@@ -2661,7 +2418,7 @@ impl App {
             args["project"] = json!(project);
         }
         let name = match self.loc.view {
-            View::Projects | View::ActiveProjects | View::AllFlows(_) => {
+            View::Projects(_) | View::AllFlows(_) => {
                 self.workspace_overview_rows();
                 self.next = Value::Null;
                 return;
@@ -2834,6 +2591,35 @@ impl App {
                 self.refresh.list = None;
             }
             self.request_search_file();
+        }
+    }
+
+    fn append_list_coverage(&mut self, data: &Value) {
+        let unavailable = data["unavailable"].as_array().map_or_else(
+            || {
+                data["projects"]
+                    .as_array()
+                    .or_else(|| data["coverage"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| row["error"].is_object())
+                    .count()
+            },
+            Vec::len,
+        );
+        if unavailable > 0 && !self.unavailable_line_applies() {
+            self.status
+                .push_str(&format!("   {}", unavailable_title(unavailable)));
+        }
+        if data["coverage"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["partial"] == true && row["state"] != "unavailable")
+        }) {
+            self.status.push_str("   Indexing incomplete");
+        }
+        if let Some(n) = data["unavailable_count"].as_u64().filter(|n| *n > 0) {
+            self.status
+                .push_str(&format!("   {}", unavailable_sources(n)));
         }
     }
 
@@ -3128,59 +2914,26 @@ impl App {
                     {
                         self.select_row(index);
                     }
-                    let (count, noun) = match self.loc.view {
-                        View::Inbox(DecisionFilter::Open) => (self.rows.len(), "open"),
-                        View::Inbox(DecisionFilter::Answered) => (self.rows.len(), "answered"),
-                        View::Inbox(_) => (self.rows.len(), "decision"),
-                        View::Projects | View::ActiveProjects => (self.rows.len(), "project"),
-                        View::ProjectFiles => (self.rows.len(), "file"),
-                        View::History => (self.rows.len(), "event"),
-                        _ => (self.rows.len(), "task"),
-                    };
                     if self.loc.view != View::Timeline {
-                        self.status = format!(
-                            "{}{}",
-                            if matches!(noun, "open" | "answered") {
-                                format!("{count} {noun}")
-                            } else {
-                                crate::vocabulary::counted(count as u64, noun)
-                            },
-                            if self.next.is_null() {
-                                ""
-                            } else {
-                                ", more pages available"
+                        let count = self.rows.len();
+                        self.status = match self.loc.view {
+                            View::Inbox(filter) => filter.count_label(count),
+                            View::Projects(_) => {
+                                crate::vocabulary::counted(count as u64, "project")
                             }
-                        );
+                            View::ProjectFiles => crate::vocabulary::counted(count as u64, "file"),
+                            View::History => crate::vocabulary::counted(count as u64, "event"),
+                            _ => crate::vocabulary::counted(count as u64, "task"),
+                        };
+                        if !self.next.is_null() {
+                            self.status.push_str(", ");
+                            self.status.push_str(MORE_PAGES);
+                        }
                         if more {
                             self.status.push_str(". Page loaded");
                         }
                     }
-                    let unavailable = data["unavailable"].as_array().map_or_else(
-                        || {
-                            data["projects"]
-                                .as_array()
-                                .or_else(|| data["coverage"].as_array())
-                                .into_iter()
-                                .flatten()
-                                .filter(|row| row["error"].is_object())
-                                .count()
-                        },
-                        Vec::len,
-                    );
-                    if unavailable > 0 && !self.unavailable_line_applies() {
-                        self.status
-                            .push_str(&format!("   {}", unavailable_title(unavailable)));
-                    }
-                    if data["coverage"].as_array().is_some_and(|rows| {
-                        rows.iter()
-                            .any(|row| row["partial"] == true && row["state"] != "unavailable")
-                    }) {
-                        self.status.push_str("   Indexing incomplete");
-                    }
-                    if let Some(n) = data["unavailable_count"].as_u64().filter(|n| *n > 0) {
-                        self.status
-                            .push_str(&format!("   Unavailable sources: {n}"));
-                    }
+                    self.append_list_coverage(&data);
                 }
             }
             (Pending::DecisionContext, Reply::Data(context)) => {
@@ -3295,12 +3048,12 @@ impl App {
         if matches!(self.loc.view, View::AllFlows(_)) {
             return self.inspect_tab(row, TaskTab::Flow);
         }
-        if self.loc.view == View::Projects && row[REGISTER_ROW_FIELD] == true {
+        if self.loc.view == View::Projects(ProjectSegment::Registered)
+            && row[REGISTER_ROW_FIELD] == true
+        {
             return self.activate(Command::Navigate(Navigation::Register));
         }
-        if matches!(self.loc.view, View::Projects | View::ActiveProjects)
-            && row["project"].is_string()
-        {
+        if matches!(self.loc.view, View::Projects(_)) && row["project"].is_string() {
             self.project(row["project"].as_str().expect("project list path").into());
             return Ok(());
         }
@@ -3371,12 +3124,12 @@ impl App {
             return;
         }
         match self.loc.view {
-            View::Tree(_) | View::AllTasks(_) | View::Projects | View::ActiveProjects => {
-                self.scope_tasks(scope)
-            }
-            View::ProjectFiles if scope.is_none() => {
-                self.location(View::Projects, None, Value::Null)
-            }
+            View::Tree(_) | View::AllTasks(_) | View::Projects(_) => self.scope_tasks(scope),
+            View::ProjectFiles if scope.is_none() => self.location(
+                View::Projects(ProjectSegment::Registered),
+                None,
+                Value::Null,
+            ),
             View::Timeline => self.location(View::Timeline, scope, json!({})),
             _ => self.location(self.loc.view.clone(), scope, Value::Null),
         }
@@ -3409,14 +3162,20 @@ impl App {
         let (index, options) = match self.loc.view {
             View::Tree(filter) | View::AllTasks(filter) => (
                 TASK_SEGMENTS.iter().position(|(_, f, _)| *f == filter),
-                TASK_SEGMENTS.map(|(_, _, cmd)| cmd),
+                TASK_SEGMENTS.map(|(_, _, cmd)| cmd).to_vec(),
             ),
             View::Inbox(filter) => (
                 DECISION_SEGMENTS.iter().position(|(_, f)| *f == filter),
-                DECISION_SEGMENTS.map(|(_, f)| Command::Navigate(Navigation::Decisions(f))),
+                DECISION_SEGMENTS
+                    .map(|(_, f)| Command::Navigate(Navigation::Decisions(f)))
+                    .to_vec(),
             ),
-            View::Projects => return self.activate(Command::Navigate(Navigation::ActiveProjects)),
-            View::ActiveProjects => return self.activate(Command::Navigate(Navigation::Projects)),
+            View::Projects(segment) => (
+                PROJECT_SEGMENTS
+                    .iter()
+                    .position(|(_, state, _)| *state == segment),
+                PROJECT_SEGMENTS.map(|(_, _, cmd)| cmd).to_vec(),
+            ),
             _ => return Ok(()),
         };
         let index = index.expect("active segment");
@@ -3556,16 +3315,26 @@ impl App {
                 if scope.is_some() {
                     self.location(View::ProjectFiles, scope, Value::Null)
                 } else {
-                    self.location(View::Projects, None, Value::Null)
+                    self.location(
+                        View::Projects(ProjectSegment::Registered),
+                        None,
+                        Value::Null,
+                    )
                 }
             }
-            Projects => self.location(View::Projects, None, Value::Null),
-            ActiveProjects => self.location(View::ActiveProjects, None, Value::Null),
-            Tree => self.scope_tasks(Some(scope.context("Choose a project first")?)),
+            Projects => self.location(
+                View::Projects(ProjectSegment::Registered),
+                None,
+                Value::Null,
+            ),
+            ActiveProjects => {
+                self.location(View::Projects(ProjectSegment::Active), None, Value::Null)
+            }
+            Tree => self.scope_tasks(Some(scope.context(CHOOSE_PROJECT_FIRST)?)),
             ProjectFiles => {
                 let project = scope
                     .or_else(|| self.item_project(&self.selected()))
-                    .context("Choose a project first")?;
+                    .context(CHOOSE_PROJECT_FIRST)?;
                 self.location(View::ProjectFiles, Some(project), Value::Null);
             }
             Timeline => self.location(View::Timeline, scope, json!({})),
@@ -3810,5 +3579,54 @@ impl App {
                 self.back();
             }
         }
+    }
+}
+
+#[test]
+fn list_reply_status() {
+    use DecisionFilter::{All, Answered, Open};
+
+    let mut app = App::new(
+        Start::Project("/work/Alpha".into()),
+        jiff::tz::TimeZone::UTC,
+    );
+    app.set_view(View::Tree(TaskFilter::Current));
+    let data = json!({"items":[{"id":"T1"}],"next_cursor":null});
+    app.accept_pending(Pending::Read(true), Ok(Reply::Data(data)));
+    assert_eq!(app.status, "1 task. Page loaded");
+
+    for (view, next, head) in [
+        (View::Inbox(Open), true, "0 open, more pages available"),
+        (View::Inbox(Answered), false, "0 answered"),
+        (
+            View::Inbox(Answered),
+            true,
+            "0 answered, more pages available",
+        ),
+        (View::Inbox(All), true, "0 decisions, more pages available"),
+        (
+            View::Projects(ProjectSegment::Registered),
+            true,
+            "0 projects, more pages available",
+        ),
+        (View::Projects(ProjectSegment::Active), false, "0 projects"),
+        (View::ProjectFiles, false, "0 files"),
+        (View::History, true, "0 events, more pages available"),
+        (View::Timeline, true, ""),
+    ] {
+        let mut app = App::new(
+            Start::Project("/work/Alpha".into()),
+            jiff::tz::TimeZone::UTC,
+        );
+        app.set_view(view);
+        app.status = "Existing status".into();
+        let data = json!({"items":[],"next_cursor":next.then_some("next"),"coverage":[{"partial":true}],"unavailable":[{"project":"/work/Beta"}],"unavailable_count":2});
+        app.accept_pending(Pending::Read(false), Ok(Reply::Data(data)));
+        assert_eq!(
+            app.status,
+            format!(
+                "{head}   Unavailable projects: 1   Indexing incomplete   Unavailable sources: 2"
+            )
+        );
     }
 }

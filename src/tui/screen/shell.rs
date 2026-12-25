@@ -9,7 +9,6 @@ const ACTIONS_COLUMNS: u16 = 49;
 const RAIL_COLUMNS: u16 = 40;
 const PROJECT_POPUP_COLUMNS: u16 = 32;
 const HIDDEN_TABS_COLUMNS: u16 = 8;
-const FOOTER_SEPARATOR: &str = " · ";
 const RECOMMENDED: &str = "Recommended";
 const PART_SEPARATOR_MARK: &str = "·";
 const PREVIEW_LABEL_COLUMNS: usize = 12;
@@ -130,7 +129,7 @@ fn cut_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
     for span in spans {
         let used = span.width().min(remaining);
         if used < span.width() {
-            let text = tree::summary_line(&span.content, (used + 1) as u16);
+            let text = tree::summary_line(&format!("{}…", span.content), (used + 1) as u16);
             cut.push(Span::styled(
                 format!("{}…", text.trim_end_matches('…')),
                 span.style,
@@ -148,11 +147,7 @@ fn hint_line(hints: &[(&str, &str)], width: usize, p: &Palette) -> Line<'static>
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut used = 0;
     for (key, label) in hints {
-        let separator = if spans.is_empty() {
-            ""
-        } else {
-            FOOTER_SEPARATOR
-        };
+        let separator = if spans.is_empty() { "" } else { SEPARATOR };
         let needed = separator.width() + key.width() + 1 + label.width();
         if used + needed > width {
             break;
@@ -502,15 +497,7 @@ fn subbar(
             .map(|(index, state)| {
                 (
                     if area.width >= WIDE_ROW_WIDTH {
-                        format!(
-                            "{} {}",
-                            state.label(),
-                            app.overview.as_ref().map_or(0, |o| o
-                                .flows
-                                .iter()
-                                .filter(|row| app.in_scope(row) && state.matches(row))
-                                .count())
-                        )
+                        workspace::flow_label(app, state)
                     } else {
                         state.label().to_owned()
                     },
@@ -519,18 +506,10 @@ fn subbar(
                 )
             })
             .collect(),
-        View::Projects | View::ActiveProjects => vec![
-            (
-                "With open work".into(),
-                Hit::Cmd(Command::Navigate(Navigation::ActiveProjects)),
-                app.loc.view == View::ActiveProjects,
-            ),
-            (
-                "All registered".into(),
-                Hit::Cmd(Command::Navigate(Navigation::Projects)),
-                app.loc.view == View::Projects,
-            ),
-        ],
+        View::Projects(segment) => crate::tui::app::PROJECT_SEGMENTS
+            .into_iter()
+            .map(|(label, state, cmd)| (label.to_owned(), Hit::Cmd(cmd), state == segment))
+            .collect(),
         View::Tree(filter) | View::AllTasks(filter) => {
             let mut segments = crate::tui::app::TASK_SEGMENTS
                 .into_iter()
@@ -652,8 +631,7 @@ fn hint_label(app: &App, binding: Binding) -> std::borrow::Cow<'static, str> {
         && form.is_write(TaskWrite::Move)
     {
         let count = form.task.as_ref().expect("move form").branch.len().max(1);
-        let noun = if count == 1 { "task" } else { "tasks" };
-        return format!("move {count} {noun}").into();
+        return format!("move {}", crate::vocabulary::counted(count as u64, "task")).into();
     }
     binding.label.into()
 }
@@ -663,7 +641,7 @@ fn hint_width(app: &App, hints: &[Binding]) -> usize {
         .iter()
         .map(|&binding| binding.chord.width() + 1 + hint_label(app, binding).width())
         .sum::<usize>()
-        + hints.len().saturating_sub(1) * Span::raw(FOOTER_SEPARATOR).width()
+        + hints.len().saturating_sub(1) * SEPARATOR.width()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -816,8 +794,8 @@ pub(super) fn footer(
     let mut x = area.x + 1;
     for (i, hint) in hints.into_iter().enumerate() {
         if i > 0 {
-            text.push(styled(FOOTER_SEPARATOR, p.style(Role::Muted)));
-            x += Span::raw(FOOTER_SEPARATOR).width() as u16;
+            text.push(styled(SEPARATOR, p.style(Role::Muted)));
+            x += SEPARATOR.width() as u16;
         }
         let label = hint_label(app, hint);
         let width = (hint.chord.width() + 1 + label.width()) as u16;
@@ -909,7 +887,10 @@ fn projects(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, p: &Palet
         .map(|overview| &overview.status["counts"]);
     let totals = [
         (
+            4,
             "All tasks",
+            " open",
+            matches!(&app.loc.view, View::AllTasks(_)),
             Command::Navigate(Navigation::WorkspaceTasks),
             counts.and_then(|counts| {
                 counts["states"]
@@ -919,34 +900,35 @@ fn projects(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, p: &Palet
             }),
         ),
         (
+            5,
             "All flows",
+            "",
+            matches!(&app.loc.view, View::AllFlows(_)),
             Command::Navigate(Navigation::WorkspaceFlows),
             app.overview
                 .as_ref()
                 .map(|overview| overview.flows.len() as u64),
         ),
         (
+            6,
             "All projects",
+            "",
+            matches!(&app.loc.view, View::Projects(_)),
             Command::Navigate(Navigation::ActiveProjects),
             app.overview.as_ref().map(|_| app.projects.len() as u64),
         ),
     ];
-    for (y, (title, command, count)) in totals.into_iter().enumerate() {
+    for (y, (key, title, suffix, active, command, count)) in totals.into_iter().enumerate() {
         let cell = row_within(area, y as u16);
         if cell.is_empty() {
             break;
         }
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                styled(format!(" {} ", y + 4), p.style(Role::Muted)),
+                styled(format!(" {key} "), p.style(Role::Muted)),
                 styled(
                     title,
-                    if matches!(
-                        (y, &app.loc.view),
-                        (0, View::AllTasks(_))
-                            | (1, View::AllFlows(_))
-                            | (2, View::Projects | View::ActiveProjects)
-                    ) {
+                    if active {
                         p.style(Role::Accent).bold().underlined()
                     } else {
                         p.style(Role::Text)
@@ -956,11 +938,7 @@ fn projects(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, p: &Palet
             cell,
         );
         if let Some(count) = count {
-            let count = if y == 0 {
-                format!("{count} open ")
-            } else {
-                format!("{count} ")
-            };
+            let count = format!("{count}{suffix} ");
             frame.render_widget(
                 Paragraph::new(styled(count, p.style(Role::Muted))).right_aligned(),
                 cell,
@@ -1227,7 +1205,7 @@ fn preview_content(
         ViewPreview::new("PREVIEW".into(), "No selection".into())
     } else if row[crate::tui::app::REGISTER_ROW_FIELD] == true {
         ViewPreview::new("PREVIEW".into(), REGISTER_ROW_LABEL.into())
-    } else if matches!(app.loc.view, View::Projects | View::ActiveProjects) {
+    } else if matches!(app.loc.view, View::Projects(_)) {
         project_preview(&input, &mut facts)
     } else if app.loc.view == View::ProjectFiles {
         file_preview(&input, &mut facts)
@@ -1325,7 +1303,7 @@ fn file_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
         FactKind::Task,
         "task",
         if owner.is_empty() {
-            "Project".into()
+            PROJECT_OWNER.into()
         } else {
             format!("{owner} {}", show(detail, "title"))
         },
@@ -1388,7 +1366,11 @@ fn event_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
     ViewPreview::new(
         format!(
             "EVENT · {}",
-            if owner.is_empty() { "Project" } else { &owner }
+            if owner.is_empty() {
+                PROJECT_OWNER
+            } else {
+                &owner
+            }
         ),
         format!(
             "{} {}",
@@ -1644,7 +1626,7 @@ fn task_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
                     .enumerate()
                     .map(|(index, opt)| format!("{} {}", index + 1, opt.as_str().unwrap_or("")))
                     .collect::<Vec<_>>()
-                    .join(" · "),
+                    .join(SEPARATOR),
             );
             for (index, opt) in options.iter().take(shown).enumerate() {
                 let text = opt.as_str().unwrap_or("");
@@ -1808,7 +1790,7 @@ fn leading_fact(content: &PreviewContent, view: &View) -> Option<(String, Vec<Sp
         let category = by_kind(FactKind::Category)?;
         let mut spans = category.spans.clone();
         if let Some(time) = by_kind(FactKind::Time) {
-            spans.push(Span::raw(" · "));
+            spans.push(Span::raw(SEPARATOR));
             spans.extend(time.spans.clone());
         }
         return Some(("category".into(), spans));
@@ -2210,6 +2192,24 @@ mod tests {
 
     fn joined(spans: &[Span<'static>]) -> String {
         spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn cut_spans_reserves_the_last_cell_at_a_span_boundary() {
+        let width = 17;
+        let spans = vec![
+            Span::raw("used 12"),
+            Span::raw("/50 rounds"),
+            Span::raw(" (r7)"),
+        ];
+        let cut = cut_spans(spans, width);
+        let cells = cut.iter().map(Span::width).sum::<usize>();
+        assert_eq!(joined(&cut), "used 12/50 round…");
+        assert_eq!(cells, 17);
+
+        let cut = cut_spans(vec![Span::raw("a"), Span::raw("b")], 1);
+        assert_eq!(joined(&cut), "…");
+        assert_eq!(cut.iter().map(Span::width).sum::<usize>(), 1);
     }
 
     #[test]

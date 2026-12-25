@@ -359,8 +359,10 @@ impl Inspector {
         let label = if self.show_older_notes {
             "Hide older notes".into()
         } else {
-            let noun = if older == 1 { "note" } else { "notes" };
-            format!("c add note · {older} older {noun}")
+            format!(
+                "c add note · {}",
+                crate::vocabulary::counted(older as u64, "older note")
+            )
         };
         Some(Entry::row(label, InspectorAction::OlderNotes))
     }

@@ -1,4 +1,4 @@
-use super::{ArgumentMapping, Editor, Field, FieldKind, Focus, Form, LINK_TYPES};
+use super::{ArgumentMapping, CHOICE_HINT, Editor, Field, FieldKind, Focus, Form, LINK_TYPES};
 use crate::vocabulary::{
     ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, kind_label, status_glyph,
     status_label,
@@ -177,14 +177,14 @@ impl Form {
                     true,
                 )
                 .choice(kinds)
-                .with_hint("←→ change"),
+                .with_hint(CHOICE_HINT),
                 Field::text("title", "Title", "", true).with_hint("required"),
                 Field::text("desc", "Description", "", false)
                     .with_multiline()
                     .with_hint("optional"),
                 Field::text("status", "Status", "planned", true)
                     .choice(statuses().iter().copied())
-                    .with_hint("←→ change"),
+                    .with_hint(CHOICE_HINT),
             ],
         );
         form.title = format!("New task in {label}");
@@ -266,7 +266,7 @@ impl Form {
                 format!("Move {id}"),
                 "move",
                 vec![
-                    Field::text("to_project", "Project", "", true).with_hint("←→ change"),
+                    Field::text("to_project", "Project", "", true).with_hint(CHOICE_HINT),
                     saved("parent", "Parent", false).with_hint("type to filter"),
                 ],
             ),
@@ -276,7 +276,7 @@ impl Form {
                 vec![
                     Field::text("archive_disposition", "Archived as", "completed", true)
                         .choice(ARCHIVE_DISPOSITIONS.iter().copied())
-                        .with_hint("←→ change"),
+                        .with_hint(CHOICE_HINT),
                     reason(),
                 ],
             ),
@@ -373,7 +373,7 @@ impl Form {
         let project = self.base["project"].as_str().expect("move source");
         self.fields[0] = Field::text("to_project", "Project", project, true)
             .choice(projects.iter().map(|(path, _)| path))
-            .with_hint("←→ change");
+            .with_hint(CHOICE_HINT);
         self.task.as_mut().expect("move form").projects = projects;
     }
 

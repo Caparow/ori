@@ -14,6 +14,7 @@ pub(super) use task::{
     status_choice,
 };
 
+pub(super) const CHOICE_HINT: &str = "←→ change";
 pub(super) const LINK_TYPES: [(&str, &str, bool); 5] = [
     ("Blocks", "block", false),
     ("Blocked by", "block", true),

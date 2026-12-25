@@ -1,6 +1,6 @@
 use super::animation::Animation;
 use super::{
-    app::{Start, View},
+    app::{ProjectSegment, Start, View},
     service::{EditLatest, Overview, Query, Reply, TaskWriteDetails, TaskWriteRequest},
     *,
 };
@@ -425,12 +425,18 @@ fn project_scope_keeps_numbered_navigation_and_segments() {
     assert!(matches!(app.loc.view, View::ProjectFiles));
     press(&mut app, KeyCode::Tab);
     assert!(app.loc.project.is_none());
-    assert!(matches!(app.loc.view, View::Projects));
+    assert!(matches!(
+        app.loc.view,
+        View::Projects(ProjectSegment::Registered)
+    ));
     press(&mut app, KeyCode::BackTab);
     assert_eq!(app.loc.project.as_deref(), Some("/work/Beta"));
     assert!(matches!(app.loc.view, View::Tree(_)));
     press(&mut app, KeyCode::Char('p'));
-    assert!(matches!(app.loc.view, View::Projects));
+    assert!(matches!(
+        app.loc.view,
+        View::Projects(ProjectSegment::Registered)
+    ));
     assert!(app.loc.project.is_none());
 }
 
@@ -3737,7 +3743,7 @@ fn timeline_uses_decision_resolution_and_work_status_labels_across_views() {
         ),
     ] {
         for (index, text) in [
-            app::event_label(&event),
+            app::event_summary(&event),
             app::row_title(&event, Some(jiff::Timestamp::UNIX_EPOCH)),
             app::event_detail(&event, None),
         ]
@@ -3860,12 +3866,7 @@ fn needs_you_caps_decisions_and_excludes_tasks_by_project_and_id() {
         .collect::<Vec<_>>();
     assert_eq!(
         group_names,
-        [
-            "Decisions  15 open, oldest first",
-            "Blocked  1",
-            "Waiting on a reply  1",
-            "In progress  1 top-level"
-        ]
+        ["Decisions", "Blocked", "Waiting on a reply", "In progress"]
     );
     assert_eq!(
         app.rows
@@ -5140,7 +5141,7 @@ fn refresh_burst(app: &mut App, reply: fn(&mut App, u64)) {
         let overview_only = app.inspector.is_none()
             && matches!(
                 app.loc.view,
-                View::Workspace | View::AllFlows(_) | View::Projects
+                View::Workspace | View::AllFlows(_) | View::Projects(ProjectSegment::Registered)
             );
         if !overview_only {
             burst_overview(app, start);
@@ -5393,7 +5394,7 @@ fn overview_views_refresh_after_burst() {
             burst_overview(&mut app, 0);
         }
         refresh_burst(&mut app, |_, _| {});
-        let field = if app.loc.view == View::Projects {
+        let field = if app.loc.view == View::Projects(ProjectSegment::Registered) {
             "open_tasks"
         } else {
             "revision"
@@ -6528,6 +6529,43 @@ fn focused_form_cursor_uses_accent() {
         assert_eq!(Some(cursor.fg), accent.fg, "{theme:?}");
         assert!(cursor.modifier.contains(accent.add_modifier), "{theme:?}");
     }
+}
+
+fn restore_subtitle(author: Value) -> String {
+    let mut app = ready();
+    app.rows[0]["archived"] = true.into();
+    let record = app.rows[0].clone();
+    app.write_on_task(form::TaskWrite::Restore).unwrap();
+    respond_to_task_write(
+        &mut app,
+        form::TaskWrite::Restore,
+        TaskWriteDetails {
+            record,
+            archive: Some(json!({"type":"archive","disposition":"completed",
+                "previous_status":"in-progress","author":author})),
+            ..TaskWriteDetails::default()
+        },
+    );
+    let Mode::Form(form) = app.mode else {
+        panic!("expected restore form")
+    };
+    form.subtitle.unwrap()
+}
+
+#[test]
+fn restore_subtitle_owner() {
+    assert_eq!(
+        restore_subtitle(json!({"kind":"owner"})),
+        "Archived as Completed by You. It returns as In progress."
+    );
+}
+
+#[test]
+fn restore_subtitle_agent() {
+    assert_eq!(
+        restore_subtitle(json!({"kind":"agent","agent":"reviewer"})),
+        "Archived as Completed by reviewer. It returns as In progress."
+    );
 }
 
 #[test]
@@ -7870,7 +7908,12 @@ fn selection_views() -> Vec<(&'static str, App)> {
             vec![json!({"project":PROJECT,"task_id":"F1",
             "title":"Run checks","state":"running"})],
         ),
-        ("6", View::Projects, None, vec![project_row(PROJECT)]),
+        (
+            "6",
+            View::Projects(ProjectSegment::Registered),
+            None,
+            vec![project_row(PROJECT)],
+        ),
         (
             "t",
             View::Tree(crate::tui::app::TaskFilter::All),
@@ -9606,6 +9649,20 @@ impl crate::native_client::OperationClient for ReviewClient {
 }
 
 #[tokio::test]
+async fn follow_reports_offline_before_retrying() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let task = tokio::spawn(changes::follow(1, tx));
+    let Some(changes::Update::Offline(message)) = rx.recv().await else {
+        panic!("expected an offline update");
+    };
+    assert_eq!(
+        message,
+        "Ori is not running on 127.0.0.1:1. Start it with ori serve. Retrying in 1s."
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn project_overview_skips_workspace_tasks() {
     service::overview(&ReviewClient, false).await.unwrap();
 }
@@ -9702,7 +9759,9 @@ fn review_projects_default() {
     press(&mut app, KeyCode::Char('6'));
     assert!(app.loc.view == View::ProjectFiles);
     press(&mut app, KeyCode::Char('p'));
-    assert!(app.loc.view == View::Projects && app.loc.project.is_none());
+    assert!(
+        app.loc.view == View::Projects(ProjectSegment::Registered) && app.loc.project.is_none()
+    );
 }
 #[test]
 fn review_projects_status() {
@@ -9790,6 +9849,18 @@ fn review_description_optional() {
 fn review_owner() {
     assert_eq!(app::author_label(&json!({"kind":"owner"})), "You");
 }
+#[test]
+fn tree_without_project_prompts() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(&mut app, json!({"projects":[]}), vec![]);
+    let input = Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+    if let Err(err) = event(&mut app, input, &vec![]) {
+        app.error(format!("{err:#}"));
+    }
+    assert_eq!(app.prompt.as_deref(), Some("Choose a project first"));
+    assert!(!app.error);
+}
+
 #[test]
 fn review_project_prompt() {
     let mut app = ready();
@@ -10027,7 +10098,7 @@ fn review_timeline_verbs() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(
-        app::event_label(&json!({"type":"artifact_add"})),
+        app::event_summary(&json!({"type":"artifact_add"})),
         "File added"
     );
 }
@@ -10221,7 +10292,11 @@ fn recheck_history_objects() {
 #[test]
 fn recheck_multiline_hits() {
     for (view, rows, index) in [
-        (app::View::Projects, vec![project_row(PROJECT)], 0),
+        (
+            app::View::Projects(ProjectSegment::Registered),
+            vec![project_row(PROJECT)],
+            0,
+        ),
         (
             app::View::AllFlows(app::FlowSegment::Active),
             vec![
@@ -15633,6 +15708,39 @@ fn log_refresh_keeps_selected_line() {
 }
 
 #[test]
+fn inbox_group_headings() {
+    let mut app = ready();
+    for (key, ids, more, heading) in [
+        ('2', &["Q1"][..], false, "Alpha · 1 open · oldest first"),
+        (
+            'v',
+            &["Q1"],
+            true,
+            "Alpha · 1 answered · more pages available",
+        ),
+        (
+            ']',
+            &["Q2"],
+            false,
+            "Alpha · 2 answered · newest answer first",
+        ),
+        ('v', &["Q1", "Q2"], false, "Alpha · 2 decisions"),
+    ] {
+        press(&mut app, KeyCode::Char(key));
+        let items = ids
+            .iter()
+            .map(|id| json!({"project":PROJECT,"id":id}))
+            .collect::<Vec<_>>();
+        respond(
+            &mut app,
+            json!({"items":items,"next_cursor":more.then_some("more")}),
+        );
+        let screen = render(&mut app, 120, 40).0;
+        assert!(screen.contains(&format!("── {heading} ──")), "{screen}");
+    }
+}
+
+#[test]
 fn answered_order_hint_requires_last_page() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('2'));
@@ -15770,7 +15878,7 @@ fn shell_roles_and_badge() {
             (View::Tree(app::TaskFilter::Current), "Tasks"),
             (View::AllTasks(app::TaskFilter::Current), "All tasks"),
             (View::AllFlows(app::FlowSegment::Active), "All flows"),
-            (View::Projects, "All projects"),
+            (View::Projects(ProjectSegment::Registered), "All projects"),
         ] {
             app.loc.project = matches!(view, View::Tree(_)).then(|| PROJECT.into());
             app.set_view(view);
@@ -15857,6 +15965,48 @@ fn branch_counts_and_work_order() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn history_wraps_the_recorded_instant_and_session_at_80_columns() {
+    let mut app = ready();
+    app.set_view(View::History);
+    app.loc.owner = json!({"id":"Q1","type":"decision","title":"Which light?"});
+    let recorded = "2026-12-17T22:23:40.930000000Z";
+    app.rows = vec![
+        json!({"type":"created","recorded_at":recorded,"event_id":"E1",
+               "author":{"kind":"agent","session":"review-session"}}),
+        json!({"type":"task_reopen","reason":"Needs review"}),
+    ];
+    press(&mut app, KeyCode::Char('i'));
+    let frame = render(&mut app, 80, 24).0;
+    let text = frame.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains(&format!(
+            "Recorded 2026-12-17 22:23:40 · {recorded} · session review-session"
+        )),
+        "{frame}"
+    );
+}
+
+#[test]
+fn history_wraps_the_reopen_reason_at_80_columns() {
+    let mut app = ready();
+    app.set_view(View::History);
+    app.loc.owner = json!({"id":"Q1","type":"decision","title":"Which light?"});
+    let reason = "New evidence from the field trial requires another review before we can confirm the decision.";
+    app.rows = vec![
+        json!({"type":"task_reopen","reason":reason}),
+        json!({"type":"created"}),
+    ];
+    let frame = render(&mut app, 80, 24).0;
+    let text = frame.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains(reason), "{frame}");
+    let mut lines = frame
+        .lines()
+        .skip_while(|line| !line.contains("New evidence"));
+    assert!(lines.nth(1).unwrap().contains("decision."), "{frame}");
+    assert!(lines.next().unwrap().contains("asked"), "{frame}");
 }
 
 #[test]
@@ -16810,7 +16960,9 @@ fn global_navigation_from_inspectors_uses_the_current_scope_and_keeps_history() 
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.inspector.as_ref().unwrap().record["id"], "T1");
     press(&mut app, KeyCode::Char('p'));
-    assert!(app.loc.view == View::Projects && app.loc.project.is_none());
+    assert!(
+        app.loc.view == View::Projects(ProjectSegment::Registered) && app.loc.project.is_none()
+    );
 }
 
 #[test]
@@ -20414,5 +20566,232 @@ mod wait_key_fits_the_width {
         let field = &row[row.find("await:").unwrap()..];
         assert!(field.ends_with('…'), "{screen}");
         assert_eq!(ratatui::text::Span::raw(field).width(), 33, "{screen}");
+    }
+}
+
+#[test]
+fn projects_segments_cycle_and_entry_points() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[{"project":PROJECT,"open_tasks":1},project_row("/work/Beta")],
+               "counts":{"attention":0,"open_decisions":0,"blocked":0,"open_tasks":1}}),
+        vec![],
+    );
+    press(&mut app, KeyCode::Char('P'));
+    let (screen, hits) = render(&mut app, 160, 40);
+    let rect = hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, Hit::Cmd(Command::Navigate(Navigation::ActiveProjects))))
+        .unwrap()
+        .0;
+    assert!(
+        screen
+            .lines()
+            .nth(rect.y as usize)
+            .unwrap()
+            .contains("6 All projects")
+    );
+    mouse(
+        &mut app,
+        &hits,
+        rect,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+
+    let check = |app: &App, registered: bool| {
+        assert_eq!(
+            app.status,
+            if registered {
+                "2 registered"
+            } else {
+                "1 with open work"
+            }
+        );
+        assert_eq!(app.rows.len(), if registered { 3 } else { 1 });
+        assert_eq!(
+            app.rows.last().unwrap()[app::REGISTER_ROW_FIELD] == true,
+            registered
+        );
+    };
+    check(&app, false);
+    for key in ['v', 'V', '6', 'p'] {
+        press(&mut app, KeyCode::Char(key));
+        check(&app, true);
+        press(&mut app, KeyCode::Char(if key == 'V' { 'V' } else { 'v' }));
+        check(&app, false);
+    }
+}
+
+#[test]
+fn rail_all_projects_opens_with_open_work() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[project_row(PROJECT)],"counts":{"attention":0,"open_decisions":0,"blocked":0,"open_tasks":3}}),
+        vec![],
+    );
+    press(&mut app, KeyCode::Char('P'));
+    let (screen, hits) = render(&mut app, 160, 40);
+
+    let rect = hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, Hit::Cmd(Command::Navigate(Navigation::ActiveProjects))))
+        .unwrap_or_else(|| panic!("{screen}"))
+        .0;
+    let rows = screen
+        .lines()
+        .skip(rect.y as usize - 2)
+        .take(3)
+        .map(|line| line.split_once('│').unwrap().0.trim())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "4 All tasks          3 open",
+            "5 All flows               0",
+            "6 All projects            1",
+        ]
+    );
+    mouse(
+        &mut app,
+        &hits,
+        rect,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert!(app.loc.view == View::Projects(ProjectSegment::Active));
+}
+
+#[test]
+fn workspace_count_labels() {
+    for (n, height, notice, footer) in [
+        (
+            1,
+            28,
+            "1 of 1 project unavailable",
+            "↓ 1 more row: Group 11",
+        ),
+        (
+            2,
+            26,
+            "2 of 2 projects unavailable",
+            "↓ 2 more rows: Group 10, Group 11",
+        ),
+    ] {
+        let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+        let projects = (0..n).map(|i|json!({"project":format!("/work/{i}"),"error":{"code":"not_found","message":"offline","fix":"Retry"}})).collect::<Vec<_>>();
+        overview_reply(
+            &mut app,
+            json!({"projects":projects,"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+            vec![],
+        );
+        assert!(
+            app.loc.owner["unavailable_notice"]
+                .as_str()
+                .unwrap()
+                .starts_with(notice)
+        );
+        let mut app = ready();
+        app.set_view(View::Workspace);
+        app.rows = (0..12).map(|i|json!({"id":format!("T{i}"),"title":"Task","section":format!("Group {i:02}"),"status":"blocked"})).collect();
+        assert!(render(&mut app, 160, height).0.contains(footer));
+    }
+}
+
+#[test]
+fn task_count_labels() {
+    for (n, notes, descendants, submit, moved) in [
+        (
+            1,
+            "1 older note",
+            "1 descendant",
+            "move 1 task",
+            "Moved 1 task to Beta",
+        ),
+        (
+            2,
+            "2 older notes",
+            "2 descendants",
+            "move 2 tasks",
+            "Moved 2 tasks to Beta",
+        ),
+    ] {
+        let mut app = ready();
+        let record = json!({"project":PROJECT,"id":"T1","title":"Inspect source","revision":4,"notes":vec![json!({"text":"Note"});app::RECENT_NOTES+n]});
+        app.open().unwrap();
+        respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+        assert_eq!(
+            app.inspector
+                .as_ref()
+                .unwrap()
+                .older_notes_entry()
+                .unwrap()
+                .text,
+            format!("c add note · {notes}")
+        );
+        press(&mut app, KeyCode::Char('m'));
+        let branch = (0..n)
+            .map(|i| json!({"id":format!("T{}",i+2),"title":"Child"}))
+            .collect();
+        respond_to_task_write(
+            &mut app,
+            form::TaskWrite::Move,
+            TaskWriteDetails {
+                record,
+                branch,
+                ..TaskWriteDetails::default()
+            },
+        );
+        let Mode::Form(form) = &app.mode else {
+            panic!("move form")
+        };
+        assert!(form.title.ends_with(descendants));
+        let screen = render(&mut app, 160, 40).0;
+        assert!(
+            footer_row(&screen).contains(submit) && !footer_row(&screen).contains("move 1 tasks"),
+            "{}",
+            footer_row(&screen)
+        );
+        let mut app = ready();
+        app.move_result = Some(form::MoveResult {
+            project: "/work/Beta".into(),
+            source: PROJECT.into(),
+            id: "B1".into(),
+            mapping: vec![("T1".into(), "B1".into(), "Task".into()); n],
+            scroll: 0,
+        });
+        app.set_layer(Layer::MoveResult, true);
+        assert!(render(&mut app, 120, 36).0.contains(moved));
+    }
+}
+
+#[test]
+fn project_and_flow_segments_at_regular_and_short_heights() {
+    let mut app = ready();
+    app.loc.project = None;
+    app.overview
+        .as_mut()
+        .unwrap()
+        .flows
+        .push(json!({"project":PROJECT,"state":"waiting","id":"T1","title":"Inspect source"}));
+    for width in [99, 100, 120] {
+        for height in [15, 36] {
+            app.set_view(View::Projects(ProjectSegment::Registered));
+            app.load(false);
+            let screen = render(&mut app, width, height).0;
+            assert!(
+                screen.contains("With open work") && screen.contains("All registered"),
+                "{screen}"
+            );
+            app.set_view(View::AllFlows(app::FlowSegment::All));
+            app.load(false);
+            let screen = render(&mut app, width, height).0;
+            assert!(screen.contains("Waiting"), "{screen}");
+            assert_eq!(
+                screen.contains("Waiting 1"),
+                height == 15 || width >= 100,
+                "{screen}"
+            );
+        }
     }
 }

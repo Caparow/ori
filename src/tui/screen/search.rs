@@ -1,6 +1,6 @@
 use super::{
-    Hit, Hits, WIDE_ROW_WIDTH, clean, editor_window, row_within, styled, task, task_label, tree,
-    workspace,
+    Hit, Hits, SEPARATOR, WIDE_ROW_WIDTH, clean, editor_window, row_within, styled, task,
+    task_label, tree, workspace,
 };
 use crate::tui::{
     app::{
@@ -152,9 +152,9 @@ const LIST_INSET: u16 = 3;
 const FIELD_COLUMN: u16 = 13;
 
 const SETTINGS_INSET: u16 = 2;
-const SETTINGS_SEPARATORS: u16 = 6;
-const SETTINGS_SEPARATOR_WIDTH: u16 = 3;
-const UNAVAILABLE_SOURCES_LABEL: &str = "Unavailable sources: ";
+const SETTINGS_SEPARATOR_COUNT: u16 = 2;
+const SEARCH_PROJECT_COLUMNS: u16 = 12;
+const SEARCH_PROJECT_MIN_WIDTH: u16 = 50;
 
 pub(super) fn render(
     frame: &mut Frame,
@@ -176,7 +176,7 @@ pub(super) fn render(
     let all = search.project().is_none();
     let project_label = |row: &serde_json::Value| {
         let path = row["project"].as_str().expect("search result project");
-        tree::summary_line(app.label(path), 11)
+        tree::summary_line(app.label(path), SEARCH_PROJECT_COLUMNS - 1)
     };
     let input = row_within(area, 1);
     let input = Rect::new(
@@ -201,13 +201,13 @@ pub(super) fn render(
 
     let settings = row_within(area, 2);
     let unavailable = (search.unavailable_sources > 0)
-        .then(|| format!("{UNAVAILABLE_SOURCES_LABEL}{}", search.unavailable_sources));
+        .then(|| crate::tui::app::unavailable_sources(search.unavailable_sources));
     let unavailable_width = unavailable
         .as_ref()
-        .map_or(0, |text| text.width() as u16 + SETTINGS_SEPARATOR_WIDTH);
+        .map_or(0, |text| text.width() as u16 + SEPARATOR.width() as u16);
     let scope_width = settings.width.saturating_sub(
         SETTINGS_INSET
-            + SETTINGS_SEPARATORS
+            + SETTINGS_SEPARATOR_COUNT * SEPARATOR.width() as u16
             + search.mode().width() as u16
             + search.closed().width() as u16
             + unavailable_width,
@@ -238,8 +238,8 @@ pub(super) fn render(
             x = settings.x + SETTINGS_INSET;
             spans = vec![Span::raw("  ")];
         } else if index != 0 {
-            spans.push(styled(" · ", p.style(Role::Muted)));
-            x += 3;
+            spans.push(styled(SEPARATOR, p.style(Role::Muted)));
+            x += SEPARATOR.width() as u16;
         }
         let width = (label.width() as u16).min(settings.right().saturating_sub(x));
         let span = if search.focus == focus && search.can_change_setting() {
@@ -254,7 +254,7 @@ pub(super) fn render(
         x += width;
     }
     if let Some(text) = unavailable {
-        spans.push(styled(" · ", p.style(Role::Muted)));
+        spans.push(styled(SEPARATOR, p.style(Role::Muted)));
         spans.push(styled(text, p.style(Role::Attention)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), settings);
@@ -345,7 +345,11 @@ pub(super) fn render(
         );
         y += 1;
     }
-    let project_width = if all && width >= 50 { 12 } else { 0 };
+    let project_width = if all && width >= SEARCH_PROJECT_MIN_WIDTH {
+        usize::from(SEARCH_PROJECT_COLUMNS)
+    } else {
+        0
+    };
     let task_indent = 1
         + search
             .results

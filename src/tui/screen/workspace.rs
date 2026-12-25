@@ -79,11 +79,11 @@ pub(super) fn id_column_width(rows: &[Value]) -> u16 {
 
 pub(super) fn more_rows(frame: &mut Frame, area: Rect, remaining: usize, p: &Palette) {
     if remaining > 0 {
-        let rows = if remaining == 1 { "row" } else { "rows" };
+        let rows = crate::vocabulary::counted(remaining as u64, "more row");
         text(
             frame,
             row_within(area, area.height.saturating_sub(1)),
-            &format!(" ↓ {remaining} more {rows}"),
+            &format!(" ↓ {rows}"),
             p.style(Role::Muted),
         );
     }
@@ -300,6 +300,16 @@ fn budget_spans(rounds: &str, p: &Palette) -> Vec<Span<'static>> {
     }
 }
 
+pub(super) fn flow_label(app: &App, state: FlowSegment) -> String {
+    let count = app.overview.as_ref().map_or(0, |data| {
+        data.flows
+            .iter()
+            .filter(|row| app.in_scope(row) && state.matches(row))
+            .count()
+    });
+    format!("{} {count}", state.label())
+}
+
 pub(super) fn flows(
     frame: &mut Frame,
     app: &App,
@@ -309,17 +319,7 @@ pub(super) fn flows(
     p: &DrawContext<'_>,
     now: Timestamp,
 ) {
-    let labels = FlowSegment::ALL.map(|state| {
-        format!(
-            "{} {}",
-            state.label(),
-            app.overview.as_ref().map_or(0, |data| data
-                .flows
-                .iter()
-                .filter(|row| app.in_scope(row) && state.matches(row))
-                .count())
-        )
-    });
+    let labels = FlowSegment::ALL.map(|state| flow_label(app, state));
     let tabs = FlowSegment::ALL
         .into_iter()
         .enumerate()
@@ -500,19 +500,8 @@ pub(super) fn projects(
     p: &DrawContext<'_>,
     _now: Timestamp,
 ) {
-    let open = app.loc.view == View::ActiveProjects;
-    let tabs = [
-        (
-            "With open work",
-            Hit::Cmd(Command::Navigate(Navigation::ActiveProjects)),
-            open,
-        ),
-        (
-            "All registered",
-            Hit::Cmd(Command::Navigate(Navigation::Projects)),
-            !open,
-        ),
-    ];
+    let tabs = crate::tui::app::PROJECT_SEGMENTS
+        .map(|(label, state, cmd)| (label, Hit::Cmd(cmd), app.loc.view == View::Projects(state)));
     let compact = is_short(frame.area());
     if compact {
         segment_header(frame, area, "All projects", &tabs, hits, p);
@@ -667,7 +656,7 @@ fn one_decimal(size: u64, unit: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::file_size;
+    use super::{file_size, more_rows};
     use serde_json::json;
 
     #[test]
@@ -682,6 +671,25 @@ mod tests {
             (1_000_000_000, "1000 MB"),
         ] {
             assert_eq!(file_size(&json!({"size": size})), expected, "{size}");
+        }
+    }
+
+    #[test]
+    fn remaining_row_labels() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let palette = crate::tui::theme::Theme::Terminal.palette();
+        for (remaining, expected) in [(1, "↓ 1 more row"), (2, "↓ 2 more rows")] {
+            let mut terminal = Terminal::new(TestBackend::new(20, 1)).unwrap();
+            let frame = terminal
+                .draw(|f| more_rows(f, f.area(), remaining, &palette))
+                .unwrap();
+            let text: String = frame
+                .buffer
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert_eq!(text.trim(), expected);
         }
     }
 }

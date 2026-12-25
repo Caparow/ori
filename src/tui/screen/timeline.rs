@@ -1,6 +1,6 @@
 use super::{
-    App, DrawContext, Frame, Hit, Hits, Line, Palette, Paragraph, Rect, Role, Span, Stylize,
-    Timestamp, Wrap, clean, is_short, row_within, styled,
+    App, DrawContext, Frame, Hit, Hits, Line, PROJECT_OWNER, Palette, Paragraph, Rect, Role,
+    SEPARATOR, Span, Stylize, Timestamp, Wrap, clean, is_short, row_within, styled,
     tree::{middle, summary_line},
 };
 use crate::tui::{Command, Navigation};
@@ -77,8 +77,6 @@ pub(super) fn subbar_summary(app: &App) -> SubbarControls {
         filters: summary,
     }
 }
-
-const PROJECT_OWNER: &str = "Project";
 
 fn target(item: &Value) -> String {
     crate::tui::app::event_target(item, item["task_id"].as_str().unwrap_or(PROJECT_OWNER))
@@ -232,9 +230,7 @@ pub(super) fn heading(
     width: u16,
     p: &DrawContext<'_>,
 ) -> (Line<'static>, Option<Line<'static>>) {
-    let actor = if item["author"]["kind"] == "owner" {
-        styled("You", p.actor_style(&item["author"]))
-    } else if item["author"].is_null() {
+    let actor = if item["author"].is_null() {
         styled("Unknown actor", p.actor_style(&item["author"]))
     } else {
         styled(
@@ -437,7 +433,7 @@ pub(super) fn event_metadata(app: &App, item: &Value) -> String {
         .iter()
         .filter_map(|key| item[key].as_str().map(|value| format!("{key} {value}")))
         .collect::<Vec<_>>()
-        .join(" · ");
+        .join(SEPARATOR);
     let status_keys = if status_keys.is_empty() {
         String::new()
     } else {
@@ -448,8 +444,8 @@ pub(super) fn event_metadata(app: &App, item: &Value) -> String {
     ))
 }
 
-fn details(app: &App, item: &Value, width: u16, p: &DrawContext<'_>) -> Paragraph<'static> {
-    let paragraph = Paragraph::new(event_metadata(app, item)).style(p.style(Role::Muted));
+pub(super) fn details(text: String, width: u16) -> Paragraph<'static> {
+    let paragraph = Paragraph::new(text);
     if width == 0 {
         paragraph
     } else {
@@ -687,7 +683,10 @@ impl Events<'_> {
                 || app.timeline_details(current_row.item),
                 |task| task.timeline_details,
             )
-            .then(|| details(app, current_row.item, extra_width, p));
+            .then(|| {
+                details(event_metadata(app, current_row.item), extra_width)
+                    .style(p.style(Role::Muted))
+            });
         let detail_height = technical.as_ref().map_or(0, |paragraph| {
             paragraph.line_count(extra_width).min(window) as u16
         });

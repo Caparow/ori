@@ -124,8 +124,8 @@ pub(super) fn move_result(frame: &mut Frame, app: &mut App, area: Rect, p: &Pale
     let result = app.move_result.as_ref().expect("move result");
     let area = area.inner(Margin::new(2, 1));
     let count = result.mapping.len();
-    let noun = if count == 1 { "task" } else { "tasks" };
-    let title = format!("Moved {count} {noun} to {}", app.label(&result.project));
+    let tasks = crate::vocabulary::counted(count as u64, "task");
+    let title = format!("Moved {tasks} to {}", app.label(&result.project));
     frame.render_widget(
         Paragraph::new(styled(title, p.style(Role::Text)).bold()),
         row_within(area, 0),

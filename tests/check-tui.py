@@ -1323,7 +1323,7 @@ def check_timeline(terminal, fixture, admin):
     details = " ".join(line.split("│")[0].strip() for line in after.splitlines())
     recorded = re.search(r"Recorded .*? · (\S+Z) · session (\S+)", details)
     assert recorded and recorded[2] == latest_note["author"]["session"], after
-    assert datetime.fromisoformat(recorded[1]) == datetime.fromisoformat(latest_note["recorded_at"]), after
+    assert recorded[1] == latest_note["recorded_at"], after
     check_capture(after, fixture, 120, technical=True)
     terminal.keys("i")
     terminal.gone(latest_note["event_id"])

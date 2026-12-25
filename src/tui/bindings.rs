@@ -663,11 +663,7 @@ fn local(app: &App) -> Vec<Binding> {
         };
     }
     match app.loc.view {
-        View::Workspace
-        | View::AllTasks(_)
-        | View::AllFlows(_)
-        | View::Projects
-        | View::ActiveProjects
+        View::Workspace | View::AllTasks(_) | View::AllFlows(_) | View::Projects(_)
             if app.overview.is_some() && app.projects.is_empty() =>
         {
             vec![REGISTER_HERE, QUIT]
@@ -760,7 +756,7 @@ fn local(app: &App) -> Vec<Binding> {
             }
             hints
         }
-        View::Projects | View::ActiveProjects => {
+        View::Projects(_) => {
             vec![PICKER_OPEN, REGISTER, SEGMENT]
         }
         View::Decision if app.loc.owner["resolution"] == "answered" => {
@@ -854,8 +850,8 @@ pub(super) fn can_retry(app: &App) -> bool {
         .and_then(|index| app.projects.get(index))
         .or(app.loc.project.as_ref())
         .is_some_and(|project| app.project_error(project).is_some());
-    let unreadable_row = matches!(app.loc.view, View::Projects | View::ActiveProjects)
-        && app.selected()["error"].is_object();
+    let unreadable_row =
+        matches!(app.loc.view, View::Projects(_)) && app.selected()["error"].is_object();
     let browse_error = view_error
         || app.loc.owner["unavailable_notice"].is_string()
         || project_error

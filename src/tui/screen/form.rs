@@ -1,9 +1,10 @@
 use super::{
-    Hit, Hits, Palette, Paragraph, Rect, Role, SELECTION_BAR_WIDTH, Stylize, TaskWrite, Wrap,
-    clean, cursor_line, editor_window, range, row_within, styled,
+    Hit, Hits, Palette, Paragraph, Rect, Role, SELECTION_BAR_WIDTH, SEPARATOR, Stylize, TaskWrite,
+    Wrap, clean, cursor_line, editor_window, range, row_within, styled,
 };
 use crate::tui::form::FormKind;
 use crate::tui::form::{FieldKind, Focus, Form};
+use crate::tui::theme::SELECTION_BAR;
 use crate::vocabulary::kind_label;
 use ratatui::{
     Frame,
@@ -13,6 +14,9 @@ use ratatui::{
     widgets::{Block, Padding},
 };
 use unicode_width::UnicodeWidthStr;
+
+const FORM_BODY_COLUMNS: u16 = 78;
+const ERROR_WRAP_COLUMNS: usize = 58;
 
 pub(super) fn line(frame: &mut Frame, area: Rect, text: &str, role: Role, p: &Palette) {
     frame.render_widget(Paragraph::new(styled(clean(text), p.style(role))), area);
@@ -100,7 +104,7 @@ pub(super) fn modal_height(form: &Form, available: u16) -> u16 {
     } else {
         error
             .lines()
-            .map(|line| line.width().div_ceil(58).max(1) as u16)
+            .map(|line| line.width().div_ceil(ERROR_WRAP_COLUMNS).max(1) as u16)
             .sum()
     };
     let total = if form.is_write(TaskWrite::Status) {
@@ -120,7 +124,8 @@ pub(super) fn form_view(
     focused: bool,
 ) {
     let area = super::workspace::below(area, 1);
-    let area = super::workspace::columns(area, 1, area.width.saturating_sub(2).min(78));
+    let area =
+        super::workspace::columns(area, 1, area.width.saturating_sub(2).min(FORM_BODY_COLUMNS));
     let title = format!(" {}", clean(&form.title));
     frame.render_widget(
         Paragraph::new(styled(title, p.style(Role::Text)).bold()),
@@ -401,7 +406,7 @@ pub(super) fn fields(
         );
         if let Some(hint) = field.hint {
             let width = hint.width() as u16;
-            let right = area.width.min(78);
+            let right = area.width.min(FORM_BODY_COLUMNS);
             if right > width + label.width() as u16 + 3 {
                 line(
                     frame,
@@ -422,7 +427,12 @@ pub(super) fn fields(
         if input_height == 0 {
             break;
         }
-        let input = Rect::new(area.x + 1, y + 1, inset.min(78), input_height);
+        let input = Rect::new(
+            area.x + 1,
+            y + 1,
+            inset.min(FORM_BODY_COLUMNS),
+            input_height,
+        );
         let cursor_style = p.style(Role::Accent);
         let mut scroll = 0;
         let value = if field.kind == FieldKind::Choice {
@@ -555,7 +565,11 @@ pub(super) fn fields(
                             cell,
                             &format!(
                                 "{}{id} {}",
-                                if index == selected { "▌" } else { " " },
+                                if index == selected {
+                                    SELECTION_BAR
+                                } else {
+                                    " "
+                                },
                                 row["title"].as_str().unwrap_or("")
                             ),
                             if index == selected {
@@ -587,7 +601,7 @@ pub(super) fn fields(
                         Some(format!("{id} {}", row["title"].as_str()?))
                     })
                     .collect::<Vec<_>>()
-                    .join(" · ");
+                    .join(SEPARATOR);
                 line(
                     frame,
                     row_within(tail, 0),
@@ -634,7 +648,7 @@ pub(super) fn render_focus_bar(frame: &mut Frame, area: Rect, p: &Palette) {
     if !area.is_empty() {
         frame.render_widget(
             Paragraph::new(styled(
-                "▌",
+                SELECTION_BAR,
                 p.style(Role::Canvas)
                     .patch(p.style(Role::Accent))
                     .remove_modifier(Modifier::UNDERLINED),

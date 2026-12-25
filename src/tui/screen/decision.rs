@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::app::author_label;
 
 const NARROW_CARD_LIMIT: u16 = 60;
 const BY_PREFIX: &str = "by ";
@@ -7,11 +8,7 @@ const PANEL_ROWS: u16 = 5;
 const ANSWER_LABEL: &str = "Answer  ";
 
 fn line(frame: &mut Frame, area: Rect, y: u16, value: &str, style: Style) {
-    let rect = row_within(area, y);
-    frame.render_widget(
-        Paragraph::new(styled(tree::summary_line(value, rect.width), style)),
-        rect,
-    );
+    workspace::text(frame, row_within(area, y), value, style);
 }
 
 fn remaining(area: Rect, y: u16) -> Rect {
@@ -214,7 +211,7 @@ pub(super) fn render(
     } else {
         &decision["asker"]
     };
-    let asker = author(asker_value);
+    let asker = author_label(asker_value);
     let title = wrapped(title, text.bold());
     let loaded = decision["detail_loaded"] == true;
     let expanded = app.decision_expanded && loaded;
@@ -275,7 +272,7 @@ pub(super) fn render(
     let notice_rows = notice
         .as_ref()
         .map_or(0, |(widget, max)| height(widget, area.width).min(*max));
-    let who = author(&decision["answerer"]);
+    let who = author_label(&decision["answerer"]);
     let when = decision["answered_at"]
         .as_str()
         .map_or_else(String::new, |at| {
@@ -331,7 +328,7 @@ pub(super) fn render(
                 .map_or_else(String::new, |at| super::super::time::relative(at, now));
             let message = format!(
                 "{} answered this decision {ago}, before your answer arrived.\nYour choice: “{choice}”",
-                author(&decision["answerer"])
+                author_label(&decision["answerer"])
             );
             (choice, wrapped(&message, text))
         });
@@ -475,13 +472,7 @@ pub(super) fn render(
     let bottom = section(rows.after_context);
     if !top.is_empty() && !bottom.is_empty() && !expanded {
         let rect = Rect::new(area.x - 1, top.y, area.width + 2, bottom.bottom() - top.y);
-        frame.buffer_mut().set_style(rect, p.box_fill());
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(p.style(Role::Faint)),
-            rect,
-        );
+        outline(frame, rect, Role::Faint, p);
     }
     if let Some((widget, _)) = notice {
         draw_text(frame, section(rows.notice), widget, notice_style);
@@ -595,13 +586,7 @@ pub(super) fn render(
             area.width + 2,
             after_answer.bottom() - before_answer.y,
         );
-        frame.buffer_mut().set_style(rect, p.box_fill());
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(p.style(Role::Success)),
-            rect,
-        );
+        outline(frame, rect, Role::Success, p);
     }
     let capacity = usize::from(rows.options);
     app.visible_options = 0;
@@ -807,12 +792,4 @@ fn option_window(selected: usize, len: usize, capacity: usize) -> (usize, usize)
     let indicators = usize::from(capacity > 1) + usize::from(start < last_page && capacity > 2);
     let start = start.max(selected.saturating_sub(capacity.saturating_sub(indicators + 1)));
     (start, (start + (capacity - indicators)).min(len))
-}
-
-fn author(value: &serde_json::Value) -> String {
-    if value["kind"] == "owner" {
-        "You".into()
-    } else {
-        super::super::app::author_label(value)
-    }
 }
