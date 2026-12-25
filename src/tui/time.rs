@@ -50,13 +50,10 @@ impl LocalTime {
     }
 
     pub fn exact_with_utc(&self, instant: &str) -> String {
-        match instant.parse::<Timestamp>() {
-            Ok(at) => format!(
-                "{} · {instant}",
-                at.to_zoned_datetime(self.zone.clone()).strftime("%F %T")
-            ),
-            Err(_) => instant.to_owned(),
-        }
+        self.zoned(instant).map_or_else(
+            || instant.to_owned(),
+            |at| format!("{} · {instant}", at.strftime("%F %T")),
+        )
     }
     pub fn period_input(&self, instant: &str) -> String {
         self.zoned(instant)
@@ -140,6 +137,7 @@ mod tests {
     #[test]
     fn exact_time_keeps_the_stored_utc_instant() {
         let time = LocalTime::new(TimeZone::UTC);
+        assert_eq!(time.exact_with_utc("2026-12-17"), "2026-12-17");
         for s in [
             "2026-12-17T22:23:40.930Z",
             "2026-12-17T22:23:40.930000000Z",

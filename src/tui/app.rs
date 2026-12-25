@@ -148,23 +148,15 @@ impl DecisionFilter {
 
 const MORE_PAGES: &str = "more pages available";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProjectSegment {
     Active,
     Registered,
 }
 
-pub(super) const PROJECT_SEGMENTS: [(&str, ProjectSegment, Command); 2] = [
-    (
-        "With open work",
-        ProjectSegment::Active,
-        Command::Navigate(Navigation::ActiveProjects),
-    ),
-    (
-        "All registered",
-        ProjectSegment::Registered,
-        Command::Navigate(Navigation::Projects),
-    ),
+pub(super) const PROJECT_SEGMENTS: [(&str, ProjectSegment); 2] = [
+    ("With open work", ProjectSegment::Active),
+    ("All registered", ProjectSegment::Registered),
 ];
 
 pub(super) const DECISION_SEGMENTS: [(&str, DecisionFilter); 3] = [
@@ -3173,8 +3165,10 @@ impl App {
             View::Projects(segment) => (
                 PROJECT_SEGMENTS
                     .iter()
-                    .position(|(_, state, _)| *state == segment),
-                PROJECT_SEGMENTS.map(|(_, _, cmd)| cmd).to_vec(),
+                    .position(|(_, state)| *state == segment),
+                PROJECT_SEGMENTS
+                    .map(|(_, s)| Command::Navigate(Navigation::Projects(s)))
+                    .to_vec(),
             ),
             _ => return Ok(()),
         };
@@ -3322,14 +3316,7 @@ impl App {
                     )
                 }
             }
-            Projects => self.location(
-                View::Projects(ProjectSegment::Registered),
-                None,
-                Value::Null,
-            ),
-            ActiveProjects => {
-                self.location(View::Projects(ProjectSegment::Active), None, Value::Null)
-            }
+            Projects(s) => self.location(View::Projects(s), None, Value::Null),
             Tree => self.scope_tasks(Some(scope.context(CHOOSE_PROJECT_FIRST)?)),
             ProjectFiles => {
                 let project = scope

@@ -1,4 +1,4 @@
-use super::app::{App, InspectorAction, Layer, Mode, TaskTab, View};
+use super::app::{App, InspectorAction, Layer, Mode, ProjectSegment, TaskTab, View};
 use super::{Command, Navigation};
 use crate::tui::form::{FieldKind, FormKind};
 use crossterm::event::KeyCode::{
@@ -107,7 +107,7 @@ binding_tables! {
             bind(Char('t'), "t", "project tasks", Run(Command::Navigate(Navigation::Tree))),
             bind(Char('A'), "A", "project files", Run(Command::Navigate(Navigation::ProjectFiles))),
         ];
-        PROJECTS: key = bind(Char('p'), "p", "projects", Run(Command::Navigate(Navigation::Projects)));
+        PROJECTS: key = bind(Char('p'), "p", "projects", Run(Command::Navigate(Navigation::Projects(ProjectSegment::Registered))));
         REGISTER: key = bind(Char('R'), "R", "register project", Run(Command::Navigate(Navigation::Register)));
         REGISTER_HERE: key = bind(Char('R'), "R", "register this directory", REGISTER.action);
         COMMANDS: key = bind(Char(':'),":","commands", Run(Command::Commands));

@@ -276,6 +276,13 @@ fn edit_selected(app: &mut App) {
     press(app, KeyCode::Char('e'));
 }
 
+fn files_tab(app: &mut App, reply: Value) {
+    app.open().unwrap();
+    respond(app, reply);
+    app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Files))
+        .unwrap();
+}
+
 fn render(app: &mut App, width: u16, height: u16) -> (String, Hits) {
     render_at(app, width, height, jiff::Timestamp::UNIX_EPOCH)
 }

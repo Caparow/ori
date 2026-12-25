@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::app::REGISTER_ROW_LABEL;
+use crate::tui::app::{ProjectSegment, REGISTER_ROW_LABEL};
 use crate::tui::bindings::{self, Action, Binding};
 use crossterm::event::KeyCode;
 use std::time::Instant;
@@ -508,7 +508,13 @@ fn subbar(
             .collect(),
         View::Projects(segment) => crate::tui::app::PROJECT_SEGMENTS
             .into_iter()
-            .map(|(label, state, cmd)| (label.to_owned(), Hit::Cmd(cmd), state == segment))
+            .map(|(label, state)| {
+                (
+                    label.to_owned(),
+                    Hit::Cmd(Command::Navigate(Navigation::Projects(state))),
+                    state == segment,
+                )
+            })
             .collect(),
         View::Tree(filter) | View::AllTasks(filter) => {
             let mut segments = crate::tui::app::TASK_SEGMENTS
@@ -914,7 +920,7 @@ fn projects(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, p: &Palet
             "All projects",
             "",
             matches!(&app.loc.view, View::Projects(_)),
-            Command::Navigate(Navigation::ActiveProjects),
+            Command::Navigate(Navigation::Projects(ProjectSegment::Active)),
             app.overview.as_ref().map(|_| app.projects.len() as u64),
         ),
     ];

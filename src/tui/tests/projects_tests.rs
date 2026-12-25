@@ -1179,11 +1179,8 @@ mod file_rows {
 
     fn inspector_files() -> App {
         let mut app = ready();
-        app.open().unwrap();
         let task = json!({"id":"T1","title":"Inspect source","project":PROJECT});
-        respond(&mut app, json!({"record":task,"page":{"items":[]}}));
-        app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Files))
-            .unwrap();
+        files_tab(&mut app, json!({"record":task,"page":{"items":[]}}));
         respond(&mut app, json!({"record":task,"page":{"items":files()}}));
         app
     }
@@ -1816,7 +1813,14 @@ fn projects_segments_cycle_and_entry_points() {
     let (screen, hits) = render(&mut app, 160, 40);
     let rect = hits
         .iter()
-        .find(|(_, hit)| matches!(hit, Hit::Cmd(Command::Navigate(Navigation::ActiveProjects))))
+        .find(|(_, hit)| {
+            matches!(
+                hit,
+                Hit::Cmd(Command::Navigate(Navigation::Projects(
+                    ProjectSegment::Active
+                )))
+            )
+        })
         .unwrap()
         .0;
     assert!(
@@ -1870,7 +1874,14 @@ fn rail_all_projects_opens_with_open_work() {
 
     let rect = hits
         .iter()
-        .find(|(_, hit)| matches!(hit, Hit::Cmd(Command::Navigate(Navigation::ActiveProjects))))
+        .find(|(_, hit)| {
+            matches!(
+                hit,
+                Hit::Cmd(Command::Navigate(Navigation::Projects(
+                    ProjectSegment::Active
+                )))
+            )
+        })
         .unwrap_or_else(|| panic!("{screen}"))
         .0;
     let rows = screen

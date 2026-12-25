@@ -773,13 +773,6 @@ fn log_append_keeps_the_task_scope_and_pins_the_named_file() {
     assert_eq!(app.toast.as_ref().unwrap().text, "Log entry appended.");
 }
 
-fn files_tab(app: &mut App, reply: Value) {
-    app.open().unwrap();
-    respond(app, reply);
-    app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Files))
-        .unwrap();
-}
-
 #[test]
 fn task_files_save_the_opened_revision_and_gate_the_digest() {
     let mut app = ready();

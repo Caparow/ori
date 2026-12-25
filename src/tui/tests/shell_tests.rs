@@ -1161,7 +1161,12 @@ mod shell_review {
         let (_, hits) = render(&mut app, 120, 9);
         assert!(
             hits.iter()
-                .filter(|(_, hit)| matches!(hit, Hit::Cmd(Command::Navigate(Navigation::Projects))))
+                .filter(|(_, hit)| matches!(
+                    hit,
+                    Hit::Cmd(Command::Navigate(Navigation::Projects(
+                        ProjectSegment::Registered
+                    )))
+                ))
                 .all(|(rect, _)| rect.bottom() <= 8)
         );
     }

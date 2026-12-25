@@ -500,8 +500,13 @@ pub(super) fn projects(
     p: &DrawContext<'_>,
     _now: Timestamp,
 ) {
-    let tabs = crate::tui::app::PROJECT_SEGMENTS
-        .map(|(label, state, cmd)| (label, Hit::Cmd(cmd), app.loc.view == View::Projects(state)));
+    let tabs = crate::tui::app::PROJECT_SEGMENTS.map(|(label, state)| {
+        (
+            label,
+            Hit::Cmd(Command::Navigate(Navigation::Projects(state))),
+            app.loc.view == View::Projects(state),
+        )
+    });
     let compact = is_short(frame.area());
     if compact {
         segment_header(frame, area, "All projects", &tabs, hits, p);

@@ -399,7 +399,10 @@ fn pagination_recovery_depends_only_on_the_service_code() {
 
 #[test]
 fn overview_lists_refresh_second_page_selection() {
-    for route in [Navigation::WorkspaceFlows, Navigation::Projects] {
+    for route in [
+        Navigation::WorkspaceFlows,
+        Navigation::Projects(ProjectSegment::Registered),
+    ] {
         let mut app = ready();
         app.activate(Command::Navigate(route)).unwrap();
         if !app.requests.is_empty() {
@@ -418,7 +421,7 @@ fn overview_lists_refresh_second_page_selection() {
             flows,
         );
         app.refresh_if_changed();
-        let register_row = usize::from(route == Navigation::Projects);
+        let register_row = usize::from(route == Navigation::Projects(ProjectSegment::Registered));
         assert_eq!(app.rows.len(), 100 + register_row);
         app.loc.index = 50;
         render(&mut app, 80, 24);
@@ -578,7 +581,7 @@ fn overview_views_refresh_after_burst() {
     for route in [
         Navigation::NeedsYou,
         Navigation::WorkspaceFlows,
-        Navigation::Projects,
+        Navigation::Projects(ProjectSegment::Registered),
     ] {
         let mut app = ready();
         press(&mut app, KeyCode::Char('p'));
