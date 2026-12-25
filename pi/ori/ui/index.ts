@@ -1,14 +1,14 @@
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Input, Key, matchesKey, parseKey, ScrollView, type TuiMouseEvent, type TUI } from "@earendil-works/pi-tui";
 import { input, ProjectService, READ_RETRY_MS, Refusal, transient, type Clients } from "ori-api";
-import { browse, inspect, UNREADABLE_TAB, moveTargets, projectName, scopeProject, viewLabel, tabAttention, unreadableProjects, workspaceAttention, initialRoute, NO_TASK_FILTERS, viewTabs, type Detail, type Route, type Row, type View } from "./browse.js";
+import { browse, inspect, REGISTER_ROW_TITLE, UNREADABLE_TAB, moveTargets, projectName, scopeProject, viewLabel, tabAttention, unreadableProjects, workspaceAttention, initialRoute, NO_TASK_FILTERS, viewTabs, type Detail, type Route, type Row, type View } from "./browse.js";
 import { accepts, adoptRevision, canEdit, draftKey, previousDraft, moveDraft, registerDraft, saveCopyDraft, review, stageChoice, startDraft, type Action, type Draft, type FieldSet, type Submission, type WorkbenchSession } from "./edit.js";
 import { Form } from "./form.js";
 import { FILTER_SHEETS } from "./filters.js";
 import { join } from "node:path";
 import { describe } from "./ledger.js";
 import { registrationDefault } from "./register.js";
-import { FLOW_MOTIONS, DECISION_SEGMENTS, FLOW_SEGMENTS, TASK_SEGMENTS, nextSegment, previousSegment, revisionLabel, shortestSuffixes } from "./vocabulary.js";
+import { clampIndex, cycle, FLOW_MOTIONS, DECISION_SEGMENTS, FLOW_SEGMENTS, TASK_SEGMENTS, editable, nextSegment, previousSegment, revisionLabel, shortestSuffixes } from "./vocabulary.js";
 import { fits, render, type ActionHint, type Page, type Hit, type Target, type Presentation } from "./render.js";
 
 export { createWorkbenchSession, type WorkbenchSession } from "./edit.js";
@@ -49,7 +49,16 @@ type Read = "list" | "follow" | "detail" | "older";
 type Command = ActionHint & { run(): void };
 
 const PALETTE_TASKS = 30;
+const PAGE_SCROLL_DIVISOR = 3;
 const UNREADABLE_CODES = ["unregistered_project", "project_unavailable"];
+const DRAFT_RESTORED = "Draft restored";
+const CHANGED_ELSEWHERE = "Changed elsewhere · draft kept";
+
+// The bytes a terminal sends for the keys a footer hint or a mouse action stands for.
+const INPUT = {
+  enter: "\r", ctrlS: "\x13", ctrlR: "\x12", backspace: "\x7f", f1: "\x1bOP", f2: "\x1bOQ",
+  up: "\x1b[A", down: "\x1b[B", pageUp: "\x1b[5~", pageDown: "\x1b[6~", tab: "\t", escape: "\x1b",
+} as const;
 
 export function createWorkbench(host: WorkbenchOptions) {
   const { session, tui, theme } = host;
@@ -100,7 +109,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (prior && (!latest || prior.revision !== latest.revision || !(form ? accepts(form.draft.action, latest) : canEdit(latest)))) {
       if (form?.draft.task) {
         form.stale = true;
-        message = "Changed elsewhere · draft kept";
+        message = CHANGED_ELSEWHERE;
       } else if (choice !== undefined) message = "Decision changed · choice discarded";
       choice = undefined;
       if (staged !== session.uncertain) staged = undefined;
@@ -171,7 +180,7 @@ export function createWorkbench(host: WorkbenchOptions) {
           result.rows.unshift(prior);
           index = 0;
         }
-        page.index = index >= 0 ? index : Math.max(0, Math.min(page.index, result.rows.length - 1));
+        page.index = index >= 0 ? index : clampIndex(page.index, result.rows.length);
         page.list = result;
         if (current()?.key !== prior?.key) {
           detail = undefined;
@@ -263,7 +272,7 @@ export function createWorkbench(host: WorkbenchOptions) {
   }
 
   function move(delta: number) {
-    const next = Math.max(0, Math.min(page.index + delta, page.list.rows.length - 1));
+    const next = clampIndex(page.index + delta, page.list.rows.length);
     if (delta === 1 && next === page.index && page.list.nextCursor) return older();
     if (next === page.index) return;
     page.index = next;
@@ -295,13 +304,13 @@ export function createWorkbench(host: WorkbenchOptions) {
     const draft = startDraft(action, project, record, detail?.record?.links ?? []);
     if (editedOption !== undefined) {
       draft.editedOption = editedOption;
-      draft.fields[0].value = detail!.record!.options[editedOption];
+      draft.fields[0].value = editable(detail!.record!.options[editedOption]);
       draft.dirty = true;
     }
     const { opened, restored } = openDraft(draft);
     choice = undefined;
     opened.stale = opened.draft.task?.revision !== record?.revision;
-    message = opened.stale ? "Changed elsewhere · draft kept" : restored ? "Draft restored" : "";
+    message = opened.stale ? CHANGED_ELSEWHERE : restored ? DRAFT_RESTORED : "";
   }
 
   // Opens the unsaved draft of the same action when there is one, else the new draft.
@@ -330,7 +339,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const labels = shortestSuffixes(registered);
     for (const path of registered) {
       add("Project", "Project  " + labels.get(path)! + "  " + path, () => {
-        if (!projectTabs().includes(path)) session.projects.push(path);
+        addProjectTab(path);
         switchProject(path);
       });
     }
@@ -374,7 +383,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const matches = paletteMatches();
     if (matchesKey(data, Key.f2)) palette = undefined;
     else if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
-      open.index = Math.max(0, Math.min(matches.length - 1, open.index + (matchesKey(data, Key.up) ? -1 : 1)));
+      open.index = clampIndex(open.index + (matchesKey(data, Key.up) ? -1 : 1), matches.length);
     } else if (matchesKey(data, Key.enter)) {
       const chosen = matches[open.index];
       if (!chosen) return;
@@ -390,7 +399,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const suggestion = registrationDefault(host.workingDirectory(), registered);
     const { restored } = openDraft(registerDraft(suggestion.path));
     choice = undefined;
-    message = restored ? "Draft restored" : suggestion.note;
+    message = restored ? DRAFT_RESTORED : suggestion.note;
   }
 
   async function startMove() {
@@ -408,7 +417,7 @@ export function createWorkbench(host: WorkbenchOptions) {
       }
       const { opened, restored } = openDraft(moveDraft(record.project, record, targets));
       opened.stale = opened.draft.task?.revision !== record.revision;
-      message = opened.stale ? "Changed elsewhere · draft kept" : restored ? "Draft restored" : "";
+      message = opened.stale ? CHANGED_ELSEWHERE : restored ? DRAFT_RESTORED : "";
     } catch (error) {
       message = describe(error);
     }
@@ -427,7 +436,7 @@ export function createWorkbench(host: WorkbenchOptions) {
       message = "Choose a stored file";
       return;
     }
-    message = openDraft(saveCopyDraft(file, join(host.workingDirectory(), file.name))).restored ? "Draft restored" : "";
+    message = openDraft(saveCopyDraft(file, join(host.workingDirectory(), file.name))).restored ? DRAFT_RESTORED : "";
   }
 
   function writable() {
@@ -455,7 +464,7 @@ export function createWorkbench(host: WorkbenchOptions) {
       message = "Saved " + response.id + (response.revision === undefined ? "" : " · " + revisionLabel(response.revision));
       page.scroll = 0;
       if (response.opens) {
-        if (!projectTabs().includes(response.opens)) session.projects.push(response.opens);
+        addProjectTab(response.opens);
         history.push(page);
         show(emptyPage({ ...page.route, project: response.opens, fileProject: undefined, task: undefined }));
       }
@@ -568,7 +577,7 @@ export function createWorkbench(host: WorkbenchOptions) {
   function activate(item: Row) {
     if (item.target.kind === "register") startRegister();
     else if (page.route.view === "Projects") {
-      if (!projectTabs().includes(item.project)) session.projects.push(item.project);
+      addProjectTab(item.project);
       history.length = 0;
       show(emptyPage({ ...initialRoute(item.project), view: "Tasks" }));
     } else if (!page.expanded) {
@@ -597,6 +606,10 @@ export function createWorkbench(host: WorkbenchOptions) {
 
   function projectTabs() {
     return [undefined, ...(pinned ? [pinned] : []), ...session.projects];
+  }
+
+  function addProjectTab(path: string) {
+    if (!projectTabs().includes(path)) session.projects.push(path);
   }
 
   function switchProject(project: string | undefined) {
@@ -631,7 +644,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const picker = route.view === "Projects";
     if (picker && item?.target.kind !== "register") add("Project", "", "Register project…", startRegister);
     if (item) {
-      const label = picker ? (item.target.kind === "register" ? "Register project…" : "Use project") : !page.expanded ? "Open detail"
+      const label = picker ? (item.target.kind === "register" ? REGISTER_ROW_TITLE : "Use project") : !page.expanded ? "Open detail"
         : opensTask(item) ? "Open task" : "Back to list";
       add("Open", "Enter", label, () => activate(item));
     }
@@ -683,8 +696,8 @@ export function createWorkbench(host: WorkbenchOptions) {
         const tabs = projectTabs();
         if (tabs.length > 1) {
           const active = tabs.indexOf(route.project);
-          add("View", "Tab", "Next project", () => switchProject(tabs[(active + 1) % tabs.length]));
-          add("View", "Shift+Tab", "Previous project", () => switchProject(tabs[(active + tabs.length - 1) % tabs.length]));
+          add("View", "Tab", "Next project", () => switchProject(tabs[cycle(active, 1, tabs.length)]));
+          add("View", "Shift+Tab", "Previous project", () => switchProject(tabs[cycle(active, -1, tabs.length)]));
           if (route.project && route.project !== pinned) {
             const index = session.projects.indexOf(route.project);
             add("View", "Shift+P", "Close project tab", () => {
@@ -756,7 +769,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const delta = key === "up" || key === "k" ? -1 : key === "down" || key === "j" ? 1 : 0;
     if (delta || key === "home" || key === "end") {
       const index = (position: number, count: number) => key === "home" ? 0 : key === "end" ? count - 1 : position + delta;
-      if (menu) menu.index = Math.max(0, Math.min(menu.items.length - 1, index(menu.index, menu.items.length)));
+      if (menu) menu.index = clampIndex(index(menu.index, menu.items.length), menu.items.length);
       else if (page.expanded) page.scroll = Math.max(0, index(page.scroll, Number.MAX_SAFE_INTEGER));
       else move(index(page.index, page.list.rows.length) - page.index);
       return;
@@ -779,42 +792,42 @@ export function createWorkbench(host: WorkbenchOptions) {
 
   type Hint = [label: string, input: string | ((column: number) => string)];
   function footer(): Hint[] {
-    const close: Hint = ["⎋ close", "\x1b"];
-    const cancel: Hint = ["⌫ cancel", "\x7f"];
-    const leave: Hint = ["F2 back", "\x1bOQ"];
-    const vertical = (column: number) => column === 0 ? "\x1b[A" : "\x1b[B";
+    const close: Hint = ["⎋ close", INPUT.escape];
+    const cancel: Hint = ["⌫ cancel", INPUT.backspace];
+    const leave: Hint = ["F2 back", INPUT.f2];
+    const vertical = (column: number) => column === 0 ? INPUT.up : INPUT.down;
     const select: Hint = ["↑↓ select", vertical];
-    const scroll: Hint = ["⇞⇟ scroll", column => column === 0 ? "\x1b[5~" : "\x1b[6~"];
+    const scroll: Hint = ["⇞⇟ scroll", column => column === 0 ? INPUT.pageUp : INPUT.pageDown];
     if (write) return [close];
-    if (palette) return [["↵ run", "\r"], select, leave, close];
-    if (menu) return [select, ["→/↵ run", "\r"], ["← back", "\x1bOP"], close];
-    if (search) return [["↵ search", "\r"], leave, close];
+    if (palette) return [["↵ run", INPUT.enter], select, leave, close];
+    if (menu) return [select, ["→/↵ run", INPUT.enter], ["← back", INPUT.f1], close];
+    if (search) return [["↵ search", INPUT.enter], leave, close];
     if (filters) {
-      const reset: Hint[] = FILTER_SHEETS[page.route.view]?.reset ? [["⌃R reset", "\x12"]] : [];
-      return [["⌃S apply", "\x13"], ...reset, ["⇥ field", "\t"], leave, close];
+      const reset: Hint[] = FILTER_SHEETS[page.route.view]?.reset ? [["⌃R reset", INPUT.ctrlR]] : [];
+      return [["⌃S apply", INPUT.ctrlS], ...reset, ["⇥ field", INPUT.tab], leave, close];
     }
-    if (abandoning) return [["⌃S abandon", "\x13"], cancel, close];
-    if (staged === session.uncertain && staged) return [["⌃S retry", "\x13"], ["d abandon", "d"], cancel, close];
-    if (staged) return [["⌃S confirm", "\x13"], ["←/⌫ back", "\x7f"], close];
+    if (abandoning) return [["⌃S abandon", INPUT.ctrlS], cancel, close];
+    if (staged === session.uncertain && staged) return [["⌃S retry", INPUT.ctrlS], ["d abandon", "d"], cancel, close];
+    if (staged) return [["⌃S confirm", INPUT.ctrlS], ["←/⌫ back", INPUT.backspace], close];
     if (form) {
-      const hints: Hint[] = [form.stale ? ["⌃R adopt latest", "\x12"] : ["⌃S review", "\x13"]];
-      if (form.multiple) hints.push(["⇥ field", "\t"]);
+      const hints: Hint[] = [form.stale ? ["⌃R adopt latest", INPUT.ctrlR] : ["⌃S review", INPUT.ctrlS]];
+      if (form.multiple) hints.push(["⇥ field", INPUT.tab]);
       return [...hints, leave, close];
     }
-    if (choice !== undefined) return [["↑↓ choose", vertical], ["e edit", "e"], ["w answer", "w"], ["⌃S review", "\x13"], cancel, close];
+    if (choice !== undefined) return [["↑↓ choose", vertical], ["e edit", "e"], ["w answer", "w"], ["⌃S review", INPUT.ctrlS], cancel, close];
     const hints: Hint[] = [];
     const available = actions();
     function add(key: string, label: string) {
       if (available.some(item => item.key === key)) hints.push([label, key]);
     }
-    if (page.route.view === "Projects") hints.push(["→/↵ open", "\r"], select);
+    if (page.route.view === "Projects") hints.push(["→/↵ open", INPUT.enter], select);
     else {
       if (page.expanded) {
         const item = current();
-        if (item && opensTask(item)) hints.push(["→/↵ task", "\r"]);
+        if (item && opensTask(item)) hints.push(["→/↵ task", INPUT.enter]);
         hints.push(scroll);
       } else {
-        if (current()) hints.push(["↵ detail", "\r"]);
+        if (current()) hints.push(["↵ detail", INPUT.enter]);
         hints.push(select, ["1–6 views", "1"]);
       }
       add("!", "! retry");
@@ -836,8 +849,8 @@ export function createWorkbench(host: WorkbenchOptions) {
       add("c", "c note");
       add("m", "m move");
     }
-    if (page.expanded || history.length) hints.push([page.expanded || page.route.view === "Projects" ? "←/⌫ back" : "⌫ back", "\x7f"]);
-    return [...hints, ["r refresh", "r"], ["? actions", "\x1bOP"], close];
+    if (page.expanded || history.length) hints.push([page.expanded || page.route.view === "Projects" ? "←/⌫ back" : "⌫ back", INPUT.backspace]);
+    return [...hints, ["r refresh", "r"], ["? actions", INPUT.f1], close];
   }
 
   function handleInput(data: string) {
@@ -867,7 +880,7 @@ export function createWorkbench(host: WorkbenchOptions) {
           refresh();
         } else filters.handleInput(data);
       } else if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
-        const delta = Math.max(1, Math.floor(previousHeight / 3));
+        const delta = Math.max(1, Math.floor(previousHeight / PAGE_SCROLL_DIVISOR));
         page.scroll = Math.max(0, page.scroll + (matchesKey(data, Key.pageUp) ? -delta : delta));
       } else if (form || staged || choice !== undefined) editInput(data);
       else navigate(data);
@@ -887,16 +900,16 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (target.kind === "scope") return switchProject(projectTabs()[target.index]);
     if (target.kind === "menu" && palette) {
       palette.index = target.index;
-      return handleInput("\r");
+      return handleInput(INPUT.enter);
     }
     if (target.kind === "menu" && menu) {
       menu.index = target.index;
-      return handleInput("\r");
+      return handleInput(INPUT.enter);
     }
     if (target.kind === "choice" && (choice !== undefined || actions().some(item => item.key === "o"))) choose(target.index);
     if (target.kind === "tab") openView(viewTabs(scopeProject(page.route))[target.index]);
     if (target.kind === "row") {
-      if (target.index === page.index) return handleInput("\r");
+      if (target.index === page.index) return handleInput(INPUT.enter);
       move(target.index - page.index);
     }
     redraw();
@@ -904,7 +917,7 @@ export function createWorkbench(host: WorkbenchOptions) {
 
   function wheel(target: Target, delta: number) {
     if (write) return;
-    if (menu || choice !== undefined) return handleInput(delta > 0 ? "\x1b[B" : "\x1b[A");
+    if (menu || choice !== undefined) return handleInput(delta > 0 ? INPUT.down : INPUT.up);
     if (target.kind === "row" || target.kind === "list") move(Math.sign(delta));
     else if (target.kind === "reader" || target.kind === "choice") page.scroll = Math.max(0, page.scroll + delta);
     redraw();

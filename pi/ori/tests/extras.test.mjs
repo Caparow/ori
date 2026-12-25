@@ -8,7 +8,7 @@ import { readTask } from "../dist/ui/ledger.js";
 import { createWorkbenchSession } from "../dist/ui/index.js";
 import { registrationDefault } from "../dist/ui/register.js";
 import { workspaceAttention } from "../dist/ui/browse.js";
-import { add, end, enter, esc, owner, save, registerProject, startFlow, ui } from "./ui-support.mjs";
+import { add, back, down, end, enter, esc, f2, isSelected, owner, save, registerProject, startFlow, saveReviewed, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 const register = (fx, name) => registerProject(fx, join(fx.dir, name), name.toUpperCase());
@@ -156,8 +156,8 @@ test("a saved copy names an overwrite and linked files offer none", async t => {
   await view.ready("Save to local path");
   view.send(save);
   await view.ready("Replaces the existing file");
-  view.send("\x7f");
-  view.send("\x1bOQ");
+  view.send(back);
+  view.send(f2);
   assert.equal(await readFile(join(out, "blob.bin"), "utf8"), "old");
   const linked = join(fx.dir, "out3");
   await mkdir(linked);
@@ -175,9 +175,45 @@ test("a saved copy names an overwrite and linked files offer none", async t => {
 });
 
 async function selectRow(view, title, loaded = "e edit") {
-  for (let i = 0; i < 12 && !view.screen().split("\n").some(line => line.includes("▌") && line.includes(title)); i++) view.send("\x1b[B");
+  for (let i = 0; i < 12 && !isSelected(view.screen(), title); i++) view.send(down);
   await view.ready(loaded);
 }
+
+test("reopening an unsaved move draft says it was restored", async t => {
+  const fx = await fixture(t);
+  const { client, project } = fx;
+  const alpha = await add(client, project, "Alpha", { status: "in-progress" });
+  await add(client, project, "Bravo", { status: "in-progress" });
+  await add(client, project, "Cargo", { parent: alpha.id });
+  const view = ui(t, fx);
+  await view.ready("Alpha");
+  view.send("4");
+  await view.ready("[Tasks]");
+  await selectRow(view, "Cargo");
+  view.send("m");
+  await view.ready("Find a parent");
+  assert(!view.screen().includes("Draft restored"), view.screen());
+  view.send(..."brav", f2);
+  await view.ready("e edit");
+  view.send("m");
+  await view.ready("Find a parent");
+  assert(view.screen().includes("Draft restored"), view.screen());
+  assert(view.screen().includes("brav"), view.screen());
+});
+
+test("reopening an unsaved registration draft says it was restored in place of the path note", async t => {
+  const fx = await fixture(t);
+  const view = ui(t, fx);
+  await view.ready("Nothing needs you right now");
+  view.send(":", ..."Register project", enter);
+  await view.ready("Already registered as " + fx.project);
+  assert(!view.screen().includes("Draft restored"), view.screen());
+  view.send(..."/x", f2);
+  await view.ready("Nothing needs you right now");
+  view.send(":", ..."Register project", enter);
+  await view.ready("Draft restored");
+  assert(!view.screen().includes("Already registered as"), view.screen());
+});
 
 test("a task moves under another task", async t => {
   const fx = await fixture(t);
@@ -196,9 +232,7 @@ test("a task moves under another task", async t => {
   await view.ready("New parent");
   assert(view.screen().includes(bravo.id), view.screen());
   assert(!view.screen().includes(cargo.id + "  Cargo"), view.screen());
-  view.send(save);
-  await view.ready("Review");
-  view.send(save);
+  await saveReviewed(view);
   await until(async () => (await readTask(client, project, cargo.id)).task.parent === bravo.id, "moved");
 });
 

@@ -3,11 +3,11 @@ import test from "node:test";
 import { DecisionService, TaskService, Author, Answer_Literal } from "ori-api";
 import { answer } from "../dist/watches.js";
 import { fixture } from "../../tests/fixture.mjs";
+import { owner } from "./ui-support.mjs";
 
 test("a parent closed during timeline verification disqualifies an otherwise unchanged decision", async t => {
   const f = await fixture(t);
   const { project, client } = f;
-  const owner = new Author("owner", undefined, undefined);
   const { task: root } = await client.tasks.taskAddJson(
     TaskService.methods.taskadd.In.fromPlain({ project, title: "Parent", type: "task", author: owner }),
   );

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { input, DecisionService, TaskService, Answer_Choice } from "ori-api";
-import { add, enter, left, owner, right, startFlow, ui } from "./ui-support.mjs";
+import { join } from "node:path";
+import { createWorkbenchSession } from "../dist/ui/index.js";
+import { add, back, enter, f1, f2, left, owner, registerProject, right, shiftTab, startFlow, tab, ui } from "./ui-support.mjs";
 import { fixture } from "../../tests/fixture.mjs";
 
 
@@ -91,6 +93,48 @@ test("segments cycle with v and show counts", async t => {
   assert(!view.screen().includes("Filter"), view.screen());
 });
 
+test("segments wrap from the last to the first and back", async t => {
+  const fx = await fixture(t);
+  await startFlow(fx.client, fx.project, "Running one");
+  await startFlow(fx.client, fx.project, "Waiting one", "crew");
+  const view = ui(t, fx);
+  await view.ready("Running one");
+  view.send("5");
+  await view.ready("Active (2)");
+  view.send("V");
+  await view.ready("All (2)");
+  view.send("v");
+  await view.ready("Active (2)");
+});
+
+test("project tabs wrap from the first to the last and back", async t => {
+  const fx = await fixture(t);
+  const second = await registerProject(fx, join(fx.dir, "second"), "SECOND");
+  const session = createWorkbenchSession();
+  session.projects.push(second);
+  const view = ui(t, fx, { session });
+  await view.ready("[project");
+  view.send(shiftTab);
+  await view.ready("[All Projects]");
+  view.send(shiftTab);
+  await view.ready("[second]");
+  view.send(tab);
+  await view.ready("[All Projects]");
+});
+
+test("a single choice field with no value steps from before its first choice", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Crack", { type: "defect", status: "in-progress" });
+  const view = ui(t, fx);
+  await view.ready("Crack");
+  view.send("4");
+  await view.ready("e edit");
+  view.send("e", tab, tab, tab, tab, tab);
+  await view.ready("Severity");
+  view.send(left);
+  await view.ready("←  High  →");
+});
+
 test("task keys match the web and the TUI", async t => {
   const fx = await fixture(t);
   const { project, client } = fx;
@@ -106,19 +150,19 @@ test("task keys match the web and the TUI", async t => {
     ["x", "Archive branch"], ["L", "Append root log"], ["N", "New task"]]) {
     view.send(key);
     assert(view.screen().includes(heading + "  ·"), key + "\n" + view.screen());
-    view.send("\x1bOQ");
+    view.send(f2);
     await view.ready("e edit");
   }
   view.send("a");
   assert(view.screen().includes("Actions"), view.screen());
-  view.send("\x1bOP");
+  view.send(f1);
   const reader = ui(t, fx);
   await reader.ready("Which?");
   reader.send(enter);
   await reader.ready("1–9 choose");
   reader.send("a");
   assert(reader.screen().includes("w  Write answer"), reader.screen());
-  reader.send("\x7f", "w");
+  reader.send(back, "w");
   await reader.ready("Write answer");
   assert(decision.id);
   await client.decisions.taskAnswerJson(input(DecisionService.methods.taskanswer.In, {

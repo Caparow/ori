@@ -5,7 +5,7 @@ import { ArtifactChange, Daemon, EventData_File, EventData_Pass, EventData_Updat
 import { readTask } from "../dist/ui/ledger.js";
 import { inspect } from "../dist/ui/browse.js";
 import { fixture, until } from "../../tests/fixture.mjs";
-import { add, back, down, end, enter, esc, f2, home, owner, right, save, ui } from "./ui-support.mjs";
+import { add, back, down, end, enter, esc, f2, f4, home, left, owner, pageDown, right, save, ui } from "./ui-support.mjs";
 
 test("Esc dismisses any layer and preserves edited text", async t => {
   const fx = await fixture(t);
@@ -56,7 +56,7 @@ test("Esc during save keeps the exact request for explicit retry", async t => {
   await first.ready("Gate?");
   first.send("w", ..."West", save, save);
   await until(() => calls.length, "answer pending");
-  first.send("\x1bOS");
+  first.send(f4);
   assert(first.screen().includes("Saving…"));
   assert.equal(calls.length, 1);
   assert(!calls[0].signal.aborted);
@@ -235,7 +235,7 @@ test("Back from a complete event restores the preview and scroll without loading
   await ready("Nothing needs you right now");
   send("3");
   await ready("Sample 0");
-  send("\x1b[6~", "\x1b[6~");
+  send(pageDown, pageDown);
   const preview = screen();
   assert(!preview.includes("Sample 0"));
   send(enter);
@@ -344,7 +344,6 @@ test("left backs out and right opens from actions, expanded events and the proje
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Inspect the locks");
   const { ready, send, screen } = ui(t, fx);
-  const left = "\x1b[D";
   await ready("Nothing needs you right now");
   send("p");
   await ready("↵ open");
@@ -430,7 +429,7 @@ test("inline controls use painted rows, wheel direction and the current presenta
   click("F4 Maximize");
   await ready("F4 Restore");
   assert(screen().includes("3/3"));
-  send("\x1bOS");
+  send(f4);
   await ready("F4 Maximize");
   click("? actions");
   await ready("Open detail");
@@ -439,7 +438,7 @@ test("inline controls use painted rows, wheel direction and the current presenta
   send("X");
   click("⌃S review");
   await ready("⌃S confirm");
-  send("\x1bOS");
+  send(f4);
   await ready("⌃S confirm");
 });
 

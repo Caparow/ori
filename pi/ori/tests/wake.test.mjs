@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as pause } from "node:timers/promises";
 import { Journal } from "../dist/journal.js";
 import { creation, verify } from "../dist/watches.js";
 import { Wake } from "../dist/wake.js";
@@ -180,7 +181,7 @@ test("archived, moved and historical-parent decisions and staged notices stay si
 test("a missing journal receipt surfaces once even without any further events", async () => {
   const { wake, sent, warnings } = watcher(true, decision);
   wake.changed();
-  await new Promise(resolve => setTimeout(resolve, 1400));
+  await pause(1400);
   assert.equal(sent.length, 1);
   assert.equal(warnings.length, 1);
   wake.settled(false);
@@ -226,7 +227,7 @@ test("off, abort and shutdown each cancel pending read backoff", async () => {
     else if (mode === "abort") wake.settled(true);
     else lifetime.abort();
   }
-  await new Promise(resolve => setTimeout(resolve, 650));
+  await pause(650);
   assert.equal(reads, 6);
 });
 
@@ -236,6 +237,47 @@ function attempt(id) {
     customType: "ori-attempt-v1",
     data: [{ session, id, project: "/fixture", eventId: "answer-" + id }],
   };
+}
+
+for (const reset of ["interruption", "explicit retry", "successful read"]) {
+  test(reset + " restores the watch warning and initial retry delay", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let fail = true;
+    let reads = 0;
+    const { wake, journal, warnings, lifetime } = watcher(false, id => {
+      if (id === "A") {
+        reads++;
+        if (fail) throw new DOMException("slow", "TimeoutError");
+      }
+      return { ...decision(id), resolution: "open" };
+    });
+    t.after(() => lifetime.abort());
+    wake.changed();
+    await wake.boundary(boundary);
+    assert.match(warnings[0], /^Ori watch unavailable/);
+
+    if (reset === "explicit retry") {
+      journal.push(attempt("A"));
+      wake.retryUncertain(wake.uncertain);
+    } else {
+      if (reset === "interruption") wake.interrupted();
+      else {
+        fail = false;
+        t.mock.timers.tick(500);
+        await wake.boundary(boundary);
+        assert.equal(reads, 2);
+        fail = true;
+      }
+      wake.changed();
+    }
+    await wake.boundary(boundary);
+    assert.match(warnings[1], /^Ori watch unavailable/);
+    const before = reads;
+    t.mock.timers.tick(500);
+    await wake.boundary(boundary);
+    assert.equal(reads, before + 1);
+    assert.equal(warnings.length, 2);
+  });
 }
 
 test("permission is limited to uncertain keys known before confirmation and consumed once", async () => {

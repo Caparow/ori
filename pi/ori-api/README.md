@@ -9,7 +9,7 @@ Use Node 24, ES modules and TypeScript with `moduleResolution: "bundler"`. Build
 From the Ori repository root, run
 
 ```sh
-npm --prefix pi install
+npm --prefix pi install --no-package-lock
 npm --prefix pi pack -w ori-api --pack-destination "$PWD"
 ```
 

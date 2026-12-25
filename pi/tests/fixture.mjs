@@ -7,11 +7,14 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { Daemon, ProjectService } from "ori-api";
 
+const WAIT_MS = 10000;
+const POLL_MS = 20;
+
 export async function until(check, label) {
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + WAIT_MS;
   while (!(await check())) {
     assert(Date.now() < deadline, label);
-    await pause(20);
+    await pause(POLL_MS);
   }
 }
 

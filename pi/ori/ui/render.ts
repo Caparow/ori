@@ -1,10 +1,10 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { Markdown, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Input } from "@earendil-works/pi-tui";
+import { Markdown, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Input } from "@earendil-works/pi-tui";
 import { projectName, scopeProject, UNAVAILABLE_PROJECTS_LABEL, UNREADABLE_TAB, viewLabel, viewTabs, type Detail, type List, type Route, type Row } from "./browse.js";
 import type { FieldSet, Submission } from "./edit.js";
 import { FILTER_SHEETS } from "./filters.js";
 import type { Form } from "./form.js";
-import { DECISION_SEGMENTS, FLOW_SEGMENTS, RETRY_KEY, TASK_SEGMENTS, chipText, chipWord, type Chip, displayStatus, fileSourceLine, flowMark, FLOW_MOTIONS, flowRole, SPIN_FRAMES, bracketed, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
+import { DECISION_SEGMENTS, FLOW_SEGMENTS, RETRY_KEY, oneLine, plain, TASK_SEGMENTS, chipText, chipWord, type Chip, displayStatus, fileSourceLine, flowMark, FLOW_MOTIONS, flowRole, SPIN_FRAMES, bracketed, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
 
 export interface Page {
   route: Route;
@@ -63,13 +63,9 @@ function segmentLabel(segments: readonly { value: string; label: string }[], val
   return counts ? label + " (" + counts[value] + ")" : label;
 }
 
-function plain(text: string) {
-  return stripTerminalSequences(text).replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, " ");
-}
-
 // Clip before applying theme colours. A reset inside the text breaks the row highlight.
 function cell(text: string, width: number) {
-  const value = plain(text).replaceAll("\n", " ");
+  const value = oneLine(text);
   return visibleWidth(value) <= width ? value : sliceByColumn(value, 0, width - 1, true) + "…";
 }
 
@@ -77,7 +73,7 @@ function projectLabels(rows: Row[], registered: readonly string[]) {
   return shortestSuffixes([...registered, ...rows.map(row => row.project).filter(Boolean)]);
 }
 
-function windowStart(index: number, count: number, size: number) {
+export function windowStart(index: number, count: number, size: number) {
   return Math.max(0, Math.min(index - Math.floor(size / 2), count - size));
 }
 
@@ -334,7 +330,7 @@ function listRows(page: Page, theme: Theme, labels: Map<string, string>, width: 
   const scoped = scopeProject(page.route) !== undefined;
   const unreadableEntries = (list.unreadable ?? []).map(item => [
     ...wrapTextWithAnsi(item.headline, width - ROW_MARGIN).map(line => theme.fg("warning", line)),
-    ...wrapAtSeparators(item.message, width - ROW_MARGIN).map(line => theme.fg("muted", line)),
+    ...wrapAtSeparators(oneLine(item.message), width - ROW_MARGIN).map(line => theme.fg("muted", line)),
     theme.fg("muted", RETRY_HINT),
   ]);
   const unreadable = fitUnreadable(unreadableEntries, Math.max(height, unreadableRoom), theme.fg("muted", RETRY_HINT));
@@ -372,7 +368,7 @@ function listRows(page: Page, theme: Theme, labels: Map<string, string>, width: 
     }
     const indent = INDENT.repeat(Math.min(item.depth, MAX_INDENT_LEVELS));
     const lead = stacked ? "" : prefix + (labelText ? labelText + " ".repeat(COLUMN_GAP) : "");
-    const progress = (item.progress ? "  " + item.progress : "") + (item.assignee ? "  · " + item.assignee : "");
+    const progress = (item.progress ? "  " + item.progress : "") + (item.assignee ? "  · " + oneLine(item.assignee) : "");
     const titleRoom = width - visibleWidth(lead) - ROW_MARGIN;
     const title = item.target.kind === "project" ? labelOf(item) : item.title;
     const flow = item.flow;
@@ -396,7 +392,7 @@ function listRows(page: Page, theme: Theme, labels: Map<string, string>, width: 
       : theme.fg("muted", lead) + (item.context ? theme.fg("dim", text) : text)
         + (stateText ? tail.slice(0, tail.length - stateText.length) + chipColour(theme, chip, stateText, frame, undefined) : "")));
     if (item.subtitle && stacked) {
-      const [author, ...source] = item.subtitle.split("  ");
+      const [author, ...source] = oneLine(item.subtitle).split("  ");
       lines.push(paint(theme.fg("muted", fileSourceLine(author, source.join("  "), width - ROW_MARGIN))));
     }
   });
@@ -426,29 +422,30 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
   const lines: string[] = [];
   if (height <= 0) return { lines, choices, offset: 0, pinned: 0 };
   const wrap = (text: string) => wrapTextWithAnsi(plain(text), width);
-  const wrapPath = (text: string) => {
-    const value = plain(text);
+  const wrapOne = (text: string) => wrap(oneLine(text));
+  const wrapStyledPath = (value: string) => {
     if (visibleWidth(value) <= width) return [value];
     return wrapTextWithAnsi(value, width - PATH_INDENT.length).map((line, i) => (i ? PATH_INDENT : "") + line);
   };
+  const wrapPath = (text: string) => wrapStyledPath(plain(text));
   const heading = (text: string) => theme.bold(theme.fg("accent", text));
   if (review) {
     const shown = review.review.join("\n");
     lines.push(heading("Review"));
     if (!shown.includes(review.project)) lines.push(...wrapPath(review.project));
-    if (review.id && review.id !== review.project && !shown.includes(review.id)) lines.push(...wrap(review.id));
+    if (review.id && review.id !== review.project && !shown.includes(review.id)) lines.push(...wrapOne(review.id));
     for (const value of review.review) lines.push(...(value.includes(review.project) ? wrapPath(value) : wrap(value)));
   } else if (current) {
     const task = detail?.record?.task;
     const state = chipText(task ? statusChip(displayStatus({ type: task.type_, status: task.status, resolution: task.resolution, disposition: task.disposition })) : current.chip);
     const identity = [current.id, state, label ?? projectName(current.project)].filter(Boolean).join("  ·  ");
     if (!PROJECT_LIST_ROWS.includes(current.target.kind)) {
-      const metadata = wrap(identity);
+      const metadata = wrapOne(identity);
       if (height >= 2) pinned.push(theme.fg("accent", metadata[0]));
       lines.push(...metadata.slice(pinned.length).map(s => theme.fg("muted", s)));
     }
     const title = task?.title ?? current.title;
-    if (!titleShown || title !== current.title || current.target.kind === "project" || current.target.kind === "file") lines.push(...(current.target.kind === "project" ? wrapPath(title) : wrap(title)).map(s => theme.bold(s)));
+    if (!titleShown || title !== current.title || current.target.kind === "project" || current.target.kind === "file") lines.push(...(current.target.kind === "project" ? wrapPath(title) : wrapOne(title)).map(s => theme.bold(s)));
     if (!PROJECT_LIST_ROWS.includes(current.target.kind) && (choice !== undefined || page.expanded || label?.includes("/"))) {
       const path = wrapPath(current.project).map(s => theme.fg("muted", s));
       if (choice !== undefined && path.length + pinned.length + 1 < height) pinned.push(...path);
@@ -458,14 +455,14 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
     const labelWidth = Math.max(0, ...sections.filter(s => !s.markdown).map(s => visibleWidth(s.label)));
     for (const section of sections) {
       const shownChip = section.chip && framed(section.chip, screen.frame);
-      const text = shownChip ? chipColour(theme, shownChip, chipText(shownChip), screen.frame, undefined) : plain(section.body);
+      const text = shownChip ? chipColour(theme, shownChip, chipText(shownChip), screen.frame, undefined) : section.markdown ? plain(section.body) : oneLine(section.body);
       if (section.markdown) {
         lines.push("");
         if (section.label) lines.push(heading(section.label));
         lines.push(...prose(text, width, theme));
       } else {
         const prefix = section.label ? theme.fg("muted", section.label.padEnd(labelWidth) + "  ") : "";
-        if (section.location) lines.push(...wrapPath(prefix + text));
+        if (section.location) lines.push(...wrapStyledPath(prefix + text));
         else {
           const hanging = " ".repeat(visibleWidth(prefix));
           lines.push(...wrapTextWithAnsi(text, Math.max(1, width - hanging.length)).map((line, i) => (i ? hanging : prefix) + line));
@@ -479,7 +476,7 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
       const prefix = (selected ? "▸ " : "  ") + (i + 1) + "  ";
       const start = lines.length;
       const mark = i === 0 && open ? RECOMMENDED : record?.chosenOption === BigInt(i + 1) ? CHOSEN : "";
-      const text = mark ? plain(option) + "   " + mark : plain(option);
+      const text = mark ? oneLine(option) + "   " + mark : oneLine(option);
       for (const part of wrapTextWithAnsi(text, width - prefix.length)) {
         const line = (lines.length === start ? prefix : " ".repeat(prefix.length)) + part;
         lines.push(selected ? heading(line) : line);
@@ -653,7 +650,7 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
       }
       navigation += !full || i === active ? theme.fg("accent", theme.bold(tab)) : tab;
     });
-    lines.push(navigation + theme.fg("muted", "  " + plain(filter)));
+    lines.push(navigation + theme.fg("muted", "  " + oneLine(filter)));
   }
   const rule = muted("─".repeat(width));
   if (rows >= 14) {

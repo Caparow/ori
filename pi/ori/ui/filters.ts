@@ -4,7 +4,7 @@ import { SEARCH_FIELD_GROUPS, SEARCH_MODES, FLOW_FILTER_STATES, KIND_LABELS, STA
 
 const ANY: Choice = { value: "", label: "Any" };
 
-export const FILTERS_ACTION = "Filters";
+const FILTERS_ACTION = "Filters";
 
 function tasksSheet(filters: TaskFilters): FieldSet {
   return {
@@ -25,7 +25,7 @@ function appliedTasks(sheet: FieldSet): TaskFilters {
   return { type: type || undefined, status: status || undefined, flowState: flow || undefined, root: root === "true" };
 }
 
-export function filterLabels(filters: TaskFilters): string[] {
+function filterLabels(filters: TaskFilters): string[] {
   const labels: string[] = [];
   if (filters.type) labels.push(KIND_LABELS[filters.type]);
   if (filters.status) labels.push(STATUS_LABELS[filters.status]);

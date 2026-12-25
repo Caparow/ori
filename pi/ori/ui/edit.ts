@@ -19,7 +19,7 @@ import {
   type TaskReceipt,
 } from "ori-api";
 import {
-  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, KIND_LABELS, capitalised, LINK_TYPES, STATUS_LABELS, yesNoLabel, linkLabel, linkPeer,
+  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, KIND_LABELS, capitalised, LINK_TYPES, STATUS_LABELS, yesNoLabel, linkLabel, linkPeer, editable,
 } from "./vocabulary.js";
 
 export type Action = "New task" | "New child" | "New decision" | "Edit task" | "Change status"
@@ -90,9 +90,12 @@ const EDIT_SPECS: readonly EditSpec[] = [
   { key: "workingRevision", label: "Working revision", emptyAllowed: true, argument: workingRevision => ({ workingRevision }) },
 ];
 
-export function recordValue(task: TaskDetail, key: EditKey): string {
+// What the editor holds for a stored value: without control characters, so the terminal never receives them.
+// A field counts as edited only when its text differs from this, so an untouched field keeps its stored text.
+function recordValue(task: TaskDetail, key: EditKey): string {
   const value = task[key];
-  return value === undefined ? "" : String(value);
+  if (value === undefined) return "";
+  return editable(String(value));
 }
 
 function isFinding(task: TaskDetail): boolean {

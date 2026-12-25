@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { setTimeout as pause } from "node:timers/promises";
 import { join } from "node:path";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import { Answer_Choice, Daemon, input, ActivityService, ArtifactService, DecisionService, FlowService, ProjectService, SearchService, StatusService, TaskService, TextChange } from "ori-api";
@@ -8,7 +9,7 @@ import { browse, inspect, initialRoute, DEFAULT_SEARCH, NO_TASK_FILTERS, NO_TIME
 import { FILTER_SHEETS } from "../dist/ui/filters.js";
 import { createWorkbenchSession } from "../dist/ui/index.js";
 import { describe, readTask } from "../dist/ui/ledger.js";
-import { add, back, counted, down, enter, esc, f2, listing as start, owner, registerProject, right, save, search, ui, unwrapped } from "./ui-support.mjs";
+import { add, back, counted, ctrlR, down, enter, esc, f1, f2, isSelected, left, listing as start, owner, pageDown, registerProject, right, save, search, shiftTab, ui, unwrapped, up } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 test("attention preview and detail show the complete question", async t => {
@@ -16,7 +17,7 @@ test("attention preview and detail show the complete question", async t => {
   await add(fx.client, fx.project, "A".repeat(1200) + " urgent?", { type: "decision", options: ["yes", "no"] });
   const { ready, send, screen } = ui(t, fx);
   await ready("ORI-Q-1");
-  send("\x1b[6~");
+  send(pageDown);
   assert(screen().includes("urgent?"), screen());
   send(enter);
   assert(screen().includes("urgent?"));
@@ -209,7 +210,7 @@ test("multiline notes resume across dismissal and stale choices never write", as
   const question = await add(client, project, "Which lighthouse?", { parent: root.id, type: "decision", options: ["First", "Second"] });
   pane.refresh();
   await ready("Which lighthouse?");
-  send("\x1b[A", enter);
+  send(up, enter);
   await ready("1–9 choose");
   send("1");
   assert.match(screen(), /▸ 1  First/);
@@ -388,7 +389,7 @@ test("compact footer keeps actions and dismissal visible", async t => {
   const footer = pane.render(57).slice(-3, -1);
   assert(footer.some(line => line.includes("⎋ close")), footer.join("\n"));
   assert(footer.some(line => line.includes("? actions")));
-  send("\x1bOP");
+  send(f1);
   assert.match(pane.render(57).join("\n"), /Edit task/);
   send(back);
   assert.match(pane.render(57).join("\n"), /Review the release/);
@@ -450,7 +451,7 @@ test("project tabs focus existing projects and close only additional tabs", asyn
   send("\t");
   await ready("[All Projects]");
   assert(screen().includes("Home task") && screen().includes("Away task"));
-  send("P", "\x1b[Z");
+  send("P", shiftTab);
   await ready("[second]");
   send(esc);
   const again = ui(t, fx, { session });
@@ -500,7 +501,7 @@ test("the offline picker returns to the working project after first connection",
   pane.setOnline(true);
   assert.deepEqual(session.projects, []);
   await ready("All Projects  [project]");
-  send("\x1b[D");
+  send(left);
   await ready("Nothing needs you right now");
   assert.match(screen().split("\n")[1], /All Projects  \[project\]/);
 });
@@ -572,7 +573,7 @@ test("external title edit cannot be reverted by reviewing an unrelated descripti
   await ready("Changed elsewhere");
   send(save);
   assert.equal((await readTask(client, project, item.id)).task.desc, "Paint");
-  send("\x12", save, save);
+  send(ctrlR, save, save);
   await ready("Saved " + item.id);
   const saved = (await readTask(client, project, item.id)).task;
   assert.equal(saved.title, "Port buoy");
@@ -606,7 +607,7 @@ for (const reordered of [false, true]) {
     assert(screen().includes("Changed elsewhere"));
     send(save, save);
     assert.equal((await readTask(client, project, question.id)).task.resolution, "open");
-    send("\x12", save);
+    send(ctrlR, save);
     assert(screen().includes("⌃S confirm"));
     send(save);
     await ready("Saved " + question.id);
@@ -651,7 +652,7 @@ test("closing a parent makes a pending answer read-only even without child revis
   }));
   pane.refresh();
   await ready("Changed elsewhere");
-  send("\x12", save, save);
+  send(ctrlR, save, save);
   assert.equal((await readTask(client, project, question.id)).task.resolution, "open");
 });
 
@@ -685,12 +686,12 @@ test("a pending retry belongs only to the original selection and online pane", a
   await ready("503");
   send(down);
   await ready("Second");
-  await new Promise(resolve => setTimeout(resolve, 700));
+  await pause(700);
   assert.equal(reads, 2);
   pane.refresh();
   await ready("503");
   pane.setOnline(false);
-  await new Promise(resolve => setTimeout(resolve, 700));
+  await pause(700);
   assert.equal(reads, 3);
 });
 
@@ -723,7 +724,7 @@ test("Backspace restores selection and preview scroll after expanded detail", as
   await add(fx.client, fx.project, "Survey", { desc: Array.from({ length: 70 }, (_, i) => "Line " + i).join("\n"), status: "in-progress" });
   const { send, ready, screen } = ui(t, fx);
   await ready("Line 0");
-  send("\x1b[6~");
+  send(pageDown);
   const before = screen();
   assert(!before.includes("Line 0"));
   send(enter);
@@ -766,7 +767,7 @@ test("a top-level branch archives through the actions menu and restores from Arc
   await ready("Read only");
   send("?");
   assert(!screen().includes("Archive branch") && !screen().includes("Restore branch"), screen());
-  send(back, "\x1b[A");
+  send(back, up);
   await ready("Archived as Cancelled");
   assert(screen().includes("R restore branch"), screen());
   choose("Restore branch");
@@ -794,7 +795,7 @@ test("archive is offered only on top-level tasks and refusals keep the draft", a
   await ready("e edit");
   send("?");
   assert(screen().includes("Edit task") && !screen().includes("Archive branch"), screen());
-  send(back, "\x1b[A");
+  send(back, up);
   await ready("e edit");
   await client.flows.flowStartJson(input(FlowService.methods.flowstart.In, { project, task: root.id, author: owner }));
   pane.refresh();
@@ -877,8 +878,8 @@ test("finding fields appear only for findings", async t => {
   send("4");
   await ready("[Tasks]");
   const pick = async title => {
-    for (let i = 0; i < 8 && !screen().split("\n").some(line => line.includes("▌") && line.includes(title)); i++) {
-      send(i < 4 ? down : "\x1b[A");
+    for (let i = 0; i < 8 && !isSelected(screen(), title); i++) {
+      send(i < 4 ? down : up);
     }
     await ready(title);
     await ready("e edit");
@@ -933,7 +934,7 @@ test("adoption keeps external values of untouched new fields", async t => {
   await external(item.revision, { acceptance: "Depth 5 m" });
   pane.refresh();
   await ready("Changed elsewhere");
-  send("\x12", save, save);
+  send(ctrlR, save, save);
   await ready("Saved " + item.id);
   const adopted = (await readTask(client, project, item.id)).task;
   assert.equal(adopted.acceptance, "Depth 5 m");
@@ -943,7 +944,7 @@ test("adoption keeps external values of untouched new fields", async t => {
   await external(adopted.revision, { acceptance: "Theirs" });
   pane.refresh();
   await ready("Changed elsewhere");
-  send("\x12", save, save);
+  send(ctrlR, save, save);
   await ready("Saved " + item.id);
   assert.equal((await readTask(client, project, item.id)).task.acceptance, "Depth 5 m mine");
 });
@@ -1122,8 +1123,8 @@ test("task filters narrow rows with tree context and clear", async t => {
 });
 
 async function pickRow({ ready, send, screen }, title) {
-  for (let i = 0; i < 8 && !screen().split("\n").some(line => line.includes("▌") && line.includes(title)); i++) {
-    send(i < 4 ? down : "\x1b[A");
+  for (let i = 0; i < 8 && !isSelected(screen(), title); i++) {
+    send(i < 4 ? down : up);
   }
   await ready(title);
   await ready("e edit");
@@ -1305,7 +1306,7 @@ test("the project preview and the review heading indent a wrapped path", async t
   assertIndentedPath(screen, other);
   const joined = readerLines(screen).map(line => line.trim()).join("");
   assert.equal(joined.split(other).length - 1, 1, screen());
-  send("\r");
+  send(enter);
   await ready("[Tasks]");
   await pickRow(view, "Alpha");
   choose("Link to another task");
@@ -1386,7 +1387,7 @@ test("opening a project from the project list opens its Tasks view", async t => 
   await search(view, "Anchor");
   send("p");
   await ready("Register project…");
-  send("\x1b[A", enter);
+  send(up, enter);
   await ready("[other]");
   await ready("[Tasks]");
   assert(screen().includes("Elsewhere"), screen());
@@ -1644,8 +1645,7 @@ test("applying the unchanged timeline sheet sends no event filter", async t => {
 
 test("the project preview shows a path that fits its list row", async t => {
   const fx = await fixture(t);
-  const short = "/private/tmp/o-" + Math.random().toString(36).slice(2, 8);
-  await mkdir(short, { recursive: true });
+  const short = await mkdtemp(join(await realpath("/tmp"), "o-"));
   t.after(() => rm(short, { recursive: true, force: true }));
   await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SHORT", short));
   const { ready, send, screen } = ui(t, fx, { currentProject: () => undefined });
@@ -1653,7 +1653,7 @@ test("the project preview shows a path that fits its list row", async t => {
   send("p");
   await ready("[All projects]");
   const label = short.split("/").at(-1);
-  for (let i = 0; i < 3 && !screen().split("\n").some(line => line.includes("▌") && line.includes(label)); i++) send(down);
+  for (let i = 0; i < 3 && !isSelected(screen(), label); i++) send(down);
   await ready(short);
   const preview = readerLines(screen).join("\n");
   assert.equal(preview.split(short).length - 1, 1, screen());

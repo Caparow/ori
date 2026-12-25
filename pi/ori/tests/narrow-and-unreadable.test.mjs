@@ -2,14 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { ProjectService, input } from "ori-api";
 import { flowRole } from "../dist/ui/vocabulary.js";
 import { fixture, until } from "../../tests/fixture.mjs";
 import { createWorkbenchSession } from "../dist/ui/index.js";
-import { add, back, down, enter, fakeTheme, listPane, pageDown, startFlow, ui, up } from "./ui-support.mjs";
-
-const ANSI = /\x1b\[[0-9;]*m/g;
-const clean = text => text.replace(ANSI, "");
+import { add, back, down, enter, fakeTheme, isSelected, listPane, pageDown, startFlow, ui, up } from "./ui-support.mjs";
 
 async function lostProject(fx, name) {
   const lost = join(fx.dir, name);
@@ -88,7 +86,7 @@ test("the project list marks an unreadable project at every width and its reader
     const row = listPane(view, width).find(line => line.includes("lostone"));
     assert(row?.includes("!"), width + "\n" + view.pane.render(width).join("\n"));
   }
-  for (let i = 0; i < 4 && !view.screen().split("\n").some(line => line.includes("▌") && line.includes("lostone")); i++) view.send(up);
+  for (let i = 0; i < 4 && !isSelected(view.screen(), "lostone"); i++) view.send(up);
   await until(() => view.pane.render(80).join("\n").includes("Cause"), "reader of the unreadable project");
   const reader = view.pane.render(80).join("\n");
   for (const label of ["Cause", "Fix", "Retry"]) assert(reader.includes(label), label + "\n" + reader);
@@ -104,7 +102,7 @@ test("the All Projects search footer counts the unavailable sources and names ev
   await view.ready("Pearl");
   view.send("/", ..."Pearl", enter);
   await view.ready("Partial search");
-  const footer = width => view.pane.render(width).map(clean).find(line => line.includes("Partial search"));
+  const footer = width => view.pane.render(width).map(stripTerminalSequences).find(line => line.includes("Partial search"));
   const wide = footer(106);
   assert(wide.includes("Unavailable sources: 3"), wide);
   for (const name of LOST) assert(wide.includes(name), name + "\n" + wide);
@@ -123,19 +121,19 @@ async function threeLost(t, rows) {
 
 test("two or more unreadable projects collapse to one line that opens a list with cause, fix and retry", async t => {
   const view = await threeLost(t, 24);
-  const list = view.pane.render(80).map(clean);
+  const list = view.pane.render(80).map(stripTerminalSequences);
   assert.equal(list.filter(line => line.includes("Unavailable projects: 3")).length, 1, list.join("\n"));
   assert(list.some(line => LOST.every(name => line.includes(name))), list.join("\n"));
   assert(!list.some(line => line.includes("could not be read")), list.join("\n"));
   assert(list.some(line => line.includes("▌") && line.includes("Unavailable projects")), list.join("\n"));
   view.send(down);
   assert(list.length <= 24);
-  await until(() => view.pane.render(80).map(clean).some(line => line.includes("▌") && line.includes("Pearl question")), "the record selected");
+  await until(() => view.pane.render(80).map(stripTerminalSequences).some(line => line.includes("▌") && line.includes("Pearl question")), "the record selected");
   view.send(up, enter);
-  await until(() => view.pane.render(80).map(clean).join("\n").includes("Press r to retry."), "reader of the unavailable projects");
+  await until(() => view.pane.render(80).map(stripTerminalSequences).join("\n").includes("Press r to retry."), "reader of the unavailable projects");
   let reader = "";
   for (let page = 0; page < 4; page++) {
-    reader += view.pane.render(80).map(clean).join("\n");
+    reader += view.pane.render(80).map(stripTerminalSequences).join("\n");
     view.send(pageDown);
   }
   for (const name of LOST) assert(reader.includes(name), name + "\n" + reader);
@@ -143,7 +141,7 @@ test("two or more unreadable projects collapse to one line that opens a list wit
   assert(reader.split("Check the project folder").length >= 4, reader);
   assert(list.some(line => line.includes("! Unavailable projects: 3 · lostone")), list.join("\n"));
   view.send(back);
-  assert(view.pane.render(80).map(clean).some(line => line.includes("Pearl question")), view.pane.render(80).join("\n"));
+  assert(view.pane.render(80).map(stripTerminalSequences).some(line => line.includes("Pearl question")), view.pane.render(80).join("\n"));
 });
 
 test("one unreadable project keeps its note", async t => {

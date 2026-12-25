@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { input, ArtifactService, FlowService, ProjectService, TaskService } from "ori-api";
 import { browse, inspect, initialRoute, DEFAULT_SEARCH, NO_TIMELINE_FILTER } from "../dist/ui/browse.js";
 import { FILTER_SHEETS } from "../dist/ui/filters.js";
 import { fileSourceLine } from "../dist/ui/vocabulary.js";
-import { add, enter, listing as start, owner, right, ui } from "./ui-support.mjs";
+import { add, enter, fakeTheme, listPane, listing as start, owner, right, ui } from "./ui-support.mjs";
 import { fixture } from "../../tests/fixture.mjs";
 
 test("the timeline lists day headings", async t => {
@@ -52,10 +53,22 @@ test("timeline rows read clock first and give file sentences", async t => {
   assert(first.artifact.name === "report.md");
 });
 
+test("a cut ASCII source line keeps its exact text", () => {
+  assert.equal(fileSourceLine("You", "https://example.org/a/very/long/address", 20), "You  https://exampl…");
+  assert.equal(fileSourceLine("You", "https://example.org/a/very/long/address", 44), "You  https://example.org/a/very/long/address");
+});
+
+for (const [source, width] of [["/報告書/報告書/報告書", 20], ["a🛟🛟🛟", 8]]) {
+  test("a source line with wide characters fits " + width + " cells and ends in an ellipsis", () => {
+    const line = fileSourceLine("You", source, width);
+    assert(visibleWidth(line) <= width, JSON.stringify(line) + " is " + visibleWidth(line) + " cells wide");
+    assert(line.endsWith("…"), JSON.stringify(line));
+    assert(!/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(line), "lone surrogate in " + JSON.stringify(line));
+  });
+}
+
 test("file rows carry a source line", async t => {
   assert.equal(fileSourceLine("You", "sha256:0123456789abcdef", 40), "You  sha256:0123456789abcdef");
-  const clipped = fileSourceLine("You", "https://example.org/a/very/long/address", 20);
-  assert(clipped.length <= 20 && clipped.startsWith("You  ") && clipped.endsWith("…"), clipped);
   assert.equal(fileSourceLine("A".repeat(30), "x", 20), "A".repeat(30));
   const fx = await fixture(t);
   await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
@@ -67,6 +80,35 @@ test("file rows carry a source line", async t => {
   view.choose("Project files");
   await view.ready("Report");
   assert(view.screen().includes("You  https://example.org/report"), view.screen());
+});
+
+test("a linked location with control characters reaches the terminal as plain text on one line", async t => {
+  const fx = await fixture(t);
+  await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
+    { project: fx.project, author: owner, name: "Report", location: "https://example.org/\x1b[2Jone\ttwo\nthree" }));
+  const view = ui(t, fx);
+  await view.ready("Nothing needs you right now");
+  view.choose("Project files");
+  await view.ready("Report");
+  const lines = listPane(view, 106);
+  for (const line of lines) assert(!/[\x00-\x1f\x7f-\x9f]/.test(line), JSON.stringify(line));
+  assert(lines.some(line => line.includes("You  https://example.org/one two")), lines.join("\n"));
+});
+
+test("the Location label of a file reader is styled like the other labels", async t => {
+  const fx = await fixture(t);
+  await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
+    { project: fx.project, author: owner, name: "Report", location: "https://example.org/report" }));
+  const theme = fakeTheme("truecolor");
+  const view = ui(t, fx, { theme });
+  await view.ready("Nothing needs you right now");
+  view.choose("Project files");
+  await view.ready("Report");
+  view.send(enter);
+  await view.ready("Location");
+  const muted = label => theme.fg("muted", label.padEnd(8) + "  ");
+  const lines = view.pane.render(106);
+  for (const label of ["Size", "Location"]) assert(lines.some(line => line.includes(muted(label))), label + "\n" + JSON.stringify(lines));
 });
 
 test("task reader sections follow Work, Decisions, Files, Log, Flow, Timeline", async t => {

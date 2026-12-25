@@ -7,10 +7,14 @@ import {
 } from "../dist/ui/vocabulary.js";
 import { fixture } from "../../tests/fixture.mjs";
 
-test("Pi vocabulary equals the daemon's shared vocabulary in values", async t => {
+async function servedVocabulary(t) {
   const fx = await fixture(t);
   const source = await (await fetch(fx.origin + "/admin/vocabulary.js")).text();
-  const shared = await import("data:text/javascript," + encodeURIComponent(source));
+  return import("data:text/javascript," + encodeURIComponent(source));
+}
+
+test("Pi vocabulary equals the daemon's shared vocabulary in values", async t => {
+  const shared = await servedVocabulary(t);
   assert.deepEqual(STATUS_LABELS, shared.status);
   assert.deepEqual(KIND_LABELS, shared.kinds);
   assert.deepEqual(RELATION_LABELS, shared.relations);
@@ -20,9 +24,7 @@ test("Pi vocabulary equals the daemon's shared vocabulary in values", async t =>
 });
 
 test("Pi timeline words and flow state labels equal the served ones", async t => {
-  const fx = await fixture(t);
-  const source = await (await fetch(fx.origin + "/admin/vocabulary.js")).text();
-  const shared = await import("data:text/javascript," + encodeURIComponent(source));
+  const shared = await servedVocabulary(t);
   assert.deepEqual(EVENT_VERBS, shared.eventVerbs);
   assert.deepEqual(DECISION_EVENT_VERBS, shared.decisionEventVerbs);
   assert.deepEqual(OWNER_EVENT_VERBS, shared.ownerEventVerbs);
@@ -32,14 +34,11 @@ test("Pi timeline words and flow state labels equal the served ones", async t =>
 });
 
 test("Pi status glyphs, decision and closure labels and display status equal the served ones", async t => {
-  const fx = await fixture(t);
-  const source = await (await fetch(fx.origin + "/admin/vocabulary.js")).text();
-  const shared = await import("data:text/javascript," + encodeURIComponent(source));
+  const shared = await servedVocabulary(t);
   const outgoing = Object.fromEntries(LINK_TYPES.filter(type => !type.incoming).map(type => [type.relation, type.label]));
   assert.deepEqual(outgoing, shared.relations);
   assert.deepEqual(STATUS_GLYPHS, shared.statusGlyphs);
   assert.deepEqual(FLOW_GLYPHS, shared.flowGlyphs);
-  assert.equal(NO_FLOW, "absent");
   assert.equal(flowMark(NO_FLOW), shared.flowGlyphs.absent);
   assert.deepEqual(SPIN_FRAMES, shared.spinFrames);
   assert.deepEqual(DECISION_LABELS, shared.decisions);

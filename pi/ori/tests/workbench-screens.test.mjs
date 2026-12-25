@@ -8,7 +8,7 @@ import { createWorkbenchSession } from "../dist/ui/index.js";
 import { publishCopy } from "../dist/ui/edit.js";
 import { browse, eventSentence, inspect, initialRoute } from "../dist/ui/browse.js";
 import { EVENT_VERBS } from "../dist/ui/vocabulary.js";
-import { add, back, beaconProject, end, enter, listing, owner, save, registerProject, startFlow, ui } from "./ui-support.mjs";
+import { add, back, beaconProject, end, enter, left, listing, owner, right, save, projectTab, registerProject, startFlow, saveReviewed, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 async function brokenProject(fx) {
@@ -23,11 +23,7 @@ async function brokenProject(fx) {
 test("an unreadable project's tab never reads calm or empty", async t => {
   const fx = await fixture(t);
   const lost = await brokenProject(fx);
-  const session = createWorkbenchSession();
-  session.projects.push(lost);
-  const view = ui(t, fx, { session });
-  await view.ready("Nothing needs you right now");
-  view.send("\t");
+  const view = await projectTab(t, fx, lost);
   await view.ready("lost (!)");
   for (const key of ["1", "2", "4", "5"]) {
     view.send(key);
@@ -43,11 +39,7 @@ test("an unreadable project's tab never reads calm or empty", async t => {
 test("the palette offers no write on an unreadable project's tab", async t => {
   const fx = await fixture(t);
   const lost = await brokenProject(fx);
-  const session = createWorkbenchSession();
-  session.projects.push(lost);
-  const view = ui(t, fx, { session });
-  await view.ready("Nothing needs you right now");
-  view.send("\t");
+  const view = await projectTab(t, fx, lost);
   await view.ready("lost could not be read");
   view.send(":", ..."New task");
   assert(view.screen().includes(":New task  ·  0/0"), view.screen());
@@ -106,11 +98,7 @@ test("every All Projects total keeps the count of unavailable projects", async t
 test("an unreadable project's tab offers no New task and N opens nothing", async t => {
   const fx = await fixture(t);
   const lost = await brokenProject(fx);
-  const session = createWorkbenchSession();
-  session.projects.push(lost);
-  const view = ui(t, fx, { session });
-  await view.ready("Nothing needs you right now");
-  view.send("\t");
+  const view = await projectTab(t, fx, lost);
   for (const key of ["1", "4"]) {
     view.send(key);
     await view.ready("lost could not be read");
@@ -254,9 +242,7 @@ async function registerThroughAlias(t) {
   await view.ready("Register project…");
   view.send(enter);
   await view.ready("Path");
-  view.send(save);
-  await view.ready("Review");
-  view.send(save);
+  await saveReviewed(view);
   await until(() => /\[(real|alias)\]/.test(view.screen()), "tab opened");
   return { fx, view, alias, closed: () => closed };
 }
@@ -280,7 +266,7 @@ function eventOf(type, extra) {
   const plain = Object.fromEntries(["id", "eventId", "project", "taskId", "taskTitle", "taskType", "author", "revision", "recordedAt", "recordedDate",
     "description", "reason", "status", "previousStatus", "previousDisposition", "newStatus", "artifact", "originalOwner", "evidence", "workingRevision", "truncated",
     "cursor", "continuations", "title", "next", "payload"].map(key => [key, undefined]));
-  return Event.fromPlain({ ...plain, type, taskId: "BCN-T-9", author: new Author("owner", undefined, undefined), ...extra });
+  return Event.fromPlain({ ...plain, type, taskId: "BCN-T-9", author: owner, ...extra });
 }
 
 test("an event without a target of its own reads as actor, verb and task", () => {
@@ -360,10 +346,10 @@ test("the search sheet shows the closed state when the Closed status is chosen",
   view.send(..."Pearl", enter);
   await view.ready("Pearl");
   view.choose("Filters");
-  view.send("\t", "\x1b[C", "\t", "\t");
+  view.send("\t", right, "\t", "\t");
   await view.ready("Status");
   assert(view.screen().includes("Closed state: Closed hidden"), view.screen());
-  view.send("\x1b[D", " ");
+  view.send(left, " ");
   assert(view.screen().includes("Closed state: Closed shown"), view.screen());
 });
 
@@ -515,11 +501,7 @@ async function ledgerMoved(fx) {
 test("a moved ledger folder reads as unreadable in its tab", async t => {
   const fx = await fixture(t);
   const lost = await ledgerMoved(fx);
-  const session = createWorkbenchSession();
-  session.projects.push(lost);
-  const view = ui(t, fx, { session });
-  await view.ready("Nothing needs you right now");
-  view.send("\t");
+  const view = await projectTab(t, fx, lost);
   await until(() => view.screen().includes("ledgerless could not be read"), "unreadable text");
   assert(view.screen().split("\n")[1].includes("ledgerless (!)"), view.screen());
   for (const key of ["1", "4"]) {

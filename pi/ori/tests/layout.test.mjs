@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { render } from "../dist/ui/render.js";
-import { initialRoute, UNREADABLE_CHIP } from "../dist/ui/browse.js";
+import { initialRoute } from "../dist/ui/browse.js";
 import { FLOW_GLYPHS, FLOW_ROLES, STATUS_GLYPHS, STATUS_ROLES } from "../dist/ui/vocabulary.js";
 
 const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -224,7 +224,6 @@ test("selected task metadata and actions use the text colour on the light highli
 test("every status and flow state has a colour role", () => {
   for (const key of Object.keys(STATUS_GLYPHS)) assert(STATUS_ROLES[key], key);
   for (const key of Object.keys(FLOW_GLYPHS)) assert(FLOW_ROLES[key], key);
-  assert(UNREADABLE_CHIP.role);
 });
 
 test("child progress stays beside a truncated title", () => {

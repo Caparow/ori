@@ -11,7 +11,7 @@ Use Node 24 and Pi 1.10.0. Build the [daemon](../README.md#start) and extension 
 From the repository root, start `ori serve` once. In a second terminal run
 
 ```sh
-npm --prefix pi install
+npm --prefix pi install --no-package-lock
 npm --prefix pi run build
 pi -e "$PWD/pi/ori/dist/index.js"
 ```
@@ -61,7 +61,7 @@ The shortcut labels use ⎋ for Esc, ↵ for Enter, ⌫ for Backspace, ⇥ for T
 | Backspace | Go back from detail, a picker, a choice or a review |
 | F2 | Leave a form or search input |
 | Tab / Shift+Tab | Cycle project tabs while browsing. A project tab shows `(n)`, its open decisions, blocked tasks and waiting flows together, or `(!)` when the project cannot be read; zero shows nothing |
-| : | Open the command palette: the views, Search, New task, Register project…, every project and the active tasks. Type to filter, ↑ ↓ and Enter to run, F2 or Esc to leave |
+| : | Open the command palette: the views, Search, New task, Register project, every project and the active tasks. Type to filter, ↑ ↓ and Enter to run, F2 or Esc to leave |
 | s | In the reader of a stored file, save a copy to a local path |
 | p / Shift+P | Open the project picker, whose last row is Register project…, or close the active extra tab. All Projects and the working project stay pinned |
 | 1–6 | Open a view: Needs you, Decisions, Timeline, Tasks, Flows and a sixth that is Files in a project tab or All projects otherwise. In All Projects the Tasks and Flows tabs read All tasks and All flows. In the reader of an open decision, `1`–`9` choose an option instead |
@@ -146,7 +146,7 @@ The [host adapter](ori/index.ts) owns session lifecycle and shares a change stre
 * **Register project…** is the last row of the picker (`p`). The path defaults to the working directory, or to the nearest directory above it that already holds a ledger; inside a registered project nothing is prefilled and a note names the project. An optional key is the second field. Ctrl-S shows the review, a second Ctrl-S registers the directory and opens the tab for the path the daemon returns, with the previous page one Backspace away. Esc or F2 before the second Ctrl-S registers nothing.
 * **Save a copy:** open a stored file in Files and press `s`. The path defaults to the file name in the working directory. The review names the target and says when it replaces an existing file; Ctrl-S confirms. Linked files have no copy to save and offer no `s`. The bytes go to a temporary file beside the target, are checked against the stored SHA-256 and then renamed over the target; a failed or mismatched copy leaves an existing file unchanged and removes the temporary file.
 * **Move task:** press `m` on a task. Type in "Find a parent" to narrow the list (by ID or title), Tab to "New parent", choose a task or "(top level)", review with Ctrl-S and confirm with a second Ctrl-S. A task cannot move under itself or its descendants, and archived branches offer no move.
-* **Command palette:** `:` lists the views, Search, New task, Register project…, every registered project and up to 30 active tasks, each task with its project. Offline, New task and Register project… are not listed. Each word you type must appear in an entry. Enter runs the selected entry.
+* **Command palette:** `:` lists the views, Search, New task, Register project, every registered project and up to 30 active tasks, each task with its project. Offline, New task and Register project are not listed. Each word you type must appear in an entry. Enter runs the selected entry.
 * **Badge:** the badge outside the workbench counts open decisions, blocked tasks and waiting flows, the same count as a project tab.
 * **Failed reads:** a list read that fails keeps the failure on the page in place of the calm or empty text, in every view. When the daemon reports the project as unreadable (`project_unavailable`, `unregistered_project`) the page reads "<project> could not be read", the reason and `r retry` on three separate parts (long paths in the reason wrap at `/`), and the tab reads `(!)`. Any other error reads "<view> could not be loaded" with the reason and `r retry` the same way, without `(!)`. A refused search shows its refusal only.
 * **Project files:** the Files view of a project lists the files of the project and of its tasks; the row names the owning task or "Project".

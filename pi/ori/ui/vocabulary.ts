@@ -1,4 +1,5 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
+import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
 // Copied from src/vocabulary.rs (served as /admin/vocabulary.js); tests/vocabulary.test.mjs compares both.
 export const STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -150,12 +151,17 @@ export const SEARCH_FIELD_GROUPS: readonly { label: string; fields: readonly str
   { label: "Files", fields: ["name", "filename", "file"] },
 ];
 
+// Wraps `index + step` into [0, count). Precondition: index + step + count >= 0, so -1 (a value not found) steps from before the first.
+export const cycle = (index: number, step: number, count: number) => (index + step + count) % count;
+
+export const clampIndex = (value: number, count: number) => Math.max(0, Math.min(value, count - 1));
+
 export function nextSegment<T extends string>(segments: readonly { value: T; label: string }[], value: T) {
-  return segments[(segments.findIndex(item => item.value === value) + 1) % segments.length];
+  return segments[cycle(segments.findIndex(item => item.value === value), 1, segments.length)];
 }
 
 export function previousSegment<T extends string>(segments: readonly { value: T; label: string }[], value: T) {
-  return segments[(segments.findIndex(item => item.value === value) + segments.length - 1) % segments.length];
+  return segments[cycle(segments.findIndex(item => item.value === value), -1, segments.length)];
 }
 
 export const yesNoLabel = (value: boolean) => value ? "Yes" : "No";
@@ -173,7 +179,7 @@ export type Motion = "spin" | "glow";
 export const STATUS_ROLES: Readonly<Record<string, Role>> = {
   planned: "muted", "in-progress": "text", blocked: "error", paused: "warning", closed: "success", open: "accent", answered: "success", rejected: "error",
 };
-export const STATUS_MOTIONS: Readonly<Record<string, Motion>> = { blocked: "glow", paused: "glow" };
+const STATUS_MOTIONS: Readonly<Record<string, Motion>> = { blocked: "glow", paused: "glow" };
 export const DECISION_LABELS: Readonly<Record<string, string>> = { open: "Open", answered: "Answered" };
 export const CLOSURE_LABELS: Readonly<Record<string, string>> = { rejected: "Rejected" };
 export const FLOW_STATE_LABELS: Readonly<Record<string, string>> = {
@@ -268,8 +274,22 @@ export function flowChip(state: string, detail?: string): Chip {
   return { glyph, word, detail, role: flowRole(state), motion: FLOW_MOTIONS[state] };
 }
 
+// Ledger text shown in a terminal loses its escape sequences and control characters; a newline stays for multi-line text.
+export function plain(text: string) {
+  return stripTerminalSequences(text).replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, " ");
+}
+
+// The editor expands tabs itself, so an edit pre-fill keeps tabs and line breaks and loses only what the terminal would act on; CRLF and a lone CR become a line feed.
+export function editable(text: string) {
+  return stripTerminalSequences(text).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
+export function oneLine(text: string) {
+  return plain(text).replaceAll("\n", " ");
+}
+
 export function waitLabel(key: string | undefined): string {
-  return "await: " + (key ?? "");
+  return "await: " + oneLine(key ?? "");
 }
 
 export function actorLabel(author: { kind: string; agent?: string } | undefined): string {
@@ -386,8 +406,8 @@ const ELLIPSIS = "…";
 
 // Author stays whole; the hash or address after it ends in an ellipsis when it does not fit (S16).
 export function fileSourceLine(author: string, source: string, width: number): string {
-  const room = width - author.length - AUTHOR_GAP.length;
+  const room = width - visibleWidth(author) - AUTHOR_GAP.length;
   if (room < MIN_SOURCE_WIDTH) return author;
-  return author + AUTHOR_GAP + (source.length <= room ? source : source.slice(0, room - ELLIPSIS.length) + ELLIPSIS);
+  return author + AUTHOR_GAP + (visibleWidth(source) <= room ? source : sliceByColumn(source, 0, room - ELLIPSIS.length, true) + ELLIPSIS);
 }
 

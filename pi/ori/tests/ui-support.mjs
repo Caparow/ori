@@ -43,14 +43,33 @@ export function counted(fx, suffix) {
 }
 
 export const MENU_ENTRIES_LIMIT = 30;
-export const enter = "\r", save = "\x13", esc = "\x1b", back = "\x7f", home = "\x1b[H", end = "\x1b[F", f2 = "\x1bOQ", ctrlR = "\x12";
-export const right = "\x1b[C", left = "\x1b[D", down = "\x1b[B", up = "\x1b[A", pageDown = "\x1b[6~";
+
+// Whether the selected row (marked ▌) of a rendered screen contains the text.
+export const isSelected = (screen, text) => screen.split("\n").some(line => line.includes("▌") && line.includes(text));
+
+export const enter = "\r", save = "\x13", esc = "\x1b", back = "\x7f", home = "\x1b[H", end = "\x1b[F", f1 = "\x1bOP", f2 = "\x1bOQ", f4 = "\x1bOS", ctrlR = "\x12";
+export const right = "\x1b[C", left = "\x1b[D", down = "\x1b[B", up = "\x1b[A", pageUp = "\x1b[5~", pageDown = "\x1b[6~", tab = "\t", shiftTab = "\x1b[Z";
 export const listing = { ...initialRoute(undefined), view: "Tasks" };
 const SEARCH_VIEW_MARK = "‹ Search ›";
 
 export async function search(view, text) {
-  view.send("/", ...text, "\r");
+  view.send("/", ...text, enter);
   await view.ready(SEARCH_VIEW_MARK);
+}
+
+export async function projectTab(t, fx, path) {
+  const session = createWorkbenchSession();
+  session.projects.push(path);
+  const view = ui(t, fx, { session });
+  await view.ready("Nothing needs you right now");
+  view.send("\t");
+  return view;
+}
+
+export async function saveReviewed(view, ...keys) {
+  view.send(...keys, save);
+  await view.ready("Review");
+  view.send(save);
 }
 
 export async function add(client, project, title, extra) {
@@ -170,10 +189,10 @@ export function ui(t, fx, overrides) {
     for (const key of keys) pane.handleInput(key);
   }
   function choose(label) {
-    send("\x1bOP");
+    send(f1);
     for (let step = 0; step < MENU_ENTRIES_LIMIT; step++) {
-      if (screen().split("\n").some(line => line.includes("▌") && line.includes(label))) return send("\r");
-      send("\x1b[B");
+      if (isSelected(screen(), label)) return send(enter);
+      send(down);
     }
     assert.fail("No menu entry " + label + "\n" + screen());
   }

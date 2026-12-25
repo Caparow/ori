@@ -89,8 +89,8 @@ export interface SearchFacets {
 
 export const DEFAULT_SEARCH: SearchFacets = { mode: "ranked", visibility: "shown", type: [], status: [], field: [] };
 
-export const TASK_HITS_HEADING = "Tasks & decisions";
-export const FILE_HITS_HEADING = "Stored & linked files";
+const TASK_HITS_HEADING = "Tasks & decisions";
+const FILE_HITS_HEADING = "Stored & linked files";
 
 export function hitStatus(hit: Pick<SearchHit, "taskId" | "taskArchived" | "taskStatus" | "taskType">): string | undefined {
   if (hit.taskId === undefined) return undefined;
@@ -227,13 +227,15 @@ function servedFlow(result: Row, item: Pick<TaskSummary | AttentionItem | Search
   return result;
 }
 
+const taskKey = (project: string, id: string) => JSON.stringify([project, id]);
+
 function tree(items: TaskSummary[]) {
   const depths = new Map<string, number>();
   return items.map(item => {
     const result = servedFlow(taskRow(item), item);
     result.context = item.context === true;
-    result.depth = item.parent ? (depths.get(JSON.stringify([item.project, item.parent])) ?? 0) + 1 : 0;
-    depths.set(JSON.stringify([item.project, item.id]), result.depth);
+    result.depth = item.parent ? (depths.get(taskKey(item.project, item.parent)) ?? 0) + 1 : 0;
+    depths.set(taskKey(item.project, item.id), result.depth);
     return result;
   });
 }
@@ -302,7 +304,7 @@ function sourceOf(error: UnavailableProject["error"]): UnreadableSource {
   return { cause: error.cause ?? error.message, fix: error.fix };
 }
 
-export function unreadableSources(attention: Attention): Map<string, UnreadableSource> {
+function unreadableSources(attention: Attention): Map<string, UnreadableSource> {
   const unreadable = new Map<string, UnreadableSource>();
   for (const item of attention.waiting.flatMap(page => page.unavailable ?? [])) unreadable.set(item.project, sourceOf(item.error));
   for (const summary of attention.status.projects) if (summary.error) unreadable.set(summary.project, sourceOf(summary.error));
@@ -415,13 +417,13 @@ async function needsYouView(reading: Reading): Promise<ViewList> {
   for (const item of status.decisionsOpen) {
     rows.push(taskRow({ project: item.project, id: item.id, status: "planned", title: item.title, type_: "decision" }, "Decisions"));
   }
-  const key = (item: Row) => JSON.stringify([item.project, item.id]);
+  const key = (item: Row) => taskKey(item.project, item.id);
   rows.push(...status.blocked.map(item => servedFlow(taskRow(item, "Blocked"), item)));
   const earlier = new Set(rows.map(key));
   rows.push(...flowRows(reading, waiting, "Waiting on a reply").filter(item => !earlier.has(key(item))));
   const listed = new Set(rows.map(key));
   const calm = rows.length === 0;
-  rows.push(...collect(reading, roots).filter(item => !listed.has(JSON.stringify([item.project, item.id]))).map(item => servedFlow(taskRow(item, IN_PROGRESS_SECTION), item)));
+  rows.push(...collect(reading, roots).filter(item => !listed.has(taskKey(item.project, item.id))).map(item => servedFlow(taskRow(item, IN_PROGRESS_SECTION), item)));
   return { rows, calm, unavailableProjects: Number(unavailable) };
 }
 

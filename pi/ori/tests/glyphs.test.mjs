@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { SPIN_FRAMES } from "../dist/ui/vocabulary.js";
 import { ANIMATION_INTERVAL_MS } from "../dist/ui/index.js";
 import { fixture } from "../../tests/fixture.mjs";
 import { SELECTION, add, down, fakeTheme, listPane, startFlow, ui } from "./ui-support.mjs";
-
-const ANSI = /\x1b\[[0-9;]*m/g;
-const clean = text => text.replace(ANSI, "");
 
 function fakeClock() {
   const clock = {
@@ -162,13 +160,13 @@ test("running spins, waiting glows, and the timer runs only while one is on scre
   const waiting = [];
   for (let i = 0; i < 4; i++) {
     const lines = listPane(view, 106);
-    marks.push(/(\S) Running task/.exec(clean(lines.find(line => line.includes("Running task"))))[1]);
+    marks.push(/(\S) Running task/.exec(stripTerminalSequences(lines.find(line => line.includes("Running task"))))[1]);
     waiting.push(lines.find(line => line.includes("Waiting task")));
     clock.tick();
   }
   assert.deepEqual(marks, SPIN_FRAMES);
   assert(new Set(waiting).size > 1, waiting.join("\n"));
-  assert(waiting.every(line => clean(line).includes("◐ Waiting task")), waiting.join("\n"));
+  assert(waiting.every(line => stripTerminalSequences(line).includes("◐ Waiting task")), waiting.join("\n"));
   view.pane.dispose();
   assert.equal(clock.callbacks.length, 0);
 });

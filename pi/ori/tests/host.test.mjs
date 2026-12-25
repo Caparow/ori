@@ -21,10 +21,9 @@ import { ActivityService, DecisionService, ProjectService, TaskService, Author, 
 import { workspaceAttention } from "../dist/ui/browse.js";
 import { fixture, until } from "../../tests/fixture.mjs";
 import ori from "../dist/index.js";
-import { fakeTheme } from "./ui-support.mjs";
+import { enter, esc, f4, fakeTheme, owner, save } from "./ui-support.mjs";
 
 const CREATE = "mcp__ori__task_add";
-const owner = new Author("owner", undefined, undefined);
 const model = {
   id: "script",
   name: "Script",
@@ -201,7 +200,7 @@ async function setup(
     return {
       pane,
       close: async () => {
-        pane.handleInput("\u001b");
+        pane.handleInput(esc);
         await pending;
       },
     };
@@ -239,12 +238,12 @@ test("stock pane saves a choice and CLI answers after reopening and toggling wak
   await f.ask({ options: ["ship", "hold"] });
   const id = f.entries("ori-watch-v1")[0].data.id;
   const { pane, close } = await f.open("w answer");
-  pane.handleInput("\r");
+  pane.handleInput(enter);
   await until(() => pane.render(140).join("\n").includes("1–9 choose"), "decision reader");
   pane.handleInput("2");
-  pane.handleInput("\u0013");
+  pane.handleInput(save);
   await until(() => pane.render(140).join("\n").includes("⌃S confirm"), "answer review");
-  pane.handleInput("\u0013");
+  pane.handleInput(save);
   await until(() => f.entries("ori-answer-v1").length === 1, "pane answer");
   await f.session.waitForIdle();
   await close();
@@ -279,7 +278,7 @@ test("manual inline pane without MCP makes no provider call", async t => {
   assert.deepEqual(commands.filter(command => command.name === "ori").map(command => command.invocationName), ["ori"]);
   const { close } = await f.open("Needs you");
   assert(!f.views[0]?.overlay);
-  f.pane.handleInput("\x1bOS");
+  f.pane.handleInput(f4);
   await until(() => f.pane && f.views.length === 2, "stock maximize");
   assert(f.views[1].overlay);
   await close();
@@ -483,10 +482,10 @@ test("the live badge shares project reads, toggles inline and preserves editing 
   assert.equal(f.badge.renderCompact(2), "🧙");
   assert.equal(reads, 2);
   for (const key of "wWest") f.pane.handleInput(key);
-  f.pane.handleInput("\x1bOS");
+  f.pane.handleInput(f4);
   await until(() => f.views.length === 2 && shows("West"), "maximize keeps draft");
   assert(f.views[1].fullscreen);
-  f.pane.handleInput("\x1bOS");
+  f.pane.handleInput(f4);
   await until(() => f.views.length === 3 && shows("West"), "restore keeps draft");
   assert(f.views[2].retainEditorBorders);
   click();

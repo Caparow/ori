@@ -141,11 +141,15 @@ export class Wake {
   private cancel() {
     this.invalidate();
     clearTimeout(this.compactionCheck);
+    this.resetReadRetry();
+    this.pending = false;
+    this.authorized.clear();
+  }
+
+  private resetReadRetry() {
     clearTimeout(this.readRetry);
     this.readRetry = undefined;
     this.failures = 0;
-    this.pending = false;
-    this.authorized.clear();
   }
 
   private retryRead() {
@@ -178,9 +182,7 @@ export class Wake {
     const unresolved = new Set(this.uncertain);
     for (const id of confirmed) if (unresolved.has(id)) this.authorized.add(id);
     if (!this.authorized.size) return;
-    clearTimeout(this.readRetry);
-    this.readRetry = undefined;
-    this.failures = 0;
+    this.resetReadRetry();
     this.changed();
   }
 
@@ -230,11 +232,7 @@ export class Wake {
         }
         if (stale()) return;
         if (retryRead) this.retryRead();
-        else {
-          clearTimeout(this.readRetry);
-          this.readRetry = undefined;
-          this.failures = 0;
-        }
+        else this.resetReadRetry();
         if (!event && !this.idle) {
           this.pending = true;
           return;

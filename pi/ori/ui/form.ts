@@ -1,6 +1,8 @@
 import { CURSOR_MARKER, Editor, Key, matchesKey, type TUI } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { activeFields, chosenLabels, chosenValues, choiceLabel, VALUE_SEPARATOR, type Draft, type Field, type FieldSet } from "./edit.js";
+import { windowStart } from "./render.js";
+import { cycle } from "./vocabulary.js";
 
 function multipleLine(field: Field, fields: readonly Field[]): string[] {
   const focused = field.choices![field.cursor ?? 0];
@@ -26,11 +28,7 @@ export class Form<T extends FieldSet = Draft> {
       editor.disableSubmit = true;
       editor.focused = true;
       editor.setText(field.value);
-      editor.onChange = () => {
-        field.value = editor.getExpandedText();
-        field.derive?.(field.value, draft.fields);
-        draft.dirty = true;
-      };
+      editor.onChange = () => this.commit(field, editor.getExpandedText());
       return editor;
     });
   }
@@ -47,39 +45,36 @@ export class Form<T extends FieldSet = Draft> {
     return activeFields(this.draft).length > 1;
   }
 
+  private commit(field: Field, value: string) {
+    field.value = value;
+    field.derive?.(value, this.draft.fields);
+    this.draft.dirty = true;
+  }
+
   handleInput(data: string) {
     if (matchesKey(data, Key.tab) || matchesKey(data, Key.shift("tab"))) {
-      const count = activeFields(this.draft).length;
-      this.position = (this.position + (matchesKey(data, Key.tab) ? 1 : -1) + count) % count;
+      this.position = cycle(this.position, matchesKey(data, Key.tab) ? 1 : -1, activeFields(this.draft).length);
       return;
     }
     const { choices, value } = this.field;
+    const step = matchesKey(data, Key.right) || matchesKey(data, Key.down) ? 1
+      : matchesKey(data, Key.left) || matchesKey(data, Key.up) ? -1 : 0;
     if (choices && this.field.multiple) {
       const field = this.field;
-      const step = matchesKey(data, Key.right) || matchesKey(data, Key.down) ? 1
-        : matchesKey(data, Key.left) || matchesKey(data, Key.up) ? -1 : 0;
       const cursor = field.cursor ?? 0;
-      if (step) field.cursor = (cursor + step + choices.length) % choices.length;
+      if (step) field.cursor = cycle(cursor, step, choices.length);
       else if (data === " ") {
         const chosen = new Set(chosenValues(field));
         const target = choices[cursor].value;
         if (!chosen.delete(target)) chosen.add(target);
-        field.value = choices.filter(choice => chosen.has(choice.value)).map(choice => choice.value).join(VALUE_SEPARATOR);
-        field.derive?.(field.value, this.draft.fields);
-        this.draft.dirty = true;
+        this.commit(field, choices.filter(choice => chosen.has(choice.value)).map(choice => choice.value).join(VALUE_SEPARATOR));
       } else if (matchesKey(data, Key.delete) || data === "x") {
-        field.value = "";
-        field.derive?.(field.value, this.draft.fields);
-        this.draft.dirty = true;
+        this.commit(field, "");
       }
     } else if (choices) {
-      const step = matchesKey(data, Key.right) || matchesKey(data, Key.down) ? 1
-        : matchesKey(data, Key.left) || matchesKey(data, Key.up) ? -1 : 0;
       if (step) {
         const values = choices.map(choice => choice.value);
-        this.field.value = values[(values.indexOf(value) + step + values.length) % values.length];
-        this.field.derive?.(this.field.value, this.draft.fields);
-        this.draft.dirty = true;
+        this.commit(this.field, values[cycle(values.indexOf(value), step, values.length)]);
       }
     } else if (matchesKey(data, Key.enter)) {
       this.editor.insertTextAtCursor("\n");
@@ -96,7 +91,7 @@ export class Form<T extends FieldSet = Draft> {
     if (body.length < height) return [label, ...body];
     const count = height - 1;
     const cursor = body.findIndex(line => line.includes(CURSOR_MARKER));
-    const first = Math.max(0, Math.min(cursor - Math.floor(count / 2), body.length - count));
+    const first = windowStart(cursor, body.length, count);
     return [this.field.label, ...body.slice(first, first + count)];
   }
 }

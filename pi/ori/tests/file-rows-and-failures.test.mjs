@@ -4,8 +4,7 @@ import { chmod, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { input, ArtifactService, Refusal } from "ori-api";
-import { createWorkbenchSession } from "../dist/ui/index.js";
-import { add, beaconProject, enter, listPane, save, owner, registerProject, startFlow, ui } from "./ui-support.mjs";
+import { add, beaconProject, enter, listPane, right, save, owner, projectTab, registerProject, startFlow, saveReviewed, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 const addFile = (client, project, name, task) => client.artifacts.artifactAddJson(input(ArtifactService.methods.artifactadd.In, {
@@ -176,9 +175,7 @@ test("a local copy error names the typed path, not the partial file", async t =>
   await view.ready("Location");
   view.send("s");
   await view.ready("Save to local path");
-  view.send(save);
-  await view.ready("Review");
-  view.send(save);
+  await saveReviewed(view);
   await until(() => /EACCES|permission denied/i.test(view.screen()), "local error shown");
   const message = view.screen().split("\n").find(line => /EACCES|permission denied/i.test(line));
   assert(message.includes(join(out, "blob")), message);
@@ -194,7 +191,7 @@ test("an invalid search pattern shows its refusal without the no-match advice", 
   view.send("/", ..."Pearl", enter);
   await view.ready("Pearl · closed shown");
   view.choose("Filters");
-  view.send("\x1b[C", "\x1b[C", save);
+  view.send(right, right, save);
   view.send("/", ..."(", enter);
   await until(() => view.screen().includes("invalid search expression"), "refusal shown");
   assert(!view.screen().includes("No match"), view.screen());
@@ -219,11 +216,7 @@ function assertRetryOnItsOwnLine(view, where) {
 test("failure block keeps r retry on its own line for a long project path", async t => {
   const fx = await fixture(t);
   const lost = await longPathLedgerMoved(fx);
-  const session = createWorkbenchSession();
-  session.projects.push(lost);
-  const view = ui(t, fx, { session });
-  await view.ready("Nothing needs you right now");
-  view.send("\t");
+  const view = await projectTab(t, fx, lost);
   await until(() => view.screen().includes("ledgerless could not be read"), "failure text");
   for (const key of ["1", "4"]) {
     view.send(key);

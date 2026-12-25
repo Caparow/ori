@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { Answer_Choice, Author, Daemon, Event, input, ArtifactService, DecisionService, ProjectService, TextChange } from "ori-api";
+import { Answer_Choice, Daemon, Event, input, ArtifactService, DecisionService, ProjectService, TextChange } from "ori-api";
 import { browse, inspect, workspaceAttention, tabAttention, eventSentence, initialRoute } from "../dist/ui/browse.js";
 import { add, listPane, listing, owner, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
@@ -162,7 +162,7 @@ function statusEvent(extra) {
   const plain = Object.fromEntries(["id", "eventId", "project", "taskId", "taskTitle", "taskType", "author", "revision", "recordedAt", "recordedDate",
     "description", "reason", "status", "previousStatus", "previousDisposition", "newStatus", "artifact", "originalOwner", "evidence", "workingRevision", "truncated",
     "cursor", "continuations", "title", "next", "payload"].map(key => [key, undefined]));
-  return { ...plain, type: "status", taskId: "BCN-T-9", author: new Author("owner", undefined, undefined), previousStatus: "closed", newStatus: "planned", ...extra };
+  return { ...plain, type: "status", taskId: "BCN-T-9", author: owner, previousStatus: "closed", newStatus: "planned", ...extra };
 }
 
 test("the status sentence names a rejected previous side", () => {
