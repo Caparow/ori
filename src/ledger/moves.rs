@@ -172,11 +172,7 @@ impl Ledger {
         let _guards = self.move_guards(src, dst)?;
         let home = self.home(true)?;
 
-        let key = args["request_key"].as_str();
-        ensure!(
-            key.is_none_or(|k| !k.is_empty() && k.len() <= 512),
-            "invalid_argument: request key length"
-        );
+        let key = super::native::check_request_key(args["request_key"].as_str())?;
         let args_text = args.to_string();
         let job = home
             .query_row(
@@ -208,8 +204,7 @@ impl Ledger {
             }
             id
         } else {
-            let id: String =
-                home.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+            let id = crate::records::random_token();
             home.execute("INSERT INTO subtree_moves(id,source,destination,arguments,request_key) VALUES(?,?,?,?,?)",params![id,src,dst,args_text,key])?;
             id
         };
@@ -266,7 +261,7 @@ impl Ledger {
                 work::transfer::validate_destination(&tx, args)?;
                 tx.commit()?;
 
-                work::transfer::objects(&a, &source, &target, &staged)?;
+                work::transfer::objects(&source, &target, &staged)?;
                 for (conn, project) in if src < dst {
                     [(&mut a, src), (&mut b, dst)]
                 } else {

@@ -5,24 +5,20 @@ use crate::{
     records::digest,
 };
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-const MAX_CURSOR_BYTES: usize = 128 * 1024;
+pub(super) const MAX_CURSOR_BYTES: usize = 128 * 1024;
 
 pub(super) fn token(value: impl Serialize) -> String {
-    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).expect("serialize ledger continuation"))
+    crate::records::opaque_encode(&value).expect("serialize ledger continuation")
 }
 fn decode<T: DeserializeOwned>(s: &str) -> Result<T> {
     ensure!(
         s.len() <= MAX_CURSOR_BYTES,
         "cursor_invalid: continuation exceeds maximum length"
     );
-    let bytes = URL_SAFE_NO_PAD
-        .decode(s)
-        .context("cursor_invalid: invalid continuation")?;
-    serde_json::from_slice(&bytes).context("cursor_invalid: invalid continuation")
+    crate::records::opaque_decode(s).context("cursor_invalid: invalid continuation")
 }
 fn page_output(result: &mut Value, op: &Operation) {
     if let Some(c) = result.get_mut("next_cursor").filter(|c| !c.is_null()) {
@@ -64,7 +60,7 @@ impl Ledger {
             *path = self.resolve_project(path)?;
         }
         if let Some(Value::String(path)) = args.get_mut("to_project") {
-            *path = self.canonical_registered(path, &self.projects()?)?;
+            *path = Self::canonical_registered(path, &self.projects()?)?;
         }
         let project = args
             .get("project")
@@ -293,5 +289,19 @@ impl Ledger {
         page["unavailable"] = Value::Array(unavailable);
         page["next_cursor"] = next.unwrap_or(Value::Null);
         Ok(page)
+    }
+}
+
+#[test]
+fn operation_cursor_errors() {
+    use crate::error::{ErrorCode, OriError};
+    for (token, message) in [
+        ("!", "invalid continuation"),
+        ("ew", "invalid continuation"),
+        (&"A".repeat(131073), "continuation exceeds maximum length"),
+    ] {
+        let e = OriError::classify(decode::<Value>(token).unwrap_err());
+        assert_eq!(e.code, ErrorCode::CursorInvalid);
+        assert_eq!(e.message, message);
     }
 }

@@ -11,6 +11,7 @@ pub(crate) use factory::SearchOptions;
 pub use source::*;
 
 use crate::error::OriError;
+use crate::operations::{CONTEXT_MAX, DASH_LIMIT_MAX};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -83,12 +84,12 @@ impl SearchQuery {
         );
         let limit = self.limit.take().unwrap_or(10);
         anyhow::ensure!(
-            *self.context.get_or_insert(32) <= 256,
-            "invalid_argument: context must be 0–256"
+            *self.context.get_or_insert(32) <= CONTEXT_MAX as usize,
+            "invalid_argument: context must be 0–{CONTEXT_MAX}"
         );
         anyhow::ensure!(
-            (1..=100).contains(&limit),
-            "invalid_argument: limit must be 1–100"
+            (1..=DASH_LIMIT_MAX as usize).contains(&limit),
+            "invalid_argument: limit must be 1–{DASH_LIMIT_MAX}"
         );
         Ok(limit)
     }

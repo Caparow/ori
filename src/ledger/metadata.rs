@@ -156,7 +156,7 @@ impl Observed {
             "{}-{}-{}",
             stat.dev(),
             stat.ino(),
-            super::native::digest(&self.bytes)
+            crate::records::digest(&self.bytes)
         ))
     }
 

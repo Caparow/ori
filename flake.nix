@@ -18,14 +18,14 @@
       model = pkgs: import ./model.nix { inherit pkgs; };
       package = pkgs: pkgs.rustPlatform.buildRustPackage {
         pname = "ori";
-        version = "0.2.2";
+        version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
         src = pkgs.lib.fileset.toSource {
           root = ./.;
           fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./api/Cargo.toml ./api/lib.rs ./api/openapi ./api/rust ./api/browser.mjs ./models ./notices ./tests/fixtures ];
         };
         cargoLock.lockFile = ./Cargo.lock;
-        nativeBuildInputs = [ pkgs.makeWrapper pkgs.pkg-config ];
-        buildInputs = [ pkgs.openssl pkgs.sqlite ];
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.sqlite ];
         ORI_MODEL_DIR = model pkgs;
         postInstall = ''
           install -Dm644 -t "$out/share/licenses/ori/" notices/*

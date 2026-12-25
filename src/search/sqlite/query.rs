@@ -11,7 +11,6 @@ use crate::search::{
     SemanticCoverage, Unavailable,
 };
 use anyhow::{Context, Result, ensure};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rank::ranked;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -48,11 +47,10 @@ impl Cursor {
     }
 }
 fn encode(c: &Cursor) -> Result<String> {
-    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(c)?))
+    crate::records::opaque_encode(c)
 }
 fn decode(cursor: &str) -> Result<Cursor> {
-    (|| -> Result<Cursor> { Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(cursor)?)?) })()
-        .context("invalid_argument: invalid search cursor")
+    crate::records::opaque_decode(cursor).context("invalid_argument: invalid search cursor")
 }
 
 struct Source {

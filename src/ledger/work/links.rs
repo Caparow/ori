@@ -34,7 +34,7 @@ pub(super) fn mutate(db: &Connection, project: &str, tool: &str, args: &Value) -
     let author = Author::read(&args["author"])?;
     let relation = req(args, "relation")?;
     ensure!(
-        matches!(relation, "duplicate" | "block" | "relate"),
+        crate::operations::RELATIONS.contains(&relation),
         "invalid_argument: unknown task link type"
     );
     let targets = args["targets"]
@@ -84,7 +84,6 @@ pub(super) fn mutate(db: &Connection, project: &str, tool: &str, args: &Value) -
 }
 
 pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value> {
-    const PAGE_BYTES: usize = 64 * 1024;
     const ENVELOPE_BYTES: usize = 256;
     let owner = tasks::resolve(db, req(args, "task")?)?;
     let native::Page {
@@ -111,7 +110,7 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value
             row.get_ref(2)?.as_str()?,
         );
         bytes += serde_json::to_vec(&item)?.len() + 1;
-        if items.len() as u64 == limit || (!items.is_empty() && bytes > PAGE_BYTES) {
+        if items.len() as u64 == limit || (!items.is_empty() && bytes > native::PAGE_BYTES) {
             next = native::next_cursor(
                 db,
                 project,

@@ -51,9 +51,27 @@ def reject(cli, project, *args):
     return result.stderr
 
 
+def snapshot_formats(help_text, guide):
+    """The snapshot format of `--help` and of docs/storage.md, without their headings and the guide's text fences."""
+    usage, help_body = help_text.split("\n\n", 1)
+    assert usage.startswith("Usage: ori project import"), usage
+    section = guide.split("## Import a static project snapshot\n\n", 1)[1].split("\n## ", 1)[0]
+    guide_lines, fenced = [], False
+    for line in section.split("\n\n", 1)[1].splitlines():
+        if line == "```text":
+            fenced = True
+        elif fenced and line == "```":
+            fenced = False
+        else:
+            guide_lines.append(line)
+    return help_body.strip(), "\n".join(guide_lines).strip()
+
+
 def examples(cli, root):
     help_text = invoke(cli, root, "project", "import", "--help")
     guide = (Path(__file__).resolve().parents[1] / "docs/storage.md").read_text()
+    in_help, in_guide = snapshot_formats(help_text, guide)
+    assert in_help == in_guide, "docs/storage.md and src/project-import.md describe different snapshot formats"
     for index, text in enumerate((help_text, guide)):
         project = root / str(index) / "example"
         project.mkdir(parents=True)

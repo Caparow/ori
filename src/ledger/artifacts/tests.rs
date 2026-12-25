@@ -6,7 +6,7 @@ use std::{fs, os::unix::fs::symlink};
 fn managed_keys_reject_mismatched_digests_and_links() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let base = tmp.path().canonicalize()?;
-    let digest = hex(b"report");
+    let digest = crate::records::digest(b"report");
     let key = format!("storage/{digest}/report");
     let path = base.join(&key);
     fs::create_dir_all(path.parent().unwrap())?;
@@ -17,7 +17,7 @@ fn managed_keys_reject_mismatched_digests_and_links() -> Result<()> {
     assert!(open_object(&base, &key, &digest).is_err());
     fs::remove_file(&path)?;
     fs::rename(&target, &path)?;
-    assert!(open_object(&base, &key, &hex(b"other")).is_err());
+    assert!(open_object(&base, &key, &crate::records::digest(b"other")).is_err());
     verify_object(&base, &key, Some(6), &digest)?;
     let directory = path.parent().unwrap();
     fs::rename(directory, &target)?;
@@ -35,14 +35,14 @@ fn range_verifies_length_and_only_the_chunks_it_touches() -> Result<()> {
     init(&db)?;
     let mut data = vec![0; CHUNK + 1];
     let size = data.len() as u64;
-    let digest = hex(&data);
+    let digest = crate::records::digest(&data);
     let key = format!("storage/{digest}/data");
     let path = base.join(&key);
     fs::create_dir(path.parent().unwrap())?;
     for (part, chunk) in data.chunks(CHUNK).enumerate() {
         db.execute(
             "INSERT INTO artifact_hashes VALUES(?,?,?)",
-            params![digest, part, hex(chunk)],
+            params![digest, part, crate::records::digest(chunk)],
         )?;
     }
     let read = |count| files.read_range(&db, &key, size, &digest, size - 2, count);
@@ -78,7 +78,7 @@ fn cancellation_preserves_receipts_and_completed_uploads() -> Result<()> {
         let begin = json!({"name":name,"filename":"file","request_key":name});
         let receipt = call("artifact_upload_begin", &begin)?;
         let id = string(&receipt, "upload")?;
-        let sha = hex(b"data");
+        let sha = crate::records::digest(b"data");
         let chunk =
             json!({"upload":id,"offset":0,"sha256":sha,"bytes_base64":STANDARD.encode(b"data")});
         let ack = call("artifact_upload_chunk", &chunk)?;
@@ -172,7 +172,7 @@ fn archive_blocks_new_attachment_mutations_but_allows_final_receipt_replay() -> 
             json!({"task":owner,"name":name,"filename":"proof"}),
         )?);
     }
-    let finish = |n: usize| json!({"author":{"kind":"owner"},"upload":uploads[n]["upload"],"size":0,"sha256":native::digest(b"")});
+    let finish = |n: usize| json!({"author":{"kind":"owner"},"upload":uploads[n]["upload"],"size":0,"sha256":crate::records::digest(b"")});
     let published = call("artifact_upload_finish", finish(0))?;
     call(
         "task_archive",

@@ -18,7 +18,7 @@ pub(super) fn call(
                 .unwrap_or_else(|| name.rsplit('/').next().unwrap()),
         )?;
         guard(db, owner, name, a["if_revision"].as_i64())?;
-        let id = handle(db)?;
+        let id = crate::records::random_token();
         db.execute("INSERT INTO artifact_uploads(upload,owner,name,filename,address,expected_revision,declared_size,declared_digest) VALUES(?,?,?,?,?,?,?,?)",params![id,owner,name,filename,address.to_string(),a["if_revision"].as_i64(),a["size"].as_i64(),a["sha256"].as_str()])?;
         return Ok(json!({"upload":id,"next_offset":0,"max_chunk_bytes":CHUNK}));
     }

@@ -2,6 +2,7 @@ use super::{
     SourcePage, SourceRequest,
     reader::{Indexed, Reader},
 };
+use crate::operations::READ_LIMIT_MAX;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OpenFlags, params};
@@ -10,7 +11,6 @@ use sha2::{Digest, Sha256};
 use std::ops::Range;
 
 const DEFAULT_BYTES: usize = 8192;
-const MAX_BYTES: usize = 65536;
 
 const PIN_VERSION: u8 = 1;
 const TAG_BYTES: usize = 16;
@@ -114,8 +114,8 @@ impl super::Engine {
         source.known(&project)?;
         let limit = limit.unwrap_or(DEFAULT_BYTES);
         ensure!(
-            (1..=MAX_BYTES).contains(&limit),
-            "invalid_argument: invalid byte limit (1–65536)"
+            (1..=READ_LIMIT_MAX as usize).contains(&limit),
+            "invalid_argument: invalid byte limit (1–{READ_LIMIT_MAX})"
         );
         let folder = &self.directory;
         let mut db = Connection::open_with_flags(

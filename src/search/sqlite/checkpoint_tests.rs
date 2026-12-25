@@ -106,3 +106,44 @@ async fn graph_publication_holds_daemon_lock_through_shutdown_and_start_failure(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn search_read_byte_limit() -> Result<()> {
+    use crate::search::conformance_tests::ready;
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let ledger = Ledger::open(root.join("home"))?;
+    let project = ledger.register(project.to_str().unwrap())?;
+    ledger.native_call(
+        &project,
+        "task_add",
+        &json!({"type":"task","title":"Marker","author":{"kind":"owner"}}),
+    )?;
+    let mut weak = Weak::new();
+    let store = Store::with_search(ledger, |source, home| {
+        let engine = create(source, home, Default::default());
+        weak = Arc::downgrade(&engine);
+        engine
+    });
+    store.start_search()?;
+    let query = json!({"project":project,"text":"Marker","mode":"exact","field":["title"]});
+    let page = ready(&store, &query).await?;
+    let engine = weak.upgrade().unwrap();
+    let read = |limit| {
+        engine.source_read(SourceRequest {
+            project: project.clone(),
+            hit: page["items"][0]["hit"].as_str().unwrap().into(),
+            offset: None,
+            limit: Some(limit),
+        })
+    };
+    assert_eq!(read(65_536)?.text, "Marker");
+    assert_eq!(
+        read(65_537).err().unwrap().to_string(),
+        "invalid_argument: invalid byte limit (1–65536)"
+    );
+    Ok(())
+}

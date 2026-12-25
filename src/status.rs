@@ -94,9 +94,9 @@ impl Status {
             daemon: "online",
             semantic_search: settings.semantic_search,
             portal: format!("{}/", http.origin),
-            mcp: format!("{}/mcp", http.origin),
+            mcp: format!("{}{}", http.origin, crate::daemon::MCP),
             baboon_http: format!("{}/api/", http.origin),
-            baboon_ws: format!("ws://127.0.0.1:{port}/api/ws"),
+            baboon_ws: format!("ws://{}{}", crate::daemon::address(port), crate::daemon::WS),
             projects: Projects {
                 registered,
                 readable,

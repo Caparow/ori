@@ -7,7 +7,7 @@ use std::fs;
 fn workspace_token_limit_includes_the_transport_wrapper() {
     let cursor = Cursor {
         scope: "workspace".into(),
-        snapshots: vec![None; MAX_TOKEN / 6],
+        snapshots: vec![None; MAX_CURSOR_BYTES / 6],
         after: Position {
             time: String::new(),
             project: 0,
@@ -16,7 +16,7 @@ fn workspace_token_limit_includes_the_transport_wrapper() {
         },
         subtree: None,
     };
-    assert!(serde_json::to_vec(&cursor).unwrap().len() < MAX_TOKEN);
+    assert!(serde_json::to_vec(&cursor).unwrap().len() < MAX_CURSOR_BYTES);
     assert!(
         cursor
             .encode(Selection::Timeline)

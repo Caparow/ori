@@ -227,11 +227,7 @@ impl Ledger {
             .map_err(|_| anyhow::anyhow!("invalid_argument: non-UTF-8 project path"))
     }
 
-    pub(crate) fn canonical_registered(
-        &self,
-        project: &str,
-        projects: &[String],
-    ) -> Result<String> {
+    pub(crate) fn canonical_registered(project: &str, projects: &[String]) -> Result<String> {
         Self::canonical_project(project).map_err(|error| {
             let unregistered = error
                 .downcast_ref::<crate::error::OriError>()
@@ -248,7 +244,7 @@ impl Ledger {
 
     pub(crate) fn resolve_project(&self, project: &str) -> Result<String> {
         let projects = self.projects()?;
-        let canonical = self.canonical_registered(project, &projects)?;
+        let canonical = Self::canonical_registered(project, &projects)?;
         let containing = containing_project(Path::new(&canonical), &projects).map_err(|error| {
             crate::error::OriError::project_storage(
                 error.into(),

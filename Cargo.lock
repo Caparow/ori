@@ -1831,7 +1831,6 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm",
- "futures-executor",
  "futures-util",
  "hayro-interpret",
  "jiff",

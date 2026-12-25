@@ -115,16 +115,7 @@ fn segment(s: &Value) -> Result<(&str, &str)> {
     let kind = req(s, "kind")?;
     let label = req(s, "id")?;
     ensure!(
-        matches!(
-            kind,
-            "task"
-                | "milestone"
-                | "pull_request"
-                | "sub_task"
-                | "defect"
-                | "backlog_item"
-                | "decision"
-        ),
+        crate::operations::KINDS.contains(&kind),
         "invalid_argument: unknown address kind"
     );
     ensure!(

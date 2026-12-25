@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-pub(in crate::ledger) const CHUNK: usize = 256 * 1024;
+pub(in crate::ledger) const CHUNK: usize = crate::operations::ARTIFACT_CHUNK_MAX as usize;
 const DIR_MODE: Mode = Mode::RWXU;
 
 pub(in crate::ledger) fn label(s: &str) -> Result<&str> {
@@ -27,10 +27,6 @@ pub(in crate::ledger) fn name(s: &str) -> Result<&str> {
         label(part)?;
     }
     Ok(s)
-}
-
-pub(in crate::ledger) fn hex(data: &[u8]) -> String {
-    super::native::digest(data)
 }
 
 pub(in crate::ledger) fn directory(parent: &File, name: &str, create: bool) -> Result<File> {
@@ -312,7 +308,7 @@ impl Files {
                 |r| r.get(0),
             )?;
             ensure!(
-                hex(&buf) == expect,
+                crate::records::digest(&buf) == expect,
                 "integrity_error: managed content changed"
             );
             let last = (start + buf.len() as u64).min(end);
@@ -349,14 +345,7 @@ pub(in crate::ledger) fn scan(
         total += n as u64;
         part += 1;
     }
-    Ok((
-        total,
-        digest
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    ))
+    Ok((total, crate::records::hex(&digest.finalize())))
 }
 
 pub(in crate::ledger) fn absolute(project: &Path, location: &str, stored: bool) -> String {

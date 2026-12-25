@@ -430,3 +430,44 @@ fn interleaved_passages_read_each_source_once_in_line_order() -> Result<()> {
     assert_eq!(reads.load(Ordering::Relaxed), 2);
     Ok(())
 }
+
+#[test]
+fn search_cursor_errors_and_unbounded_length() -> Result<()> {
+    use crate::error::{ErrorCode, OriError};
+    for token in ["!", "ew", &"A".repeat(131073)] {
+        let e = OriError::classify(decode(token).err().unwrap());
+        assert_eq!(e.code, ErrorCode::InvalidArgument);
+        assert_eq!(e.message, "invalid search cursor");
+    }
+    let cursor = Cursor {
+        fingerprint: String::new(),
+        source: 1,
+        byte: 0,
+        offset: 0,
+        prefix: "x".repeat(131073),
+    };
+    assert_eq!(decode(&encode(&cursor)?)?.prefix, cursor.prefix);
+    Ok(())
+}
+
+#[test]
+fn search_page_limits() -> Result<()> {
+    let check = |limit: usize, context: usize| -> Result<usize> {
+        let mut query: SearchQuery = serde_json::from_value(
+            json!({"text":"abc","all":true,"limit":limit,"context":context}),
+        )?;
+        query.validate_and_take_limit()
+    };
+    for limit in [0, 101] {
+        assert_eq!(
+            check(limit, 0).unwrap_err().to_string(),
+            "invalid_argument: limit must be 1–100"
+        );
+    }
+    assert_eq!(check(100, 256)?, 100);
+    assert_eq!(
+        check(100, 257).unwrap_err().to_string(),
+        "invalid_argument: context must be 0–256"
+    );
+    Ok(())
+}

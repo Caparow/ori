@@ -144,6 +144,13 @@ pub(crate) async fn websocket<S: Invoke>(
         .on_upgrade(move |socket| serve(socket, service, stop))
 }
 
+async fn sent(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(
+        timeout(SEND_TIMEOUT, socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
 async fn serve<S: Invoke>(mut socket: WebSocket, service: S, mut stop: watch::Receiver<bool>) {
     let calls = peer::PendingCalls::default();
     let mut outgoing = calls.connected(&service, REPLY_TIMEOUT);
@@ -156,10 +163,10 @@ async fn serve<S: Invoke>(mut socket: WebSocket, service: S, mut stop: watch::Re
             Some(done) = jobs.join_next(), if !jobs.is_empty() => {
                 let (id, response) = done.expect("RPC handler panicked");
                 assert!(pending.remove(&id));
-                if !matches!(timeout(SEND_TIMEOUT, socket.send(response)).await, Ok(Ok(()))) {break;}
+                if !sent(&mut socket, response).await { break; }
             }
             Some((id,message))=outgoing.recv() => {
-                if calls.contains(id) && !matches!(timeout(SEND_TIMEOUT, socket.send(message)).await,Ok(Ok(()))) {break;}
+                if calls.contains(id) && !sent(&mut socket, message).await { break; }
             }
             message = socket.recv() => {
                 let request = match message {
@@ -177,7 +184,7 @@ async fn serve<S: Invoke>(mut socket: WebSocket, service: S, mut stop: watch::Re
                 if pending.len()>MAX_PENDING {
                     pending.remove(&request.id);
                     let response=request.respond(Err(Failure::protocol(StatusCode::TOO_MANY_REQUESTS,"Peer request limit exceeded")));
-                    if !matches!(timeout(SEND_TIMEOUT,socket.send(response)).await,Ok(Ok(()))){break;}
+                    if !sent(&mut socket, response).await { break; }
                     continue;
                 }
                 let service = service.clone();

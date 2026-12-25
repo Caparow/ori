@@ -312,7 +312,7 @@ pub(in crate::ledger) fn apply(db: &Connection, record: Record) -> Result<()> {
         } => {
             let id = lookup(db, &owner).context("flow.owner")?;
             ensure!(
-                matches!(state.as_str(), "running" | "paused" | "waiting" | "closed")
+                crate::operations::FLOW_STATES.contains(&state.as_str())
                     && (state == "waiting") == wait.is_some()
                     && (state == "closed") == outcome.is_some(),
                 "inconsistent flow state"

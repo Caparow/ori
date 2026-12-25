@@ -1,5 +1,6 @@
 mod browser;
 mod cli;
+mod daemon;
 mod error;
 mod human;
 mod ledger;

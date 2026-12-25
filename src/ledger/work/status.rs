@@ -2,10 +2,7 @@ use super::*;
 
 pub(super) fn check(status: &str) -> Result<()> {
     ensure!(
-        matches!(
-            status,
-            "planned" | "in-progress" | "blocked" | "paused" | "closed"
-        ),
+        crate::operations::STATUS_VALUES.contains(&status),
         "invalid_argument: status must be planned, in-progress, blocked, paused or closed"
     );
     Ok(())

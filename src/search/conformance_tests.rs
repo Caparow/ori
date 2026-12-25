@@ -10,7 +10,7 @@ async fn call(store: &Store, name: &str, args: Value) -> Result<Value, OriError>
     store.call(name, args.as_object().unwrap().clone()).await
 }
 
-async fn ready(store: &Store, query: &Value) -> Result<Value> {
+pub(super) async fn ready(store: &Store, query: &Value) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let page = call(store, "search_query", query.clone()).await?;

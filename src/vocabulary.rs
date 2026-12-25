@@ -132,38 +132,37 @@ pub(crate) fn counted(count: u64, singular: &str) -> String {
     format!("{count} {singular}{}", if count == 1 { "" } else { "s" })
 }
 
-const STATUS: &[(&str, &str, &str, Motion)] = &[
+type StatusRow = (&'static str, &'static str, &'static str, Motion);
+
+const STATUS: &[StatusRow] = &[
     ("planned", "Planned", "○", Motion::Still),
     ("in-progress", "In progress", "◐", Motion::Still),
     ("blocked", "Blocked", "■", Motion::Glow),
     ("paused", "Paused", "◇", Motion::Glow),
     ("closed", "Closed", "✓", Motion::Still),
 ];
-const DECISION_STATES: &[(&str, &str, &str, Motion)] = &[
+const DECISION_STATES: &[StatusRow] = &[
     ("open", "Open", "?", Motion::Still),
     ("answered", "Answered", "✓", Motion::Still),
 ];
 
 // Shown in place of "closed" for the matching close disposition; not a status.
-const CLOSURE_STATES: &[(&str, &str, &str, Motion)] =
-    &[("rejected", "Rejected", "✕", Motion::Still)];
+const CLOSURE_STATES: &[StatusRow] = &[("rejected", "Rejected", "✕", Motion::Still)];
+
+fn status_rows() -> impl Iterator<Item = &'static StatusRow> {
+    STATUS.iter().chain(DECISION_STATES).chain(CLOSURE_STATES)
+}
+
+fn status_entry(status: &str) -> Option<&'static StatusRow> {
+    status_rows().find(|(key, _, _, _)| *key == status)
+}
 
 pub(crate) fn status_label(status: &str) -> &str {
-    STATUS
-        .iter()
-        .chain(DECISION_STATES)
-        .chain(CLOSURE_STATES)
-        .find(|(key, _, _, _)| *key == status)
-        .map_or(status, |(_, label, _, _)| label)
+    status_entry(status).map_or(status, |(_, label, _, _)| label)
 }
 
 pub(crate) fn status_glyph(status: &str) -> &str {
-    STATUS
-        .iter()
-        .chain(DECISION_STATES)
-        .chain(CLOSURE_STATES)
-        .find(|(key, _, _, _)| *key == status)
-        .map_or("", |(_, _, glyph, _)| glyph)
+    status_entry(status).map_or("", |(_, _, glyph, _)| glyph)
 }
 
 /// How a state's glyph moves in a terminal: a stopped state that needs someone glows, the live
@@ -187,12 +186,7 @@ const FLOW_GLYPHS: &[(&str, &str, Motion)] = &[
 ];
 
 pub(crate) fn status_motion(status: &str) -> Motion {
-    STATUS
-        .iter()
-        .chain(DECISION_STATES)
-        .chain(CLOSURE_STATES)
-        .find(|(key, _, _, _)| *key == status)
-        .map_or(Motion::Still, |(_, _, _, motion)| *motion)
+    status_entry(status).map_or(Motion::Still, |(_, _, _, motion)| *motion)
 }
 
 pub(crate) fn flow_state(row: &Value) -> &str {
@@ -507,10 +501,7 @@ pub(crate) fn module() -> String {
         .iter()
         .map(|&(key, label, _, _)| (key, label))
         .collect();
-    let glyphs: Vec<_> = STATUS
-        .iter()
-        .chain(DECISION_STATES)
-        .chain(CLOSURE_STATES)
+    let glyphs: Vec<_> = status_rows()
         .map(|&(key, _, glyph, _)| (key, glyph))
         .collect();
     let flow_glyphs: Vec<_> = FLOW_GLYPHS
@@ -603,6 +594,21 @@ export function timestamp(value, now = Date.now()) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_lookups_match_each_row() {
+        for &(key, label, glyph, motion) in [STATUS, DECISION_STATES, CLOSURE_STATES]
+            .into_iter()
+            .flatten()
+        {
+            assert_eq!(status_label(key), label, "{key}");
+            assert_eq!(status_glyph(key), glyph, "{key}");
+            assert_eq!(status_motion(key), motion, "{key}");
+        }
+        assert_eq!(status_label("x"), "x");
+        assert_eq!(status_glyph("x"), "");
+        assert_eq!(status_motion("x"), Motion::Still);
+    }
 
     #[test]
     fn non_object_authors_explain_the_expected_shape() {

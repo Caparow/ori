@@ -353,7 +353,8 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value
     while let Some(row) = rows.next()? {
         let item = preview(db, project, row, scoped_history)?.1;
         let len = serde_json::to_vec(&item)?.len() + 1;
-        if items.len() == limit as usize || (!items.is_empty() && bytes + len > 64 * 1024) {
+        if items.len() == limit as usize || (!items.is_empty() && bytes + len > native::PAGE_BYTES)
+        {
             next = native::next_cursor(
                 db,
                 project,

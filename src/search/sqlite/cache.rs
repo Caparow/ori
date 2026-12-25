@@ -289,13 +289,7 @@ pub(super) fn prepare(dir: &Path, options: SearchOptions) -> Result<(Connection,
         crate::directory(&dir.join("text"), false)?;
         meta.generation.clone()
     } else {
-        let random = Connection::open_in_memory()?;
-        let token = || {
-            random.query_row("SELECT lower(hex(randomblob(16)))", [], |r| {
-                r.get::<_, String>(0)
-            })
-        };
-        let generation = token()?;
+        let generation = crate::records::random_token();
         let metadata = Metadata::current(options, generation.clone());
         let stage = home.join(format!("{INACTIVE}{generation}"));
         initialize(&stage, &metadata)?;
@@ -303,7 +297,7 @@ pub(super) fn prepare(dir: &Path, options: SearchOptions) -> Result<(Connection,
             // Unknown generations must never match the identity check in cleanup.
             let id = match existing {
                 Some(meta) => meta.generation,
-                None => token()?,
+                None => crate::records::random_token(),
             };
             move_directory(dir, &home.join(format!("{INACTIVE}{id}")))?;
         }

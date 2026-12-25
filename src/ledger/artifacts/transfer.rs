@@ -11,7 +11,7 @@ pub(in crate::ledger) fn freeze_and_index(
     size: u64,
     sha: &str,
 ) -> Result<String> {
-    let hash_id = ledger.read_native(project, handle)?;
+    let hash_id = ledger.read_native(project, |_| Ok(crate::records::random_token()))?;
     let mut hashes = files.stage(&hash_id, true)?;
     files.discard(&hash_id)?;
     let (location, _) = files.freeze(id, filename, size, Some(sha), |_, d| {
@@ -29,7 +29,7 @@ pub(in crate::ledger) fn freeze_and_index(
             let mut insert =
                 db.prepare_cached("INSERT OR IGNORE INTO artifact_hashes VALUES(?,?,?)")?;
             for (j, raw) in buf.as_chunks::<32>().0.iter().enumerate() {
-                let hash: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+                let hash = crate::records::hex(raw);
                 insert.execute(params![sha, part + j as u64, hash])?;
             }
             Ok(())
@@ -52,7 +52,7 @@ fn receive_chunk(
         data.len() <= CHUNK,
         "invalid_argument: chunk exceeds {CHUNK} bytes"
     );
-    let digest = hex(data);
+    let digest = crate::records::digest(data);
     ensure!(
         !data.is_empty() && expected.is_none_or(|sha| sha == digest),
         "integrity_error: empty or invalid chunk"
@@ -139,7 +139,7 @@ pub(in crate::ledger) fn transfer(
 ) -> Result<Value> {
     if tool == "artifact_add" {
         let bytes = upload::decode(a)?;
-        let sha = hex(&bytes);
+        let sha = crate::records::digest(&bytes);
         let mut begin = Value::Object(
             a.as_object()
                 .unwrap()
@@ -155,8 +155,11 @@ pub(in crate::ledger) fn transfer(
                 .into();
         }
         if let Some(key) = a["request_key"].as_str() {
-            begin["request_key"] =
-                json!(format!("inline-{}-{}", native::digest(key.as_bytes()), sha))
+            begin["request_key"] = json!(format!(
+                "inline-{}-{}",
+                crate::records::digest(key.as_bytes()),
+                sha
+            ))
         }
         let start = ledger.native_call(project, "artifact_upload_begin", &begin)?;
         let mut finish = json!({"upload":start["upload"],"size":bytes.len(),"sha256":sha});

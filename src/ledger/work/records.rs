@@ -1,11 +1,12 @@
 use super::*;
+use crate::ledger::native;
+use crate::operations::TASK_LIMIT_MAX;
 
 const PAGE: usize = 64;
 const EXCERPT: usize = 4096;
 pub(super) const PREVIEW_ITEMS: usize = 3;
 pub(super) const PREVIEW_CHARS: usize = 120;
 const LISTED_BLOCKS: usize = 3;
-const HISTORY_PAGE_BYTES: usize = 64 * 1024;
 /// Number of columns `summary_columns` selects and `read_summary_columns` reads, in that order.
 pub(in crate::ledger) const SUMMARY_COLUMNS: usize = 9;
 /// Position of the first summary column in the `list` query.
@@ -61,8 +62,8 @@ fn page(args: &Value) -> Result<(usize, usize)> {
         .and_then(Value::as_u64)
         .unwrap_or(PAGE as u64);
     ensure!(
-        limit > 0 && limit <= 256,
-        "invalid_argument: limit must be 1–256"
+        limit > 0 && limit <= TASK_LIMIT_MAX,
+        "invalid_argument: limit must be 1–{TASK_LIMIT_MAX}"
     );
     let offset = args["cursor"]
         .get("offset")
@@ -487,7 +488,7 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
         }
         let item = bounded_as(project, r.get(5)?, value, "summary", r.get(3)?)?;
         let size = serde_json::to_vec(&item)?.len();
-        if items.len() == limit || (!items.is_empty() && bytes + size > 64 * 1024) {
+        if items.len() == limit || (!items.is_empty() && bytes + size > native::PAGE_BYTES) {
             more = true;
             break;
         }
@@ -513,7 +514,6 @@ fn common_patch(data: &mut Value, args: &Value) -> Result<()> {
         "position",
         "working_revision",
         "disposition",
-        "references",
         "pr_url",
     ] {
         if let Some(v) = args.get(key) {
@@ -631,7 +631,7 @@ pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> 
         let (key, a, v) = e?;
         let mut event = bounded_as(project, id, history_event(key, &a, &v)?, source, key)?;
         let mut size = event.to_string().len();
-        if overhead + size > HISTORY_PAGE_BYTES {
+        if overhead + size > native::PAGE_BYTES {
             let full = history_event(key, &a, &v)?.to_string();
             event = json!({"id":key,"type":event["type"],"continuations":[
                 {"source":source,"project":project,"revision":key,"field":"","encoding":"json","offset":0,
@@ -640,7 +640,7 @@ pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> 
             cursor["scope"] = field_scope(project, id, cursor).into();
             size = event.to_string().len();
         }
-        if out.len() == limit || bytes + size + usize::from(!out.is_empty()) > HISTORY_PAGE_BYTES {
+        if out.len() == limit || bytes + size + usize::from(!out.is_empty()) > native::PAGE_BYTES {
             let last: &Value = out.last().context("history entry exceeds the page limit")?;
             next_cursor = cursor(last["id"].as_i64().context("missing event ID")?);
             break;
@@ -670,15 +670,7 @@ pub(super) fn insert_task(
     );
     data["author"] = json!(author);
     if matches!(k, "backlog_item" | "defect") {
-        let fk = if k == "defect" {
-            "defect"
-        } else {
-            args["kind"].as_str().unwrap_or("proposal")
-        };
-        ensure!(
-            k == "defect" || matches!(fk, "improvement" | "proposal"),
-            "invalid_argument: invalid finding kind"
-        );
+        let fk = if k == "defect" { "defect" } else { "proposal" };
         data["finding"] = json!({"kind":fk,"affected":null,"blocking":null,"severity":null,"status":null,"evidence":null});
     }
     common_patch(&mut data, args)?;

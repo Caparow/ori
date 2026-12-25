@@ -82,9 +82,9 @@ impl api::StatusService for StatusService {
 
     async fn streams(&self, _: streams::input::In) -> Result<streams::out::Out, streams::err::Err> {
         Ok(streams::out::Out {
-            upload: "/admin/api/artifacts/upload".into(),
-            download: "/admin/api/artifacts/download".into(),
-            events: "/admin/api/events".into(),
+            upload: crate::daemon::UPLOAD.into(),
+            download: crate::daemon::DOWNLOAD.into(),
+            events: crate::daemon::EVENTS.into(),
         })
     }
 }

@@ -185,7 +185,7 @@ impl Native {
             return Ok(None);
         }
         let mut native = Self {
-            port: port.unwrap_or(7319),
+            port: port.unwrap_or(crate::daemon::DEFAULT_PORT),
             project,
             json,
             args: Map::new(),

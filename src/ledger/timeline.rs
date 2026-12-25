@@ -1,4 +1,8 @@
-use super::{Ledger, database, moves, operation::token, work};
+use super::{
+    Ledger, database, moves,
+    operation::{MAX_CURSOR_BYTES, token},
+    work,
+};
 use crate::{error::OriError, records::digest};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, SecondsFormat};
@@ -12,7 +16,6 @@ mod tests;
 
 const ATTEMPTS: usize = 3;
 const PAGE_SIZE: usize = 25;
-const MAX_TOKEN: usize = 128 * 1024;
 
 pub(crate) const RECAP_AGENT_EVENTS: &[&str] = &[
     "created",
@@ -153,7 +156,7 @@ impl Cursor {
         let name = selection.name();
         let value = serde_json::to_value(self)?;
         ensure!(
-            token((name, &value)).len() <= MAX_TOKEN,
+            token((name, &value)).len() <= MAX_CURSOR_BYTES,
             "invalid_argument: {name} cursor exceeds limit, choose one project"
         );
         Ok(value)

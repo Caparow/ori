@@ -1,6 +1,6 @@
 use super::{Ledger, database, task_order, work};
+use crate::operations::DASH_LIMIT_MAX;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,13 +10,12 @@ use std::{
 };
 
 const PAGE_SIZE: u64 = 25;
-const MAX_PAGE_SIZE: u64 = 100;
 
 fn limit(value: Option<u64>) -> Result<u64> {
     let value = value.unwrap_or(PAGE_SIZE);
     ensure!(
-        (1..=MAX_PAGE_SIZE).contains(&value),
-        "invalid_argument: limit must be 1–100"
+        (1..=DASH_LIMIT_MAX).contains(&value),
+        "invalid_argument: limit must be 1–{DASH_LIMIT_MAX}"
     );
     Ok(value)
 }
@@ -542,10 +541,7 @@ impl Ledger {
                 token.len() <= MAX_CURSOR_BYTES,
                 "cursor_invalid: invalid workspace cursor"
             );
-            let bytes = URL_SAFE_NO_PAD
-                .decode(token)
-                .context("cursor_invalid: invalid workspace cursor")?;
-            let data: Value = serde_json::from_slice(&bytes)
+            let data: Value = crate::records::opaque_decode(token)
                 .context("cursor_invalid: invalid workspace cursor")?;
             ensure!(
                 data["scope"] == scope && data.get("after").is_some(),
@@ -605,11 +601,11 @@ impl Ledger {
                 page.pop_last();
             }
             let after = page.last_key_value().unwrap().0.clone();
-            let token = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&WorkspaceTaskCursor {
+            let token = crate::records::opaque_encode(&WorkspaceTaskCursor {
                 scope: scope.to_owned(),
                 snapshot,
                 after,
-            })?);
+            })?;
             ensure!(
                 !filter.exclude_decisions || token.len() <= MAX_CURSOR_BYTES,
                 "cursor_invalid: generated continuation exceeded the length limit"
@@ -825,7 +821,7 @@ impl Ledger {
 pub(super) fn flows(db: &Connection, project: &str, args: &Value) -> Result<Value> {
     let state = args["state"].as_str().unwrap_or("");
     ensure!(
-        matches!(state, "" | "running" | "paused" | "waiting" | "closed"),
+        state.is_empty() || crate::operations::FLOW_STATES.contains(&state),
         "invalid_argument: unknown flow state"
     );
     let page = super::native::page(db, project, "flow_list", args)?;

@@ -1,5 +1,6 @@
 use crate::human;
 use crate::{
+    ledger::ARTIFACT_CHUNK,
     native_cli::{Action, Native},
     operations::{Output, into_arguments},
     records,
@@ -22,7 +23,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const TRANSFER_BYTES: usize = 256 * 1024;
 pub(crate) async fn call_tool(
     peer: &Peer<RoleClient>,
     tool: &str,
@@ -96,8 +96,8 @@ impl<C: OperationClient> Client<'_, C> {
             .context("missing upload handle")?;
         let size = receipt["max_chunk_bytes"]
             .as_u64()
-            .unwrap_or(TRANSFER_BYTES as u64)
-            .min(TRANSFER_BYTES as u64) as usize;
+            .unwrap_or(ARTIFACT_CHUNK as u64)
+            .min(ARTIFACT_CHUNK as u64) as usize;
         ensure!(size > 0, "invalid chunk bound");
         let mut buf = vec![0u8; size];
         let mut offset = 0u64;
@@ -180,13 +180,13 @@ impl<C: OperationClient> Client<'_, C> {
         let mut hash = Sha256::new();
         loop {
             args.insert("offset".into(), json!(offset));
-            args.insert("length".into(), json!(TRANSFER_BYTES));
+            args.insert("length".into(), json!(ARTIFACT_CHUNK));
             let r = self.call("artifact_read", args.clone()).await?;
             let digest = r["sha256"].as_str().context("missing file digest")?;
             ensure!(expected == digest, "file digest changed");
             let bytes = STANDARD.decode(r["bytes_base64"].as_str().context("missing bytes")?)?;
             ensure!(
-                bytes.len() <= TRANSFER_BYTES,
+                bytes.len() <= ARTIFACT_CHUNK,
                 "range exceeds requested size"
             );
             let next = offset + bytes.len() as u64;
@@ -285,8 +285,11 @@ fn emit(value: &Value, json_output: bool, tool: &str, show_cursor: bool) -> Resu
 }
 
 pub(crate) async fn connect(port: u16) -> Result<RunningService<RoleClient, ClientConfig>> {
-    let address = format!("127.0.0.1:{port}");
-    let transport = StreamableHttpClientTransport::from_uri(format!("http://{address}/mcp"));
+    let transport = StreamableHttpClientTransport::from_uri(format!(
+        "{}{}",
+        crate::daemon::origin(port),
+        crate::daemon::MCP
+    ));
     ClientConfig::default()
         .serve(transport)
         .await
@@ -302,7 +305,11 @@ pub async fn run(native: Native) -> Result<()> {
     }
     if let Action::Import(ref path) = native.action {
         let project = std::path::absolute(native.project.as_deref().unwrap_or(Path::new(".")))?;
-        let url = format!("http://127.0.0.1:{}/cli/project/import", native.port);
+        let url = format!(
+            "{}{}",
+            crate::daemon::origin(native.port),
+            crate::daemon::IMPORT
+        );
         let response = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -384,11 +391,11 @@ pub async fn run(native: Native) -> Result<()> {
             if let Action::Chunk(path) = native.action {
                 let mut bytes = Vec::new();
                 open_source(&path)?
-                    .take(TRANSFER_BYTES as u64 + 1)
+                    .take(ARTIFACT_CHUNK as u64 + 1)
                     .read_to_end(&mut bytes)?;
                 ensure!(
-                    bytes.len() <= TRANSFER_BYTES,
-                    "chunk exceeds {TRANSFER_BYTES} bytes"
+                    bytes.len() <= ARTIFACT_CHUNK,
+                    "chunk exceeds {ARTIFACT_CHUNK} bytes"
                 );
                 args.entry("sha256")
                     .or_insert_with(|| json!(records::digest(&bytes)));

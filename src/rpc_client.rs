@@ -29,7 +29,7 @@ pub(crate) struct Http {
 impl Http {
     pub(crate) fn new(port: u16) -> Self {
         Self {
-            origin: format!("http://127.0.0.1:{port}"),
+            origin: crate::daemon::origin(port),
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())

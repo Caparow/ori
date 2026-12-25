@@ -9,7 +9,7 @@ use super::{native, work};
 use crate::vocabulary::Author;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use files::{CHUNK, Files, ManagedKey, absolute, hex, label};
+use files::{CHUNK, Files, ManagedKey, absolute, label};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{io::Read, path::Path};
@@ -34,7 +34,6 @@ pub(super) fn open_object(base: &Path, key: &str, sha: &str) -> Result<std::fs::
 }
 
 pub(super) fn copy_objects(
-    db: &Connection,
     from: &Path,
     to: &Path,
     objects: &[(String, u64, String)],
@@ -47,7 +46,14 @@ pub(super) fn copy_objects(
     for (key, size, sha) in objects {
         let object = ManagedKey::parse(key, sha).context("invalid artifact key")?;
         let mut source = object.open(&files)?;
-        let prepared = into.prepare(&handle(db)?, object.filename, *size, sha, &mut source, to)?;
+        let prepared = into.prepare(
+            &crate::records::random_token(),
+            object.filename,
+            *size,
+            sha,
+            &mut source,
+            to,
+        )?;
         ensure!(
             prepared.matches(key, sha),
             "integrity_error: source managed object changed"
@@ -88,9 +94,6 @@ pub(super) fn verify_objects(db: &Connection, base: &Path) -> Result<()> {
         )?;
     }
     Ok(())
-}
-fn handle(db: &Connection) -> Result<String> {
-    Ok(db.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?)
 }
 fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()

@@ -168,7 +168,7 @@ impl Imported {
                 self.digest.clone()
             } else {
                 self.hashes.read_exact(&mut hash)?;
-                hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                crate::records::hex(&hash)
             };
             insert.execute(params![self.digest, part, sha])?;
         }

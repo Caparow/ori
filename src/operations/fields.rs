@@ -4,7 +4,7 @@ use Kind::*;
 pub(crate) const STATUS_VALUES: &[&str] =
     &["planned", "in-progress", "blocked", "paused", "closed"];
 const NONNEGATIVE: Kind = Range(0, i64::MAX as u64);
-const FLOW_STATES: &[&str] = &["running", "waiting", "paused", "closed"];
+pub(crate) const FLOW_STATES: &[&str] = &["running", "waiting", "paused", "closed"];
 
 macro_rules! fields {
     ($($id:ident => ($name:literal, $kind:expr, $description:literal)),+,) => {
@@ -71,10 +71,10 @@ fields! {
     TARGETS => ("targets", List, "Target task IDs."),
     CURSOR => ("cursor", Text, "Page token."),
     OFFSET => ("offset", NONNEGATIVE, "Byte offset."),
-    TASK_LIMIT => ("limit", Range(1,256), "Maximum rows."),
-    LIMIT => ("limit", Range(1,200), "Maximum rows."),
-    READ_LIMIT => ("limit", Range(1,65536), "Maximum UTF-8 bytes."),
-    DASH_LIMIT => ("limit", Range(1,100), "Maximum rows."),
+    TASK_LIMIT => ("limit", Range(1,TASK_LIMIT_MAX), "Maximum rows."),
+    LIMIT => ("limit", Range(1,LIST_LIMIT_MAX), "Maximum rows."),
+    READ_LIMIT => ("limit", Range(1,READ_LIMIT_MAX), "Maximum UTF-8 bytes."),
+    DASH_LIMIT => ("limit", Range(1,DASH_LIMIT_MAX), "Maximum rows."),
     MODE => ("mode", Enum(&["ranked","words","exact","regex","semantic"]), "Ranked by default. Semantic requires vectors at startup."),
     OWNER_ONLY => ("owner_only", Bool, "Only task itself."),
     DECISION_STATES => ("decision_state", EnumList(&["open","answered"]), "Resolution."),
@@ -86,7 +86,7 @@ fields! {
     SESSIONS => ("session", List, "Sessions."),
     SINCE => ("since", Text, "RFC3339 inclusive."),
     UNTIL => ("until", Text, "RFC3339 exclusive."),
-    CONTEXT => ("context", Range(0,256), "Characters per side (32)."),
+    CONTEXT => ("context", Range(0,CONTEXT_MAX), "Characters per side (32)."),
     ACTIVE_ONLY => ("active_only", Bool, "Exclude closed task branches from search."),
     VERBOSE => ("verbose", Bool, "Add locations, scores and coverage."),
     HIT => ("hit", Text, "Pinned hit token from search."),
@@ -99,7 +99,7 @@ fields! {
     LOCATION => ("location", Text, "External path or URL."),
     REVISION => ("revision", NONNEGATIVE, "Immutable artifact revision."),
     VERSIONS => ("versions", Bool, "Include the newest revisions."),
-    LENGTH => ("length", Range(0,262144), "Maximum binary bytes."),
+    LENGTH => ("length", Range(0,ARTIFACT_CHUNK_MAX), "Maximum binary bytes."),
     EVENTS => ("event", Enum(&["created","updated","status","note","log","task_answer","task_reopen","archive","reopen","branch_archive","branch_reopen","move","task_link","task_unlink","import","artifact_add","artifact_replace","artifact_link","artifact_remove","flow_start","flow_pause","flow_await","flow_resume","flow_close","flow_retired","flow_budget_adopt","flow_pass_reserve","flow_pass_finish"]), "Timeline actions."),
     CHECKPOINT => ("checkpoint", String, "Resumable checkpoint."),
     WAIT_KEY => ("wait_key", Text, "Guard for this wait."),

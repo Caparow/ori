@@ -1663,3 +1663,168 @@ fn timeline_cursor_from_a_subdirectory_is_refused_after_a_deeper_registration() 
     assert_eq!(error.code, crate::error::ErrorCode::CursorStale);
     Ok(())
 }
+
+#[test]
+fn native_relation_and_flow_state() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let a = added(&store, &f.project, "A")?;
+    let b = added(&store, &f.project, "B")?;
+    let link = |relation: &str| {
+        store.native_call(&f.project,"task_link",&json!({"task":a["id"],"targets":[b["id"]],"relation":relation,"author":{"kind":"owner"}}))
+    };
+    assert_eq!(
+        link("x").unwrap_err().to_string(),
+        "invalid_argument: unknown task link type"
+    );
+    link("block")?;
+    let flows = |state: &str| store.native_call(&f.project, "flow_list", &json!({"state":state}));
+    assert_eq!(
+        flows("x").unwrap_err().to_string(),
+        "invalid_argument: unknown flow state"
+    );
+    flows("running")?;
+    flows("")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn store_refuses_unknown_task_fields() -> Result<()> {
+    let f = Fixture::new()?;
+    let store = crate::store::Store::with_search(f.start()?, |source, _| {
+        std::sync::Arc::new(crate::search::memory_tests::Memory::new(source, f.project))
+    });
+    for (name, args, message) in [
+        (
+            "task_add",
+            json!({"kind":"improvement"}),
+            "unknown field kind",
+        ),
+        (
+            "task_update",
+            json!({"references":[]}),
+            "unknown field references",
+        ),
+    ] {
+        let error = store
+            .call(name, crate::operations::into_arguments(args))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, crate::error::ErrorCode::InvalidArgument);
+        assert_eq!(error.message, message);
+    }
+    Ok(())
+}
+
+#[test]
+fn native_and_cross_project_request_keys() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let dst = f.cache.parent().unwrap().join("destination");
+    fs::create_dir(&dst)?;
+    let dst = dst.to_str().unwrap();
+    store.register_project(dst, Some("DST"))?;
+    for (tool, mut args) in [
+        (
+            "task_add",
+            json!({"type":"task","title":"A","author":{"kind":"owner"}}),
+        ),
+        (
+            "task_move",
+            json!({"task":"PROJECT-T-1","to_project":dst,"author":{"kind":"owner"}}),
+        ),
+    ] {
+        for length in [0, 513, 512] {
+            args["request_key"] = "k".repeat(length).into();
+            let result = store.native_call(&f.project, tool, &args);
+            if length == 512 {
+                result?;
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "invalid_argument: request key length"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn artifact_read_length_limit() -> Result<()> {
+    let operation = crate::operations::lookup("artifact_read")?;
+    let validate = |length| {
+        let args = json!({"project":"/project","name":"file","length":length});
+        operation.validate(args.as_object().unwrap())
+    };
+    validate(262_144)?;
+    assert_eq!(
+        validate(262_145).unwrap_err().to_string(),
+        "length must be in 0..=262144"
+    );
+    Ok(())
+}
+
+#[test]
+fn artifact_upload_chunk_limit() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let (f, store) = fixture_with_dirs(&[])?;
+    let begin = json!({"name":"file","filename":"file","request_key":"upload"});
+    let receipt = store.native_call(&f.project, "artifact_upload_begin", &begin)?;
+    let bytes = vec![0; 262_145];
+    let chunk = json!({"upload":receipt["upload"],"offset":0,
+        "sha256":crate::records::digest(&bytes),"bytes_base64":STANDARD.encode(bytes)});
+    assert_eq!(
+        store
+            .native_call(&f.project, "artifact_upload_chunk", &chunk)
+            .unwrap_err()
+            .to_string(),
+        "invalid_argument: chunk exceeds 262144 bytes"
+    );
+    Ok(())
+}
+
+#[test]
+fn ledger_page_limits() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    for (tool, max, message) in [
+        ("flow_list", 200, "invalid_argument: limit must be 1..200"),
+        ("task_list", 256, "invalid_argument: limit must be 1–256"),
+        ("dashboard", 100, "invalid_argument: limit must be 1–100"),
+    ] {
+        let page = |limit| {
+            if tool == "dashboard" {
+                store.status_overview(None, Some(limit), None, false)
+            } else {
+                store.native_call(&f.project, tool, &json!({"limit":limit}))
+            }
+        };
+        for limit in [0, max + 1] {
+            assert_eq!(page(limit).unwrap_err().to_string(), message);
+        }
+        page(max)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn workspace_cursor_errors() -> Result<()> {
+    use crate::error::{ErrorCode, OriError};
+    let f = Fixture::new()?;
+    let store = f.start()?;
+    let error = |token: &str| {
+        OriError::classify(
+            store
+                .root_tasks(&[], &Default::default(), 1, "scope", Some(token))
+                .unwrap_err(),
+        )
+    };
+    for token in ["!", "ew", &operation::token("x".repeat(16_384))] {
+        let e = error(token);
+        assert_eq!(e.code, ErrorCode::CursorInvalid);
+        assert_eq!(e.message, "invalid workspace cursor");
+    }
+    let e = error(&operation::token(json!({"scope":"other","after":false})));
+    assert_eq!(e.code, ErrorCode::CursorStale);
+    assert_eq!(e.message, "registry or search changed");
+    Ok(())
+}

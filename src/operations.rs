@@ -1,6 +1,7 @@
 mod fields;
 mod registry;
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use fields::{FLOW_STATES, STATUS_VALUES};
 pub(crate) use registry::OPERATIONS;
 use serde_json::{Map, Value, json};
 
@@ -28,6 +29,13 @@ pub(crate) fn catalog() -> Vec<CommandSchema> {
         })
         .collect()
 }
+
+pub(crate) const LIST_LIMIT_MAX: u64 = 200;
+pub(crate) const TASK_LIMIT_MAX: u64 = 256;
+pub(crate) const DASH_LIMIT_MAX: u64 = 100;
+pub(crate) const CONTEXT_MAX: u64 = 256;
+pub(crate) const ARTIFACT_CHUNK_MAX: u64 = 256 * 1024;
+pub(crate) const READ_LIMIT_MAX: u64 = 65_536;
 
 pub(crate) const KINDS: [&str; 7] = [
     "task",

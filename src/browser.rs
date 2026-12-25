@@ -101,27 +101,34 @@ async fn events(
         .into_response())
 }
 
-async fn local_access(State(port): State<u16>, request: Request, next: Next) -> Response {
-    let host = format!("127.0.0.1:{port}");
+fn admit(port: u16, headers: &HeaderMap, path: &str, method: &Method) -> bool {
+    let host = crate::daemon::address(port);
     let localhost = format!("localhost:{port}");
     fn single(headers: &HeaderMap, k: header::HeaderName) -> Option<&str> {
         let mut values = headers.get_all(k).iter();
         let value = values.next()?.to_str().ok()?;
         values.next().is_none().then_some(value)
     }
-    let headers = request.headers();
     let Some(actual) = single(headers, header::HOST).filter(|h| *h == host || *h == localhost)
     else {
-        return StatusCode::FORBIDDEN.into_response();
+        return false;
     };
     let origin = single(headers, header::ORIGIN);
     let mismatch = headers.contains_key(header::ORIGIN)
         && !origin.is_some_and(|o| o == format!("http://{actual}"));
-    let browser_post =
-        request.uri().path().starts_with("/admin/api/") && request.method() == Method::POST;
-    let browser_import = request.uri().path().starts_with("/cli/")
+    let browser_post = path.starts_with("/admin/api/") && method == Method::POST;
+    let browser_import = path.starts_with("/cli/")
         && (headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-mode"));
-    if mismatch || browser_import || (browser_post && origin.is_none()) {
+    !(mismatch || browser_import || (browser_post && origin.is_none()))
+}
+
+async fn local_access(State(port): State<u16>, request: Request, next: Next) -> Response {
+    if !admit(
+        port,
+        request.headers(),
+        request.uri().path(),
+        request.method(),
+    ) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let policy = if request.uri().path() == "/favicon.svg" {
@@ -305,33 +312,33 @@ pub async fn serve(port: u16, search: crate::search::SearchOptions) -> Result<()
                 )
             }),
         )
-        .route("/admin/api/events", get(events))
-        .route("/cli/project/import", post(import_project))
+        .route(crate::daemon::EVENTS, get(events))
+        .route(crate::daemon::IMPORT, post(import_project))
         .route(
             "/admin/api/commands",
             get(async || Json(operations::catalog())),
         )
-        .route("/admin/api/artifacts/upload", post(transfer::upload))
-        .route("/admin/api/artifacts/download", get(transfer::artifact))
+        .route(crate::daemon::UPLOAD, post(transfer::upload))
+        .route(crate::daemon::DOWNLOAD, get(transfer::artifact))
         .route(
             "/api/{service}/{method}",
             post(crate::transport::http::<crate::rpc::Services>),
         )
         .route(
-            "/api/ws",
+            crate::daemon::WS,
             get(crate::transport::websocket::<crate::rpc::Services>),
         )
         .layer(Extension(crate::rpc::Services::new(
             store.clone(),
             semantic,
         )))
-        .route_service("/mcp", mcp)
+        .route_service(crate::daemon::MCP, mcp)
         .layer(middleware::from_fn(shutdown::admit))
         .layer(Extension(stopping))
         .with_state(store)
         .layer(middleware::from_fn_with_state(port, local_access))
         .into_make_service_with_connect_info::<shutdown::Dispatched>();
-    eprintln!("Ori listening on http://127.0.0.1:{port}/");
+    eprintln!("Ori listening on {}/", crate::daemon::origin(port));
     let drain = shutdown.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
@@ -398,5 +405,67 @@ mod changes_tests {
         assert_eq!(committed, initial + WRITES);
         assert_eq!(frames.next().await.unwrap()?, snapshot(committed));
         Ok(())
+    }
+}
+
+#[test]
+fn admission_matrix() {
+    const IP: &[u8] = b"127.0.0.1:8000";
+    const LOCAL: &[u8] = b"localhost:8000";
+    const ORIGIN: &[u8] = b"http://127.0.0.1:8000";
+    const ADMIN: &str = "/admin/api/commands";
+    const CLI: &str = "/cli/project/import";
+    type Row = (
+        &'static [&'static [u8]],
+        &'static [&'static [u8]],
+        bool,
+        &'static str,
+        Method,
+        bool,
+    );
+    let rows: &[Row] = &[
+        (&[IP], &[], false, ADMIN, Method::GET, true),
+        (
+            &[LOCAL],
+            &[b"http://localhost:8000"],
+            false,
+            ADMIN,
+            Method::POST,
+            true,
+        ),
+        (&[LOCAL], &[ORIGIN], false, ADMIN, Method::POST, false),
+        (
+            &[IP],
+            &[b"http://localhost:8000"],
+            false,
+            "/",
+            Method::GET,
+            false,
+        ),
+        (&[b"127.0.0.1:8001"], &[], false, "/", Method::GET, false),
+        (&[], &[], false, "/", Method::GET, false),
+        (&[IP, IP], &[], false, "/", Method::GET, false),
+        (&[b"\xff"], &[], false, "/", Method::GET, false),
+        (&[IP], &[ORIGIN, ORIGIN], false, "/", Method::GET, false),
+        (&[IP], &[b"\xff"], false, "/", Method::GET, false),
+        (&[IP], &[], false, ADMIN, Method::POST, false),
+        (&[IP], &[ORIGIN], false, ADMIN, Method::POST, true),
+        (&[IP], &[], true, CLI, Method::POST, false),
+        (&[IP], &[ORIGIN], false, CLI, Method::POST, false),
+        (&[IP], &[], false, CLI, Method::POST, true),
+        (&[IP], &[], false, "/", Method::POST, true),
+    ];
+    for (i, &(hosts, origins, fetch, path, ref method, expected)) in rows.iter().enumerate() {
+        let mut headers = HeaderMap::new();
+        for (name, values) in [(header::HOST, hosts), (header::ORIGIN, origins)] {
+            for value in values {
+                headers.append(&name, header::HeaderValue::from_bytes(value).unwrap());
+            }
+        }
+        if fetch {
+            headers.insert("sec-fetch-mode", header::HeaderValue::from_static("cors"));
+        }
+
+        assert_eq!(admit(8000, &headers, path, method), expected, "row {i}");
     }
 }

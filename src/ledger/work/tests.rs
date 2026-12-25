@@ -772,3 +772,43 @@ fn task_list_validates_context_before_excluding_decisions() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn address_and_snapshot_values() -> Result<()> {
+    assert_eq!(
+        segment(&json!({"kind":"x","id":"a"}))
+            .unwrap_err()
+            .to_string(),
+        "invalid_argument: unknown address kind"
+    );
+    assert_eq!(segment(&json!({"kind":"task","id":"a"}))?, ("task", "a"));
+    let db = fixture()?;
+    db.execute_batch(
+        "CREATE TEMP TABLE snapshot_rows(local TEXT, owner INTEGER);
+    INSERT INTO snapshot_rows(local) VALUES('a');",
+    )?;
+    let entry = |status: &str| {
+        snapshot::entry(
+            &db,
+            &serde_json::from_value(
+                json!({"id":"a","type":"task","title":"A","author":{"kind":"owner"},"status":status}),
+            )?,
+        )
+    };
+    assert_eq!(
+        entry("x").unwrap_err().to_string(),
+        "invalid_argument: status must be planned, in-progress, blocked, paused or closed"
+    );
+    entry("planned")?;
+    let flow = |state: &str| {
+        snapshot::apply(
+            &db,
+            serde_json::from_value(json!({"record":"flow","owner":"a","state":state}))?,
+        )
+    };
+    assert_eq!(
+        flow("x").unwrap_err().to_string(),
+        "inconsistent flow state"
+    );
+    flow("running")
+}

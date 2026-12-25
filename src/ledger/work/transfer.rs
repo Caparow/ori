@@ -61,13 +61,8 @@ pub(in crate::ledger) fn validate_destination(db: &Connection, args: &Value) -> 
     active(db, tasks::parent(db, args)?)
 }
 
-pub(in crate::ledger) fn objects(
-    db: &Connection,
-    from: &Path,
-    to: &Path,
-    b: &Branch,
-) -> Result<()> {
-    artifacts::copy_objects(db, from, to, &b.objects)
+pub(in crate::ledger) fn objects(from: &Path, to: &Path, b: &Branch) -> Result<()> {
+    artifacts::copy_objects(from, to, &b.objects)
 }
 
 fn mapping(db: &Connection, table: &str, map: &str, key: &str, filter: &str) -> Result<()> {

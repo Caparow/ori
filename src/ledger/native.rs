@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests;
 use super::{Ledger, artifacts, database, work};
-use crate::operations::{Effect, Handler, Operation};
-pub(crate) use crate::records::digest;
+use crate::operations::{Effect, Handler, LIST_LIMIT_MAX, Operation};
+use crate::records::digest;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -28,19 +28,25 @@ fn signature(tool: &str, a: &Value, omit: &str) -> String {
     }
     digest(Value::Array(vec![tool.into(), args]).to_string().as_bytes())
 }
+const MAX_REQUEST_KEY_BYTES: usize = 512;
+
+pub(super) fn check_request_key(key: Option<&str>) -> Result<Option<&str>> {
+    ensure!(
+        key.is_none_or(|k| !k.is_empty() && k.len() <= MAX_REQUEST_KEY_BYTES),
+        "invalid_argument: request key length"
+    );
+    Ok(key)
+}
+
 pub(super) fn receipt(
     db: &Connection,
     tool: &str,
     a: &Value,
     run: impl FnOnce() -> Result<Value>,
 ) -> Result<Value> {
-    let Some(key) = a["request_key"].as_str() else {
+    let Some(key) = check_request_key(a["request_key"].as_str())? else {
         return run();
     };
-    ensure!(
-        !key.is_empty() && key.len() <= 512,
-        "invalid_argument: request key length"
-    );
     let sig = signature(tool, a, "request_key");
     if let Some((old, result)) = db
         .query_row(
@@ -109,8 +115,8 @@ pub(super) fn page(db: &Connection, project: &str, tool: &str, a: &Value) -> Res
     let generation = database::project_generation(db)?;
     let limit = a["limit"].as_u64().unwrap_or(50);
     ensure!(
-        (1..=200).contains(&limit),
-        "invalid_argument: limit must be 1..200"
+        (1..=LIST_LIMIT_MAX).contains(&limit),
+        "invalid_argument: limit must be 1..{LIST_LIMIT_MAX}"
     );
     let c = &a["cursor"];
     let offset = if c.is_null() {

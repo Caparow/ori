@@ -14,7 +14,7 @@ use std::{
     after_help = "Additional commands:\n  init [PATH]    Register a project (alias for project add).\n  status         Show daemon status, links and workspace counts.\n\nLedger commands: recap, timeline, project, task, search, artifact, flow.\nRun ori GROUP --help for operations. Bare ori displays workspace status."
 )]
 pub struct Cli {
-    #[arg(long, default_value_t = 7319, global = true)]
+    #[arg(long, default_value_t = crate::daemon::DEFAULT_PORT, global = true)]
     pub port: u16,
     #[arg(long, global = true)]
     pub project: Option<PathBuf>,

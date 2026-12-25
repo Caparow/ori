@@ -198,7 +198,7 @@ fn read(source: &WorkerSource, job: &Job, folder: &Path) -> Result<Extracted> {
             hash.update(&buffer[..n]);
             private.write_all(&buffer[..n])?;
         }
-        result.digest = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        result.digest = crate::records::hex(&hash.finalize());
         if before != stamp(&file.metadata()?) || before != stamp(&open()?.metadata()?) {
             return Ok(Extracted {
                 state: "pending",
@@ -252,11 +252,7 @@ fn read(source: &WorkerSource, job: &Job, folder: &Path) -> Result<Extracted> {
         if result.state == "unsupported" {
             result.length = 0;
         } else {
-            result.digest = digest
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            result.digest = crate::records::hex(&digest.finalize());
             if let Some(temp) = spool {
                 result.spool = format!("{}.txt", result.digest);
                 result.staged = Some(temp);

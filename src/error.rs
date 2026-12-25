@@ -55,7 +55,7 @@ impl OriError {
     pub(crate) fn unreachable(port: u16) -> Self {
         Self::new(
             ErrorCode::DaemonUnreachable,
-            format!("Cannot connect to Ori at 127.0.0.1:{port}."),
+            format!("Cannot connect to Ori at {}.", crate::daemon::address(port)),
         )
     }
 
