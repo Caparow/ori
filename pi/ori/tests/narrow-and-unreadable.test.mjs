@@ -25,7 +25,7 @@ test("the status shortens to its bracket form before the title is cut, selected 
   const view = ui(t, fx);
   await view.ready(parent.id);
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   for (const width of [40, 50]) {
     const row = listPane(view, width).find(line => line.includes(parent.id));
     assert(row.includes("[◐]") && !row.includes("In progress"), width + "\n" + listPane(view, width).join("\n"));
@@ -41,7 +41,7 @@ test("Tab from a project's Files view opens the All projects view", async t => {
   view.send("\t");
   await view.ready("All projects");
   const screen = view.screen();
-  assert(!screen.includes("‹ Files ›") && !screen.includes("No items in this view"), screen);
+  assert(!screen.includes("[6 Files]") && !screen.includes("No items in this view"), screen);
 });
 
 test("a selected row keeps the colour of its flow mark", async t => {
@@ -51,7 +51,7 @@ test("a selected row keeps the colour of its flow mark", async t => {
   const view = ui(t, fx, { theme });
   await view.ready("Pearl");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   const row = view.pane.render(106).find(line => line.includes("▌") && line.includes("Pearl"));
   const beforeTitle = row.slice(0, row.indexOf("Pearl"));
   assert(beforeTitle.includes(theme.getFgAnsi(flowRole("running")) + "●"), JSON.stringify(row));
@@ -64,7 +64,7 @@ test("a selected row's faint flow mark does not leave the title faint", async t 
   const view = ui(t, fx, { theme });
   await view.ready("Plain");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   const row = view.pane.render(106).find(line => line.includes("▌") && line.includes("Plain"));
   const mark = row.indexOf("◌");
   assert(mark > 0, JSON.stringify(row));

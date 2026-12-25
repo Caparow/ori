@@ -667,7 +667,7 @@ fn offline_waits_for_a_successful_overview_and_toasts_expire() {
     app.changed(changes::Update::Offline("socket closed".into()));
     let (offline, _) = render(&mut app, 80, 24);
     let mut rows = offline.lines().map(str::trim);
-    assert_eq!(rows.nth(4), Some("Ori daemon is not reachable."));
+    assert_eq!(rows.nth(3), Some("Ori daemon is not reachable."));
     assert_eq!(
         rows.next(),
         Some("Showing data from just now. Start it with ori serve; Ori reconnects on its own.")

@@ -30,7 +30,7 @@ test("task opened from Timeline refreshes status and title from the current reco
   const { ready, send, screen, pane } = ui(t, fx, { currentProject: () => undefined });
   await ready("Initial");
   send("3");
-  await ready("[Timeline]");
+  await ready("[3 Timeline]");
   send(enter, enter);
   await ready("Initial");
   assert(screen().includes("In progress"));
@@ -79,10 +79,10 @@ test("supporting views never create tasks or implicitly select a project", async
   assert.equal((await browse(fx.client, start)).rows.length, 1);
   assert(!screen().includes("n new"));
   send("1");
-  await ready("[Needs you]");
+  await ready("[1 Needs you]");
   send("N");
   assert(screen().includes("Select a project"));
-  for (const [key, view] of [["3", "[Timeline]"], ["5", "[All flows]"], ["/", "‹ Search ›"]]) {
+  for (const [key, view] of [["3", "[3 Timeline]"], ["5", "[5 Flows]"], ["/", "Search · Boat"]]) {
     send(key, ...(key === "/" ? ["Boat", enter] : []));
     await ready(view);
     send("N");
@@ -128,7 +128,7 @@ test("file detail includes earlier revision metadata", async t => {
   send("p");
   await ready("↵ open");
   send(enter);
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   choose("Project files");
   await ready("Report");
   send(enter);
@@ -164,9 +164,9 @@ test("workspace decisions preserve option positions and distinguish literal digi
   assert.equal(saved.chosenOption, 2n);
   assert.equal(saved.answerer.kind, "owner");
   send("4");
-  await ready("[All tasks]");
+  await ready("[4 Tasks]");
   send("2");
-  await ready("[Decisions]");
+  await ready("[2 Decisions]");
   send("v", "v");
   await ready("R reopen");
   send("R", ..."Verify tides", save);
@@ -385,7 +385,7 @@ test("compact footer keeps actions and dismissal visible", async t => {
   tui.terminal.rows = 22;
   await ready("Review the release");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   const footer = pane.render(57).slice(-3, -1);
   assert(footer.some(line => line.includes("⎋ close")), footer.join("\n"));
   assert(footer.some(line => line.includes("? actions")));
@@ -513,7 +513,7 @@ test("project-specific creation, task editing and status review are distinct wri
   send("p");
   await ready("↵ open");
   send(enter);
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send("N", ..."New port", "\t", ..."Logbook", save);
   assert.match(screen(), /New port/);
   send(save);
@@ -741,7 +741,7 @@ test("a top-level branch archives through the actions menu and restores from Arc
   const { ready, send, screen, choose, pane } = ui(t, fx);
   await ready("Harbour");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await ready("e edit");
   choose("Archive branch");
   assert.match(screen(), /Archive branch {2}· {2}1\/2 {2}Archived as/);
@@ -789,7 +789,7 @@ test("archive is offered only on top-level tasks and refusals keep the draft", a
   const { ready, send, screen, choose, pane } = ui(t, fx);
   await ready("Quay");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send(down);
   await ready("Mooring");
   await ready("e edit");
@@ -821,7 +821,7 @@ test("a Restore draft is not marked changed by a refresh", async t => {
   const { ready, send, screen, choose, pane } = ui(t, fx);
   await ready("Nothing needs you right now");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send("v", "v");
   await ready("Lagoon");
   await ready("Archived as Completed");
@@ -839,7 +839,7 @@ test("choice labels come from the shared vocabulary", async t => {
   const { ready, send, screen } = ui(t, fx);
   await ready("Jetty");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await ready("e edit");
   send("s");
   assert(screen().includes("←  In progress  →"), screen());
@@ -854,7 +854,7 @@ test("edit writes next step, assignee and acceptance and clears next step", asyn
   const { ready, send } = ui(t, fx);
   await ready("Dock");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await ready("e edit");
   send("e", "\t", "\t", ..."Dredge", "\t", ..."Ada", "\t", ..."Depth 5 m", save, save);
   await ready("Saved " + root.id);
@@ -876,7 +876,7 @@ test("finding fields appear only for findings", async t => {
   const { ready, send, screen } = ui(t, fx);
   await ready("Crack");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   const pick = async title => {
     for (let i = 0; i < 8 && !isSelected(screen(), title); i++) {
       send(i < 4 ? down : up);
@@ -908,7 +908,7 @@ test("the Blocking field offers Yes and No", async t => {
   const { ready, send, screen } = ui(t, fx);
   await ready("Crack");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await ready("e edit");
   send("e", "\t", "\t", "\t", "\t", "\t", "\t", "\t");
   assert.match(screen(), /8\/\d+ {2}Blocking/);
@@ -928,7 +928,7 @@ test("adoption keeps external values of untouched new fields", async t => {
   const { ready, send, pane } = ui(t, fx);
   await ready("Slip");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await ready("e edit");
   send("e", "\t", "\t", ..."Haul out");
   await external(item.revision, { acceptance: "Depth 5 m" });
@@ -955,7 +955,7 @@ test("create sets type and status", async t => {
   const { ready, send, screen } = ui(t, fx);
   await ready("Nothing needs you right now");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send("N", ..."Ferry", "\t", "\t");
   assert(screen().includes("←  Task  →"), screen());
   send(right);
@@ -1008,7 +1008,7 @@ test("two menu-only actions run the selected entry", async t => {
   const { ready, send, screen, choose } = ui(t, fx);
   await ready("Harbour");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await ready("e edit");
   choose("Filters");
   assert.match(screen(), /Filters {2}· {2}1\/4 {2}Type/);
@@ -1026,19 +1026,19 @@ test("decision segments cycle Open, Answered, All", async t => {
   const { ready, send, screen } = ui(t, fx);
   await ready("Open crossing?");
   send("2");
-  await ready("Open");
+  await ready("[Open 1]");
   await ready("Open crossing?");
   assert(!screen().includes("Settled crossing?"), screen());
   send("v");
-  await ready("Files  Answered");
+  await ready("[Answered 1]");
   await ready("Settled crossing?");
   assert(!screen().includes("Open crossing?"), screen());
   send("v");
-  await ready("Files  All");
+  await ready("[All 2]");
   await ready("Open crossing?");
   assert(screen().includes("Settled crossing?"), screen());
   send("v");
-  await ready("Open");
+  await ready("[Open 1]");
 });
 
 test("flow segments", async t => {
@@ -1068,27 +1068,27 @@ test("flow segments", async t => {
   const { ready, send, screen } = ui(t, fx);
   await ready("Dredging run");
   send("5");
-  await ready("Files  Active");
+  await ready("[Active 3]");
   await ready("Crew wait");
   assert(screen().includes("Dredging run") && !screen().includes("Retired run"), screen());
   send("v");
-  await ready("Files  Waiting");
+  await ready("[Waiting 1]");
   await ready("Crew wait");
   assert(!screen().includes("Dredging run") && !screen().includes("Retired run"), screen());
   send("v");
-  await ready("Files  Running");
+  await ready("[Running 1]");
   await ready("Dredging run");
   for (const other of ["Crew wait", "Dock pause", "Retired run"]) assert(!screen().includes(other), screen());
   send("v");
-  await ready("Files  Paused");
+  await ready("[Paused 1]");
   await ready("Dock pause");
   for (const other of ["Dredging run", "Crew wait", "Retired run"]) assert(!screen().includes(other), screen());
   send("v");
-  await ready("Files  Closed");
+  await ready("[Closed 1]");
   await ready("Retired run");
   assert(!screen().includes("Dredging run") && !screen().includes("Crew wait") && !screen().includes("Dock pause"), screen());
   send("v");
-  await ready("Files  All");
+  await ready("[All 4]");
   await ready("Retired run");
   assert(screen().includes("Dredging run") && screen().includes("Crew wait"), screen());
 });
@@ -1104,20 +1104,20 @@ test("task filters narrow rows with tree context and clear", async t => {
   const { ready, send, screen, choose, session } = ui(t, fx);
   await ready("Cracked bollard");
   send("4");
-  await ready("Open");
+  await ready("[Open]");
   await ready("Skiff");
   await ready("e edit");
   choose("Filters");
   send(right, right, right, right, right);
   assert(screen().includes("←  Defect  →"), screen());
   send(save);
-  await ready("Files  Open · Defect");
+  await ready("· Defect");
   await ready("Cracked bollard");
   assert(screen().includes("Pier works") && !screen().includes("Skiff"), screen());
   await ready("e edit");
   choose("Clear filters");
   await ready("Skiff");
-  assert(screen().includes("Files  Open") && !screen().includes("Defect"), screen());
+  assert(screen().includes("[Open]") && !screen().includes("Defect"), screen());
   assert(screen().includes("Cracked bollard") && screen().includes("Pier works"));
   assert.equal(session.drafts.size, 0);
 });
@@ -1144,7 +1144,7 @@ test("link outgoing and incoming relations", async t => {
   const { ready, send, screen, choose } = view;
   await ready("Alpha");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await pickRow(view, "Alpha");
   choose("Link to another task");
   send("\t", ...b.id, save, save);
@@ -1182,7 +1182,7 @@ test("remove a link requires review and unlinks from the source", async t => {
   const { ready, send, screen, choose } = view;
   await ready("Alpha");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await pickRow(view, "Charlie");
   send("?");
   assert(!screen().includes("Remove a link…"), screen());
@@ -1239,7 +1239,7 @@ test("log is offered only on top-level tasks", async t => {
   const { ready, send, screen } = view;
   await ready("Quay");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await pickRow(view, "Quay");
   send("?");
   assert(screen().includes("Append root log"), screen());
@@ -1300,14 +1300,14 @@ test("the project preview and the review heading indent a wrapped path", async t
   const { ready, send, screen, choose } = view;
   await ready("Alpha");
   send("p");
-  await ready("[All projects]");
+  await ready("[6 All projects]");
   send(down);
   await ready("second-");
   assertIndentedPath(screen, other);
   const joined = readerLines(screen).map(line => line.trim()).join("");
   assert.equal(joined.split(other).length - 1, 1, screen());
   send(enter);
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await pickRow(view, "Alpha");
   choose("Link to another task");
   send("\t", ...b.id, save);
@@ -1335,7 +1335,7 @@ test("timeline filter reads only the logs of one task", async t => {
   const { ready, send, screen, choose } = ui(t, fx);
   await ready("Anchor");
   send("3");
-  await ready("[Timeline]");
+  await ready("[3 Timeline]");
   await ready("Buoy");
   choose("Filters");
   send(right, "\t", right, "\t", right, "\t", right, "\t", right, "\t", right, "\t", right, "\t", ...a.id, save);
@@ -1360,7 +1360,7 @@ test("timeline period validates local dates and excludes the end", async t => {
   const { ready, send, screen, choose } = ui(t, fx);
   await ready("Anchor");
   send("3");
-  await ready("[Timeline]");
+  await ready("[3 Timeline]");
   await ready("Anchor");
   choose("Filters");
   const fields = Array(8).fill("\t");
@@ -1389,7 +1389,7 @@ test("opening a project from the project list opens its Tasks view", async t => 
   await ready("Register project…");
   send(up, enter);
   await ready("[other]");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   assert(screen().includes("Elsewhere"), screen());
 });
 
@@ -1413,7 +1413,7 @@ test("a timeline Task ID filter stays with its project tab", async t => {
   const { ready, send, screen, choose } = ui(t, fx, { session });
   await ready("Anchor");
   send("3");
-  await ready("[Timeline]");
+  await ready("[3 Timeline]");
   choose("Filters");
   send(...Array(7).fill("\t"), ...task.id, save);
   await ready(task.id);
@@ -1433,11 +1433,11 @@ test("Tab cycles the project tabs in the Files view and the hint stays", async t
   const { ready, send, screen } = ui(t, fx, { session });
   await ready("Anchor");
   send("6");
-  await ready("[Files]");
+  await ready("[6 Files]");
   assert(screen().includes("⇥ project"), screen());
   send("\t");
   await ready("[other]");
-  await ready("[Files]");
+  await ready("[6 Files]");
 });
 
 test("Decisions only hides task creation and keeps Lifecycle off", async t => {
@@ -1559,7 +1559,7 @@ test("unlinking an outgoing edge is guarded by the source revision", async t => 
   const { ready, send, screen, choose } = view;
   await ready("Alpha");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   await pickRow(view, "Alpha");
   choose("Remove a link…");
   assert(screen().includes(b.id), screen());
@@ -1634,7 +1634,7 @@ test("applying the unchanged timeline sheet sends no event filter", async t => {
   const { ready, send, choose } = view;
   await ready("Anchor");
   send("3");
-  await ready("[Timeline]");
+  await ready("[3 Timeline]");
   await ready("Anchor");
   const before = sent.bodies.length;
   choose("Filters");
@@ -1651,7 +1651,7 @@ test("the project preview shows a path that fits its list row", async t => {
   const { ready, send, screen } = ui(t, fx, { currentProject: () => undefined });
   await ready("Nothing needs you right now");
   send("p");
-  await ready("[All projects]");
+  await ready("[6 All projects]");
   const label = short.split("/").at(-1);
   for (let i = 0; i < 3 && !isSelected(screen(), label); i++) send(down);
   await ready(short);

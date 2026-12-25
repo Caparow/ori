@@ -615,7 +615,8 @@ fn timeline_logs_keep_category_names() {
     form::toggle_logs(&mut app.loc.owner);
     let screen = render(&mut app, 120, 40).0;
     assert!(
-        screen.contains("logs on") && screen.contains("F filter"),
+        screen.lines().nth(1).unwrap().contains("· logs on")
+            && !screen.lines().nth(1).unwrap().contains("F filter"),
         "{screen}"
     );
 }
@@ -773,7 +774,7 @@ fn timeline_details_and_filters() {
     respond(&mut app, json!({"items":[]}));
     let frame = render(&mut app, 120, 40).0;
     assert!(
-        frame.contains("x clear filters") && frame.contains("F filter"),
+        frame.contains("x clear filters") && frame.lines().nth(1).unwrap().contains("notes"),
         "{frame}"
     );
 }
@@ -850,6 +851,8 @@ fn timeline_clicked_details() {
     burst_list(&mut app, 0);
     press(&mut app, KeyCode::Down);
     app.toggle_timeline_details();
+    handle_hit(&mut app, Hit::Open(0)).unwrap();
+    assert!(app.inspector.is_none() && app.loc.index == 0);
     handle_hit(&mut app, Hit::Open(0)).unwrap();
     burst_inspector(&mut app, 0);
     press(&mut app, KeyCode::Esc);
@@ -1063,9 +1066,9 @@ fn filtered_timeline_aligns_controls_and_separates_rows() {
     let screen = render(&mut app, 120, 40).0;
     let lines: Vec<_> = screen.lines().collect();
     assert!(
-        lines[2].contains("logs off")
-            && lines[2].contains("F filter")
-            && lines[2].contains("notes"),
+        !lines[1].contains("logs off")
+            && !lines[1].contains("F filter")
+            && lines[1].contains("· notes"),
         "{screen}"
     );
     assert!(screen.contains("x clear filters"), "{screen}");
@@ -1225,10 +1228,14 @@ fn decisions_only_hides_task_creation_and_keeps_lifecycle_off() {
 }
 
 #[test]
-fn default_filter_summary_reads_lifecycle() {
+fn compact_timeline_omits_idle_filter_summary() {
     let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
     let screen = render(&mut app, 120, 15).0;
-    assert!(screen.contains("flows, lifecycle"), "{screen}");
+    assert!(
+        screen.lines().next().unwrap().contains("Times in UTC"),
+        "{screen}"
+    );
+    assert!(!screen.contains("logs off"), "{screen}");
 }
 
 #[test]

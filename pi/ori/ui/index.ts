@@ -48,6 +48,21 @@ const edits: readonly (readonly [string, Action])[] = [
 type Read = "list" | "follow" | "detail" | "older";
 type Command = ActionHint & { run(): void };
 
+type PlaceRoute = Pick<Route, "tasks" | "decisions" | "flows" | "filters" | "timeline" | "search" | "query">;
+type SavedPlace = Pick<Page, "selectedKey" | "index" | "scroll" | "listScroll" | "expanded"> & { route: PlaceRoute };
+
+const MAX_HISTORY = 50;
+const placeKey = (project: string | undefined, view: View) => JSON.stringify([project ?? "", view]);
+
+function placeRoute({ tasks, decisions, flows, filters, timeline, search, query }: PlaceRoute): PlaceRoute {
+  return { tasks, decisions, flows, filters: { ...filters }, timeline: { ...timeline, groups: timeline.groups?.slice() },
+    search: { ...search, type: search.type.slice(), status: search.status.slice(), field: search.field.slice() }, query };
+}
+
+function samePlace(a: Page, b: Page) {
+  return JSON.stringify(a.route) === JSON.stringify(b.route) && a.expanded === b.expanded && !!a.pinned === !!b.pinned;
+}
+
 const PALETTE_TASKS = 30;
 const PAGE_SCROLL_DIVISOR = 3;
 const UNREADABLE_CODES = ["unregistered_project", "project_unavailable"];
@@ -63,6 +78,7 @@ const INPUT = {
 export function createWorkbench(host: WorkbenchOptions) {
   const { session, tui, theme } = host;
   const history: Page[] = [];
+  const places = new Map<string, SavedPlace>();
   let pinned = pinCurrentProject();
   let initialized = host.online;
   let page = emptyPage(initialRoute(pinned));
@@ -148,6 +164,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     read = { controller, kind };
     const client = host.client(signal);
     const prior = current();
+    const targetKey = prior?.key ?? page.selectedKey;
     const timeline = page.route.view === "Timeline";
     const firstPage = timeline && kind === "list";
     if (timeline && (kind === "list" || kind === "follow")) page.newActivity = false;
@@ -167,13 +184,14 @@ export function createWorkbench(host: WorkbenchOptions) {
           page.newActivity = true;
           return;
         }
-        let index = timeline ? 0 : result.rows.findIndex(item => item.key === prior?.key);
+        const jumpNewest = timeline && (kind === "list" || kind === "follow") && !page.selectedKey;
+        let index = jumpNewest ? 0 : result.rows.findIndex(item => item.key === targetKey);
         if (cursor) {
           index = result.rows.length ? page.list.rows.length : page.index;
           result.rows = page.list.rows.concat(result.rows);
           result.warnings = [...new Set([...page.list.warnings, ...result.warnings])];
         }
-        if (page.route.view === "Projects" && !prior) {
+        if (page.route.view === "Projects" && !targetKey) {
           index = result.rows.findIndex(item => item.target.kind === "project" && item.project === page.route.project);
         }
         if (index < 0 && prior && (form?.draft.task || choice !== undefined)) {
@@ -182,10 +200,11 @@ export function createWorkbench(host: WorkbenchOptions) {
         }
         page.index = index >= 0 ? index : clampIndex(page.index, result.rows.length);
         page.list = result;
-        if (current()?.key !== prior?.key) {
+        if (current()?.key !== targetKey) {
           detail = undefined;
           page.scroll = 0;
         }
+        page.selectedKey = undefined;
         redraw();
       }
       kind = "detail";
@@ -229,7 +248,10 @@ export function createWorkbench(host: WorkbenchOptions) {
   }
 
   function refresh() {
-    if (page.route.view === "Timeline") page.expanded = false;
+    if (page.route.view === "Timeline") {
+      page.expanded = false;
+      page.selectedKey = undefined;
+    }
     void load("list", 0);
   }
 
@@ -248,11 +270,37 @@ export function createWorkbench(host: WorkbenchOptions) {
     detail = undefined;
     message = "";
     if (page.route.view === "Timeline" && page.list.rows.length) void load("detail", 0);
-    else refresh();
+    else void load("list", 0);
+  }
+
+  function savePlace(p: Page) {
+    if (p.pinned) return;
+    places.set(placeKey(p.route.project, p.route.view), {
+      selectedKey: p.list.rows[p.index]?.key ?? p.selectedKey, index: p.index, scroll: p.scroll,
+      listScroll: p.listScroll, expanded: p.expanded, route: placeRoute(p.route),
+    });
+  }
+
+  function restorePage(project: string | undefined, view: View, fallbackQuery?: string) {
+    const saved = places.get(placeKey(project, view));
+    const route = { ...initialRoute(project), view, ...(saved ? placeRoute(saved.route) : {}) };
+    if (view === "Search" && !route.query && fallbackQuery) route.query = fallbackQuery;
+    const restored = emptyPage(route);
+    if (!saved) return restored;
+    const { selectedKey, index, scroll, listScroll, expanded } = saved;
+    return { ...restored, selectedKey, index, scroll, listScroll, expanded };
+  }
+
+  function pushHistory(prior: Page) {
+    const last = history.at(-1);
+    if (last && samePlace(last, prior)) return;
+    history.push(prior);
+    while (history.length > MAX_HISTORY) history.shift();
   }
 
   function open(next: Page) {
-    history.push(page);
+    savePlace(page);
+    pushHistory(page);
     show(next);
   }
 
@@ -266,9 +314,9 @@ export function createWorkbench(host: WorkbenchOptions) {
       }
       return;
     }
-    const prior = history.pop();
-    if (!prior) return;
-    show(prior);
+    if (!history.length) return;
+    savePlace(page);
+    show(history.pop()!);
   }
 
   function move(delta: number) {
@@ -321,24 +369,29 @@ export function createWorkbench(host: WorkbenchOptions) {
     return { opened, restored: saved !== undefined };
   }
 
+  function toggleDetails() {
+    session.detailsVisible = !session.detailsVisible;
+  }
+
   function paletteEntries(): Command[] {
     const route = page.route;
     const project = scopeProject(route);
     const items: Command[] = [];
-    const add = (group: string, label: string, run: () => void) => items.push({ group, key: "", label, run });
-    for (const view of viewTabs(project)) add("View", viewLabel(view, project), () => openView(view));
-    add("View", "Search", () => {
+    const add = (group: string, key: string, label: string, run: () => void) => items.push({ group, key, label, run });
+    viewTabs(project).forEach((view, i) => add("View", String(i + 1), viewLabel(view, project), () => openView(view)));
+    add("View", "/", "Search", () => {
       search = new Input();
       search.setValue(route.query);
       search.focused = true;
     });
+    add("View", "d", session.detailsVisible ? "Hide details pane" : "Show details pane", toggleDetails);
     if (online) {
-      if (!project || !unreadable.has(project)) add("Write", "New task", () => start("New task"));
-      add("Project", "Register project", startRegister);
+      if (!project || !unreadable.has(project)) add("Write", "", "New task", () => start("New task"));
+      add("Project", "", "Register project", startRegister);
     }
     const labels = shortestSuffixes(registered);
     for (const path of registered) {
-      add("Project", "Project  " + labels.get(path)! + "  " + path, () => {
+      add("Project", "", "Project  " + labels.get(path)! + "  " + path, () => {
         addProjectTab(path);
         switchProject(path);
       });
@@ -465,8 +518,7 @@ export function createWorkbench(host: WorkbenchOptions) {
       page.scroll = 0;
       if (response.opens) {
         addProjectTab(response.opens);
-        history.push(page);
-        show(emptyPage({ ...page.route, project: response.opens, fileProject: undefined, task: undefined }));
+        open(emptyPage({ ...page.route, project: response.opens, fileProject: undefined, task: undefined }));
       }
     } catch (error) {
       if (disposed) return;
@@ -578,8 +630,9 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (item.target.kind === "register") startRegister();
     else if (page.route.view === "Projects") {
       addProjectTab(item.project);
-      history.length = 0;
-      show(emptyPage({ ...initialRoute(item.project), view: "Tasks" }));
+      savePlace(page);
+      pushHistory(page);
+      show(restorePage(item.project, "Tasks"));
     } else if (!page.expanded) {
       page.listScroll = page.scroll;
       page.expanded = true;
@@ -592,10 +645,10 @@ export function createWorkbench(host: WorkbenchOptions) {
   function openView(view: View) {
     const route = page.route;
     if (view === route.view) return;
-    if (view === "Projects") return open(emptyPage({ ...route, view: "Projects" }));
-    if (view === "Files") return open(emptyPage({ ...route, view: "Files", fileProject: route.project, task: undefined }));
-    history.length = 0;
-    show(emptyPage({ ...route, view, fileProject: undefined, task: undefined }));
+    if (view === "Files") return open(emptyPage({ ...initialRoute(route.project), view, fileProject: route.project, task: undefined }));
+    savePlace(page);
+    pushHistory(page);
+    show(restorePage(route.project, view));
   }
 
   function pinCurrentProject() {
@@ -612,11 +665,15 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (!projectTabs().includes(path)) session.projects.push(path);
   }
 
-  function switchProject(project: string | undefined) {
-    history.length = 0;
-    const { view } = page.route;
+  function switchProject(project: string | undefined, { recordHistory = true } = {}) {
+    if (project === page.route.project) return;
+    const { view, query } = page.route;
     const kept = project === undefined && view === "Files" ? "Projects" : project !== undefined && view === "Projects" ? "Needs you" : view;
-    show(emptyPage({ ...page.route, view: kept, project, fileProject: undefined, task: undefined, timeline: { ...page.route.timeline, task: undefined } }));
+    if (recordHistory) {
+      savePlace(page);
+      pushHistory(page);
+    }
+    show(restorePage(project, kept, kept === "Search" ? query : undefined));
   }
 
   function neighbourSegment(step: typeof nextSegment) {
@@ -630,6 +687,16 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (route.view === "Tasks") route.tasks = step(TASK_SEGMENTS, route.tasks).value;
     else if (route.view === "Decisions") route.decisions = step(DECISION_SEGMENTS, route.decisions).value;
     else route.flows = step(FLOW_SEGMENTS, route.flows).value;
+    page.scroll = 0;
+    refresh();
+  }
+
+  function selectSegment(index: number) {
+    const route = page.route;
+    if (route.view === "Tasks" && TASK_SEGMENTS[index] && TASK_SEGMENTS[index].value !== route.tasks) route.tasks = TASK_SEGMENTS[index].value;
+    else if (route.view === "Decisions" && DECISION_SEGMENTS[index] && DECISION_SEGMENTS[index].value !== route.decisions) route.decisions = DECISION_SEGMENTS[index].value;
+    else if (route.view === "Flows" && FLOW_SEGMENTS[index] && FLOW_SEGMENTS[index].value !== route.flows) route.flows = FLOW_SEGMENTS[index].value;
+    else return;
     page.scroll = 0;
     refresh();
   }
@@ -676,8 +743,8 @@ export function createWorkbench(host: WorkbenchOptions) {
       }
       if (!page.expanded) {
         if (route.view === "Tasks" || route.view === "Decisions" || route.view === "Flows") {
-          add("Filter", "v", neighbourSegment(nextSegment).label, () => filter(nextSegment));
-          add("Filter", "V", neighbourSegment(previousSegment).label, () => filter(previousSegment));
+          add("Filter", "v", "Segment: " + neighbourSegment(nextSegment).label, () => filter(nextSegment));
+          add("Filter", "V", "Segment: " + neighbourSegment(previousSegment).label, () => filter(previousSegment));
         }
         const sheet = FILTER_SHEETS[route.view];
         if (sheet) {
@@ -693,22 +760,24 @@ export function createWorkbench(host: WorkbenchOptions) {
             });
           }
         }
-        const tabs = projectTabs();
-        if (tabs.length > 1) {
-          const active = tabs.indexOf(route.project);
-          add("View", "Tab", "Next project", () => switchProject(tabs[cycle(active, 1, tabs.length)]));
-          add("View", "Shift+Tab", "Previous project", () => switchProject(tabs[cycle(active, -1, tabs.length)]));
-          if (route.project && route.project !== pinned) {
-            const index = session.projects.indexOf(route.project);
-            add("View", "Shift+P", "Close project tab", () => {
-              session.projects.splice(index, 1);
-              switchProject(tabs[active - 1]);
-            });
-          }
+        if (route.project && route.project !== pinned) {
+          const closed = route.project;
+          const tabs = projectTabs();
+          add("View", "Shift+P", "Close project tab", () => {
+            session.projects.splice(session.projects.indexOf(closed), 1);
+            for (const key of places.keys()) if (JSON.parse(key)[0] === closed) places.delete(key);
+            for (let i = history.length - 1; i >= 0; i--) if (history[i].route.project === closed) history.splice(i, 1);
+            switchProject(tabs[tabs.indexOf(closed) - 1], { recordHistory: false });
+            for (let i = history.length - 1; i > 0; i--) {
+              if (samePlace(history[i - 1], history[i])) history.splice(i - 1, 1);
+            }
+            const previous = history.at(-1);
+            if (previous && samePlace(previous, page)) history.pop();
+          });
         }
         if (page.list.nextCursor) add("Timeline", "]", "Older events", older);
       }
-      add("View", "p", "Open project", () => open(emptyPage({ ...route, view: "Projects" })));
+      add("View", "p", "Open project", () => openView("Projects"));
       add("View", ":", "Commands", openPalette);
       add("View", "/", "Search", () => {
         search = new Input();
@@ -721,13 +790,29 @@ export function createWorkbench(host: WorkbenchOptions) {
           open(emptyPage({ ...route, view: "Files", fileProject: item?.project, task })));
       }
     }
+    const tabs = projectTabs();
+    if (tabs.length > 1) {
+      const active = tabs.indexOf(route.project);
+      add("View", "Tab", "Next project", () => switchProject(tabs[cycle(active, 1, tabs.length)]));
+      add("View", "Shift+Tab", "Previous project", () => switchProject(tabs[cycle(active, -1, tabs.length)]));
+    }
+    if (!page.expanded) add("View", "d", session.detailsVisible ? "Hide details" : "Show details", toggleDetails);
     add("View", "r", "Refresh", refresh);
     if (page.expanded || history.length) add("View", "Backspace", "Back", back);
+    add("Keys", "1–6", "Open view", () => {});
+    add("Keys", "←/→", "Back / open", () => {});
+    add("Keys", "↑/↓", "Select or scroll (k/j)", () => {});
+    add("Keys", "g/G", "First / last", () => {});
+    add("Keys", "⇞/⇟", "Scroll reader", () => {});
+    add("Keys", "F4", "Maximize or restore", () => host.toggleSize());
+    add("Keys", "⎋", "Close", () => host.done());
     return items;
   }
 
   function navigate(data: string) {
     let key = parseKey(data);
+    if (key === "g") key = "home";
+    if (key === "G" || key === "shift+g") key = "end";
     const selection = current();
     if (menu || page.route.view === "Projects") {
       if (key === "left") key = "backspace";
@@ -790,17 +875,18 @@ export function createWorkbench(host: WorkbenchOptions) {
     }
   }
 
-  type Hint = [label: string, input: string | ((column: number) => string)];
+  type Hint = [label: string, input: string];
   function footer(): Hint[] {
     const close: Hint = ["⎋ close", INPUT.escape];
     const cancel: Hint = ["⌫ cancel", INPUT.backspace];
     const leave: Hint = ["F2 back", INPUT.f2];
-    const vertical = (column: number) => column === 0 ? INPUT.up : INPUT.down;
-    const select: Hint = ["↑↓ select", vertical];
-    const scroll: Hint = ["⇞⇟ scroll", column => column === 0 ? INPUT.pageUp : INPUT.pageDown];
+    const upHint: Hint = ["↑ up", INPUT.up];
+    const downHint: Hint = ["↓ down", INPUT.down];
+    const pageUpHint: Hint = ["⇞ page up", INPUT.pageUp];
+    const pageDownHint: Hint = ["⇟ page down", INPUT.pageDown];
     if (write) return [close];
-    if (palette) return [["↵ run", INPUT.enter], select, leave, close];
-    if (menu) return [select, ["→/↵ run", INPUT.enter], ["← back", INPUT.f1], close];
+    if (palette) return [["↵ run", INPUT.enter], upHint, downHint, leave, close];
+    if (menu) return [upHint, downHint, ["→/↵ run", INPUT.enter], ["← back", INPUT.f1], close];
     if (search) return [["↵ search", INPUT.enter], leave, close];
     if (filters) {
       const reset: Hint[] = FILTER_SHEETS[page.route.view]?.reset ? [["⌃R reset", INPUT.ctrlR]] : [];
@@ -814,21 +900,21 @@ export function createWorkbench(host: WorkbenchOptions) {
       if (form.multiple) hints.push(["⇥ field", INPUT.tab]);
       return [...hints, leave, close];
     }
-    if (choice !== undefined) return [["↑↓ choose", vertical], ["e edit", "e"], ["w answer", "w"], ["⌃S review", INPUT.ctrlS], cancel, close];
+    if (choice !== undefined) return [upHint, downHint, ["e edit", "e"], ["w answer", "w"], ["⌃S review", INPUT.ctrlS], cancel, close];
     const hints: Hint[] = [];
     const available = actions();
     function add(key: string, label: string) {
       if (available.some(item => item.key === key)) hints.push([label, key]);
     }
-    if (page.route.view === "Projects") hints.push(["→/↵ open", INPUT.enter], select);
+    if (page.route.view === "Projects") hints.push(["→/↵ open", INPUT.enter], upHint, downHint);
     else {
       if (page.expanded) {
         const item = current();
         if (item && opensTask(item)) hints.push(["→/↵ task", INPUT.enter]);
-        hints.push(scroll);
+        hints.push(pageUpHint, pageDownHint);
       } else {
         if (current()) hints.push(["↵ detail", INPUT.enter]);
-        hints.push(select, ["1–6 views", "1"]);
+        hints.push(upHint, downHint);
       }
       add("!", "! retry");
       add("o", "1–9 choose");
@@ -844,10 +930,13 @@ export function createWorkbench(host: WorkbenchOptions) {
       if (available.some(item => item.key === "Shift+P")) hints.push(["⇧P close tab", "P"]);
       add("/", "/ search");
       add(":", ": commands");
-      if (current() && !page.expanded) hints.push(scroll);
       if (page.route.project) add("N", "N new");
       add("c", "c note");
       add("m", "m move");
+    }
+    if (!page.expanded) {
+      if (current() && session.detailsVisible) hints.push(pageUpHint, pageDownHint);
+      hints.push([session.detailsVisible ? "d hide details" : "d show details", "d"]);
     }
     if (page.expanded || history.length) hints.push([page.expanded || page.route.view === "Projects" ? "←/⌫ back" : "⌫ back", INPUT.backspace]);
     return [...hints, ["r refresh", "r"], ["? actions", INPUT.f1], close];
@@ -881,7 +970,9 @@ export function createWorkbench(host: WorkbenchOptions) {
         } else filters.handleInput(data);
       } else if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
         const delta = Math.max(1, Math.floor(previousHeight / PAGE_SCROLL_DIVISOR));
-        page.scroll = Math.max(0, page.scroll + (matchesKey(data, Key.pageUp) ? -delta : delta));
+        const step = matchesKey(data, Key.pageUp) ? -delta : delta;
+        if (!session.detailsVisible && !page.expanded && !form && !staged && choice === undefined) move(step);
+        else page.scroll = Math.max(0, page.scroll + step);
       } else if (form || staged || choice !== undefined) editInput(data);
       else navigate(data);
     } catch (error) {
@@ -890,13 +981,15 @@ export function createWorkbench(host: WorkbenchOptions) {
     redraw();
   }
 
-  function click(target: Target, column: number) {
+  function click(target: Target) {
     if (target.kind === "maximize") return host.toggleSize();
     if (target.kind === "hint") {
       const [, input] = hints[target.index];
-      return handleInput(typeof input === "string" ? input : input(column));
+      return handleInput(input);
     }
     if (write) return;
+    if (target.kind === "projects") openView("Projects");
+    if (target.kind === "segment") selectSegment(target.index);
     if (target.kind === "scope") return switchProject(projectTabs()[target.index]);
     if (target.kind === "menu" && palette) {
       palette.index = target.index;
@@ -967,7 +1060,7 @@ export function createWorkbench(host: WorkbenchOptions) {
       hints = footer();
       invalidateView = invalidate;
       syncClock(true);
-      const drawn = render({ frame: host.animate ? frame : undefined, presentation, projects: projectTabs(), registered, attention, unreadable, page, detail, form, filters, choice, review: staged, online, busy: !!read && read.kind !== "follow",
+      const drawn = render({ frame: host.animate ? frame : undefined, presentation, detailsVisible: session.detailsVisible, pinnedProject: pinned, projects: projectTabs(), registered, attention, unreadable, page, detail, form, filters, choice, review: staged, online, busy: !!read && read.kind !== "follow",
         menu: palette ? paletteMenu() : menu, search, message: message || (supportsWrites() && session.uncertain ? "Delivery uncertain · ! review" : ""),
         footer: hints.map(([label]) => label) }, theme, width, rows);
       hits = drawn.hits;
@@ -990,7 +1083,7 @@ export function createWorkbench(host: WorkbenchOptions) {
         else if (event.type === "click" && event.button === "left") {
           const valid = hit && index === pressed;
           pressed = undefined;
-          if (valid) click(hit.target, x - hit.x);
+          if (valid) click(hit.target);
         } else {
           if (event.type === "drag") pressed = undefined;
           return;

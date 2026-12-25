@@ -39,6 +39,7 @@ pub(super) enum Action {
     ResetSearch,
     ToggleChoice,
     Details,
+    ToggleDetails,
     Submit,
     Input,
     Newline,
@@ -76,8 +77,8 @@ const fn control(key: char, chord: &'static str, label: &'static str, action: Ac
 }
 
 macro_rules! binding_tables {
-    ($( $heading:literal => { $( $name:ident: $kind:ident = $value:expr; )* } ),+ $(,)?) => {
-        $( $( const $name: binding_tables!(@type $kind) = $value; )* )*
+    ($( $heading:literal => { $( $vis:vis $name:ident: $kind:ident = $value:expr; )* } ),+ $(,)?) => {
+        $( $( $vis const $name: binding_tables!(@type $kind) = $value; )* )*
         #[cfg(test)]
         pub(super) const BINDING_TABLES: &[&[Binding]] = &[
             $( $(binding_tables!(@slice $kind $name),)* )*
@@ -108,7 +109,7 @@ binding_tables! {
             bind(Char('A'), "A", "project files", Run(Command::Navigate(Navigation::ProjectFiles))),
         ];
         PROJECTS: key = bind(Char('p'), "p", "projects", Run(Command::Navigate(Navigation::Projects(ProjectSegment::Registered))));
-        REGISTER: key = bind(Char('R'), "R", "register project", Run(Command::Navigate(Navigation::Register)));
+        REGISTER: key = bind(Char('R'), "R", "register", Run(Command::Navigate(Navigation::Register)));
         REGISTER_HERE: key = bind(Char('R'), "R", "register this directory", REGISTER.action);
         COMMANDS: key = bind(Char(':'),":","commands", Run(Command::Commands));
         CONTROL_K: key = control('k',"ctrl-k","commands",Run(Command::Commands));
@@ -140,7 +141,7 @@ binding_tables! {
         ];
     },
     "Lists" => {
-        OPEN: key = bind(Enter, "enter", "open", Open);
+        pub(super) OPEN: key = bind(Enter, "enter", "open", Open);
         MOVE: key = bind(Down, "↑↓", "move", Move(1));
         MOVEMENT: table = &[
             MOVE,
@@ -164,13 +165,14 @@ binding_tables! {
         LEFT: key = bind(Left, "←", "collapse", Arrow(false));
         FOLD: key = bind(Right, "←→", "fold", Arrow(true));
         LOGS: key = bind(Char('f'), "f", "logs", Run(Command::ToggleLogs));
-        REOPEN: key = bind(Char('R'), "R", "reopen", Run(Command::Reopen));
+        pub(super) REOPEN: key = bind(Char('R'), "R", "reopen", Run(Command::Reopen));
         FILTER_EVENTS: key = bind(Char('F'), "F", "filter", Run(Command::Navigate(Navigation::FilterTimeline)));
-        CLEAR: key = bind(Char('x'), "x", "clear filters", ClearFilter);
+        pub(super) CLEAR: key = bind(Char('x'), "x", "clear filters", ClearFilter);
+        TOGGLE_DETAILS: key = bind(Char('d'), "d", "hide details", ToggleDetails);
         DETAILS: key = bind(Char('i'), "i", "details", Details);
         ANSWER_OR_OPEN: key = bind(Enter, "enter", "answer or open", Open);
         OPEN_TASK: key = bind(Enter, "enter", "open task", Open);
-        OPEN_FLOW: key = bind(Enter, "enter", "open flow tab", Open);
+        pub(super) OPEN_FLOW: key = bind(Enter, "enter", "open flow tab", Open);
         TOGGLE: key = bind(Char(' '), "space", "toggle", Arrow(true));
         CHOOSE: key = bind(Char(' '), "space", "choose", ToggleChoice);
         TASK_FILTER: key = bind(Char('f'), "f", "filter", Run(Command::Navigate(Navigation::TaskFilters)));
@@ -194,7 +196,7 @@ binding_tables! {
             CLOSE,
             DETAILS,
         ];
-        WORK_ACTIONS: key = bind(Char('a'), "a", "actions", Actions);
+        pub(super) WORK_ACTIONS: key = bind(Char('a'), "a", "actions", Actions);
         ADD_NOTE: key = bind(Char('c'), "c", "add note", Run(Command::Note));
         EDIT_TASK: key = bind(Char('e'), "e", "edit", Menu(TaskAction::Edit));
         ARCHIVE_TASK: key = bind(Char('x'), "x", "archive", Menu(TaskAction::Archive));
@@ -233,9 +235,9 @@ binding_tables! {
         ];
         ROW_MENU_EDIT: key = bind(Char('e'), "e", "Edit fields", Menu(TaskAction::Edit));
         STATUS: key = bind(Char('s'), "s", "status", Run(Command::Status));
-        LINKS: key = bind(Char('x'), "x", "remove link", RemoveLink);
+        LINKS: key = bind(Char('u'), "u", "remove link", RemoveLink);
         NEW_TASK: key = bind(Char('N'), "N", "new task", Run(Command::Navigate(Navigation::NewProjectTask)));
-        ARTIFACT_DETAILS: key = bind(Enter, "enter", "details", Open);
+        pub(super) ARTIFACT_DETAILS: key = bind(Enter, "enter", "details", Open);
         SAVE_FILE: key = bind(Char('s'), "s", "save a copy", Run(Command::SaveCopy));
         OWNER: key = bind(Char('o'), "o", "open", Run(Command::Owner));
         TASK_NAVIGATION: table = &[OPEN, PREVIOUS_TAB, DETAILS, CLEAR, RETRY];
@@ -247,7 +249,7 @@ binding_tables! {
             DECISION_HISTORY,
             DECISION_BACK,
         ];
-        WRITE_ANSWER: key = bind(Char('w'), "w", "write an answer", Run(Command::Answer));
+        pub(super) WRITE_ANSWER: key = bind(Char('w'), "w", "write an answer", Run(Command::Answer));
         WHOLE_CONTEXT: key = bind(Char('+'), "+", "whole context", Run(Command::Context));
         DECISION_HISTORY: key = bind(Char('h'), "h", "history", Run(Command::Navigate(Navigation::History)));
         DECISION_BACK: key = bind(Esc, "esc", "back", Escape);
@@ -414,33 +416,6 @@ fn hint(binding: Binding) -> String {
     format!("{} {}", binding.chord, binding.label)
 }
 
-/// The sub-bar hint that opens the task filter.
-pub(super) fn filter_hint() -> String {
-    hint(TASK_FILTER)
-}
-
-/// The sub-bar hint that clears the task filter; `compact` uses the short label.
-pub(super) fn clear_hint(compact: bool) -> String {
-    if compact {
-        format!("{} {CLEAR_SHORT_LABEL}", CLEAR.chord)
-    } else {
-        hint(CLEAR)
-    }
-}
-
-/// The reminder after an active task filter: how to change it and clear it.
-pub(super) fn filter_change_hint() -> String {
-    format!(
-        "{} change · {} {CLEAR_SHORT_LABEL}",
-        TASK_FILTER.chord, CLEAR.chord
-    )
-}
-
-/// The sub-bar hint that opens the timeline filter.
-pub(super) fn timeline_filter_opener_hint() -> String {
-    hint(FILTER_EVENTS)
-}
-
 /// The reminder under an active timeline filter.
 pub(super) fn timeline_filter_hint() -> String {
     format!(
@@ -470,6 +445,19 @@ pub(super) fn sections(app: &App) -> [(&'static str, Command); 6] {
         };
         (label, command)
     })
+}
+
+fn fold_hint(app: &App) -> Option<Binding> {
+    if app.arrow_bound(true) {
+        Some(FOLD)
+    } else if app.arrow_bound(false) {
+        Some(Binding {
+            label: "parent",
+            ..LEFT
+        })
+    } else {
+        None
+    }
 }
 
 fn local(app: &App) -> Vec<Binding> {
@@ -614,7 +602,12 @@ fn local(app: &App) -> Vec<Binding> {
     }
     if app.top_layer() == Layer::Task {
         if selected_link(app) {
-            return vec![LINKS, OPEN, CLOSE];
+            return [LINKS, OPEN]
+                .into_iter()
+                .chain(
+                    work_bindings(app).filter(|b| ![LINKS.action, OPEN.action].contains(&b.action)),
+                )
+                .collect();
         }
         let task = app.inspector.as_ref().expect("task layer");
         if let Some(file) = &task.file {
@@ -713,9 +706,7 @@ fn local(app: &App) -> Vec<Binding> {
                 let mut bindings = Vec::new();
                 if !app.rows.is_empty() {
                     bindings.push(OPEN);
-                    if app.arrow_bound(true) || app.arrow_bound(false) {
-                        bindings.push(FOLD);
-                    }
+                    bindings.extend(fold_hint(app));
                     let row = app.selected();
                     if super::app::owner_id(&row).is_string()
                         && row["archived"] != true
@@ -724,11 +715,14 @@ fn local(app: &App) -> Vec<Binding> {
                         bindings.push(STATUS);
                     }
                 }
+                if app.target().is_some_and(|t| !t.archived()) && !action_items(app).is_empty() {
+                    bindings.push(WORK_ACTIONS);
+                }
                 bindings.extend([
+                    TASK_FILTER,
                     NEW_TASK,
                     list_tabs(app)[0],
                     SEGMENT,
-                    TASK_FILTER,
                     PREV_SEGMENT,
                 ]);
                 if app.filters_active() {
@@ -738,14 +732,13 @@ fn local(app: &App) -> Vec<Binding> {
             }
         }
         View::AllTasks(_) => {
-            let mut bindings = vec![OPEN, TASK_FILTER];
+            let mut bindings = vec![OPEN];
+            bindings.extend(fold_hint(app));
+            bindings.push(TASK_FILTER);
             if app.filters_active() {
                 bindings.push(CLEAR);
             }
             bindings.push(SEGMENT);
-            if app.arrow_bound(true) || app.arrow_bound(false) {
-                bindings.push(FOLD);
-            }
             bindings
         }
         View::AllFlows(_) => vec![OPEN_FLOW, SEGMENT, MOVE],
@@ -881,7 +874,7 @@ pub(super) fn can_retry(app: &App) -> bool {
     }
 }
 
-fn raw_hints(app: &App) -> Vec<Binding> {
+fn raw_hints(app: &App, show_discovery: bool, show_details_hint: bool) -> Vec<Binding> {
     let mut entries = local(app);
     if app.top_layer() == Layer::Browse
         && let Some(target) = app.target()
@@ -891,7 +884,9 @@ fn raw_hints(app: &App) -> Vec<Binding> {
                 entries.insert(0, RESTORE_TASK);
             }
         } else {
-            if !action_items(app).is_empty() {
+            if !entries.iter().any(|b| b.action == WORK_ACTIONS.action)
+                && !action_items(app).is_empty()
+            {
                 entries.push(WORK_ACTIONS);
             }
             if target.decision() {
@@ -934,6 +929,19 @@ fn raw_hints(app: &App) -> Vec<Binding> {
     if app.top_layer() == Layer::Decision && !action_items(app).is_empty() {
         entries.push(WORK_ACTIONS);
     }
+    if app.top_layer() == Layer::Browse {
+        entries.retain(|binding| binding.action != SEARCH.action);
+        if show_details_hint && app.can_toggle_details() {
+            entries.push(TOGGLE_DETAILS);
+        }
+        if show_discovery && !app.projects.is_empty() && !app.empty_project() {
+            let at = entries
+                .iter()
+                .position(|b| b.action == REGISTER.action)
+                .unwrap_or(entries.len());
+            entries.splice(at..at, [SEARCH, COMMANDS]);
+        }
+    }
     if app.top_layer() == Layer::Browse
         && !app.projects.is_empty()
         && !app.empty_project()
@@ -942,9 +950,6 @@ fn raw_hints(app: &App) -> Vec<Binding> {
             .any(|action| entries.iter().any(|binding| binding.action == *action))
     {
         entries.push(REGISTER);
-    }
-    if app.top_layer() == Layer::Browse && !app.projects.is_empty() && !app.empty_project() {
-        entries.push(COMMANDS);
     }
     if can_retry(app) {
         entries.push(RETRY);
@@ -979,7 +984,7 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     {
         return Some(Run(Command::Navigate(Navigation::UnavailableProjects)));
     }
-    let mut entries = raw_hints(app);
+    let mut entries = raw_hints(app, false, false);
     if !text_focus(app)
         && matches!(
             layer,
@@ -1001,6 +1006,9 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     }
     match layer {
         Layer::Browse => {
+            if app.can_toggle_details() {
+                entries.push(TOGGLE_DETAILS);
+            }
             entries.retain(|entry| !matches!(entry.action, Arrow(_)));
             entries.extend(BROWSE.iter().copied().filter(|binding| {
                 !matches!(app.loc.view, View::AllFlows(_)) || binding.action != Run(Command::More)
@@ -1202,8 +1210,13 @@ fn arrow_fallback(app: &App, key: KeyEvent) -> Option<KeyEvent> {
 }
 
 /// Footer chords with the arrow that stands for the key: `→/enter`, `←/esc`.
+#[cfg(test)]
 pub(super) fn hints(app: &App) -> Vec<Binding> {
-    let mut entries = raw_hints(app);
+    hints_for(app, true, true)
+}
+
+pub(super) fn hints_for(app: &App, show_discovery: bool, show_details_hint: bool) -> Vec<Binding> {
+    let mut entries = raw_hints(app, show_discovery, show_details_hint);
     let arrow = |arrow: KeyCode, key: KeyCode| {
         let (arrow, key) = (
             KeyEvent::new(arrow, KeyModifiers::NONE),
@@ -1274,6 +1287,7 @@ pub(super) const KEYS_HELP: &[(&str, &[HelpEntry])] = &[
             ("f", "task filter / timeline logs"),
             ("F", "timeline filters"),
             ("i", "details"),
+            ("d", "hide/show details pane"),
         ],
     ),
     (

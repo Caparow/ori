@@ -188,7 +188,7 @@ test("reopening an unsaved move draft says it was restored", async t => {
   const view = ui(t, fx);
   await view.ready("Alpha");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   await selectRow(view, "Cargo");
   view.send("m");
   await view.ready("Find a parent");
@@ -224,7 +224,7 @@ test("a task moves under another task", async t => {
   const view = ui(t, fx);
   await view.ready("Alpha");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   await selectRow(view, "Cargo");
   view.send("m");
   await view.ready("Find a parent");
@@ -246,7 +246,7 @@ test("move is not offered on archived branches", async t => {
   const view = ui(t, fx);
   await view.ready("Dock");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   view.send("v", "v");
   await view.ready("Harbour");
   await selectRow(view, "Pier", "Read only");
@@ -270,7 +270,7 @@ test("the palette opens the Timeline", async t => {
   view.send(..."time");
   await view.ready(":time  ·  1/1");
   view.send(enter);
-  await view.ready("[Timeline]");
+  await view.ready("[3 Timeline]");
 });
 
 test("the palette filters tasks and Escape closes it", async t => {

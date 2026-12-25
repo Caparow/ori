@@ -4,8 +4,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { ArtifactChange, Daemon, EventData_File, EventData_Pass, EventData_Update, input, TaskPatch, TaskService } from "ori-api";
 import { readTask } from "../dist/ui/ledger.js";
 import { inspect } from "../dist/ui/browse.js";
+import { createWorkbenchSession } from "../dist/ui/index.js";
 import { fixture, until } from "../../tests/fixture.mjs";
-import { add, back, down, end, enter, esc, f2, f4, home, left, owner, pageDown, right, save, ui } from "./ui-support.mjs";
+import { add, back, down, end, enter, esc, f2, f4, home, isSelected, left, owner, pageDown, pageUp, registerProject, right, save, shiftTab, startFlow, tab, ui } from "./ui-support.mjs";
 
 test("Esc dismisses any layer and preserves edited text", async t => {
   const fx = await fixture(t);
@@ -257,7 +258,7 @@ test("a head refresh cannot replace the event opened while it was pending", asyn
   await until(() => reads.length === 2, "refresh in flight");
   send(enter);
   gate.resolve();
-  await ready("⇞⇟ scroll");
+  await ready("⇞ page up");
   assert(!screen().includes("Newer event"));
   assert(screen().includes("Entry 30"));
   await ready("New activity");
@@ -303,7 +304,7 @@ test("Timeline paints one page, coalesces changes and keeps older history stable
   pane.refresh();
   await ready("New activity");
   send(enter, enter);
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send(back);
   await ready("New activity");
   assert.equal(pageReads().length, 3);
@@ -336,7 +337,7 @@ test("an older page failure keeps rows, stale cursor restarts once, leaving canc
   send("r");
   await until(() => pending, "held Timeline read");
   send("5");
-  await ready("[Flows]");
+  await ready("[5 Flows]");
   assert(pending.aborted);
 });
 
@@ -348,9 +349,9 @@ test("left backs out and right opens from actions, expanded events and the proje
   send("p");
   await ready("↵ open");
   send(right);
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send("3");
-  await ready("[Timeline]");
+  await ready("[3 Timeline]");
   send("?");
   await ready("Open detail");
   send(left);
@@ -358,12 +359,12 @@ test("left backs out and right opens from actions, expanded events and the proje
   send("?", right);
   await ready("↵ task");
   send(right);
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send(left);
   await ready("↵ task");
   send(left);
   await ready("↵ detail");
-  assert(screen().includes("[Timeline]"));
+  assert(screen().includes("[3 Timeline]"));
 });
 
 test("Backspace at the top level leaves the workbench open and Esc closes it", async t => {
@@ -378,23 +379,26 @@ test("Backspace at the top level leaves the workbench open and Esc closes it", a
   assert.equal(closed, true);
 });
 
-test("browse keys never capture editor text, Backspace unwinds detail but not tab switches", async t => {
+test("browse keys never capture editor text, Backspace unwinds detail and view switches", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Active", { status: "in-progress" });
   let closed = false;
   const { send, ready, screen } = ui(t, fx, { done() { closed = true; } });
   await ready("Active");
   send("4");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send(enter, back, "c", ..."jk?1", back);
   assert(screen().includes("jk?"));
   send(f2);
   await ready("Active");
   send("?", home, enter);
-  assert(screen().includes("⇞⇟ scroll"));
+  assert(screen().includes("⇞ page up"));
   send(back);
-  assert(!closed);
+  await ready("[4 Tasks]");
   send(back);
+  await ready("[1 Needs you]");
+  send(back);
+  assert(screen().includes("[1 Needs you]"));
   assert(!closed);
 });
 
@@ -415,17 +419,18 @@ test("inline controls use painted rows, wheel direction and the current presenta
   send(down);
   pane.handleMouse({ ...row, type: "click" });
   await ready("3/3");
-  click("↑↓ select");
+  click("↑ up");
   await ready("2/3");
-  click("↓ select");
+  click("↓ down");
   await ready("3/3");
-  click("1–6 views");
-  await ready("[Needs you]");
+  assert(!screen().includes("1–6 views"));
+  click("1 Needs you");
+  await ready("[1 Needs you]");
   click("Tasks");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   send(end);
   await ready("3/3");
-  assert(screen().includes("⇞⇟ scroll"));
+  assert(screen().includes("⇞ page up"));
   click("F4 Maximize");
   await ready("F4 Restore");
   assert(screen().includes("3/3"));
@@ -458,7 +463,7 @@ test("allocation keeps clicks on a matching frame and clears them after a resize
   root.updateLayout(lines.length, lines.length - 1, () => {});
   assert.equal(frames, 1);
   root.handleMouse({ ...event, type: "click" });
-  await ready("[Needs you]");
+  await ready("[1 Needs you]");
 });
 
 function mouse(pane, screen) {
@@ -477,6 +482,37 @@ function mouse(pane, screen) {
   }
   return { point, click };
 }
+
+test("mouse activates scope overflow, segments and views from Search", async t => {
+  const fx = await fixture(t);
+  for (let i = 0; i < 5; i++) await registerProject(fx, `${fx.dir}/extra-project-number-${i}`, `EXTRA${i}`);
+  const session = createWorkbenchSession();
+  session.projects.push(...Array.from({ length: 5 }, (_, i) => `${fx.dir}/extra-project-number-${i}`));
+  await startFlow(fx.client, fx.project, "Crew wait", "crew");
+  const { pane, screen, send, ready } = ui(t, fx, { session });
+  const controls = mouse(pane, screen);
+  await ready("Crew wait");
+  send("5");
+  await ready("[Active 1]");
+  controls.click("Waiting 1");
+  await ready("[Waiting 1]");
+  controls.click("v/V");
+  await ready("[Running 0]");
+  const marker = screen().split("\n")[1].match(/\+\d+/)[0];
+  controls.click(marker);
+  await ready("Register project…");
+  send(back);
+  for (const label of ["1 Needs you", "2 Decisions", "3 Timeline", "4 Tasks", "5 Flows", "6 Files"]) {
+    send("/", "\x15", ..."Crew", enter);
+    await ready("Search · Crew");
+    mouse(pane, () => pane.render(150).join("\n")).click(label);
+    await ready(`[${label}]`);
+  }
+  send("4");
+  await ready("[4 Tasks]");
+  mouse(pane, () => pane.render(34).join("\n")).click("4 Tasks");
+  await ready("[5 Flows]");
+});
 
 test("mouse choices stage without writing and a dragged or invalidated save does nothing", async t => {
   const fx = await fixture(t);
@@ -530,7 +566,7 @@ test("browse arrows keep their cells while a selection loads", async t => {
   const { pane, ready, send } = ui(t, fx, { client: signal => daemon.client(signal), size: "inline" });
   const arrows = () => [160, 140, 130, 120, 110, 106, 60, 57].map(width => {
     const lines = pane.render(width);
-    return [width, ...["↑↓ select", "1–6 views"].map(label => {
+    return [width, ...["↑ up", "↓ down"].map(label => {
       const y = lines.findIndex(line => line.includes(label));
       assert(y >= 0, lines.join("\n"));
       return [lines[y].indexOf(label), y];
@@ -580,6 +616,184 @@ test("an expanded task event has a clickable Enter shortcut to the related task"
   await ready("⌫ back");
   const wide = () => pane.render(160).join("\n");
   mouse(pane, wide).click("↵ task");
-  await ready("[Tasks]");
+  await ready("[4 Tasks]");
   assert(wide().includes("Inspect the locks"));
+});
+
+test("details toggle keeps its session value, while Enter still opens the reader", async t => {
+  const fx = await fixture(t);
+  const session = createWorkbenchSession();
+  for (let i = 1; i <= 12; i++) {
+    await add(fx.client, fx.project, `Task ${i}`, { status: "in-progress", desc: Array.from({ length: 40 }, (_, j) => `Paragraph ${j}`).join("\n\n") });
+  }
+  const { ready, send, screen, choose } = ui(t, fx, { session });
+  await ready("d hide details");
+  send("4");
+  await ready("[4 Tasks]");
+  send(pageDown);
+  assert(screen().includes("1/12"));
+  send("d");
+  await ready("d show details");
+  assert.equal(session.detailsVisible, false);
+  assert(!/[⇞⇟]/.test(screen()));
+  send(pageDown);
+  assert(!screen().includes(" 1/12 "));
+  send(pageUp);
+  await ready("1/12");
+  send(enter);
+  await ready("←/⌫ back");
+  send("d", pageDown);
+  assert.equal(session.detailsVisible, false);
+  assert(screen().includes("⇞"));
+  send(back);
+  await ready("d show details");
+  choose("Show details");
+  await ready("d hide details");
+  send(":", ..."hide details pane");
+  await ready("Hide details pane");
+  send(enter);
+  await ready("d show details");
+  send("p");
+  await ready("Register project…");
+  await ready("d show details");
+  send("d");
+  await ready("d hide details");
+  send("d", esc);
+  const reopened = ui(t, fx, { session });
+  await reopened.ready("d show details");
+  assert.equal(session.detailsVisible, false);
+});
+
+test("places preserve selection and filters independently across views and scopes", async t => {
+  const fx = await fixture(t);
+  for (const title of ["Active A", "Active B"]) await add(fx.client, fx.project, title, { status: "in-progress" });
+  await add(fx.client, fx.project, "Planned C");
+  const view = ui(t, fx);
+  const { screen, ready, send } = view;
+  await ready("Active A");
+  send("4");
+  await ready("Planned C");
+  send("f", tab, right, right, save);
+  await ready("· In progress");
+  send(down);
+  await ready("2/2");
+  const selected = ["Active A", "Active B"].find(title => isSelected(screen(), title));
+  assert(selected);
+  send("1");
+  await ready("[1 Needs you]");
+  send("4");
+  await ready("· In progress");
+  assert(isSelected(screen(), selected));
+  send(back);
+  await ready("[1 Needs you]");
+  send(back);
+  await ready("· In progress");
+  assert(isSelected(screen(), selected));
+  send(shiftTab);
+  await ready("[All Projects]");
+  await ready("Planned C");
+  assert(!screen().includes("· In progress"));
+  send(tab);
+  await ready("· In progress");
+  assert(isSelected(screen(), selected));
+  send(back);
+  await ready("[All Projects]");
+});
+
+test("history restores Timeline, project picker and expanded places and passes Search to a fresh tab", async t => {
+  const fx = await fixture(t);
+  const other = await registerProject(fx, `${fx.dir}/other-project`, "OTHER");
+  for (const title of ["Harbour alpha", "Harbour beta", "Harbour gamma", "Harbour delta"]) {
+    await add(fx.client, fx.project, title, { status: "in-progress" });
+  }
+  const view = ui(t, fx);
+  const { send, ready, screen } = view;
+  await ready("Harbour alpha");
+  send(enter, "4", back);
+  await ready("[1 Needs you]");
+  assert(screen().includes("←/⌫ back"));
+  send(back, "3");
+  await ready("[3 Timeline]");
+  send(down, down, down);
+  await ready("4/4");
+  send("4", back);
+  await ready("4/4");
+  send(shiftTab);
+  await ready("[All Projects]");
+  send(tab);
+  await ready("4/4");
+  send("r");
+  await ready("1/4");
+  send("/", ..."Harbour", enter);
+  await ready("Search · Harbour");
+  send(shiftTab);
+  await ready("[All Projects]");
+  await ready("Search · Harbour");
+  send(back);
+  await ready("Search · Harbour");
+  send("p");
+  await ready("Register project…");
+  send(home);
+  await ready("other-project");
+  assert(isSelected(screen(), "other-project"));
+  send(enter);
+  await ready("[other-project]");
+  await ready("[4 Tasks]");
+  send(back);
+  await ready("Register project…");
+  assert(isSelected(screen(), "other-project"));
+  send("4", "p");
+  await ready("Register project…");
+  assert(isSelected(screen(), "other-project"));
+  assert(view.session.projects.includes(other));
+});
+
+test("closing a project removes duplicate places from Backspace history", async t => {
+  const fx = await fixture(t);
+  const extra = await registerProject(fx, `${fx.dir}/extra`, "EXTRA");
+  const session = createWorkbenchSession();
+  session.projects.push(extra);
+  const { ready, send, screen } = ui(t, fx, { session });
+  await ready("[1 Needs you]");
+  send("4", tab);
+  await ready("[extra]");
+  send(shiftTab, "1", "4", tab, "P");
+  await ready("[4 Tasks]");
+  assert(!screen().includes("[extra]"));
+  for (const label of ["[1 Needs you]", "[4 Tasks]", "[1 Needs you]"]) {
+    send(back);
+    assert(screen().includes(label), screen());
+  }
+  send(back);
+  assert(screen().includes("[1 Needs you]"));
+});
+
+test("history caps navigation, deduplicates repeated places and prunes a closed project", async t => {
+  const fx = await fixture(t);
+  const other = await registerProject(fx, `${fx.dir}/extra`, "EXTRA");
+  const session = createWorkbenchSession();
+  session.projects.push(other);
+  await add(fx.client, fx.project, "Harbour alpha", { status: "in-progress" });
+  const { ready, send, screen } = ui(t, fx, { session });
+  await ready("Harbour alpha");
+  send("4", "/", ..."Harbour", enter, "/", enter, "/", enter);
+  await ready("Search · Harbour");
+  send(back);
+  await ready("Search · Harbour");
+  send(back);
+  await ready("[4 Tasks]");
+  send(tab);
+  await ready("[extra]");
+  send("1", "4", "P");
+  await ready("[project");
+  assert(!session.projects.includes(other));
+  send(back);
+  await ready("[project");
+  for (let i = 0; i < 55; i++) send(i % 2 ? "4" : "1");
+  await ready("[1 Needs you]");
+  for (let i = 0; i < 50; i++) send(back);
+  await ready("[1 Needs you]");
+  send(back);
+  assert(screen().includes("[1 Needs you]"));
+  assert(!screen().includes("[extra]"));
 });

@@ -71,6 +71,7 @@ impl InspectorAction {
             Self::Link(row) => {
                 json!(["link", row["source"], row["target"], row["relation"]])
             }
+            Self::Tab(tab) => json!(["tab", format!("{tab:?}")]),
             Self::More(list, _) => json!(["more", format!("{list:?}")]),
             Self::OlderNotes => json!("older notes"),
             _ => unreachable!("action belongs to a key or tab"),
@@ -126,13 +127,6 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    pub fn text(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            action: None,
-        }
-    }
-
     fn row(text: impl Into<String>, action: InspectorAction) -> Self {
         Self {
             text: text.into(),
@@ -417,7 +411,10 @@ impl Inspector {
             } else {
                 "More in Decisions".into()
             };
-            open.push(Entry::text(message));
+            open.push(Entry::row(
+                message,
+                InspectorAction::Tab(TaskTab::Decisions),
+            ));
         }
         let mut links = list(&self.work["links"]["items"])
             .iter()
@@ -810,7 +807,7 @@ impl App {
             next: Value::Null,
             requested_page: None,
             index: 0,
-            work_selected: false,
+            work_selected: true,
             scroll: 0,
             reveal: false,
             loaded: false,
@@ -908,7 +905,7 @@ impl App {
                     i.show_older_notes = false;
                     i.timeline_details = false;
                     i.index = 0;
-                    i.work_selected = false;
+                    i.work_selected = true;
                     i.scroll = 0;
                     i.scroll_row = None;
                     i.restore_scroll = false;

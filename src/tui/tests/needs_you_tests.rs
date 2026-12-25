@@ -21,7 +21,7 @@ fn needs_you_all_projects() -> App {
 }
 
 #[test]
-fn the_blocked_word_of_a_needs_you_row_glows_with_the_clock() {
+fn the_blocked_word_of_a_needs_you_row_stays_static() {
     let theme = theme::Theme::Dark;
     let word_fg = |frame: u64| {
         let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
@@ -52,7 +52,7 @@ fn the_blocked_word_of_a_needs_you_row_glows_with_the_clock() {
         }
         panic!("no blocked row");
     };
-    assert_ne!(word_fg(0), word_fg(2));
+    assert_eq!(word_fg(0), word_fg(2));
     assert_eq!(word_fg(2), theme.palette().style(theme::Role::Failure).fg);
 }
 
@@ -78,7 +78,7 @@ fn overview_drives_badge_and_projects_counts() {
 }
 
 #[test]
-fn the_needs_you_row_count_does_not_depend_on_the_terminal_height() {
+fn the_needs_you_badge_does_not_depend_on_the_terminal_height() {
     let decisions = (1..=10)
         .map(|n| json!({"project":PROJECT,"id":format!("Q{n}"),"type":"decision","title":format!("Decide {n}")}))
         .collect::<Vec<_>>();
@@ -96,13 +96,13 @@ fn the_needs_you_row_count_does_not_depend_on_the_terminal_height() {
         titles.push(
             screen
                 .lines()
-                .find(|line| line.contains("WORKSPACE / NEEDS YOU"))
+                .nth(1)
                 .unwrap_or_else(|| panic!("{screen}"))
                 .to_owned(),
         );
     }
     assert!(
-        titles.iter().all(|title| title.contains("10 rows")),
+        titles.iter().all(|title| title.contains("1 Needs you 10")),
         "{titles:?}"
     );
 }
@@ -586,7 +586,7 @@ fn needs_you_rows_use_book_words_and_name_the_project() {
     assert!(sail.contains("Low") && sail.contains("Beta"), "{sail}");
     let flow = row("Waiting flow");
     assert!(
-        flow.contains("await: pilot-rev…") && flow.contains("Alpha"),
+        flow.contains("◐ Waiting · await: pilot-review-key-long") && flow.contains("Alpha"),
         "{flow}"
     );
     for heading in ["BLOCKED", "WAITING ON A REPLY", "IN PROGRESS"] {
@@ -789,7 +789,7 @@ mod wait_key_fits_the_width {
             .trim_end();
         let field = &row[row.find("await:").unwrap()..];
         assert!(field.ends_with('…'), "{screen}");
-        assert_eq!(ratatui::text::Span::raw(field).width(), 33, "{screen}");
+        assert_eq!(ratatui::text::Span::raw(field).width(), 64, "{screen}");
     }
 }
 
@@ -798,13 +798,13 @@ fn workspace_count_labels() {
     for (n, height, notice, footer) in [
         (
             1,
-            28,
+            27,
             "1 of 1 project unavailable",
             "↓ 1 more row: Group 11",
         ),
         (
             2,
-            26,
+            25,
             "2 of 2 projects unavailable",
             "↓ 2 more rows: Group 10, Group 11",
         ),
@@ -826,5 +826,59 @@ fn workspace_count_labels() {
         app.set_view(View::Workspace);
         app.rows = (0..12).map(|i|json!({"id":format!("T{i}"),"title":"Task","section":format!("Group {i:02}"),"status":"blocked"})).collect();
         assert!(render(&mut app, 160, height).0.contains(footer));
+    }
+}
+
+#[test]
+fn needs_you_wait_key_uses_remaining_width_and_stacks_without_hard_clipping() {
+    let mut app = needs_you_all_projects();
+    let long_id = format!("T-{}", "1".repeat(45));
+    let key = "coastal-review-super-long-waiting-key";
+    app.rows = vec![
+        json!({"id":"T0","project":PROJECT,"title":"Selected lamp","queue":"blocked","status":"blocked"}),
+        json!({
+            "project":PROJECT,"id":long_id,"title":"Review the new harbour gates","queue":"waiting","state":"waiting","wait":{"key":key}
+        }),
+    ];
+    let palette = theme::Theme::Dark.palette();
+    for (width, prefix) in [(140, true), (100, false), (80, true)] {
+        app.rows[1]["id"] = if width == 140 {
+            json!("T1")
+        } else {
+            json!(long_id)
+        };
+        let (buffer, _) = render_buffer_with_theme(
+            &mut app,
+            width,
+            36,
+            jiff::Timestamp::UNIX_EPOCH,
+            theme::Theme::Dark,
+        );
+        let text = buffer
+            .content()
+            .chunks(width.into())
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>();
+        let divider = if width >= 110 { 41 } else { 0 };
+        let title_y = text
+            .iter()
+            .position(|row| row.contains("Review the new harbour"))
+            .expect("waiting title");
+        let y = if width < 100 { title_y + 1 } else { title_y };
+        let row = &text[y][..text[y]
+            .char_indices()
+            .nth(usize::from(width) - divider)
+            .map_or(text[y].len(), |(x, _)| x)];
+        assert_eq!(row.contains("◐ Waiting · await:"), prefix, "{row}");
+        let key_x = row[..row.find("await:").unwrap()].chars().count() as u16;
+        assert_eq!(
+            Some(buffer[(key_x, y as u16)].fg),
+            palette.style(theme::Role::Needs).fg
+        );
+        if width == 140 {
+            assert!(row.contains(key), "{row}");
+        } else {
+            assert!(row.trim_end().ends_with('…'), "{row}");
+        }
     }
 }

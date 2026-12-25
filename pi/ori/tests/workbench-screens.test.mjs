@@ -131,8 +131,8 @@ test("a long state keeps the project label in All Projects", async t => {
   const view = ui(t, fx, { currentProject: () => undefined });
   await view.ready("Survey run");
   view.send("5");
-  await view.ready("◐ await");
-  const rows = view.pane.render(124).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
+  await view.ready("await: access-code");
+  const rows = view.pane.render(96).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
   assert.equal(rows.length, 2, view.screen());
   assert(rows.some(line => line.includes("x/beacon")), view.screen());
   assert(rows.some(line => line.includes("y/beacon")), view.screen());
@@ -483,10 +483,10 @@ test("long project labels keep the project key", async t => {
   await view.ready("Survey run");
   view.send("5");
   await view.ready("◐ await");
-  const rows = view.pane.render(124).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
+  const rows = view.pane.render(96).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
   assert.equal(rows.length, 2, view.screen());
-  assert(rows.some(left => left.includes("  a…/harbour  ")), rows.join("\n"));
-  assert(rows.some(left => left.includes("  g…/harbour  ")), rows.join("\n"));
+  assert(rows.some(left => left.includes("  alp…/harbour  ")), rows.join("\n"));
+  assert(rows.some(left => left.includes("  gam…/harbour  ")), rows.join("\n"));
 });
 
 async function ledgerMoved(fx) {
@@ -619,7 +619,7 @@ test("a shortened wait state keeps the key whole", async t => {
   await view.ready("Survey run");
   view.send("5");
   await view.ready("◐ Waiting");
-  const left = view.pane.render(124).map(line => line.split("│")[1] ?? "").filter(text => text.includes("T-1"));
+  const left = view.pane.render(96).map(line => line.split("│")[1] ?? "").filter(text => text.includes("T-1"));
   assert(left.some(text => text.includes("await: access-code")), left.join("\n"));
   assert(left.some(text => text.includes("await: access-card")), left.join("\n"));
 });

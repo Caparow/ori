@@ -44,6 +44,10 @@ export function viewLabel(view: View, project: string | undefined): string {
   if (view === "Projects") return "All projects";
   return view;
 }
+export function shortViewLabel(view: View): string {
+  return view;
+}
+
 export interface Route {
   view: View;
   project?: string;

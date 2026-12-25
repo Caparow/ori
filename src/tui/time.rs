@@ -21,8 +21,8 @@ impl LocalTime {
         Self { zone }
     }
 
-    pub fn label(&self, now: Timestamp, width: u16) -> String {
-        let zone = self.zone.iana_name().map_or_else(
+    pub fn zone_name(&self, now: Timestamp) -> String {
+        self.zone.iana_name().map_or_else(
             || {
                 let offset = self.zone.to_offset(now);
                 let sign = if offset.is_negative() { '-' } else { '+' };
@@ -34,7 +34,11 @@ impl LocalTime {
                 )
             },
             str::to_owned,
-        );
+        )
+    }
+
+    pub fn label(&self, now: Timestamp, width: u16) -> String {
+        let zone = self.zone_name(now);
         if width >= ZONE_LABEL_WIDTH {
             format!("Times in {zone}")
         } else {

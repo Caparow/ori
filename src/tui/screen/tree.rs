@@ -98,6 +98,26 @@ fn blocks(row: &serde_json::Value) -> String {
     mark
 }
 
+const MAX_TREE_INDENT_DEPTH: u16 = 10;
+
+fn has_later_sibling(
+    rows: &[serde_json::Value],
+    index: usize,
+    level: u16,
+    workspace: bool,
+) -> bool {
+    for row in &rows[index + 1..] {
+        if workspace && row["project"] != rows[index]["project"] {
+            break;
+        }
+        let depth = row["depth"].as_u64().unwrap_or(0) as u16;
+        if depth <= level {
+            return depth == level;
+        }
+    }
+    false
+}
+
 pub(super) fn rows(
     frame: &mut Frame,
     app: &App,
@@ -261,11 +281,6 @@ pub(super) fn rows(
         let emphasised = |style: Style| if muted { p.style(Role::Muted) } else { style };
         let state = super::super::app::display_status(row).unwrap_or("");
         let tight = list.width < TIGHT_LIST_WIDTH;
-        let chip = if tight {
-            format!("[{}]", crate::vocabulary::status_glyph(state))
-        } else {
-            crate::vocabulary::status_label(state).to_owned()
-        };
         let flow_state = crate::vocabulary::flow_state(row);
         let (flow_glyph, flow_style) = workspace::flow_mark(app, p, flow_state);
         let status_width = if tight {
@@ -341,21 +356,52 @@ pub(super) fn rows(
         let id_width = id
             .width()
             .min(usize::from(content_end.saturating_sub(id_x))) as u16;
-        let depth = row["depth"].as_u64().unwrap_or(0).min(12) as u16;
-        let indent = (depth * 2)
-            .min(content_end.saturating_sub(id_x + id_width + 1 + MARKER_GAP + MIN_TITLE_WIDTH))
-            & !1;
+        let raw_depth = row["depth"].as_u64().unwrap_or(0) as u16;
+        let max_indent =
+            content_end.saturating_sub(id_x + id_width + 1 + MARKER_GAP + MIN_TITLE_WIDTH);
+        let normal_cap = MAX_TREE_INDENT_DEPTH.min(max_indent / 2);
+        let tagged = (raw_depth > normal_cap).then(|| format!("{raw_depth} "));
+        let tag_width = tagged.as_ref().map_or(0, |tag| tag.width() as u16 + 1);
+        let sibling = |level| has_later_sibling(&app.rows, index, level, workspace);
+        let (outer, connector, tag) = if raw_depth == 0 {
+            (0, "", None)
+        } else if raw_depth <= normal_cap {
+            (
+                raw_depth - 1,
+                if sibling(raw_depth) { "├ " } else { "└ " },
+                None,
+            )
+        } else if max_indent < tag_width {
+            (max_indent / 2, "", None)
+        } else {
+            (
+                MAX_TREE_INDENT_DEPTH.min((max_indent - tag_width) / 2),
+                if sibling(raw_depth) { "├" } else { "└" },
+                tagged,
+            )
+        };
+        let indent =
+            outer * 2 + connector.width() as u16 + tag.as_ref().map_or(0, |tag| tag.width() as u16);
+        if indent > 0 {
+            let mut guide = String::with_capacity(usize::from(indent));
+            for level in 1..=outer {
+                guide.push_str(if sibling(level) { "│ " } else { "  " });
+            }
+            guide.push_str(connector);
+            let mut spans = vec![styled(guide, style(Role::Guide))];
+            if let Some(tag) = tag {
+                spans.push(styled(tag, style(Role::Muted)));
+            }
+            frame.render_widget(
+                Paragraph::new(Line::from(spans)),
+                columns(cell, disclosure_x, indent),
+            );
+        }
         let flow_x = id_x + indent + id_width + 1;
         let title_x = flow_x + FLOW_MARK_COLUMNS;
         let title_end = content_end.saturating_sub(MARKER_GAP);
         let title_width = title_end.saturating_sub(title_x);
         let title = row_title(row, Some(now));
-        text(
-            frame,
-            columns(cell, disclosure_x, indent),
-            &"│ ".repeat(usize::from(indent / 2)),
-            style(Role::Guide),
-        );
         text(
             frame,
             columns(cell, flow_x, 1),
@@ -376,11 +422,11 @@ pub(super) fn rows(
             &title,
             style(Role::Text),
         );
-        text(
-            frame,
+        frame.render_widget(
+            Paragraph::new(Line::from(workspace::status_spans(
+                app, p, state, tight, muted,
+            ))),
             columns(cell, status_x, status_width),
-            &chip,
-            emphasised(workspace::status_style(app, p, state)),
         );
         let cell = columns(cell, disclosure_x - 2, cell.width);
         p.select(frame.buffer_mut(), cell, current);
@@ -397,7 +443,14 @@ pub(super) fn rows(
             Hit::Open(index),
         ));
         if row["has_children"] == true {
-            hits.push((disclosure, Hit::TreeToggle(index)));
+            hits.push((
+                columns(
+                    row_within(list, y),
+                    (disclosure_x + indent).saturating_sub(1),
+                    3,
+                ),
+                Hit::TreeToggle(index),
+            ));
         }
     }
     if let Some(&(last, _)) = shown.last() {

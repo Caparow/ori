@@ -65,6 +65,14 @@ impl App {
         ] {
             choices.push((label.to_owned(), Destination::Command(command)));
         }
+        if self.can_toggle_details() {
+            let label = if self.details_visible {
+                "Hide details pane"
+            } else {
+                "Show details pane"
+            };
+            choices.push((label.into(), Destination::Command(Command::ToggleDetails)));
+        }
         choices.extend(self.projects.iter().map(|path| {
             (
                 format!("{} · {path}", self.label(path)),
@@ -90,13 +98,13 @@ impl App {
         id: u64,
         result: Result<Reply>,
     ) -> Option<Result<Reply>> {
-        let Some(menu) = &mut self.commands else {
-            return Some(result);
-        };
-        if menu.request != Some(id) {
+        if self
+            .commands
+            .as_ref()
+            .is_none_or(|menu| menu.request != Some(id))
+        {
             return Some(result);
         }
-        menu.request = None;
         let items = result.and_then(|reply| {
             let Reply::Data(mut page) = reply else {
                 unreachable!("command task page")
@@ -111,12 +119,14 @@ impl App {
                     let id = item["id"].as_str().context("Missing task id")?;
                     let title = item["title"].as_str().context("Missing task title")?;
                     Ok((
-                        format!("{id} · {title} · {project}"),
+                        format!("{id} · {title} · {}", self.label(project)),
                         Destination::Task(item),
                     ))
                 })
                 .collect::<Result<Vec<_>>>()
         });
+        let menu = self.commands.as_mut().expect("matching command request");
+        menu.request = None;
         match items {
             Ok(items) => menu.choices.extend(items),
             Err(error) => menu.error = Some(format!("Could not load active tasks. {error:#}")),

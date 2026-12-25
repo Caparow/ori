@@ -34,10 +34,9 @@ THEMES = ("terminal", "light", "dark")
 TOAST_SECONDS = 5
 MAX_HISTORY_PAGES = 30
 IMPORTED_HISTORY = "Imported from the previous tracker"
-TIMELINE_FILTER = "logs off"
+TIMELINE_ZONE = "Europe/Kyiv"
 RAIL_DIVIDER_FROM_RIGHT = 41
 TIMELINE_FILTER_HINT = "ctrl-s apply"
-TIMELINE_FOOTER = "enter open task · i details · f logs · F filter"
 LOAD_OLDER = "↓ more events · ] load older"
 RESERVED_PORTS = portal["RESERVED_PORTS"]
 CLICK_MODAL_TITLES = ("Search", "Commands", "Actions", "Remove link")
@@ -80,7 +79,7 @@ def check_tui_docs(root, binary):
         "ori artifact remove report.txt --task BCN-T-3 --if-revision 2",
         "Terminals configured to treat East Asian ambiguous-width characters as wide are unsupported.",
         "`ORI_ANIMATION=off`", "`[◐]`", "glow",
-        *"○◐◓◑◒●◌◇▌█▾▸·…←→↑↓─│▒▏•■—“”�░‹›↵✓✕",
+        *"○◐◓◑◒●◌◇▌█▾▸·…←→↑↓─│├▒▏•■—“”�░‹›↵✓✕",
     )
     for text in required:
         assert text in tui, f"Missing from the README TUI paragraph: {text!r}"
@@ -283,8 +282,8 @@ class Terminal:
                 # A previous footer can survive while the new rail is only partly painted.
                 if "│ RECENT EVENTS" in screen:
                     divider = width - RAIL_DIVIDER_FROM_RIGHT
-                    modal = any(re.search(r"┌ \S", row[:divider]) for row in lines[3:-1])
-                    if any(not (any(mark in row for mark in "│┌└") if modal else row[divider:][:1] in tuple("│┌└┐┘─")) for row in lines[3:-1]):
+                    modal = any(re.search(r"┌ \S", row[:divider]) for row in lines[CHROME_ROWS:-1])
+                    if any(not (any(mark in row for mark in "│┌└") if modal else row[divider:][:1] in tuple("│┌└┐┘─")) for row in lines[CHROME_ROWS:-1]):
                         return None
                 if matches(screen):
                     return screen if plain else ansi
@@ -320,30 +319,62 @@ class Terminal:
                 return x,y,right,bottom
         return None
 
-    def click(self, text, *, task_row=False):
-        target = re.compile(rf"(?<!\w)({re.escape(text)})(?!\w)")
+    @staticmethod
+    def row_pattern(text, *, task_row=False):
         if task_row:
-            target = re.compile(rf"(?:^|│) *▌? *[?■◐◇✓○✕●◌]? *({re.escape(text)}) +\S")
+            return re.compile(rf"(?:^|│) *▌? *[?■◐◇✓○✕●◌]? *({re.escape(text)}) +\S")
+        return re.compile(rf"(?<!\w)({re.escape(text)})(?!\w)")
+
+    def click(self, text, *, task_row=False):
+        target = self.row_pattern(text, task_row=task_row)
 
         def position():
             screen = self.screen()
-            bounds=next((rect for title in CLICK_MODAL_TITLES
-                         if (rect:=self.modal_bounds(screen,title))),None)
+            bounds = next((rect for title in CLICK_MODAL_TITLES
+                           if (rect := self.modal_bounds(screen, title))), None)
             rows = list(enumerate(screen.splitlines()))
             for y, line in rows[CHROME_ROWS:] + rows[:CHROME_ROWS]:
                 if bounds:
-                    x,top,right,bottom=bounds
-                    if not top<y<bottom:continue
-                    if match:=target.search(line[x+1:right]):
-                        return y,x+1+match.start(1)
+                    x, top, right, bottom = bounds
+                    if not top < y < bottom:
+                        continue
+                    if match := target.search(line[x + 1:right]):
+                        return y, x + 1 + match.start(1)
                 elif match := target.search(line):
                     return y, match.start(1)
             return None
 
-        y, x = poll(position, self.screen)
-        for suffix in ["M", "m"]:
+        self.click_at(*poll(position, self.screen))
+
+    def click_at(self, y, x):
+        for suffix in ("M", "m"):
             packet = f"\x1b[<0;{x+1};{y+1}{suffix}".encode()
             self.tm("send-keys", "-H", *[f"{b:02x}" for b in packet])
+
+    def open_row(self, text, *, task_row=False):
+        target = self.row_pattern(text, task_row=task_row)
+
+        def position(*, selected=False):
+            rows = self.screen().splitlines()
+            divider = RAIL_DIVIDER_FROM_RIGHT if self.size[0] >= 110 and any(
+                line[-RAIL_DIVIDER_FROM_RIGHT:-RAIL_DIVIDER_FROM_RIGHT + 1] == "│" for line in rows[CHROME_ROWS:CHROME_ROWS + 2]) else 0
+            for y in range(CHROME_ROWS, len(rows) - 1):
+                line = rows[y][:-divider] if divider else rows[y]
+                if re.match(r"^ ── (?:PREVIEW|FLOW|EVENT) · ", line):
+                    break
+                if match := target.search(line):
+                    start = match.start(1)
+                    left = line.rfind("│", 0, start) + 1 if "┌ TASK" in rows[CHROME_ROWS] else 0
+                    active = "▌" in line[left:start + 1]
+                    if active or not selected:
+                        return y, start, active
+            return None
+
+        y, x, active = poll(position, self.screen)
+        if not active:
+            self.click_at(y, x)
+            y, x, _ = poll(lambda: position(selected=True), self.screen)
+        self.click_at(y, x)
 
     def wheel(self, text, *, down):
         lines = self.wait(text).splitlines()
@@ -358,7 +389,7 @@ class Terminal:
         self.tm("load-buffer","-b","fixture",str(fixture))
         self.tm("paste-buffer","-p","-r","-d","-b","fixture")
     def decisions_ready(self, *, plain=False):
-        return self.ready("oldest first", plain=plain, loaded=lambda s: "▌" in s and "Answered" in s.splitlines()[2])
+        return self.ready("oldest first", plain=plain, loaded=lambda s: "▌" in s and "Open  Answered  All" in s.splitlines()[1])
 
     def project_ready(self, *, plain=False):
         return self.ready("Release the harbour beacon", "", plain=plain, loaded=loaded_project)
@@ -386,7 +417,7 @@ def project_picker(screen):
 
 
 def loaded_project(screen):
-    return re.search(r"\d+ shown · (?:open|all|archived)", screen.splitlines()[-1])
+    return re.search(r"\d+ shown · (?:open|all|archived)", screen.splitlines()[-1]) or "No open tasks." in screen
 
 
 def plain_capture(ansi):
@@ -465,7 +496,7 @@ def check_task_layers(terminal, fixture, admin):
     decisions = all_items(admin, "task_decisions", project=project, task=ids["root"], state="any")
     files = all_items(admin, "artifact_list", project=project, task=ids["root"])
     terminal.launch(project=project)
-    terminal.click(task["title"])
+    terminal.open_row(task["title"])
     screen = terminal.wait_row(
         "Work", f"Decisions {len(decisions)}", f"Files {len(files)}  Log",
         f"Log {counts['logs']}", "Flow", "Timeline", full_screen=True,
@@ -491,7 +522,7 @@ def check_task_layers(terminal, fixture, admin):
     terminal.filter_tasks(leaf_id)
     leaf = admin.call("task_show", project=project, task=leaf_id)
     terminal.wait_row("▌", leaf_id, leaf["title"])
-    terminal.click(leaf["title"])
+    terminal.open_row(leaf["title"])
 
     def leaf_task():
         screen = terminal.screen()
@@ -530,8 +561,9 @@ def check_shell(terminal, fixture):
         terminal.resize(width, height)
         terminal.launch()
         screen = terminal.ready("Which lamp supplier", plain=True)
-        assert screen.splitlines()[2].count("Europe/Kyiv") == 1, screen
-        assert ("Times in Europe/Kyiv" in screen) == (width >= 100), screen
+        assert TIMELINE_ZONE not in screen.splitlines()[1], screen
+        assert "ori tui · :" not in screen.splitlines()[1], screen
+        assert not re.search(r" / [A-Z ]+  ·|\b\d+ rows\b|f filter", screen.splitlines()[1]), screen
         assert f"Needs you {fixture['attention_total']}" in screen.splitlines()[1], screen
         for badge in ("[All Projects]", *(badge_label(fixture, name) for name in ("ATL", "ATL2", "BCN")), "HRB"):
             assert badge in screen.splitlines()[0], screen
@@ -557,9 +589,19 @@ def check_shell(terminal, fixture):
         needs_you = f"Needs you {fixture['attention_total']}"
         screen = terminal.wait(needs_you)
         assert needs_you in screen.splitlines()[1], screen
+    terminal.resize(140, 40)
+    terminal.wait("── PREVIEW")
+    terminal.keys("d")
+    terminal.ready("Which lamp supplier", "d show details", loaded=lambda s: "── PREVIEW" not in s)
+    terminal.keys("Enter")
+    terminal.wait("Options  2")
+    terminal.keys("Escape")
+    terminal.ready("Which lamp supplier", "d show details", loaded=lambda s: "── PREVIEW" not in s)
+    terminal.keys("d")
+    terminal.wait("── PREVIEW")
     terminal.resize(80, 24)
     terminal.keys("?")
-    terminal.ready("Keys", hint="esc close")
+    terminal.ready("Keys", hint="esc close", loaded=lambda s: "ori tui · :" in s)
     terminal.keys("End")
     terminal.wait_row("ctrl-c", "exit")
     terminal.keys("Escape")
@@ -578,6 +620,9 @@ def check_pointer(terminal, fixture):
     terminal.wheel("Release the harbour beacon", down=True)
     poll(lambda: line if (line := selected()) and line != previous else None, terminal.screen)
     terminal.click("Release the harbour beacon")
+    screen = terminal.wait_row("▌", root, "Release the harbour beacon", full_screen=True)
+    assert "┌ TASK" not in screen, screen
+    terminal.open_row("Release the harbour beacon")
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
     terminal.keys("Escape")
 
@@ -594,7 +639,7 @@ def check_text_fields(terminal, root, fixture):
     terminal.keys("Tab")
     terminal.ready("Best match")
     terminal.keys("?")
-    terminal.ready("Keys", hint="esc close")
+    terminal.ready("Keys", hint="esc close", loaded=lambda s: "ori tui · :" in s)
     terminal.keys("Escape")
     terminal.ready("Best match")
     terminal.keys("Escape")
@@ -819,7 +864,7 @@ def check_task_refresh(terminal, fixture, admin):
     ids = fixture["ids"]["BCN"]
     terminal.resize(120, 40)
     terminal.launch()
-    terminal.click("Lantern rotation drifts")
+    terminal.open_row("Lantern rotation drifts")
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
     admin.call("task_update", project=root, task=ids["defect"], title="Rotation diagnosis revised", author=OWNER)
     decision = admin.add(root, "decision", "Confirm spare lamp shipment?", OWNER,
@@ -917,21 +962,21 @@ def check_start_directory(terminal, fixture, directory):
         terminal.launch()
         terminal.ready("Which lamp supplier")
         terminal.keys("Tab", "Tab")
-        tabbed = terminal.ready("ATL2 / NEEDS YOU", plain=True)
+        tabbed = terminal.ready("1 Needs you", plain=True, loaded=lambda s: "[ATL2(" in s.splitlines()[0])
         for cwd in (nested, link):
             terminal.launch(cwd=cwd)
-            screen = terminal.ready("ATL2 / NEEDS YOU", plain=True)
+            screen = terminal.ready("1 Needs you", plain=True, loaded=lambda s: "[ATL2(" in s.splitlines()[0])
             first = screen.splitlines()[0]
             assert re.search(r"All Projects +\[ATL2\(1\)\]", first) and "[All Projects]" not in first, screen
             assert screen.splitlines()[-1] == tabbed.splitlines()[-1], (screen, tabbed)
         terminal.keys("Escape")
-        screen = terminal.ready("ATL2 / NEEDS YOU", plain=True)
+        screen = terminal.ready("1 Needs you", plain=True, loaded=lambda s: "[ATL2(" in s.splitlines()[0])
         assert f"[{badge_label(fixture, 'ATL2')}]" in screen.splitlines()[0], screen
         terminal.launch(cwd=atl2 / "work", project=bcn)
         screen = terminal.project_ready(plain=True)
         assert f"[{badge_label(fixture, 'BCN')}]" in screen.splitlines()[0], screen
         terminal.launch(project=atl2 / "work")
-        screen = terminal.ready("ATL2 / TASKS", plain=True)
+        screen = terminal.ready("Open  All  Archived", plain=True, loaded=lambda s: "[ATL2(" in s.splitlines()[0] and loaded_project(s))
         assert f"[{badge_label(fixture, 'ATL2')}]" in screen.splitlines()[0], screen
         terminal.launch(cwd=directory)
         screen = terminal.ready("Which lamp supplier", plain=True)
@@ -1043,6 +1088,7 @@ def check_needs(terminal, fixture, binary, directory, stack):
         limit = 6 if height == 24 else 12
         assert len(decisions) == limit and f"{15 - limit} more in Decisions" in screen, screen
         assert "── BLOCKED ──" in screen and "── WAITING ON A REPLY ──" in screen, screen
+        assert "◐ Waiting · await:" in screen, screen
         for row in decisions:
             project = row.split()[-1]
             assert project in fixture["projects"], (row,screen)
@@ -1083,7 +1129,7 @@ def check_needs(terminal, fixture, binary, directory, stack):
     screen = terminal.wait("Agents ask here when they need you.")
     assert "No open decisions, no blocked tasks and no flows waiting on a reply." in screen
     assert re.search(r"\b1 Needs you +2 Decisions +3 Timeline\b", screen.splitlines()[1]), screen
-    assert screen.splitlines()[-1].strip() == "4 all tasks · 3 timeline · / search · R register project · : commands · ? keys", screen
+    assert "4 all tasks" in screen.splitlines()[-1] and "? keys" in screen.splitlines()[-1], screen
 
 
 def check_decisions(terminal, fixture, admin):
@@ -1098,7 +1144,7 @@ def check_decisions(terminal, fixture, admin):
         terminal.decisions_ready()
 
     open_decisions()
-    terminal.click(ids["many_options"])
+    terminal.open_row(ids["many_options"])
     for index in (1, 13, 25):
         if index == 13:
             terminal.keys(*(["Down"] * 12))
@@ -1146,19 +1192,19 @@ def check_decisions(terminal, fixture, admin):
         "Berth 25", "All-weather access", "owner")
     terminal.keys("v")
     terminal.ready("newest answer first", loaded=lambda s: "▌" in s)
-    terminal.click(ids["many_options"])
+    terminal.open_row(ids["many_options"])
     answered = terminal.wait_row("Answer  ", "option 25 of 25", full_screen=True)
     assert "“All-weather access”" in answered, answered
     terminal.keys("h")
     history = terminal.frame(lambda s: "  asked" in s and "  answered  Berth 25" in s and "▌" in s,
                              "Missing decision history")
-    assert any(line.strip()==f"History · {ids['many_options']}" for line in history.splitlines()), history
+    assert any(line.strip().startswith(f"History · {ids['many_options']}") and TIMELINE_ZONE in line for line in history.splitlines()), history
     assert history.count(ids["many_options"]) == 1, history
     terminal.keys("Escape")
     terminal.wait_row("Answer  ", "option 25 of 25")
 
     open_decisions()
-    terminal.click(ids["duplicate_labels"])
+    terminal.open_row(ids["duplicate_labels"])
     terminal.wait("Options  3")
     terminal.keys("End")
     terminal.wait("option 3 of 3")
@@ -1169,7 +1215,7 @@ def check_decisions(terminal, fixture, admin):
     assert admin.call("task_show", project=root, task=ids["duplicate_labels"])["chosen_option"] == 3
 
     open_decisions()
-    terminal.click(ids["written_open"])
+    terminal.open_row(ids["written_open"])
     screen = terminal.ready("Written answer", "ctrl-s record answer", plain=True)
     footer = screen.splitlines()[-1].strip()
     assert footer == "ctrl-s record answer · enter new line · tab reason · esc back", footer
@@ -1186,13 +1232,13 @@ def check_decisions(terminal, fixture, admin):
     assert (answer["answer"], answer["reason"]) == ("Green\nFlashing every four seconds", "Visible in fog")
     terminal.keys("v")
     terminal.ready("newest answer first", loaded=lambda s: "▌" in s)
-    terminal.click(ids["written_open"])
+    terminal.open_row(ids["written_open"])
     written = terminal.ready("“Visible in fog”", plain=True, loaded=lambda s: "asked by" in s)
     assert "written answer" in written, written
 
     open_decisions()
     decision = ids["decisions"][0]
-    terminal.click(decision)
+    terminal.open_row(decision)
     terminal.wait("Options  2")
     terminal.keys("Down")
     terminal.wait("option 2 of 2")
@@ -1218,7 +1264,7 @@ def check_task_history(terminal, fixture):
     root = fixture["projects"]["BCN"]
     terminal.resize(120, 40)
     terminal.launch(project=root)
-    terminal.click("Import the harbour specification")
+    terminal.open_row("Import the harbour specification")
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
     for _ in range(MAX_HISTORY_PAGES):
         terminal.keys("End")
@@ -1246,16 +1292,16 @@ def check_timeline(terminal, fixture, admin):
         terminal.launch()
         terminal.ready("Which lamp supplier")
         terminal.keys("3")
-        screen = terminal.ready("WORKSPACE / TIMELINE", plain=True, loaded=lambda s: "▌" in s)
-        assert TIMELINE_FOOTER in screen.splitlines()[-1], screen
-        assert TIMELINE_FILTER in screen and "logged progress on" not in screen, screen
+        screen = terminal.ready(TIMELINE_ZONE, plain=True, loaded=lambda s: "▌" in s)
+        assert "enter open task" in screen.splitlines()[-1], screen
+        assert "logs off" not in screen.splitlines()[1] and "logged progress on" not in screen, screen
         assert screen.count("▌") == 1, screen
         check_capture(screen, fixture, width)
         terminal.keys("P")
         picker = terminal.frame(project_picker, "Missing focused project")
         assert picker.count("▌") == 1, picker
         terminal.keys("Escape")
-        terminal.ready(TIMELINE_FILTER, loaded=lambda s: any("▌" in line.split("│")[0] for line in s.splitlines()))
+        terminal.ready(TIMELINE_ZONE, loaded=lambda s: any("▌" in line.split("│")[0] for line in s.splitlines()))
         terminal.keys("F")
         editor = terminal.ready("Filters", TIMELINE_FILTER_HINT, plain=True)
         assert "Task ID" not in editor and "[x] Status" in editor, editor
@@ -1269,11 +1315,11 @@ def check_timeline(terminal, fixture, admin):
     terminal.keys("2")
     terminal.decisions_ready()
     terminal.keys("v")
-    terminal.ready("newest answer first", "tab next project · v next segment")
+    terminal.ready("newest answer first", "tab next project")
     terminal.keys("v")
-    terminal.ready("v next segment", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
+    terminal.ready("Open  Answered  All", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
     terminal.keys("3")
-    terminal.ready(TIMELINE_FILTER, loaded=lambda s: "▌" in s)
+    terminal.ready(TIMELINE_ZONE, loaded=lambda s: "▌" in s)
 
     def open_filter():
         terminal.keys("F")
@@ -1297,7 +1343,7 @@ def check_timeline(terminal, fixture, admin):
     terminal.keys("Tab", "Tab", "Space", "Tab", "Space", "Tab", "Space", "Tab", "Space", "Tab")
     terminal.type(spec)
     terminal.keys("C-s")
-    terminal.ready("logs off")
+    terminal.ready(TIMELINE_ZONE)
     first_note = next(event for event in events.values() if event["type"] == "note")
     assert first_note["text"].startswith("Long survey note.")
 
@@ -1330,7 +1376,7 @@ def check_timeline(terminal, fixture, admin):
     terminal.keys("Enter")
     terminal.ready("Branch activity · logs hidden", loaded=lambda s: "Work" in s and "▌" in s)
     terminal.keys("Escape")
-    terminal.ready("logs off", loaded=lambda s: "▌" in s)
+    terminal.ready(TIMELINE_ZONE, loaded=lambda s: "▌" in s)
 
     notes = [event for event in events.values() if event["type"] == "note"]
     last_on_first_page, next_note = notes[24:26]
@@ -1407,7 +1453,7 @@ def check_timeline(terminal, fixture, admin):
         print("Timeline UTC-date exclusion not applicable: fixture instants stay on the same date in Europe/Kyiv.")
 
     terminal.keys("x")
-    terminal.ready(TIMELINE_FILTER)
+    terminal.ready(TIMELINE_ZONE)
 
 
 def check_decisions_and_history(terminal, fixture, admin):
@@ -1418,7 +1464,7 @@ def check_decisions_and_history(terminal, fixture, admin):
     terminal.ready("Which lamp supplier")
     terminal.keys("2")
     terminal.decisions_ready()
-    terminal.click(decision, task_row=True)
+    terminal.open_row(decision, task_row=True)
     terminal.ready("Options  2")
     confirmation = f"Record “Northlight” for {decision}?"
     terminal.click("Northlight")
@@ -1435,7 +1481,7 @@ def check_decisions_and_history(terminal, fixture, admin):
     terminal.wait_row("▌", "Northlight", footer="option 1 of 2")
     terminal.keys("Left")
     terminal.decisions_ready()
-    terminal.click(decision, task_row=True)
+    terminal.open_row(decision, task_row=True)
     terminal.ready("Options  2")
     terminal.click("Northlight")
     terminal.ready(confirmation, "enter record answer")
@@ -1443,7 +1489,7 @@ def check_decisions_and_history(terminal, fixture, admin):
     terminal.wait(f"✓ Recorded “Northlight” for {decision}.")
     terminal.keys("v")
     terminal.ready("newest answer first", loaded=lambda s: "▌" in s)
-    terminal.click(decision, task_row=True)
+    terminal.open_row(decision, task_row=True)
     terminal.wait_row("Answer", "Northlight", "by You")
     assert admin.call("task_show", project=root, task=decision)["answer"] == "Northlight"
     check_task_history(terminal, fixture)
@@ -1515,19 +1561,19 @@ def check_project_and_workspace_pages(terminal, fixture, admin):
     terminal.keys("2")
     terminal.decisions_ready()
     terminal.keys("v")
-    terminal.ready("newest answer first", "tab next project · v next segment")
+    terminal.ready("newest answer first", "tab next project")
     terminal.keys("v")
-    terminal.ready("v next segment · V previous segment", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
+    terminal.ready("Open  Answered  All", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
     terminal.keys("3")
-    terminal.ready(TIMELINE_FILTER, loaded=lambda s: "▌" in s)
+    terminal.ready(TIMELINE_ZONE, loaded=lambda s: "▌" in s)
     terminal.keys("6")
     terminal.ready("Light characteristic chart")
     terminal.keys("3")
-    terminal.ready(TIMELINE_FILTER, loaded=lambda s: "▌" in s)
+    terminal.ready(TIMELINE_ZONE, loaded=lambda s: "▌" in s)
     terminal.keys("2")
-    terminal.ready("v next segment · V previous segment", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
+    terminal.ready("Open  Answered  All", loaded=lambda s: "newest answer first" not in s and "oldest first" not in s)
     terminal.keys("V")
-    terminal.ready("newest answer first", "v next segment")
+    terminal.ready("newest answer first")
     terminal.keys("V")
     terminal.decisions_ready()
     terminal.keys("4")
@@ -1545,7 +1591,7 @@ def check_project_and_workspace_pages(terminal, fixture, admin):
     terminal.wait("Save to local path")
     terminal.keys("Escape")
     terminal.gone("Save to local path")
-    terminal.click("Light characteristic chart")
+    terminal.open_row("Light characteristic chart")
     details = "Location    https://example.test/charts/beacon"
     terminal.ready(details)
     terminal.keys("Escape")
@@ -1553,32 +1599,40 @@ def check_project_and_workspace_pages(terminal, fixture, admin):
 
     terminal.resize(120,40)
     terminal.keys("p","4")
-    first = terminal.ready("ALL TASKS", " shown", plain=True, loaded=lambda s: "▌" in s)
+    first = terminal.ready("4 All tasks", " shown", plain=True,
+                           loaded=lambda s: "Open  All  Archived" in s.splitlines()[1] and "▌" in s)
     selected = next(line for line in first.splitlines() if "▌" in line)
     terminal.keys("End")
-    terminal.frame(lambda s: any("▌" in line and line != selected for line in s.splitlines()),
-                   "End did not move the selection")
+    end_screen = terminal.frame(
+        lambda s: any("▌" in line and line != selected for line in s.splitlines()),
+        "End did not move the selection",
+    )
+    list_rows = [line.split("│")[0] for line in end_screen.splitlines()]
+    duplicates = [line for line in list_rows if "ATL-T-1" in line]
+    assert len(duplicates) == 2, end_screen
+    assert any("Chart the approach channel" in line for line in duplicates), end_screen
+    assert any("Rebuild the outer breakwater" in line for line in duplicates), end_screen
     terminal.keys("Home")
-    screen = terminal.wait_row(selected.strip(), full_screen=True)
-    duplicates = [line.split("│")[0] for line in screen.splitlines() if "ATL-T-1" in line.split("│")[0]]
-    assert len(duplicates) == 2, screen
-    assert any("Chart the approach channel" in line for line in duplicates), screen
-    assert any("Rebuild the outer breakwater" in line for line in duplicates), screen
+    terminal.wait_row(selected.strip())
     terminal.keys("f")
     terminal.wait("apply filters")
     terminal.keys("Tab", "Right", "Right", "Right", "Tab", "Right", "Right", "Right", "C-s")
     terminal.ready("Defect, Blocked", "ancestors dimmed")
     terminal.keys("x")
+    terminal.ready("4 All tasks", " shown · open")
+    terminal.keys("End")
     terminal.wait_row("ATL-T-1", "Chart the approach channel", footer=" shown")
-    check_capture(check_x_archives_selected_row(terminal, "ALL TASKS"), fixture, 120)
+    terminal.keys("Home")
+    terminal.wait_row(selected.strip())
+    check_capture(check_x_archives_selected_row(terminal, "Open  All  Archived"), fixture, 120)
 
     terminal.keys("5")
-    screen = terminal.wait_row("ALL FLOWS", "Active", footer="shown, all loaded", full_screen=True)
+    screen = terminal.wait_row("Active", "Waiting", "Running", footer="shown, all loaded", full_screen=True)
     assert "4/8r" in screen, screen
     flow_data = all_items(admin, "flow_list", all=True)
     states = ("waiting", "running", "paused", "closed")
     counts = {state: sum(row["state"] == state for row in flow_data) for state in states}
-    header = next(line for line in screen.splitlines() if "ALL FLOWS" in line and "Active" in line)
+    header = screen.splitlines()[1]
     assert f"All {len(flow_data)}" in header, header
     for state, count in counts.items():
         assert f"{state.title()} {count}" in header, header
@@ -1595,7 +1649,7 @@ def check_project_and_workspace_pages(terminal, fixture, admin):
     check_capture(screen, fixture, 120)
 
     terminal.keys("6")
-    screen = terminal.wait_row("ALL PROJECTS", "With open work", full_screen=True)
+    screen = terminal.wait_row("With open work", "All registered", full_screen=True)
     assert "With open work" in screen and "HRB" in screen, screen
     terminal.keys("v")
     terminal.ready("With open work", loaded=lambda s:"HRB" not in "".join(s.splitlines()[3:]))
@@ -1631,13 +1685,13 @@ def check_restoration(terminal):
 def check_scopes_and_row_actions(terminal, fixture, admin):
     project = fixture["projects"]["BCN"]
     ids = fixture["ids"]["BCN"]
-    check_scope_navigation(terminal, admin, project, ids)
+    check_scope_navigation(terminal, admin, project, ids, fixture)
     check_row_shortcuts_and_note(terminal, admin, project, ids["root"])
     check_search_filters(terminal, ids["root"])
     check_reopen_and_create(terminal, admin, project)
 
 
-def check_scope_navigation(terminal, admin, project, ids):
+def check_scope_navigation(terminal, admin, project, ids, fixture):
     question = ids["decisions"][0]
     terminal.resize(120, 36)
     terminal.launch()
@@ -1645,29 +1699,29 @@ def check_scope_navigation(terminal, admin, project, ids):
     bcn_badge = badge_label(fixture, "BCN")
     terminal.click(bcn_badge)
     screen = terminal.wait_row(f"[{bcn_badge}]", full_screen=True)
-    assert "BCN / NEEDS YOU" in screen and f"1 Needs you {fixture['attention']['BCN']}" in screen, screen
+    assert f"1 Needs you {fixture['attention']['BCN']}" in screen, screen
     terminal.wait_row("Open decisions", "11")
     terminal.keys("w")
     terminal.wait("Written answer")
     terminal.keys("Escape")
-    terminal.wait("BCN / NEEDS YOU")
+    terminal.wait(f"[{bcn_badge}]")
     assert admin.call("task_show", project=project, task=question)["resolution"] == "open"
     terminal.keys("6")
     terminal.wait("Light characteristic chart")
     terminal.keys("Tab")
-    terminal.wait("HRB / FILES")
+    terminal.ready("6 Files", loaded=lambda s: "[HRB" in s.splitlines()[0])
     terminal.keys("Tab")
-    terminal.wait("WORKSPACE / ALL PROJECTS")
+    terminal.ready("All registered", loaded=lambda s: "[All Projects]" in s.splitlines()[0])
     terminal.keys(": ")
     terminal.wait("Commands")
     terminal.type("Timeline")
     terminal.wait_row("▌", "Timeline")
     terminal.keys("Enter")
-    terminal.wait("WORKSPACE / TIMELINE")
+    terminal.wait(TIMELINE_ZONE)
     terminal.keys("f")
     terminal.wait("logs on")
     terminal.keys("f")
-    terminal.wait("logs off")
+    terminal.gone("logs on")
     terminal.keys("C-k")
     terminal.wait("Commands")
     terminal.type(project)
@@ -1768,13 +1822,13 @@ def check_rejected_timeline(terminal, fixture, admin):
                reason="Numbers are cast, not painted.", author=actor)
     terminal.resize(160, 48)
     terminal.launch(project=project)
-    terminal.wait("HRB / TASKS")
+    terminal.ready("Open  All  Archived", loaded=lambda s: "[HRB" in s.splitlines()[0] and loaded_project(s))
     terminal.keys("3")
     row = terminal.wait_row(task, "changed status from", "Rejected")
     assert "Closed" not in row, row
     admin.call("task_update", project=project, task=task, status="planned", reason="Reconsidered.", author=actor)
     terminal.launch(project=project)
-    terminal.wait("HRB / TASKS")
+    terminal.ready("Open  All  Archived", loaded=lambda s: "[HRB" in s.splitlines()[0] and loaded_project(s))
     terminal.keys("3")
     row = terminal.wait_row(task, "changed status from", "Planned")
     assert "from ✕ Rejected to ○ Planned" in row, row
@@ -1797,7 +1851,7 @@ def check_progress_and_flow(terminal, fixture, admin):
     terminal.wait_row("Subtasks", "[1/17]")
     terminal.keys("End")
     terminal.wait("More subtasks")
-    terminal.click("More subtasks")
+    terminal.open_row("More subtasks")
     terminal.wait("Inspect dock 16")
     terminal.keys("Home")
     terminal.wait_row("Subtasks", "[1/17]")
@@ -1833,7 +1887,7 @@ def check_progress_and_flow(terminal, fixture, admin):
     terminal.wait_row(critical, "Critical")
     terminal.keys("4")
     terminal.wait_row("ATL-T-1", "Chart the approach")
-    terminal.keys("G")
+    terminal.keys("g")
     terminal.wait_row(critical, "Critical", "Blocked")
     assert "Critical" not in terminal.wait_row(ordinary, "Blocked").split("│")[0]
     moving = add("task", "Repoint the crane")

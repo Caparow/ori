@@ -58,9 +58,9 @@ The shortcut labels use ⎋ for Esc, ↵ for Enter, ⌫ for Backspace, ⇥ for T
 | Esc | Close the workbench from any view and return to the Pi prompt |
 | F4 | Maximize or restore the panel without losing your place |
 | F1 or ? | Open actions while browsing. Use ↑ ↓ and Enter to run one |
-| Backspace | Go back from detail, a picker, a choice or a review |
+| Backspace | Go back from detail, a picker, a choice or a review, or return across view and project switches |
 | F2 | Leave a form or search input |
-| Tab / Shift+Tab | Cycle project tabs while browsing. A project tab shows `(n)`, its open decisions, blocked tasks and waiting flows together, or `(!)` when the project cannot be read; zero shows nothing |
+| Tab / Shift+Tab | Cycle project tabs while browsing, in Projects or in expanded detail. A project tab shows `(n)`, its open decisions, blocked tasks and waiting flows together, or `(!)` when the project cannot be read; zero shows nothing |
 | : | Open the command palette: the views, Search, New task, Register project, every project and the active tasks. Type to filter, ↑ ↓ and Enter to run, F2 or Esc to leave |
 | s | In the reader of a stored file, save a copy to a local path |
 | p / Shift+P | Open the project picker, whose last row is Register project…, or close the active extra tab. All Projects and the working project stay pinned |
@@ -70,18 +70,21 @@ The shortcut labels use ⎋ for Esc, ↵ for Enter, ⌫ for Backspace, ⇥ for T
 | v / V | Cycle the next or previous segment of Tasks, Decisions or Flows |
 | f | Open the filter sheet of the current view |
 | ↑ ↓ or k j | Select a row or scroll expanded detail |
-| Home / End | Jump to the first or last loaded row, or the start or end of detail |
+| Home / End or g / G | Jump to the first or last loaded row, or the start or end of detail |
 | Enter | Expand the selected row or open a related task where offered |
-| PgUp / PgDn | Scroll the preview, including while editing |
+| PgUp / PgDn | Scroll the preview, including while editing, or page the list when details are hidden |
+| d | Hide/show details while browsing; when a write reply was lost, abandon the retry |
 | / | Open Search, then Enter to run the query. Search is a page, not a numbered view. Filters set mode, closed and archived tasks, type, status and field |
 | ] | Load older events in Timeline |
 | r | Refresh the view |
 
 In the picker, select a registered project and press Enter to open its tab or focus an existing one. The last row, Register project…, registers a directory (see Projects, files and moves).
 
-When the host supports mouse input, click tabs, rows, actions, options and shortcut labels. Click a selected row to open it. Use the wheel over the list to change selection or over the reader to scroll. Click the F4 button to resize. Stock Pi supports mouse controls in fullscreen terminal mode. On hosts that support mouse input in regular mode, enable `regularMouse` to use it there. Hosts with a separate prompt in the maximized view use F6 to switch focus.
+When the host supports mouse input, click tabs, rows, actions, options and shortcut labels. Click a selected row to open it. Click `+N` to open Projects, a view segment to select it, `v/V` to advance, or `d hide details` / `d show details` to toggle the reader. Use the wheel over the list to change selection or over the reader to scroll. Click the F4 button to resize. Stock Pi supports mouse controls in fullscreen terminal mode. On hosts that support mouse input in regular mode, enable `regularMouse` to use it there. Hosts with a separate prompt in the maximized view use F6 to switch focus.
 
 If the pane asks for more space, press F4 or resize the terminal. Esc always closes Ori when the panel has focus.
+
+The list takes 50% of the wide split; `d` hides details for a full-width list with single-line rows. Task trees show `│ ` guides. The numbered `1`–`6` view tabs leave room for right-aligned segments.
 
 A task row carries one flow mark between its ID and title (`◌` no flow, `●` Running, `◐` Waiting, `◇` Paused, `✓` Closed) and its status as a coloured word (`Planned`, `In progress`, `Blocked`, `Paused`, `Closed`, `Rejected`); the status shows as its glyph in brackets (`[○]`, `[◐]`, `[■]`, `[◇]`, `[✓]`, `[✕]`) when the word does not fit. The reader's Flow line names the state and the wait key. Decision rows keep `? Open` and `✓ Answered`. Rows about flows keep glyph and word (`● Running`, `◐ Waiting` with `await: <key>`, `◇ Paused`, `✓ Closed`). Running spins (`◐ ◓ ◑ ◒`), and Waiting, Blocked and Paused glow in their colour; a still form shows when animation is off. A parent shows `[done/total]` over its direct work items. Needs you lists Decisions, Blocked, Waiting on a reply and In progress under headings, and says "Nothing needs you right now" when the first three are empty. Flow segments show their counts and flows are ordered waiting, running, paused, closed. Timeline rows read local `HH:MM`, the actor ("You" for the owner) and a sentence, then the task title, under a heading per local date; file events read "stored <name> on <task>", "replaced", "linked" or "removed … from", and a project file says "on the project"; the Timeline header names the time zone, and the filter groups are Status, Notes, Logs, Decisions, Files, Flows and Lifecycle. Files show `r12`, sizes in B, KB and MB, and a short `sha256:` in lists with the full hash in detail. A file row has a second line with its author and the hash, or the link address; the author is never shortened and the hash or address ends in an ellipsis when it does not fit. A task reader lists Work, Decisions, Files, Log (top-level tasks only), Flow and Timeline in that order. Narrow rows keep the status chip when it fits and never shorten the title to nothing. Resetting search filters keeps the mode.
 

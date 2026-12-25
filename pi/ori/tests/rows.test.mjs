@@ -28,7 +28,7 @@ test("rows show status as glyph and word and parents show child progress", async
   const view = ui(t, fx);
   await view.ready("Parent");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   await view.ready("Parent");
   assert(view.screen().includes("[1/2]"), view.screen());
   assert(view.screen().includes("In progress"), view.screen());
@@ -50,8 +50,8 @@ test("flows sort by state, carry counts and name the wait key", async t => {
   const view = ui(t, fx);
   await view.ready("Running one");
   view.send("5");
-  await view.ready("[Flows]");
-  await view.ready("Active (2)");
+  await view.ready("[5 Flows]");
+  await view.ready("[Active 2]");
   const detail = await inspect(client, list.rows[0], false);
   assert.equal(sectionBody(detail, "Flow"), "◐ Waiting");
   assert.match(sectionBody(detail, "Waiting for"), /^await: crew/);
@@ -113,7 +113,7 @@ test("decision segments carry their counts", async t => {
   const view = ui(t, fx);
   await view.ready("Which port?");
   view.send("2");
-  await view.ready("Open (1)");
+  await view.ready("[Open 1]");
 });
 
 test("task rows carry one flow mark and no flow words; flow rows keep their words", async t => {
@@ -137,7 +137,7 @@ test("task rows carry one flow mark and no flow words; flow rows keep their word
   const view = ui(t, fx);
   await view.ready("Plain task");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   const lines = listPane(view, 106);
   assert(lines.some(line => /^\s*[▌ ]*\s*◌ Plain task/.test(line)), lines.join("\n"));
   assert(lines.some(line => line.includes("● Running task")), lines.join("\n"));
@@ -168,7 +168,7 @@ test("paused and closed flows give task rows their marks", async t => {
   const view = ui(t, fx);
   await view.ready("Dock pause");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   const lines = listPane(view, 106);
   assert(lines.some(line => line.includes("◇ Dock pause")), lines.join("\n"));
   assert(lines.some(line => line.includes("✓ Retired run")), lines.join("\n"));

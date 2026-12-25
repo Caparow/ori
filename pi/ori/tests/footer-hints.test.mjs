@@ -18,7 +18,6 @@ const SELECT_LIMIT = 60;
 const TIMELINE_EVENTS = 30;
 const LONG_LINES = 150;
 const COLUMN_FIRST = 0;
-const COLUMN_LATER = 1;
 
 // Clicks the hint whose label the footer shows, `column` cells to the right of its first cell.
 function click(pane, label, column) {
@@ -84,7 +83,7 @@ function lossyAnswers(fx) {
 async function openTasks(view) {
   await view.ready("Question");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
 }
 
 async function select(view, title) {
@@ -119,9 +118,14 @@ async function stagedNote(view) {
 // The bytes come from ui-support, an independent table: a footer hint must act as the key it names.
 const CASES = [
   { state: "list", label: "↵ detail", byte: enter, setup: onTask },
-  { state: "list", label: "↑↓ select", column: COLUMN_FIRST, byte: up, setup: onTask },
-  { state: "list", label: "↑↓ select", column: COLUMN_LATER, byte: down, setup: onTask },
-  { state: "list", label: "1–6 views", byte: "1", setup: onTask },
+  { state: "list", label: "↑ up", byte: up, setup: onTask },
+  { state: "list", label: "↓ down", byte: down, setup: onTask },
+  { state: "list", label: "d hide details", byte: "d", setup: onTask },
+  { state: "list (hidden)", label: "d show details", byte: "d", async setup(view) {
+    await onTask(view);
+    view.send("d");
+    await view.ready("d show details");
+  } },
   { state: "list", label: "e edit", byte: "e", setup: onTask },
   { state: "list", label: "s status", byte: "s", setup: onTask },
   { state: "list", label: "v segment", byte: "v", setup: onTask },
@@ -138,7 +142,7 @@ const CASES = [
   { state: "files after a page", label: "⌫ back", byte: back, async setup(view) {
     await openTasks(view);
     view.send("6");
-    await view.ready("[Files]");
+    await view.ready("[6 Files]");
   } },
   { state: "files", label: "s save copy", byte: "s", async setup(view) {
     await openTasks(view);
@@ -178,66 +182,66 @@ const CASES = [
     view.send(enter);
     await view.ready("←/⌫ back");
   } },
-  { state: "expanded", label: "⇞⇟ scroll", column: COLUMN_LATER, byte: pageDown, async setup(view) {
+  { state: "expanded", label: "⇟ page down", byte: pageDown, async setup(view) {
     await onTask(view, "Long");
     view.send(enter);
-    await view.ready("⇞⇟ scroll");
+    await view.ready("⇞ page up");
   } },
-  { state: "expanded", label: "⇞⇟ scroll", column: COLUMN_FIRST, byte: pageUp, async setup(view) {
+  { state: "expanded", label: "⇞ page up", byte: pageUp, async setup(view) {
     await onTask(view, "Long");
     view.send(enter);
-    await view.ready("⇞⇟ scroll");
+    await view.ready("⇞ page up");
     view.send(pageDown, pageDown);
   } },
   { state: "expanded decision", label: "1–9 choose", byte: "o", setup: expandedDecision },
   { state: "expanded decision", label: "w answer", byte: "w", setup: expandedDecision },
-  { state: "choice", label: "↑↓ choose", column: COLUMN_FIRST, byte: up, async setup(view) {
+  { state: "choice", label: "↑ up", byte: up, async setup(view) {
     await expandedDecision(view);
     view.send("2");
-    await view.ready("↑↓ choose");
+    await view.ready("↑ up");
   } },
-  { state: "choice", label: "↑↓ choose", column: COLUMN_LATER, byte: down, async setup(view) {
+  { state: "choice", label: "↓ down", byte: down, async setup(view) {
     await expandedDecision(view);
     view.send("1");
-    await view.ready("↑↓ choose");
+    await view.ready("↑ up");
   } },
   { state: "choice", label: "e edit", byte: "e", async setup(view) {
     await expandedDecision(view);
     view.send("1");
-    await view.ready("↑↓ choose");
+    await view.ready("↑ up");
   } },
   { state: "choice", label: "w answer", byte: "w", async setup(view) {
     await expandedDecision(view);
     view.send("1");
-    await view.ready("↑↓ choose");
+    await view.ready("↑ up");
   } },
   { state: "choice", label: "⌃S review", byte: save, async setup(view) {
     await expandedDecision(view);
     view.send("1");
-    await view.ready("↑↓ choose");
+    await view.ready("↑ up");
   } },
   { state: "choice", label: "⌫ cancel", byte: back, async setup(view) {
     await expandedDecision(view);
     view.send("1");
-    await view.ready("↑↓ choose");
+    await view.ready("↑ up");
   } },
   { state: "choice", label: "⎋ close", byte: esc, async setup(view) {
     await expandedDecision(view);
     view.send("1");
-    await view.ready("↑↓ choose");
+    await view.ready("↑ up");
   } },
   { state: "projects", label: "→/↵ open", byte: enter, async setup(view) {
     await onTask(view);
     view.send("p");
     await view.ready("→/↵ open");
   } },
-  { state: "projects", label: "↑↓ select", column: COLUMN_FIRST, byte: up, async setup(view) {
+  { state: "projects", label: "↑ up", byte: up, async setup(view) {
     await onTask(view);
     view.send("p");
     await view.ready("→/↵ open");
     view.send(down);
   } },
-  { state: "projects", label: "↑↓ select", column: COLUMN_LATER, byte: down, async setup(view) {
+  { state: "projects", label: "↓ down", byte: down, async setup(view) {
     await onTask(view);
     view.send("p");
     await view.ready("→/↵ open");
@@ -253,12 +257,12 @@ const CASES = [
     view.send("?");
     await view.ready("→/↵ run");
   } },
-  { state: "menu", label: "↑↓ select", column: COLUMN_FIRST, byte: up, async setup(view) {
+  { state: "menu", label: "↑ up", byte: up, async setup(view) {
     await onTask(view);
     view.send("?", down);
     await view.ready("→/↵ run");
   } },
-  { state: "menu", label: "↑↓ select", column: COLUMN_LATER, byte: down, async setup(view) {
+  { state: "menu", label: "↓ down", byte: down, async setup(view) {
     await onTask(view);
     view.send("?");
     await view.ready("→/↵ run");
@@ -278,12 +282,12 @@ const CASES = [
     view.send(":");
     await view.ready("↵ run");
   } },
-  { state: "palette", label: "↑↓ select", column: COLUMN_FIRST, byte: up, async setup(view) {
+  { state: "palette", label: "↑ up", byte: up, async setup(view) {
     await openTasks(view);
     view.send(":", down);
     await view.ready("↵ run");
   } },
-  { state: "palette", label: "↑↓ select", column: COLUMN_LATER, byte: down, async setup(view) {
+  { state: "palette", label: "↓ down", byte: down, async setup(view) {
     await openTasks(view);
     view.send(":");
     await view.ready("↵ run");
@@ -353,7 +357,7 @@ const CASES = [
 async function searchFilters(view) {
   await openTasks(view);
   view.send("/", ..."Plain", enter);
-  await view.ready("‹ Search ›");
+  await view.ready("Search · Plain");
   view.send("f");
   await view.ready("⌃S apply");
 }

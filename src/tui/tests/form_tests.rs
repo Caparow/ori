@@ -651,7 +651,7 @@ fn unlink_refusal_closes_when_the_link_disappears_after_refresh() {
             press(&mut app, KeyCode::Enter);
         } else {
             press(&mut app, KeyCode::Home);
-            press(&mut app, KeyCode::Char('x'));
+            press(&mut app, KeyCode::Char('u'));
         }
         assert_eq!(app.link_confirmation().link, removed);
         press(&mut app, KeyCode::Enter);
@@ -1389,7 +1389,7 @@ fn review_link_modal_pins_target() {
         json!({"record":row,"work":{"links":{"items":[{"source":"T1","target":"T2","relation":"relate","title":"North light"},{"source":"T1","target":"T3","relation":"block"}]}}}),
     );
     press(&mut app, KeyCode::Home);
-    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('u'));
     for (w, h) in [(80, 24), (120, 40), (160, 40)] {
         let screen = render(&mut app, w, h).0;
         let lines = screen.lines().collect::<Vec<_>>();

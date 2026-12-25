@@ -15,57 +15,57 @@ MINIMUM_INDICATOR_CONTRAST = 3.0
 RATIO_TOLERANCE = 0.005
 ANSI_SLOTS = 16
 FAINT_GLYPHS = frozenset("─│└┌┐┘")
-GUIDE_GLYPHS = frozenset("│░")
+GUIDE_GLYPHS = frozenset("│├└░")
 SELECTION_BAR = "▌"
 DECISION_SELECTION_VIEWS = ("decisions", "decision")
 T4_LISTS = {"tree", "all-tasks", "all-flows", "all-projects", "project-files", "tree-filter"}
 SELECTABLE_VIEWS = T4_LISTS | {"needs", "actions", "projects", "timeline", "timeline-details", "task-files", "search", *DECISION_SELECTION_VIEWS}
 INPUT_VIEWS = {"form", "register", "status", "status-refused", "edit", "link", "decision-confirm", "timeline-filter", "decision-written"}
 MODAL_VIEWS = INPUT_VIEWS - {"decision-confirm"} | {"actions", "archive", "discard", "search", "keys", "projects"}
-TOP_ROWS = 3
+TOP_ROWS = 2
 OLD_VALUES = ("220;233;250", "34;64;106", "48;5;25", "10;14;20", "14;20;28", "19;27;38", "121;137;159", "250;251;252", "0;119;124", "168;100;0", "101;113;130", "97;108;125")
 
 FOREGROUND_ROLES = ("text", "ident", "muted", "faint", "guide", "accent", "progress", "selection text", "success", "failure", "attention", "needs", "cursor edge")
 BACKGROUND_ROLES = ("canvas", "surface", "bar", "selection")
-SCRIMS = {"light": ((10, 15, 24), 45), "dark": ((13, 17, 23), 55)}
+SCRIMS = {'light': ((11, 18, 46), 45), 'dark': ((7, 11, 28), 56)}
 PALETTES = {
     'light': {
-        'canvas': (243, 245, 248),
-        'surface': (255, 255, 255),
-        'bar': (228, 232, 238),
-        'text': (24, 32, 44),
-        'ident': (63, 77, 98),
-        'muted': (90, 101, 117),
-        'faint': (194, 202, 213),
-        'guide': (123, 135, 151),
-        'accent': (0, 109, 114),
-        'progress': (20, 88, 196),
-        'selection': (17, 24, 35),
-        'selection text': (255, 255, 255),
-        'success': (22, 110, 42),
-        'failure': (181, 34, 24),
-        'attention': (143, 86, 0),
-        'cursor edge': (179, 107, 0),
-        'needs': (91, 47, 184),
+        'canvas': (237, 240, 250),
+        'surface': (250, 252, 255),
+        'bar': (224, 230, 244),
+        'cursor edge': (181, 18, 120),
+        'text': (15, 24, 59),
+        'ident': (53, 69, 122),
+        'muted': (74, 90, 143),
+        'faint': (184, 196, 227),
+        'guide': (104, 120, 172),
+        'accent': (168, 20, 120),
+        'progress': (0, 85, 196),
+        'selection': (20, 39, 107),
+        'selection text': (250, 252, 255),
+        'success': (11, 110, 46),
+        'failure': (189, 26, 26),
+        'attention': (133, 76, 0),
+        'needs': (100, 30, 196),
     },
     'dark': {
-        'canvas': (21, 27, 37),
-        'surface': (30, 39, 52),
-        'bar': (42, 53, 70),
-        'text': (225, 232, 241),
-        'ident': (182, 197, 217),
-        'muted': (155, 169, 188),
-        'faint': (59, 74, 96),
-        'guide': (103, 122, 149),
-        'accent': (79, 209, 203),
-        'progress': (130, 180, 248),
-        'selection': (79, 209, 203),
-        'selection text': (8, 18, 22),
-        'success': (109, 208, 151),
-        'failure': (245, 136, 128),
-        'attention': (255, 188, 19),
-        'cursor edge': (255, 188, 19),
-        'needs': (191, 166, 255),
+        'canvas': (10, 15, 36),
+        'surface': (18, 28, 61),
+        'bar': (29, 43, 89),
+        'cursor edge': (255, 210, 46),
+        'text': (238, 243, 255),
+        'ident': (184, 202, 242),
+        'muted': (149, 171, 222),
+        'faint': (50, 70, 133),
+        'guide': (101, 126, 189),
+        'accent': (255, 122, 208),
+        'progress': (82, 191, 255),
+        'selection': (56, 228, 255),
+        'selection text': (6, 19, 36),
+        'success': (76, 227, 150),
+        'failure': (255, 118, 110),
+        'attention': (255, 210, 46),
+        'needs': (196, 148, 255),
     },
 }
 REQUIRED_PAIRS = (
@@ -77,20 +77,42 @@ REQUIRED_PAIRS = (
 )
 SURFACE_ROLES = ("canvas", "surface", "bar")
 S1_RATIOS = {
-    "dark": {
-        "text": (14.00, 12.20, 10.03), "ident": (9.85, 8.59, 7.06), "muted": (7.24, 6.30, 5.19),
-        "accent": (9.31, 8.11, 6.67), "progress": (8.09, 7.05, 5.80), "needs": (8.32, 7.25, 5.96),
-        "failure": (7.17, 6.25, 5.14), "attention": (10.25, 8.93, 7.34), "success": (9.15, 7.97, 6.56),
+    'light': {
+        'text': (15.19, 16.83, 13.83),
+        'ident': (8.08, 8.95, 7.35),
+        'muted': (5.86, 6.49, 5.33),
+        'accent': (6.08, 6.73, 5.53),
+        'progress': (5.96, 6.60, 5.42),
+        'needs': (7.31, 8.09, 6.65),
+        'failure': (5.55, 6.14, 5.05),
+        'attention': (6.09, 6.74, 5.54),
+        'success': (5.62, 6.22, 5.11),
     },
-    "light": {
-        "text": (15.00, 16.38, 13.32), "ident": (7.85, 8.57, 6.97), "muted": (5.41, 5.91, 4.81),
-        "accent": (5.60, 6.12, 4.98), "progress": (5.97, 6.52, 5.30), "needs": (7.56, 8.26, 6.71),
-        "failure": (6.00, 6.55, 5.33), "attention": (5.50, 6.00, 4.88), "success": (5.83, 6.37, 5.18),
+    'dark': {
+        'text': (17.08, 15.01, 12.26),
+        'ident': (11.54, 10.14, 8.28),
+        'muted': (8.27, 7.27, 5.94),
+        'accent': (8.08, 7.10, 5.80),
+        'progress': (9.27, 8.14, 6.65),
+        'needs': (8.16, 7.17, 5.85),
+        'failure': (7.29, 6.41, 5.23),
+        'attention': (13.11, 11.52, 9.41),
+        'success': (11.51, 10.11, 8.26),
     },
 }
 S1_SINGLE_RATIOS = {
-    "dark": {("selection text", "selection"): 10.21, ("guide", "canvas"): 3.94, ("guide", "surface"): 3.44, ("cursor edge", "canvas"): 10.25},
-    "light": {("selection text", "selection"): 17.82, ("guide", "canvas"): 3.34, ("guide", "surface"): 3.65, ("cursor edge", "canvas"): 3.83},
+    'light': {
+        ('selection text', 'selection'): 13.34,
+        ('guide', 'canvas'): 3.79,
+        ('guide', 'surface'): 4.19,
+        ('cursor edge', 'canvas'): 5.55,
+    },
+    'dark': {
+        ('selection text', 'selection'): 12.17,
+        ('guide', 'canvas'): 4.76,
+        ('guide', 'surface'): 4.19,
+        ('cursor edge', 'canvas'): 13.11,
+    },
 }
 
 SGR = re.compile(r"\x1b\[([0-9;:]*)m")
@@ -145,9 +167,9 @@ def cells(capture):
 def check_decision_segments(grid, where, accent=None):
     for line in grid:
         text = "".join(glyph for glyph, _ in line)
-        if "Open" in text and "Answered" in text and "All" in text:
+        if "Open  Answered  All" in text:
             for label in ("Open", "Answered", "All"):
-                column = text.index(label)
+                column = text.index(label, text.index("Open  Answered  All"))
                 for _, style in line[column:column + len(label)]:
                     assert style["bold"] == (label == "Open"), (where, label, style)
                     assert style["underline"] == (label == "Open"), (where, label, style)
@@ -177,7 +199,7 @@ def role(palette, roles, rgb, where):
 
 
 ID_ROLES = {"T": "ident", "S": "ident", "M": "ident", "D": "failure", "Q": "needs", "B": "muted"}
-STATUS_ROLES = {"In progress": "progress", "Blocked": "failure", "Open": "needs", "Paused": "attention", "Closed": "success", "Answered": "success", "Planned": "muted", "Rejected": "muted"}
+STATUS_ROLES = {"In progress": "progress", "■ Blocked": "failure", "◇ Paused": "attention", "Blocked": "failure", "Open": "needs", "Paused": "attention", "Closed": "success", "Answered": "success", "Planned": "muted", "Rejected": "muted"}
 FLOW_MARK_ROLES = {"◌": "muted", "●": "success", "◐": "needs", "◇": "attention", "✓": "progress"}
 SEVERITIES = ("Low", "Medium", "High", "Critical")
 TREE_ID = re.compile(r"BCN-([A-Z])-\d+")
@@ -187,7 +209,7 @@ PROGRESS = re.compile(r"\[(\d+)/(\d+)\]")
 def check_tree_roles(view, grid, palette):
     """Every unselected tree row paints each fact in its role (S3)."""
     lines = ["".join(ch for ch, _ in row) for row in grid]
-    divider = next((line.index("│") for line in lines[3:4] if "│" in line), None)
+    divider = next((line.index("│") for line in lines[TOP_ROWS:TOP_ROWS + 1] if "│" in line), None)
     rows = 0
     for y, line in enumerate(lines):
         match = TREE_ID.search(line)
@@ -217,7 +239,7 @@ def check_tree_roles(view, grid, palette):
         assert text[mark_x] in FLOW_MARK_ROLES and text[mark_x + 1] == " ", (view, text)
         check(mark_x, 1, FLOW_MARK_ROLES[text[mark_x]])
         for x, ch in enumerate(text[:id_x]):
-            if ch == "│":
+            if ch in "│├└":
                 check(x, 1, "guide")
             elif ch in "▾▸·":
                 check(x, 1, "muted")
@@ -253,7 +275,7 @@ RAIL_STATUS_ROLES = {"◐ Flows waiting": "needs", "● Active flows": "progress
 def check_needs_roles(view, grid, palette):
     """Queue rows keep the group colour; the project key is Ident; the rail status lines use the state roles (S4)."""
     lines = ["".join(ch for ch, _ in row) for row in grid]
-    divider = next((line.index("│") for line in lines[4:5] if "│" in line), None)
+    divider = next((line.index("│") for line in lines[TOP_ROWS + 1:TOP_ROWS + 2] if "│" in line), None)
     rows = 0
     group = None
     columns = set()
@@ -398,7 +420,8 @@ def check_layout(view, grid, width, theme):
     if view in ("timeline", "timeline-details") and width >= 110:
         assert any(line[:1] == "▌" for line in lines), lines
     if view == "tree":
-        assert "4 Tasks  5 Flows  6 Files" in lines[1], lines
+        assert ("4 Tasks" if width == 80 else "4 Tasks  5 Flows  6 Files") in lines[1], lines
+        assert "Open  All  Archived" in lines[1] and "f filter" not in lines[1], lines
     if view in ("tree", "tree-filter") and palette:
         check_tree_roles(view, grid, palette)
     if view == "all-flows" and palette and width >= 110:
@@ -414,7 +437,8 @@ def check_layout(view, grid, width, theme):
             check_needs_roles(view, grid, palette)
         assert any(re.search(r"▌\? [A-Z]+-Q-\d+",row) for row in lines),lines
     elif view == "all-projects":
-        y = next(i for i, line in enumerate(lines) if "With open work" in line)
+        y = 1
+        assert "With open work  All registered" in lines[y], lines
         for label in ("With open work", "All registered"):
             x = lines[y].index(label)
             for _, style in grid[y][x:x + len(label)]:
@@ -433,7 +457,7 @@ def check_layout(view, grid, width, theme):
                 check_role(y, x, 1, {"█": "success", "▒": "progress", "░": "guide"}[cell])
     elif view == "task":
         assert any("Work  Decisions" in line for line in lines), lines
-        assert not any("▌" in line for line in lines), lines
+        assert any("▌" in line for line in lines), lines
     elif view=="form":
         y=next(i for i,line in enumerate(lines) if " Type" in line)
         check_role(y,lines[y].index("Type"),4,"muted")
@@ -610,7 +634,7 @@ def check_terminal(view, size, capture, exact):
         x = text[y].index(phrase)
         return [style for _, style in grid[y][x:x + len(phrase)]]
     if view == "tree":
-        assert all(s["dim"] for s in styles("next segment")), f"{where}: muted text without SGR 2"
+        assert all(s["dim"] for s in styles("keys")), f"{where}: muted text without SGR 2"
         row = next(i for i, line in enumerate(text) if "BCN-M-4" in line)
         assert all(s["fg"] == 6 for s in styles_at(row, "In progress")), f"{where}: In progress is not SGR 36"
         row = next(i for i, line in enumerate(text) if "BCN-S-6" in line)
@@ -679,7 +703,7 @@ def main():
                 ids = fixture["ids"]["BCN"]
                 terminal.keys("2")
                 check("decisions", "oldest first")
-                terminal.click(ids["many_options"])
+                terminal.open_row(ids["many_options"])
                 check("decision", "Options  25")
                 terminal.keys("Enter")
                 check("decision-confirm", f"Record “Berth 1” for {ids['many_options']}?", "enter record answer")
@@ -693,7 +717,7 @@ def main():
                 terminal.decisions_ready()
                 terminal.keys("v")
                 terminal.ready("newest answer first", loaded=lambda s: "▌" in s)
-                terminal.click(ids["answered"])
+                terminal.open_row(ids["answered"])
                 check("decision-answered", "Steel survives the salt spray.")
                 terminal.launch(theme=theme)
                 terminal.wait_row("▌", "Which lamp supplier")
@@ -710,7 +734,7 @@ def main():
                 terminal.keys("Escape")
                 terminal.project_ready()
                 terminal.keys("3")
-                terminal.wait(support["TIMELINE_FILTER"])
+                terminal.wait(support["TIMELINE_ZONE"])
                 check("timeline", support["newest_day_heading"](admin, project=fixture["projects"]["BCN"]))
                 terminal.keys("i")
                 check("timeline-details", "Recorded ", technical=True)
@@ -734,14 +758,14 @@ def main():
                 terminal.keys("Escape")
                 terminal.wait_row("beacon-report.txt","stored","25 B")
                 terminal.keys("p","4")
-                check("all-tasks", "ALL TASKS", " shown")
+                check("all-tasks", "Open  All  Archived", " shown")
                 terminal.keys("5")
-                check("all-flows", "ALL FLOWS")
+                check("all-flows", "4/8r")
                 terminal.keys("6")
                 check("all-projects", "With open work")
                 terminal.launch(project=fixture["projects"]["BCN"], theme=theme)
                 terminal.project_ready()
-                terminal.click("Release the harbour beacon")
+                terminal.open_row("Release the harbour beacon")
                 check("task", "Next step")
                 terminal.click("Files")
                 check("task-files", "Read-only here. Agents store and link files over MCP or the CLI.")

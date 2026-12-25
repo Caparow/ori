@@ -29,6 +29,9 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Clone)]
 pub(super) enum Hit {
     Scope(usize),
+    Projects,
+    CycleSegment,
+    Label,
     Preview(usize),
     Cmd(Command),
     Binding(super::bindings::Binding),
@@ -53,9 +56,9 @@ const SELECTION_BAR_WIDTH: u16 = 1;
 const MIN_TERMINAL_WIDTH: u16 = 28;
 const MIN_TERMINAL_HEIGHT: u16 = 9;
 const MIN_TASK_TITLE_CELLS: usize = 8;
-/// Below this height the sub-bar folds into the content and the top bar shrinks to one row.
+/// Below this height the scope bar collapses.
 const SHORT_TERMINAL_HEIGHT: u16 = 16;
-/// Below this width (book T4) the view bar and the clear hint use their short names.
+/// Below this width the footer uses the short clear hint.
 const NARROW_WIDTH: u16 = 90;
 const PROJECT_OWNER: &str = "Project";
 const SEPARATOR: &str = " · ";
@@ -205,7 +208,15 @@ fn meter_spans(value: &serde_json::Value, width: usize, p: &Palette) -> Vec<Span
 fn browse_indent(area: Rect) -> u16 {
     if area.x == 0 { 1 } else { 2 }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabStyle {
+    ViewNav,
+    Segment,
+    Inspector,
+}
+
 fn tab_buttons(
+    style: TabStyle,
     gap: u16,
     frame: &mut Frame,
     area: Rect,
@@ -214,67 +225,50 @@ fn tab_buttons(
     p: &Palette,
 ) {
     let row = row_within(area, 0);
-    if row.is_empty() {
-        return;
-    }
     let mut x = row.x;
     for (label, hit, selected) in tabs {
-        let width = Span::raw(*label).width() as u16;
-        if x + width > area.right() {
+        let width = label.width() as u16;
+        if row.is_empty() || x + width > row.right() {
             break;
         }
-        let (prefix, label) = if area.y == 0
-            && area.width > 0
-            && label.as_bytes().get(1) == Some(&b' ')
-            && label.starts_with(['1', '2', '3'])
-        {
-            label.split_at(2)
-        } else {
-            ("", *label)
-        };
-        let (name, count) = label
-            .rsplit_once(' ')
-            .filter(|(_, n)| n.parse::<usize>().is_ok())
-            .map_or((label, String::new()), |(name, n)| (name, format!(" {n}")));
-        let cell = Rect::new(x, area.y, width, 1);
-        let style = if *selected {
-            if area.y == 1 {
-                p.style(Role::Selection)
-                    .patch(p.style(Role::SelectionText))
-                    .remove_modifier(Modifier::UNDERLINED)
-            } else {
-                p.style(Role::Accent).bold().underlined()
+        let cell = Rect::new(x, row.y, width, 1);
+        let ink = match (style, selected) {
+            (TabStyle::ViewNav, true) => p
+                .style(Role::Selection)
+                .patch(p.style(Role::SelectionText))
+                .remove_modifier(Modifier::UNDERLINED),
+            (_, true) => p.style(Role::Accent).bold().underlined(),
+            (TabStyle::Inspector, false) => {
+                p.style(Role::Text).remove_modifier(Modifier::UNDERLINED)
             }
-        } else if matches!(hit, Hit::Inspector(_)) || area.y == 0 {
-            p.style(Role::Text)
-        } else {
-            p.style(Role::Muted)
+            (_, false) => p.style(Role::Muted).remove_modifier(Modifier::UNDERLINED),
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
+        let badge = !*selected
+            && style == TabStyle::ViewNav
+            && matches!(hit, Hit::Cmd(Command::Navigate(Navigation::NeedsYou)));
+        let line = if badge
+            && let Some((name, count)) = label.rsplit_once(' ')
+            && count.bytes().all(|c| c.is_ascii_digit())
+        {
+            Line::from(vec![
+                styled(name, ink),
                 styled(
-                    prefix.to_owned(),
-                    if *selected && area.y == 1 {
-                        style
-                    } else {
-                        p.style(Role::Muted)
-                    },
+                    format!(" {count}"),
+                    p.style(Role::Needs)
+                        .bold()
+                        .remove_modifier(Modifier::UNDERLINED),
                 ),
-                styled(name.to_owned(), style),
-                styled(
-                    count,
-                    if *selected && area.y == 1 {
-                        style
-                    } else if matches!(hit, Hit::Cmd(Command::Navigate(Navigation::NeedsYou))) {
-                        p.style(Role::Needs).bold()
-                    } else {
-                        p.style(Role::Muted)
-                    },
-                ),
-            ])),
-            cell,
-        );
-        hits.push((cell, hit.clone()));
+            ])
+        } else {
+            Line::from(styled(*label, ink))
+        };
+        frame.render_widget(Paragraph::new(line), cell);
+        if !matches!(hit, Hit::Label) {
+            let pad = gap / 2;
+            let left = cell.x.saturating_sub(pad).max(frame.area().left());
+            let right = (cell.right() + pad).min(frame.area().right());
+            hits.push((Rect::new(left, cell.y, right - left, 1), hit.clone()));
+        }
         x += width + gap;
     }
 }
@@ -327,8 +321,8 @@ pub(super) fn draw(
         frame.render_widget(Paragraph::new("Enlarge the terminal\nCtrl-C exits"), area);
         return hits;
     }
-    let top_rows = if is_short(area) { 1 } else { 3 };
-    let [top, mut content, footer] = Layout::vertical([
+    let top_rows = if is_short(area) { 1 } else { 2 };
+    let [top, content, footer] = Layout::vertical([
         Constraint::Length(top_rows),
         Constraint::Min(2),
         Constraint::Length(1),
@@ -353,6 +347,14 @@ pub(super) fn draw(
                 | Layer::Review
         ) || (layer == Layer::RemoveLink && !app.has_layer(Layer::Actions) && !fits_modal(content)),
     );
+    let (record_bar, mut content) =
+        if (app.inspector.is_some() || app.on_decision_card()) && content.height > 2 {
+            let [bar, rest] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(content);
+            (Some(bar), rest)
+        } else {
+            (None, content)
+        };
     if p.terminal_theme() {
         frame.render_widget(
             Paragraph::new(styled(
@@ -363,6 +365,15 @@ pub(super) fn draw(
         );
     }
     shell::top(frame, app, top, &mut hits, p, now);
+    if let Some(bar) = record_bar {
+        frame.render_widget(Block::default().style(p.style(Role::Bar)), bar);
+        shell::record_header(frame, app, bar, &mut hits, p);
+    }
+    let keys_port = if layer == Layer::Keys {
+        app.port.map(|port| format!("ori tui · :{port}"))
+    } else {
+        None
+    };
     let error = if app.connection_notice().is_some() {
         let age = app.updated.map_or_else(
             || "No data loaded yet.".into(),
@@ -382,7 +393,12 @@ pub(super) fn draw(
     } else if let Some(error) = &app.overview_error {
         Some(error.clone())
     } else if app.unregistered {
-        Some("This folder is not registered. Press R to register it.".into())
+        let path = app.loc.project.as_deref().unwrap_or("");
+        Some(if path.is_empty() {
+            "This folder is not registered. Press R to register it.".into()
+        } else {
+            format!("This folder is not registered. Press R to register it.\n{path}")
+        })
     } else if app.error
         && app.content_layer() != Layer::Search
         && !matches!(app.mode, Mode::Form(_))
@@ -467,7 +483,16 @@ pub(super) fn draw(
         } else {
             size
         };
-        content = shell::modal(frame, content, size.width, size.height, size.title, p);
+        let right_title = keys_port.as_ref().map(|title| format!(" {title} "));
+        content = shell::modal(
+            frame,
+            content,
+            size.width,
+            size.height,
+            size.title,
+            right_title.as_deref(),
+            p,
+        );
         hits.clear();
     }
     let mut below_preview = None;
@@ -618,6 +643,22 @@ pub(super) fn draw(
             Paragraph::new(entries.into_iter().skip(start).collect::<Vec<_>>()),
             content,
         );
+        if !modal
+            && start == 0
+            && let Some(port) = keys_port
+        {
+            let width = port.width() as u16;
+            workspace::text(
+                frame,
+                workspace::columns(
+                    row_within(content, 2),
+                    content.width.saturating_sub(width + 1),
+                    width,
+                ),
+                &port,
+                p.style(Role::Muted),
+            );
+        }
     } else if decision_card {
         decision::render(frame, app, content, &mut hits, &page, now, false);
     } else {
@@ -727,7 +768,7 @@ pub(super) fn draw(
         footer,
         &mut hits,
         p,
-        instant,
+        (now, instant),
         tree_status.as_deref(),
     );
     hits
@@ -802,36 +843,12 @@ fn browse(
         return None;
     }
     match app.loc.view {
-        View::Tree(filter) => {
-            let compact = is_short(frame.area());
-            if compact {
-                workspace::task_segments(frame, app, row_within(main, 0), filter, hits, p);
-            }
-            return tree::rows(
-                frame,
-                app,
-                workspace::below(main, u16::from(compact)),
-                hits,
-                p,
-                now,
-            );
+        View::Tree(_) => return tree::rows(frame, app, main, hits, p, now),
+        View::AllTasks(_) => {
+            return tree::rows(frame, app, workspace::below(main, 1), hits, p, now);
         }
-        View::AllTasks(filter) => {
-            let compact = is_short(frame.area());
-            if compact {
-                workspace::task_segments(frame, app, row_within(main, 1), filter, hits, p);
-            }
-            return tree::rows(
-                frame,
-                app,
-                workspace::below(main, 1 + 2 * u16::from(compact)),
-                hits,
-                p,
-                now,
-            );
-        }
-        View::AllFlows(segment) => {
-            workspace::flows(frame, app, main, segment, hits, p, now);
+        View::AllFlows(_) => {
+            workspace::flows(frame, app, main, hits, p, now);
             return None;
         }
         View::Projects(_) if app.loc.project.is_none() => {
@@ -856,7 +873,14 @@ fn browse(
         workspace::text(
             frame,
             row_within(panel, 1),
-            &format!("History · {}", task_label(&app.loc.owner)),
+            &tree::summary_line(
+                &format!(
+                    "History · {}  ·  {}",
+                    task_label(&app.loc.owner),
+                    app.time.label(now, panel.width)
+                ),
+                panel.width,
+            ),
             p.style(Role::Text).bold(),
         );
         workspace::text(

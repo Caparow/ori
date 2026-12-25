@@ -175,7 +175,7 @@ pub(super) fn remove_confirmation(
         let lines = error
             .as_ref()
             .map_or(0, |widget| widget.line_count(width - 4) as u16);
-        let panel = super::shell::modal(frame, area, width, 6 + lines, "Remove link", p);
+        let panel = super::shell::modal(frame, area, width, 6 + lines, "Remove link", None, p);
         let prompt = super::workspace::columns(panel, 1, panel.width.saturating_sub(2));
         line(
             frame,

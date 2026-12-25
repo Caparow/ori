@@ -2,14 +2,15 @@ use super::*;
 use serde_json::Value;
 
 pub(super) fn context_path(app: &App, row: &Value, project: bool, width: u16) -> String {
+    let project = if project {
+        row["project"]
+            .as_str()
+            .or(app.loc.project.as_deref())
+            .map(|path| app.label(path))
+    } else {
+        None
+    };
     let mut parts = Vec::new();
-    if project && let Some(path) = row["project"].as_str().or(app.loc.project.as_deref()) {
-        parts.push(app.label(path));
-    }
-    let project_parts = parts.len();
-    if row["ancestors_omitted"].as_u64().unwrap_or(0) > 0 {
-        parts.push("…");
-    }
     if let Some(ancestors) = row["ancestors"].as_array() {
         parts.extend(
             ancestors
@@ -28,25 +29,24 @@ pub(super) fn context_path(app: &App, row: &Value, project: bool, width: u16) ->
             parts.push(title);
         }
     }
-    let full = parts.join(" / ");
-    if full.width() <= usize::from(width) || parts.len() <= project_parts + 1 {
-        return tree::summary_line(&full, width);
+    let mut omitted = row["ancestors_omitted"].as_u64().unwrap_or(0) > 0;
+    let mut parts = parts.as_slice();
+    loop {
+        let path = project
+            .into_iter()
+            .chain(omitted.then_some("…"))
+            .chain(parts.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        if path.width() <= usize::from(width) {
+            return tree::summary_line(&path, width);
+        }
+        if parts.len() <= 1 {
+            return tree::middle(&path, width);
+        }
+        parts = &parts[1..];
+        omitted = true;
     }
-    let prefix = if project_parts == 1 {
-        format!("{} / … / ", parts[0])
-    } else {
-        "… / ".into()
-    };
-    if prefix.width() >= usize::from(width) {
-        return tree::summary_line(&full, width);
-    }
-    format!(
-        "{prefix}{}",
-        tree::summary_line(
-            parts.last().expect("path end"),
-            width - prefix.width() as u16
-        )
-    )
 }
 
 pub(super) fn answer_kind(row: &Value) -> String {
@@ -89,12 +89,7 @@ fn age(row: &Value, key: &str, now: Timestamp) -> String {
         .map_or_else(String::new, |at| super::super::time::relative(at, now))
 }
 
-fn right_column(
-    app: &App,
-    row: &Value,
-    now: Timestamp,
-    wait_key_columns: u16,
-) -> Vec<(String, Role)> {
+fn right_column(app: &App, row: &Value, now: Timestamp) -> Vec<(String, Role)> {
     let project = row["project"]
         .as_str()
         .map(|path| app.label(path))
@@ -108,17 +103,19 @@ fn right_column(
                 Role::Failure,
             ),
         ),
-        Some("waiting") => with_project(
-            app,
-            project,
-            (
-                format!(
-                    "await: {}",
-                    tree::summary_line(row["wait"]["key"].as_str().unwrap_or(""), wait_key_columns)
-                ),
-                Role::Needs,
-            ),
-        ),
+        Some("waiting") => {
+            let key = row["wait"]["key"].as_str().unwrap_or("");
+            let mut parts = vec![
+                ("◐".into(), Role::Needs),
+                (" Waiting · ".into(), Role::Needs),
+            ];
+            parts.extend(with_project(
+                app,
+                project,
+                (format!("await: {key}"), Role::Needs),
+            ));
+            parts
+        }
         Some("in_progress") => {
             let assignee = row["assignee"].as_str().unwrap_or(UNASSIGNED);
             let mut parts = vec![(assignee.to_owned(), Role::Muted)];
@@ -150,7 +147,6 @@ fn right_column(
     }
 }
 
-const WAIT_KEY_COLUMNS: u16 = 10;
 const UNASSIGNED: &str = "unassigned";
 
 pub(super) fn severity_label(severity: &str) -> String {
@@ -257,6 +253,7 @@ pub(super) fn unavailable_layer(frame: &mut Frame, app: &App, area: Rect, p: &Dr
         width,
         area.height,
         &unavailable_title(projects.len()),
+        None,
         p,
     );
     let text_width = inner.width.saturating_sub(2);
@@ -340,67 +337,8 @@ pub(super) fn render(
     } else {
         area
     };
-    if let View::Inbox(state) = app.loc.view
-        && is_short(frame.area())
-    {
-        let rect = row_within(area, 1);
-        workspace::text(
-            frame,
-            rect,
-            if rect.x == 0 {
-                " Decisions"
-            } else {
-                "  Decisions"
-            },
-            p.style(Role::Text).bold(),
-        );
-        let x = browse_indent(rect) + 11;
-        let tabs = crate::tui::app::DECISION_SEGMENTS;
-        let segments = tabs.map(|(label, f)| {
-            (
-                label,
-                Hit::Cmd(Command::Navigate(Navigation::Decisions(f))),
-                state == f,
-            )
-        });
-        tab_buttons(
-            2,
-            frame,
-            Rect::new(
-                rect.x + x,
-                rect.y,
-                rect.width.saturating_sub(x),
-                rect.height,
-            ),
-            &segments,
-            hits,
-            p,
-        );
-        let hint = state.order_hint(app);
-        let x = x
-            + 2
-            + tabs
-                .iter()
-                .map(|(tab, _)| tab.width() as u16 + 3)
-                .sum::<u16>();
-        workspace::text(
-            frame,
-            Rect::new(
-                rect.x + x.min(rect.width),
-                rect.y,
-                rect.width.saturating_sub(x),
-                rect.height,
-            ),
-            hint,
-            p.style(Role::Muted),
-        );
-    }
     let collapsed = app.unavailable_line_applies();
-    let mut y = if inbox && is_short(frame.area()) {
-        3
-    } else {
-        1
-    };
+    let mut y = 1;
     let unreadable = app.unavailable_rows();
     if !unreadable.is_empty() {
         let notice = app.loc.owner["unavailable_notice"].as_str().unwrap_or("");
@@ -706,16 +644,12 @@ fn draw_row(
     p: &Palette,
     now: Timestamp,
 ) {
-    let right = right_column(
-        app,
-        data,
-        now,
-        if second.is_some() {
-            u16::MAX
-        } else {
-            WAIT_KEY_COLUMNS
-        },
-    );
+    let mut right = right_column(app, data, now);
+    let waiting = data["queue"] == "waiting";
+    let mut waiting_prefix = waiting;
+    let id_width = id_column.min(rect.width.saturating_sub(12));
+    let title_x = ID_AFTER_GLYPH_COLUMN + id_width + 1;
+    let title = row_title(data, Some(now));
     let (glyph, role) = match data["queue"].as_str() {
         Some("blocked") => (None, Role::Failure),
         Some("waiting") => (Some(workspace::flow_mark(app, p, "waiting")), Role::Needs),
@@ -736,20 +670,34 @@ fn draw_row(
         }
     };
     let id = task_label(data);
-    let right_text_width = right.iter().map(|(text, _)| text.width()).sum::<usize>() as u16;
-    let right_width = if second.is_some() {
-        right_text_width
+    let measurable =
+        |parts: &[(String, Role)]| parts.iter().map(|(text, _)| text.width()).sum::<usize>() as u16;
+    let max_right = if let Some(second) = second {
+        second.width.saturating_sub(title_x + 1)
+    } else if waiting {
+        let title_keep = title.width().min(24) as u16;
+        let avail = rect.width.saturating_sub(title_x + title_keep + 2 + 1);
+        let key = data["wait"]["key"].as_str().unwrap_or("");
+        if measurable(&right) > avail
+            && avail.saturating_sub("◐ Waiting · await: ".width() as u16)
+                < key.width().min(12) as u16
+        {
+            right.drain(..2);
+            waiting_prefix = false;
+        }
+        avail
     } else {
-        right_text_width.min(rect.width / 3)
+        rect.width / 3
     };
-    let right = fit_parts(right, right_width);
+    let right = fit_parts(right, max_right);
+    let right_width = measurable(&right);
     let spans = Line::from(
         right
             .into_iter()
             .enumerate()
             .map(|(at, (text, role))| {
-                let style = if at == 0 && data["queue"] == "blocked" {
-                    workspace::status_style(app, p, "blocked")
+                let style = if waiting_prefix && at == 0 && text == "◐" {
+                    workspace::flow_mark(app, p, "waiting").1
                 } else {
                     p.style(role)
                 };
@@ -772,8 +720,7 @@ fn draw_row(
     } else {
         GLYPH_COLUMN
     };
-    let title_x = |id_width: u16| ID_AFTER_GLYPH_COLUMN + id_width + 1;
-    let draw_mark = |frame: &mut Frame, id_width: u16| {
+    let draw_mark = |frame: &mut Frame| {
         if let Some((glyph, style)) = mark {
             workspace::text(
                 frame,
@@ -784,47 +731,37 @@ fn draw_row(
         }
     };
     if let Some(second) = second {
-        let id_width = id_column.min(rect.width.saturating_sub(12));
         workspace::text(
             frame,
             workspace::columns(rect, id_x, id_width),
             &id,
             p.style(role),
         );
-        draw_mark(frame, id_width);
+        draw_mark(frame);
         workspace::text(
             frame,
-            workspace::columns(
-                rect,
-                title_x(id_width),
-                rect.width.saturating_sub(title_x(id_width) + 1),
-            ),
-            &row_title(data, Some(now)),
+            workspace::columns(rect, title_x, rect.width.saturating_sub(title_x + 1)),
+            &title,
             p.style(role),
         );
         frame.render_widget(
             Paragraph::new(spans),
-            workspace::columns(second, title_x(id_width), right_text_width),
+            workspace::columns(second, title_x, right_width),
         );
         return;
     }
     let right_x = rect.width.saturating_sub(right_width + 1);
-    let id_width = id_column.min(right_x.saturating_sub(12));
     workspace::text(
         frame,
         workspace::columns(rect, id_x, id_width),
         &id,
         p.style(role),
     );
-    draw_mark(frame, id_width);
+    draw_mark(frame);
     workspace::text(
         frame,
-        workspace::columns(
-            rect,
-            title_x(id_width),
-            right_x.saturating_sub(title_x(id_width) + 1),
-        ),
-        &row_title(data, Some(now)),
+        workspace::columns(rect, title_x, right_x.saturating_sub(title_x + 1)),
+        &title,
         p.style(role),
     );
     frame.render_widget(
@@ -837,9 +774,10 @@ fn draw_row(
 fn stacked(app: &App, data: &Value, (terminal, width): (u16, u16), now: Timestamp) -> bool {
     owner_id_present(data)
         && terminal < super::WIDE_ROW_WIDTH
-        && right_column(app, data, now, u16::MAX)
-            .iter()
-            .map(|(text, _)| text.width())
-            .sum::<usize>() as u16
-            > width / 3
+        && (data["queue"] == "waiting"
+            || right_column(app, data, now)
+                .iter()
+                .map(|(text, _)| text.width())
+                .sum::<usize>() as u16
+                > width / 3)
 }

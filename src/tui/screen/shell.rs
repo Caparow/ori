@@ -8,7 +8,6 @@ const RAIL_WIDTH: u16 = 110;
 const ACTIONS_COLUMNS: u16 = 49;
 const RAIL_COLUMNS: u16 = 40;
 const PROJECT_POPUP_COLUMNS: u16 = 32;
-const HIDDEN_TABS_COLUMNS: u16 = 8;
 const RECOMMENDED: &str = "Recommended";
 const PART_SEPARATOR_MARK: &str = "·";
 const PREVIEW_LABEL_COLUMNS: usize = 12;
@@ -32,14 +31,9 @@ const TOTALS_LABEL_COLUMNS: usize = 18;
 /// Terminal width from which the scope bar shows the project hint.
 const PROJECT_HINT_MIN_WIDTH: u16 = 65;
 const MAX_PROJECT_TAB_NAME_COLUMNS: u16 = 24;
-const PROJECT_TAB_BADGE_COLUMNS: u16 = 3;
 /// Columns of the tab bar kept free beside the project tabs.
 const TAB_BAR_RESERVED_COLUMNS: u16 = 18;
-/// Columns of the sub-bar kept free beside its filter control, per view.
-const FILTER_CONTROL_RESERVED_COLUMNS: u16 = 48;
-const TIMELINE_FILTER_RESERVED_COLUMNS: u16 = 35;
-const SUBBAR_LABEL_RESERVED_COLUMNS: u16 = 25;
-const SUBBAR_CONTROL_RESERVED_COLUMNS: u16 = 24;
+/// Minimum width for an active filter summary.
 const MIN_FILTER_CONTROL_COLUMNS: u16 = 8;
 /// Smallest terminal that shows a list with a preview or totals below it.
 const BELOW_LIST_MIN_WIDTH: u16 = 72;
@@ -74,6 +68,7 @@ enum FactKind {
     Versions,
     Task,
     Next,
+    Path,
     Other,
 }
 
@@ -143,23 +138,285 @@ fn cut_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
 }
 
 /// Key and label pairs in footer form, ending before the first pair that does not fit.
-fn hint_line(hints: &[(&str, &str)], width: usize, p: &Palette) -> Line<'static> {
+fn hint_line(
+    hints: &[(Binding, &str)],
+    width: usize,
+    p: &Palette,
+) -> (Line<'static>, Vec<(u16, u16, Binding)>) {
     let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut targets = Vec::new();
     let mut used = 0;
-    for (key, label) in hints {
+    for (binding, label) in hints {
         let separator = if spans.is_empty() { "" } else { SEPARATOR };
-        let needed = separator.width() + key.width() + 1 + label.width();
-        if used + needed > width {
+        let cells = binding.chord.width() + 1 + label.width();
+        let x = used + separator.width();
+        if x + cells > width {
             break;
         }
-        used += needed;
+        used = x + cells;
+        targets.push((x as u16, cells as u16, *binding));
         if !separator.is_empty() {
             spans.push(styled(separator, p.style(Role::Muted)));
         }
-        spans.push(styled(*key, p.style(Role::Accent).bold()));
+        spans.push(styled(binding.chord, p.style(Role::Accent).bold()));
         spans.push(styled(format!(" {label}"), p.style(Role::Muted)));
     }
-    Line::from(spans)
+    (Line::from(spans), targets)
+}
+
+const RIGHT_MARGIN: u16 = 1;
+const TAB_GAP: u16 = 2;
+const DISCOVERY: [(&str, Command); 2] = [
+    ("/ search", Command::Search),
+    (": commands", Command::Commands),
+];
+
+type Tab = (String, Hit, bool);
+
+fn tabs_width(tabs: &[Tab]) -> usize {
+    tabs.iter()
+        .map(|(label, _, _)| label.width() + usize::from(TAB_GAP))
+        .sum::<usize>()
+        .saturating_sub(usize::from(TAB_GAP))
+}
+
+const DISCOVERY_WIDTH: usize = 20;
+
+struct ViewBar {
+    views: Vec<Tab>,
+    segments: Vec<Tab>,
+    controls: Vec<Tab>,
+    discovery: bool,
+}
+
+impl ViewBar {
+    fn width(&self) -> usize {
+        [
+            tabs_width(&self.views),
+            tabs_width(&self.segments),
+            tabs_width(&self.controls),
+            if self.discovery { DISCOVERY_WIDTH } else { 0 },
+        ]
+        .into_iter()
+        .filter(|w| *w > 0)
+        .map(|w| w + usize::from(TAB_GAP))
+        .sum::<usize>()
+        .saturating_sub(usize::from(TAB_GAP))
+    }
+}
+
+fn band2_layout(app: &App, area_width: u16, now: Timestamp) -> ViewBar {
+    use crate::tui::app::{DECISION_SEGMENTS, FlowSegment, PROJECT_SEGMENTS, TASK_SEGMENTS};
+    let view = app.top_bar_view();
+    let scope = app.loc.project.as_deref();
+    let active = match view {
+        View::Workspace => 0,
+        View::Inbox(_) | View::Decision => 1,
+        View::Timeline => 2,
+        View::Tree(_) | View::AllTasks(_) => bindings::SECTION_TASKS,
+        View::AllFlows(_) => bindings::SECTION_FLOWS,
+        _ => bindings::SECTION_FILES,
+    };
+    let sections = bindings::sections(app);
+    let badge = match scope {
+        Some(path) if app.project_error(path).is_some() => 0,
+        Some(path) => app.project_badge(path),
+        None => app.overview.as_ref().map_or(0, |data| data.badge()),
+    };
+    let view_label = |i, name: &str| {
+        if i == 0 && badge > 0 {
+            format!("1 {name} {badge}")
+        } else {
+            format!("{} {name}", i + 1)
+        }
+    };
+    let mut controls = Vec::new();
+    let mut filter = None;
+    let segments = match app.loc.view {
+        _ if app.inspector.is_some() => Vec::new(),
+        View::Tree(state) | View::AllTasks(state) => {
+            let owner = &app.top_bar_location().owner;
+            let filters = crate::tui::app::active_filters(owner);
+            if !filters.is_empty() {
+                filter = Some(controls.len());
+                controls.push((
+                    format!("· {}", filters.join(", ")),
+                    Hit::Cmd(Command::Navigate(Navigation::TaskFilters)),
+                    false,
+                ));
+                controls.push(("x clear".into(), Hit::Binding(bindings::CLEAR), false));
+            }
+            TASK_SEGMENTS
+                .into_iter()
+                .map(|(label, f, cmd)| (label.into(), Hit::Cmd(cmd), state == f))
+                .collect()
+        }
+        View::Inbox(state) => DECISION_SEGMENTS
+            .into_iter()
+            .map(|(label, f)| {
+                (
+                    label.into(),
+                    Hit::Cmd(Command::Navigate(Navigation::Decisions(f))),
+                    state == f,
+                )
+            })
+            .collect(),
+        View::AllFlows(state) => FlowSegment::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    workspace::flow_label(app, f),
+                    Hit::FlowSegment(i),
+                    state == f,
+                )
+            })
+            .collect(),
+        View::Projects(state) => PROJECT_SEGMENTS
+            .into_iter()
+            .map(|(label, f)| {
+                (
+                    label.into(),
+                    Hit::Cmd(Command::Navigate(Navigation::Projects(f))),
+                    state == f,
+                )
+            })
+            .collect(),
+        View::Timeline => {
+            let summary = timeline::view_bar_summary(app);
+            controls.push((app.time.label(now, area_width), Hit::Label, false));
+            if summary.logs_on {
+                controls.push(("· logs on".into(), Hit::Cmd(Command::ToggleLogs), false));
+            }
+            if let Some(text) = summary.active_filters {
+                filter = Some(controls.len());
+                controls.push((
+                    text,
+                    Hit::Cmd(Command::Navigate(Navigation::FilterTimeline)),
+                    false,
+                ));
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    };
+    let mut bar = ViewBar {
+        views: sections
+            .iter()
+            .enumerate()
+            .map(|(i, (name, cmd))| (view_label(i, name), Hit::Cmd(*cmd), i == active))
+            .collect(),
+        segments,
+        controls,
+        discovery: true,
+    };
+    let available = usize::from(area_width.saturating_sub(1 + RIGHT_MARGIN));
+    if bar.width() <= available {
+        return bar;
+    }
+    bar.discovery = false;
+    if bar.width() <= available {
+        return bar;
+    }
+    if scope.is_none() {
+        for (i, name) in [(3, "Tasks"), (4, "Flows"), (5, "Projects")] {
+            bar.views[i].0 = view_label(i, name);
+        }
+    }
+    if bar.width() <= available {
+        return bar;
+    }
+    for (i, tab) in bar.views.iter_mut().enumerate() {
+        if i != active {
+            tab.0.truncate(1);
+        }
+    }
+    if bar.width() <= available {
+        return bar;
+    }
+    let selected_segment = bar.segments.iter().find(|t| t.2).map(|t| t.0.clone());
+    if matches!(view, View::AllFlows(_)) {
+        for drop_active in [false, true] {
+            for (label, _, selected) in &mut bar.segments {
+                if (drop_active || !*selected)
+                    && let Some((name, _)) = label.split_once(' ')
+                {
+                    label.truncate(name.len());
+                }
+            }
+            if bar.width() <= available {
+                return bar;
+            }
+        }
+    }
+    let original_filter = filter.map(|i| bar.controls[i].0.clone());
+    let fit_filter = |bar: &mut ViewBar| {
+        if let (Some(i), Some(original)) = (filter, &original_filter) {
+            bar.controls[i].0.clone_from(original);
+            let excess = bar.width().saturating_sub(available);
+            let width = original
+                .width()
+                .saturating_sub(excess)
+                .max(MIN_FILTER_CONTROL_COLUMNS.into());
+            bar.controls[i].0 = tree::summary_line(original, width as u16);
+        }
+    };
+    fit_filter(&mut bar);
+    if bar.width() <= available {
+        return bar;
+    }
+    if let Some(segment) = selected_segment {
+        bar.segments = vec![(segment, Hit::CycleSegment, true)];
+    }
+    fit_filter(&mut bar);
+    if bar.width() <= available {
+        return bar;
+    }
+    let prev = sections[(active + sections.len() - 1) % sections.len()].1;
+    let next = sections[(active + 1) % sections.len()].1;
+    bar.views = vec![
+        ("‹".into(), Hit::Cmd(prev), false),
+        (bar.views[active].0.clone(), Hit::Cmd(next), true),
+        ("›".into(), Hit::Cmd(next), false),
+    ];
+    fit_filter(&mut bar);
+    if bar.width() > available
+        && let Some(i) = filter
+    {
+        bar.controls[i].0 = "· …".into();
+    }
+    if bar.width() > available
+        && matches!(view, View::Timeline)
+        && let Some((zone, _, _)) = bar.controls.first_mut()
+    {
+        *zone = app.time.zone_name(now);
+    }
+    while bar.width() > available && !bar.controls.is_empty() {
+        bar.controls.pop();
+    }
+    let excess = bar.width().saturating_sub(available);
+    if excess > 0
+        && let Some((label, _, _)) = bar.segments.first_mut()
+    {
+        let width = label.width().saturating_sub(excess);
+        if width == 0 {
+            bar.segments.clear();
+        } else {
+            *label = tree::summary_line(label, width as u16);
+        }
+    }
+    bar
+}
+
+fn view_bar_shows_discovery(app: &App, area_width: u16, now: Timestamp) -> bool {
+    band2_layout(app, area_width, now).discovery
+}
+
+fn chrome_active(app: &App) -> bool {
+    matches!(
+        app.top_layer(),
+        Layer::Browse | Layer::Task | Layer::Decision | Layer::Detail
+    )
 }
 
 pub(super) fn top(
@@ -171,77 +428,243 @@ pub(super) fn top(
     now: Timestamp,
 ) {
     let mut targets = Vec::new();
-    let active = match app.top_bar_view() {
-        View::Workspace => 0,
-        View::Inbox(_) | View::Decision => 1,
-        View::Timeline => 2,
-        View::Tree(_) | View::AllTasks(_) => bindings::SECTION_TASKS,
-        View::AllFlows(_) => bindings::SECTION_FLOWS,
-        _ => bindings::SECTION_FILES,
-    };
-    let sections = bindings::sections(app);
-    let scope_project = app.loc.project.as_deref();
-    let (scope, nav, sub) = (
-        row_within(area, 0),
-        row_within(area, u16::from(area.height > 1)),
-        row_within(area, 2),
-    );
     if area.height > 1 {
-        frame.render_widget(
-            Paragraph::new(" Ori ").style(p.style(Role::Canvas).patch(p.style(Role::Text)).bold()),
-            scope,
-        );
-        let hint = if area.width >= PROJECT_HINT_MIN_WIDTH {
-            " ⇥ project "
-        } else {
-            ""
-        };
-        let available = scope.width.saturating_sub(6 + hint.width() as u16);
-        let mut labels = vec![("All Projects".to_owned(), String::new(), false)];
-        for path in &app.projects {
-            let badge = if app.project_error(path).is_some() {
-                "(!)".into()
-            } else {
-                match app.project_badge(path) {
-                    0 => String::new(),
-                    n => format!("({n})"),
-                }
-            };
-            let name = tree::summary_line(
-                app.label(path),
-                available
-                    .saturating_sub(badge.width() as u16 + PROJECT_TAB_BADGE_COLUMNS)
-                    .min(MAX_PROJECT_TAB_NAME_COLUMNS),
+        scope_bar(frame, app, row_within(area, 0), &mut targets, p);
+    }
+    let nav = row_within(area, u16::from(area.height > 1));
+    frame.render_widget(Block::default().style(p.style(Role::Bar)), nav);
+    let bar = band2_layout(app, nav.width, now);
+    let mut right = nav.width.saturating_sub(RIGHT_MARGIN);
+    if bar.discovery {
+        right -= DISCOVERY_WIDTH as u16;
+        let mut x = right;
+        for (label, cmd) in DISCOVERY {
+            let rect = workspace::columns(nav, x, label.width() as u16);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    styled(&label[..1], p.style(Role::Accent).bold()),
+                    styled(&label[1..], p.style(Role::Muted)),
+                ])),
+                rect,
             );
-            labels.push((name, badge, app.project_error(path).is_some()));
+            let left = rect.x.saturating_sub(1).max(nav.x);
+            let right = (rect.right() + 1).min(nav.right());
+            targets.push((Rect::new(left, rect.y, right - left, 1), Hit::Cmd(cmd)));
+            x += rect.width + TAB_GAP;
         }
-        let current = match scope_project {
-            None => Some(0),
-            Some(path) => app.projects.iter().position(|p| p == path).map(|i| i + 1),
+        right = right.saturating_sub(TAB_GAP);
+    }
+    for (tabs, style) in [
+        (&bar.controls, TabStyle::Segment),
+        (&bar.segments, TabStyle::Segment),
+    ] {
+        if tabs.is_empty() {
+            continue;
+        }
+        let width = (tabs_width(tabs) as u16).min(right);
+        right -= width;
+        let slots = tabs
+            .iter()
+            .map(|(l, hit, active)| (l.as_str(), hit.clone(), *active))
+            .collect::<Vec<_>>();
+        tab_buttons(
+            style,
+            TAB_GAP,
+            frame,
+            workspace::columns(nav, right, width),
+            &slots,
+            &mut targets,
+            p,
+        );
+        right = right.saturating_sub(TAB_GAP);
+    }
+    let slots = bar
+        .views
+        .iter()
+        .map(|(l, hit, active)| (l.as_str(), hit.clone(), *active))
+        .collect::<Vec<_>>();
+    tab_buttons(
+        TabStyle::ViewNav,
+        TAB_GAP,
+        frame,
+        workspace::columns(nav, 1, right.saturating_sub(1)),
+        &slots,
+        &mut targets,
+        p,
+    );
+    if chrome_active(app) {
+        hits.extend(targets);
+    }
+}
+
+fn scope_bar(frame: &mut Frame, app: &App, scope: Rect, hits: &mut Hits, p: &Palette) {
+    let background = if p.terminal_theme() {
+        Role::Bar
+    } else {
+        Role::Canvas
+    };
+    frame.render_widget(Block::default().style(p.style(background)), scope);
+    workspace::text(
+        frame,
+        workspace::columns(scope, 0, 5),
+        " Ori ",
+        p.style(Role::Text).bold(),
+    );
+    let mut labels = vec![("All Projects".to_owned(), String::new(), false)];
+    for path in &app.projects {
+        let error = app.project_error(path).is_some();
+        let badge = match (error, app.project_badge(path)) {
+            (true, _) => "(!)".into(),
+            (false, 0) => String::new(),
+            (false, n) => format!("({n})"),
         };
-        let mut start = current.unwrap_or(0);
-        let label_width = |i: usize| labels[i].0.width() + labels[i].1.width() + 2;
-        let all_width: usize = (0..labels.len()).map(|i| label_width(i) + 1).sum();
-        let available = if all_width <= usize::from(available) + 1 {
-            available
+        let name = tree::summary_line(
+            app.label(path),
+            scope
+                .width
+                .saturating_sub(9 + badge.width() as u16)
+                .min(MAX_PROJECT_TAB_NAME_COLUMNS),
+        );
+        labels.push((name, badge, error));
+    }
+    let current = match app.loc.project.as_deref() {
+        None => Some(0),
+        Some(path) => app.projects.iter().position(|p| p == path).map(|i| i + 1),
+    };
+    let pinned = 1 + usize::from(app.has_pinned_project());
+    let pivot = current.unwrap_or(pinned).max(pinned).min(labels.len());
+    let hint = " ⇥ project ";
+    let mut show_hint = scope.width >= PROJECT_HINT_MIN_WIDTH;
+    let available = |show_hint| {
+        usize::from(scope.width.saturating_sub(5)) - if show_hint { hint.width() } else { 0 }
+    };
+    let width = |labels: &[(String, String, bool)], items: &[(usize, usize)]| -> usize {
+        items
+            .iter()
+            .flat_map(|&(lo, hi)| &labels[lo..hi])
+            .map(|(name, badge, _)| name.width() + badge.width() + 3)
+            .sum::<usize>()
+            .saturating_sub(1)
+    };
+    let marker = |name: &str, hidden: &[(String, String, bool)]| {
+        if hidden.is_empty() {
+            String::new()
+        } else if hidden.iter().any(|l| l.2) {
+            format!("{name}(!)")
         } else {
-            available.saturating_sub(HIDDEN_TABS_COLUMNS)
-        };
-        let mut used = label_width(start) + 1;
-        while start > 0 && used + label_width(start - 1) < usize::from(available) {
-            start -= 1;
-            used += label_width(start) + 1;
+            name.into()
         }
-        let mut x = 5;
-        let mut shown = 0;
-        for (i, (name, badge, error)) in labels.iter().enumerate().skip(start) {
-            let width = label_width(i) as u16;
-            if x + width > available + 5 {
+    };
+    let all = [(0, labels.len())];
+    let mut pin_start = 0;
+    let mut pin_end = pinned;
+    let (mut lo, mut hi) = (pinned, labels.len());
+    if width(&labels, &all) > available(show_hint) {
+        labels[0].0 = "All".into();
+        if width(&labels, &all) > available(show_hint) {
+            (lo, hi) = (pivot, (pivot + 1).min(labels.len()));
+            let cost = |labels: &[(String, String, bool)], pin_start, pin_end, lo, hi| {
+                let overflow = |hidden: &[(String, String, bool)]| {
+                    if hidden.is_empty() {
+                        0
+                    } else if hidden.iter().any(|label| label.2) {
+                        6
+                    } else {
+                        3
+                    }
+                };
+                let left = if pin_start < pin_end {
+                    overflow(&labels[..pin_start]) + overflow(&labels[pin_end..lo])
+                } else {
+                    overflow(&labels[..lo])
+                };
+                width(labels, &[(pin_start, pin_end), (lo, hi)]) + left + overflow(&labels[hi..])
+            };
+            labels[0].0 = "All Projects".into();
+            if cost(&labels, 0, pinned, lo, hi) > available(show_hint) {
+                labels[0].0 = "All".into();
+            }
+            if cost(&labels, 0, pinned, lo, hi) > available(show_hint) {
+                show_hint = false;
+            }
+            if cost(&labels, 0, pinned, lo, hi) > available(show_hint) && current != Some(0) {
+                pin_start = 1;
+            }
+            if cost(&labels, pin_start, pinned, lo, hi) > available(show_hint) && current != Some(1)
+            {
+                pin_end = pin_start.max(usize::from(current == Some(0)));
+            }
+            loop {
+                let (left, right) = (
+                    lo > pinned
+                        && cost(&labels, pin_start, pin_end, lo - 1, hi) <= available(show_hint),
+                    hi < labels.len()
+                        && cost(&labels, pin_start, pin_end, lo, hi + 1) <= available(show_hint),
+                );
+                if left && (!right || pivot - lo < hi - pivot) {
+                    lo -= 1;
+                } else if right {
+                    hi += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    let mut x = 5;
+    let limit = scope.width - if show_hint { hint.width() as u16 } else { 0 };
+    let (before_pinned, left) = if pin_start < pin_end {
+        (
+            marker("+L", &labels[..pin_start]),
+            marker("+L", &labels[pin_end..lo]),
+        )
+    } else {
+        (String::new(), marker("+L", &labels[..lo]))
+    };
+    let right = marker("+R", &labels[hi..]);
+    let draw_marker = |frame: &mut Frame, hits: &mut Hits, x: &mut u16, label: &str| {
+        if label.is_empty() {
+            return;
+        }
+        let rect = workspace::columns(
+            scope,
+            *x,
+            (label.width() as u16).min(limit.saturating_sub(*x)),
+        );
+        if rect.is_empty() {
+            return;
+        }
+        workspace::text(
+            frame,
+            rect,
+            label,
+            p.style(if label.ends_with(')') {
+                Role::Failure
+            } else {
+                Role::Muted
+            }),
+        );
+        let left = rect.x.saturating_sub(1).max(scope.x);
+        let right = (rect.right() + 1).min(scope.x + limit);
+        hits.push((Rect::new(left, rect.y, right - left, 1), Hit::Projects));
+        *x += rect.width + 1;
+    };
+    for (group, overflow) in [(pin_start..pin_end, &before_pinned), (lo..hi, &left)] {
+        draw_marker(frame, hits, &mut x, overflow);
+        for i in group.clone() {
+            let (name, badge, error) = &labels[i];
+            let right_space = if Some(i) == current && !right.is_empty() {
+                right.width() as u16 + 1
+            } else {
+                0
+            };
+            let room = limit.saturating_sub(x + right_space);
+            if room < 3 {
                 break;
             }
-            shown += 1;
-            let rect = workspace::columns(scope, x, width);
-            let active = Some(i) == current;
+            let name = tree::summary_line(name, room.saturating_sub(badge.width() as u16 + 2));
+            let cell = workspace::columns(scope, x, (name.width() + badge.width() + 2) as u16);
+            let active = current == Some(i);
             let edge = if active {
                 p.style(Role::Accent).bold()
             } else {
@@ -250,161 +673,36 @@ pub(super) fn top(
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     styled(if active { "[" } else { " " }, edge),
-                    styled(
-                        name.clone(),
-                        if *error { p.style(Role::Failure) } else { edge },
-                    ),
+                    styled(name, if *error { p.style(Role::Failure) } else { edge }),
                     styled(
                         badge.clone(),
                         p.style(if *error { Role::Failure } else { Role::Needs }),
                     ),
                     styled(if active { "]" } else { " " }, edge),
                 ])),
-                rect,
+                cell,
             );
-            targets.push((rect, Hit::Scope(i)));
-            x += width + 1;
-        }
-        let hidden = labels.len() - shown;
-        if hidden > 0 {
-            let unreadable = labels
-                .iter()
-                .enumerate()
-                .any(|(i, label)| label.2 && !(start..start + shown).contains(&i));
-            let marker = format!("+{hidden}{}", if unreadable { "(!)" } else { "" });
-            let rect = workspace::columns(scope, x, marker.width() as u16);
-            workspace::text(
-                frame,
-                rect,
-                &marker,
-                p.style(if unreadable {
-                    Role::Failure
-                } else {
-                    Role::Muted
-                }),
-            );
-        }
-        if !hint.is_empty() {
-            let rect = workspace::columns(
-                scope,
-                scope.width - hint.width() as u16,
-                hint.width() as u16,
-            );
-            workspace::text(frame, rect, hint, p.style(Role::Muted));
-            targets.push((rect, Hit::Scope((current.unwrap_or(0) + 1) % labels.len())));
-        }
-        let project = scope_project;
-        let name = project.map_or("Workspace", |path| app.label(path));
-        let name = tree::summary_line(name, area.width / 4);
-        let loaded = if app.next.is_null() { "" } else { "+" };
-        let path = project.unwrap_or("");
-        let row_count = match app.loc.owner["needs_counts"].as_array() {
-            Some(counts) if app.loc.view == View::Workspace => counts
-                .iter()
-                .map(|count| count.as_u64().expect("needs-you count"))
-                .sum::<u64>()
-                as usize,
-            _ => app.rows.len(),
-        };
-        let noun = if row_count == 1 && loaded.is_empty() {
-            "row"
-        } else {
-            "rows"
-        };
-        let unavailable = match app.unavailable_projects() {
-            0 => String::new(),
-            count if project.is_none() && !app.unavailable_line_applies() => {
-                format!("  ·  {}", unavailable_title(count))
-            }
-            _ => String::new(),
-        };
-        let rows = if app.loc.view == View::File {
-            String::new()
-        } else {
-            format!("{row_count}{loaded} {noun}{unavailable}  ·  ")
-        };
-        let title = format!(
-            " {} / {}  ·  {rows}{}  {path}",
-            name.to_uppercase(),
-            sections[active].0.to_uppercase(),
-            app.time.label(now, area.width)
-        );
-        subbar(frame, app, sub, &title, &mut targets, p);
-    }
-    frame.render_widget(Block::default().style(p.style(Role::Bar)), nav);
-    let badge = match scope_project {
-        Some(path) if app.project_error(path).is_some() => 0,
-        Some(path) => app.project_badge(path),
-        None => app.overview.as_ref().map_or(0, |data| data.badge()),
-    };
-    let compact = area.width < NARROW_WIDTH;
-    let labels = sections
-        .iter()
-        .enumerate()
-        .map(|(i, (name, _))| {
-            let name = if compact && i == bindings::SECTION_TASKS {
-                "Tasks"
-            } else if compact && i == bindings::SECTION_FLOWS {
-                "Flows"
-            } else {
-                name
-            };
-            if i == 0 && badge > 0 {
-                format!("1 {name} {badge}")
-            } else {
-                format!("{} {name}", i + 1)
-            }
-        })
-        .collect::<Vec<_>>();
-    let width = labels.iter().map(|label| label.width() + 2).sum::<usize>();
-    let slots = sections
-        .iter()
-        .enumerate()
-        .map(|(i, (_, command))| {
-            let label = if width > usize::from(area.width) && i != active {
-                &labels[i][..1]
-            } else {
-                labels[i].as_str()
-            };
-            (label, Hit::Cmd(*command), i == active)
-        })
-        .collect::<Vec<_>>();
-    tab_buttons(
-        2,
-        frame,
-        workspace::columns(nav, 1, nav.width),
-        &slots,
-        &mut targets,
-        p,
-    );
-    if let Some(port) = app.port {
-        let address = format!("ori tui · :{port} ");
-        if width + address.width() + 2 <= usize::from(area.width) {
-            let columns = address.width() as u16;
-            workspace::text(
-                frame,
-                workspace::columns(nav, nav.width - columns, columns),
-                &address,
-                p.style(Role::Muted),
-            );
+            let gap =
+                u16::from(i + 1 < group.end || (group.end == pinned && left.is_empty() && lo < hi));
+            hits.push((
+                workspace::columns(scope, x, cell.width + gap),
+                Hit::Scope(i),
+            ));
+            x += cell.width + 1;
         }
     }
-    if matches!(
-        app.top_layer(),
-        Layer::Browse | Layer::Task | Layer::Decision | Layer::Detail
-    ) {
-        hits.extend(targets);
+    draw_marker(frame, hits, &mut x, &right);
+    if show_hint {
+        let rect = workspace::columns(scope, limit, hint.width() as u16);
+        workspace::text(frame, rect, hint, p.style(Role::Muted));
+        hits.push((rect, Hit::Scope((current.unwrap_or(0) + 1) % labels.len())));
     }
 }
 
-/// Columns kept clear to the right of the top bar's right-aligned group.
-const RIGHT_MARGIN: u16 = 1;
-
-fn subbar(
+pub(super) fn record_header(
     frame: &mut Frame,
     app: &App,
     area: Rect,
-    browse_title: &str,
     hits: &mut Hits,
     p: &Palette,
 ) {
@@ -457,17 +755,20 @@ fn subbar(
             &cut_before_separator(&title, left),
             p.style(Role::Accent),
         );
+        let mut targets = Vec::new();
         tab_buttons(
+            TabStyle::Inspector,
             2,
             frame,
             workspace::columns(area, left + 1, width),
             &tabs,
-            hits,
+            &mut targets,
             p,
         );
-        return;
-    }
-    if app.on_decision_card() {
+        if chrome_active(app) {
+            hits.extend(targets);
+        }
+    } else if app.on_decision_card() {
         let title = format!(
             " ┌ DECISION {} · {} · {}",
             task_label(&app.loc.owner),
@@ -478,130 +779,18 @@ fn subbar(
             revision_label(&app.loc.owner["revision"])
         );
         workspace::text(frame, area, &title, p.style(Role::Accent));
-        return;
     }
-    let mut labels = match app.loc.view {
-        View::Inbox(filter) => crate::tui::app::DECISION_SEGMENTS
-            .into_iter()
-            .map(|(label, state)| {
-                (
-                    label.to_owned(),
-                    Hit::Cmd(Command::Navigate(Navigation::Decisions(state))),
-                    filter == state,
-                )
-            })
-            .collect(),
-        View::AllFlows(segment) => crate::tui::app::FlowSegment::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(index, state)| {
-                (
-                    if area.width >= WIDE_ROW_WIDTH {
-                        workspace::flow_label(app, state)
-                    } else {
-                        state.label().to_owned()
-                    },
-                    Hit::FlowSegment(index),
-                    state == segment,
-                )
-            })
-            .collect(),
-        View::Projects(segment) => crate::tui::app::PROJECT_SEGMENTS
-            .into_iter()
-            .map(|(label, state)| {
-                (
-                    label.to_owned(),
-                    Hit::Cmd(Command::Navigate(Navigation::Projects(state))),
-                    state == segment,
-                )
-            })
-            .collect(),
-        View::Tree(filter) | View::AllTasks(filter) => {
-            let mut segments = crate::tui::app::TASK_SEGMENTS
-                .into_iter()
-                .map(|(label, state, cmd)| (label.to_owned(), Hit::Cmd(cmd), state == filter))
-                .collect::<Vec<_>>();
-            let label = if app.filters_active() {
-                format!(
-                    "{} {}",
-                    bindings::filter_hint(),
-                    crate::tui::app::active_filters(&app.loc.owner).join(", ")
-                )
-            } else {
-                bindings::filter_hint()
-            };
-            let available = area.width.saturating_sub(FILTER_CONTROL_RESERVED_COLUMNS);
-            segments.push((
-                tree::summary_line(&label, available.max(MIN_FILTER_CONTROL_COLUMNS)),
-                Hit::Cmd(Command::Navigate(Navigation::TaskFilters)),
-                false,
-            ));
-            if app.filters_active()
-                && let Some(binding) = bindings::hints(app)
-                    .into_iter()
-                    .find(|b| b.action == Action::ClearFilter)
-            {
-                segments.push((
-                    bindings::clear_hint(area.width < NARROW_WIDTH),
-                    Hit::Binding(binding),
-                    false,
-                ));
-            }
-            segments
-        }
-        View::Timeline => {
-            let controls = timeline::subbar_summary(app);
-            vec![
-                (controls.logs, Hit::Cmd(Command::ToggleLogs), false),
-                (
-                    tree::summary_line(
-                        &controls.filters,
-                        area.width.saturating_sub(TIMELINE_FILTER_RESERVED_COLUMNS),
-                    ),
-                    Hit::Cmd(Command::Navigate(Navigation::FilterTimeline)),
-                    false,
-                ),
-            ]
-        }
-        _ => Vec::new(),
-    };
-    if let [(label, _, _)] = labels.as_mut_slice() {
-        *label = tree::summary_line(
-            label,
-            area.width.saturating_sub(SUBBAR_LABEL_RESERVED_COLUMNS),
-        );
-    }
-    let width = labels
-        .iter()
-        .map(|(label, _, _)| label.width() + 2)
-        .sum::<usize>()
-        .saturating_sub(2);
-    let control_width =
-        (width as u16).min(area.width.saturating_sub(SUBBAR_CONTROL_RESERVED_COLUMNS));
-    let left = area
-        .width
-        .saturating_sub(control_width + u16::from(control_width > 0) + RIGHT_MARGIN);
-    workspace::text(
-        frame,
-        workspace::columns(area, 0, left),
-        &tree::summary_line(browse_title, left),
-        p.style(Role::Muted),
-    );
-    let tabs = labels
-        .iter()
-        .map(|(label, hit, selected)| (label.as_str(), hit.clone(), *selected))
-        .collect::<Vec<_>>();
-    tab_buttons(
-        2,
-        frame,
-        workspace::columns(area, left + 1, control_width),
-        &tabs,
-        hits,
-        p,
-    );
 }
 
 fn hint_label(app: &App, binding: Binding) -> std::borrow::Cow<'static, str> {
+    if binding.action == Action::ToggleDetails {
+        return if app.details_visible {
+            "hide details"
+        } else {
+            "show details"
+        }
+        .into();
+    }
     if binding.action == Action::Run(Command::Owner) {
         if app.on_decision_card()
             && let Some(owner) = app.loc.owner["parent"].as_str()
@@ -655,6 +844,7 @@ enum HintPriority {
     Secondary,
     Layer,
     Navigation,
+    Discover,
     Retry,
     Keys,
     Primary,
@@ -673,27 +863,37 @@ fn hint_priority(binding: Binding) -> HintPriority {
     match binding.action {
         Action::Run(Command::Help) => HintPriority::Keys,
         Action::Run(Command::Refresh) => HintPriority::Retry,
-        Action::Move(_) if binding.label == "scroll" || binding.label == "navigate" => {
+        Action::Run(Command::Search | Command::Commands) => HintPriority::Discover,
+        Action::Move(_) if matches!(binding.label, "scroll" | "navigate") => {
             HintPriority::Navigation
         }
         Action::Move(_)
-        | Action::Run(Command::Answer | Command::Navigate(Navigation::Register))
-        | Action::Segment(-1)
-        | Action::Tab(-1) => HintPriority::Secondary,
-        Action::Tab(1) if binding.label == "next field" => HintPriority::Layer,
-        Action::ClearFilter | Action::Tab(1) | Action::Segment(1) => HintPriority::Navigation,
+        | Action::Tab(-1)
+        | Action::Segment(_)
+        | Action::Run(
+            Command::Answer
+            | Command::Navigate(Navigation::Projects(_) | Navigation::Register)
+            | Command::Note
+            | Command::AppendLog,
+        )
+        | Action::Menu(bindings::TaskAction::Edit) => HintPriority::Secondary,
+        Action::Tab(1) if binding.label == "next project" => HintPriority::Secondary,
+        Action::Tab(1) if matches!(binding.label, "next tab" | "filters") => {
+            HintPriority::Navigation
+        }
+        Action::ClearFilter | Action::Arrow(_) => HintPriority::Navigation,
         _ => HintPriority::Layer,
     }
 }
 
 fn fit_hints(app: &App, mut hints: Vec<Binding>, width: usize) -> Vec<Binding> {
     while hint_width(app, &hints) > width {
-        let Some((index, _)) = hints
-            .iter()
-            .enumerate()
-            .rev()
-            .min_by_key(|(_, binding)| hint_priority(**binding))
-        else {
+        let Some((index, _)) = hints.iter().enumerate().rev().min_by_key(|(_, binding)| {
+            (
+                hint_priority(**binding),
+                binding.action == Action::ToggleDetails,
+            )
+        }) else {
             break;
         };
         hints.remove(index);
@@ -707,12 +907,12 @@ pub(super) fn footer(
     area: Rect,
     hits: &mut Hits,
     p: &Palette,
-    now: Instant,
+    (now, instant): (Timestamp, Instant),
     tree_status: Option<&str>,
 ) {
     frame.render_widget(Block::default().style(p.style(Role::Bar)), area);
     if let Some(toast) = &app.toast
-        && now < toast.expires
+        && instant < toast.expires
         && !matches!(app.top_layer(), Layer::Discard | Layer::RemoveLink)
     {
         frame.render_widget(
@@ -769,7 +969,34 @@ pub(super) fn footer(
             .or(tree_status)
             .unwrap_or(app.status.as_str())
     };
-    let mut all = bindings::hints(app);
+    let unavailable = app.unavailable_projects();
+    let unavailable = (app.loc.project.is_none()
+        && unavailable > 0
+        && !app.unavailable_line_applies()
+        && matches!(
+            app.top_layer(),
+            Layer::Browse | Layer::Projects | Layer::Unavailable
+        ))
+    .then(|| unavailable_title(unavailable));
+    let mut status = clean(status).replace(['\n', '\t'], " ");
+    if let Some(title) = &unavailable
+        && !status.contains(title)
+    {
+        if !status.is_empty() {
+            status.push_str(SEPARATOR);
+        }
+        status.push_str(title);
+    }
+    let terminal = frame.area();
+    let content_height = terminal
+        .height
+        .saturating_sub(if is_short(terminal) { 2 } else { 3 });
+    let show_details_hint = details_fit(terminal.width, content_height);
+    let mut all = bindings::hints_for(
+        app,
+        !view_bar_shows_discovery(app, terminal.width, now),
+        show_details_hint,
+    );
     if area.width < NARROW_WIDTH
         && matches!(app.loc.view, View::Tree(_))
         && let Some(clear) = all.iter_mut().find(|b| b.action == Action::ClearFilter)
@@ -786,16 +1013,17 @@ pub(super) fn footer(
         .copied()
         .filter(|&hint| hint_priority(hint) > HintPriority::Navigation)
         .collect::<Vec<_>>();
-    let status = clean(status).replace(['\n', '\t'], " ");
-    let status_width = Span::raw(&status).width();
-    let status_space = status_width + 2;
-    let status = (!status.is_empty() && hint_width(app, &required) + status_space <= hint_capacity)
-        .then_some(status);
-    let hints = fit_hints(
-        app,
-        all,
-        hint_capacity - status.as_ref().map_or(0, |_| status_space),
-    );
+    let fits = |status: &str| hint_width(app, &required) + status.width() + 2 <= hint_capacity;
+    if !fits(&status) {
+        status = unavailable.unwrap_or_default();
+    }
+    let status_width = status.width();
+    let status_space = if status_width > 0 && status_width + 2 <= hint_capacity {
+        status_width + 2
+    } else {
+        0
+    };
+    let hints = fit_hints(app, all, hint_capacity - status_space);
     let mut text = vec![Span::raw(" ")];
     let mut x = area.x + 1;
     for (i, hint) in hints.into_iter().enumerate() {
@@ -814,7 +1042,7 @@ pub(super) fn footer(
         x += width;
     }
     frame.render_widget(Paragraph::new(Line::from(text)), area);
-    if let Some(status) = status {
+    if status_space > 0 {
         let width = status_width as u16 + 1;
         let cell = Rect::new(area.right() - width, area.y, width, 1);
         frame.render_widget(Paragraph::new(styled(status, p.style(Role::Muted))), cell);
@@ -830,6 +1058,14 @@ fn divider(frame: &mut Frame, area: Rect, p: &Palette) {
     }
 }
 
+fn details_fit(width: u16, content_height: u16) -> bool {
+    if width >= RAIL_WIDTH {
+        content_height >= BROWSE_AREA_MIN_HEIGHT
+    } else {
+        width >= BELOW_LIST_MIN_WIDTH && content_height >= BELOW_LIST_MIN_HEIGHT
+    }
+}
+
 pub(super) fn browse_area(
     frame: &mut Frame,
     app: &mut App,
@@ -838,16 +1074,11 @@ pub(super) fn browse_area(
     p: &Palette,
     now: Timestamp,
 ) -> (Rect, Option<Rect>) {
-    if app.projects.is_empty() || area.height < BROWSE_AREA_MIN_HEIGHT {
+    if !app.details_visible || app.projects.is_empty() || !details_fit(area.width, area.height) {
         return (area, None);
     }
     if area.width < RAIL_WIDTH {
-        if area.width >= BELOW_LIST_MIN_WIDTH
-            && area.height >= BELOW_LIST_MIN_HEIGHT
-            && app.rows.is_empty()
-            && app.loc.view == View::Workspace
-            && app.overview.is_some()
-        {
+        if app.rows.is_empty() && app.loc.view == View::Workspace && app.overview.is_some() {
             let [list, status] = Layout::vertical([
                 Constraint::Min(1),
                 Constraint::Length(EMPTY_WORKSPACE_TOTALS_ROWS),
@@ -857,10 +1088,7 @@ pub(super) fn browse_area(
             scope_status(frame, app, status, p, false, 0);
             return (list, None);
         }
-        if area.width >= BELOW_LIST_MIN_WIDTH
-            && area.height >= BELOW_LIST_MIN_HEIGHT
-            && !app.rows.is_empty()
-        {
+        if !app.rows.is_empty() {
             let [list, preview] = Layout::vertical([
                 Constraint::Min(1),
                 Constraint::Length(BELOW_PREVIEW_MIN_ROWS),
@@ -878,9 +1106,7 @@ pub(super) fn browse_area(
     .areas(area);
     p.fill(frame.buffer_mut(), rail);
     divider(frame, rule, p);
-    if let Some(hit) = previews(frame, app, rail, p, now) {
-        hits.push((hit, Hit::Preview(app.loc.index)));
-    }
+    previews(frame, app, rail, hits, p, now);
     (main, None)
 }
 
@@ -1133,7 +1359,7 @@ struct PreviewContent {
     heading: String,
     title: String,
     facts: Vec<Fact>,
-    hints: Vec<(&'static str, &'static str)>,
+    hints: Vec<(Binding, &'static str)>,
     options: Option<String>,
     flow: bool,
 }
@@ -1146,7 +1372,7 @@ pub(super) fn revision_label(revision: &serde_json::Value) -> String {
 struct ViewPreview {
     heading: String,
     title: String,
-    hints: Vec<(&'static str, &'static str)>,
+    hints: Vec<(Binding, &'static str)>,
     options: Option<String>,
 }
 
@@ -1168,6 +1394,7 @@ struct PreviewInput<'a> {
     overview: &'a crate::tui::service::Overview,
     width: u16,
     height: u16,
+    value_width: u16,
     p: &'a Palette,
     now: Timestamp,
     row: &'a serde_json::Value,
@@ -1184,6 +1411,7 @@ fn preview_content(
     overview: &crate::tui::service::Overview,
     width: u16,
     height: u16,
+    value_width: u16,
     p: &Palette,
     now: Timestamp,
 ) -> PreviewContent {
@@ -1194,6 +1422,7 @@ fn preview_content(
         overview,
         width,
         height,
+        value_width,
         p,
         now,
         row: &row,
@@ -1329,7 +1558,7 @@ fn file_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
     }
     facts.text("summary", show(row, "summary"), Role::Muted);
     ViewPreview {
-        hints: vec![("enter", "inspect file")],
+        hints: vec![(bindings::ARTIFACT_DETAILS, "details")],
         ..ViewPreview::new(format!("FILE · {}", show(row, "name")), show(row, "name"))
     }
 }
@@ -1485,7 +1714,10 @@ fn flow_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
         facts.text("project", app.label(path).into(), Role::Ident);
     }
     ViewPreview {
-        hints: vec![("enter", "open flow tab"), ("a", "actions")],
+        hints: vec![
+            (bindings::OPEN_FLOW, "open flow tab"),
+            (bindings::WORK_ACTIONS, "actions"),
+        ],
         ..ViewPreview::new(
             format!("FLOW · {}", task_label(row)),
             row_title(row, Some(now)),
@@ -1499,13 +1731,14 @@ fn task_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
         overview,
         width,
         height,
+        value_width,
         p,
         now,
         row,
         detail,
         project,
     } = *input;
-    let mut hints: Vec<(&'static str, &'static str)> = Vec::new();
+    let mut hints: Vec<(Binding, &'static str)> = Vec::new();
     let mut options_line = None;
     let field = |key: &str| {
         detail[key]
@@ -1527,8 +1760,13 @@ fn task_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
     if let Some(path) = project {
         facts.text("project", app.label(path).into(), Role::Ident);
     }
-    let context = overview::context_path(app, row, false, width.saturating_sub(2));
-    facts.text("path", context, Role::Muted);
+    let path_record = if detail["ancestors"].is_array() {
+        detail
+    } else {
+        row
+    };
+    let context = overview::context_path(app, path_record, false, value_width);
+    facts.text_as(FactKind::Path, "path", context, Role::Muted);
     if let Some(asker) = row["asker"]["agent"]
         .as_str()
         .or(detail["asker"]["agent"].as_str())
@@ -1615,7 +1853,7 @@ fn task_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
     if row["type"] == "decision" {
         if row["resolution"] == "answered" {
             facts.text("answer", field("answer"), Role::Success);
-            hints = vec![("R", "reopen")];
+            hints = vec![(bindings::REOPEN, "reopen")];
         } else if let Some(options) = detail["options"]
             .as_array()
             .or_else(|| row["options"].as_array())
@@ -1651,16 +1889,22 @@ fn task_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
             if total > shown {
                 facts.text(
                     "",
-                    format!("{} more options · enter inspect", total - shown),
+                    format!("{} more options · enter open", total - shown),
                     Role::Muted,
                 );
             }
             if app.connection_notice().is_none() {
-                hints = vec![("enter", "choose"), ("w", "write")];
+                hints = vec![
+                    (bindings::OPEN, "choose"),
+                    (bindings::WRITE_ANSWER, "write"),
+                ];
             }
         }
     } else {
-        hints = vec![("enter", "inspect"), ("a", "actions")];
+        hints = vec![
+            (bindings::OPEN, "open"),
+            (bindings::WORK_ACTIONS, "actions"),
+        ];
     }
     if detail.is_null() && row["id"].is_string() {
         facts.text("", "Loading selected task…".into(), Role::Muted);
@@ -1675,8 +1919,17 @@ fn task_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
     }
 }
 
-fn previews(frame: &mut Frame, app: &App, area: Rect, p: &Palette, now: Timestamp) -> Option<Rect> {
-    let overview = app.overview.as_ref()?;
+fn previews(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    hits: &mut Hits,
+    p: &Palette,
+    now: Timestamp,
+) {
+    let Some(overview) = app.overview.as_ref() else {
+        return;
+    };
     let row = app.selected();
     let recent = app.loc.view == View::Workspace && area.height >= RECENT_EVENTS_MIN_HEIGHT;
     let recent_count = if recent {
@@ -1687,9 +1940,12 @@ fn previews(frame: &mut Frame, app: &App, area: Rect, p: &Palette, now: Timestam
     };
     if row.is_null() && app.loc.view == View::Workspace {
         scope_status(frame, app, area, p, recent, recent_count);
-        return None;
+        return;
     }
-    let content = preview_content(app, overview, area.width, area.height, p, now);
+    let body_width = area.width.saturating_sub(2);
+    let left = (PREVIEW_LABEL_COLUMNS as u16).min(body_width / 2);
+    let value_width = body_width.saturating_sub(left).max(1);
+    let content = preview_content(app, overview, area.width, area.height, value_width, p, now);
     workspace::section_heading(frame, row_within(area, 0), &content.heading, p);
     let reserve = 5 + if recent {
         1 + (recent_count as u16) * 2
@@ -1712,8 +1968,13 @@ fn previews(frame: &mut Frame, app: &App, area: Rect, p: &Palette, now: Timestam
         .into_iter()
         .map(|text| Line::from(styled(text, p.style(Role::Text).bold())))
         .collect::<Vec<_>>();
-    let left = PREVIEW_LABEL_COLUMNS.min(usize::from(body.width / 2));
+    let label_columns = PREVIEW_LABEL_COLUMNS.min(usize::from(body.width / 2));
     for fact in content.facts {
+        let left = if fact.label.is_empty() {
+            0
+        } else {
+            label_columns
+        };
         let label = if fact.label.is_empty() {
             String::new()
         } else {
@@ -1745,8 +2006,10 @@ fn previews(frame: &mut Frame, app: &App, area: Rect, p: &Palette, now: Timestam
             lines.push(Line::from(spans));
         }
     }
-    if !content.hints.is_empty() {
-        lines.push(hint_line(&content.hints, usize::from(body.width), p));
+    let hint_index = lines.len();
+    let (hint, targets) = hint_line(&content.hints, usize::from(body.width), p);
+    if !targets.is_empty() {
+        lines.push(hint);
     }
     preview_area.height = preview_area.height.min(lines.len() as u16 + 2);
     let body = box_widget.inner(preview_area);
@@ -1760,12 +2023,22 @@ fn previews(frame: &mut Frame, app: &App, area: Rect, p: &Palette, now: Timestam
         recent,
         recent_count,
     );
-    (!row.is_null()).then_some(Rect::new(
-        area.x,
-        area.y,
-        area.width,
-        preview_area.height + 1,
-    ))
+    if row.is_null() {
+        return;
+    }
+    let height = if !targets.is_empty() && hint_index < usize::from(body.height) {
+        let y = body.y + hint_index as u16;
+        hits.extend(targets.into_iter().map(|(x, width, binding)| {
+            (Rect::new(body.x + x, y, width, 1), Hit::Binding(binding))
+        }));
+        y - area.y
+    } else {
+        preview_area.height + 1
+    };
+    hits.push((
+        Rect::new(area.x, area.y, area.width, height),
+        Hit::Preview(app.loc.index),
+    ));
 }
 
 /// Rows a preview shows below the list: a heading, the title and one row per fact.
@@ -1807,6 +2080,7 @@ fn leading_fact(content: &PreviewContent, view: &View) -> Option<(String, Vec<Sp
         return Some(single(fact));
     }
     by_kind(FactKind::Next)
+        .or_else(|| by_kind(FactKind::Path))
         .or_else(|| content.facts.first())
         .map(single)
 }
@@ -1824,7 +2098,11 @@ pub(super) fn below_preview(
     let Some(overview) = app.overview.as_ref() else {
         return;
     };
-    let content = preview_content(app, overview, pane.width, pane.height, p, now);
+    let value_width = pane
+        .width
+        .saturating_sub(1 + PREVIEW_LABEL_COLUMNS as u16 + 1)
+        .max(1);
+    let content = preview_content(app, overview, pane.width, pane.height, value_width, p, now);
     let painted = hits
         .iter()
         .map(|(rect, _)| *rect)
@@ -1891,7 +2169,9 @@ pub(super) fn below_preview(
         let totals = Rect::new(rect.x, rect.y + preview_height, rect.width, totals_height);
         scope_status(frame, app, totals, p, false, 0);
     }
-    hits.push((rect, Hit::Preview(app.loc.index)));
+    if !app.selected().is_null() {
+        hits.push((rect, Hit::Preview(app.loc.index)));
+    }
 }
 
 fn scope_status(
@@ -1986,7 +2266,10 @@ fn scope_status(
         } else {
             Some(&overview.status)
         };
-        if let Some(events) = status.and_then(|data| data["recent"].as_array()) {
+        if let Some(events) = status
+            .and_then(|data| data["recent"].as_array())
+            .filter(|events| !events.is_empty())
+        {
             workspace::section_heading(frame, row_within(area, y), "RECENT EVENTS", p);
             y += 1;
             for event in events.iter().take(recent_count) {
@@ -2006,6 +2289,7 @@ pub(super) fn modal(
     width: u16,
     height: u16,
     title: &str,
+    right_title: Option<&str>,
     p: &Palette,
 ) -> Rect {
     let rect = area.centered(
@@ -2026,6 +2310,17 @@ pub(super) fn modal(
     }
     let inner = panel.inner(rect);
     frame.render_widget(panel, rect);
+    if let Some(title) = right_title {
+        let width = title.width() as u16;
+        if width + 2 < rect.width {
+            workspace::text(
+                frame,
+                Rect::new(rect.right() - width - 1, rect.y, width, 1),
+                title,
+                p.boxed().patch(p.style(Role::Muted)),
+            );
+        }
+    }
     inner
 }
 
@@ -2119,7 +2414,7 @@ pub(super) fn actions(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits,
     let width = area.width.saturating_sub(2).min(ACTIONS_COLUMNS);
     if let Some(choices) = app.link_choices() {
         let height = (choices.links.len() as u16 + 3).min(area.height);
-        let panel = modal(frame, area, width, height, "Remove link", p);
+        let panel = modal(frame, area, width, height, "Remove link", None, p);
         let owner = &choices.owner["id"];
         let id = owner.as_str().expect("link owner");
         let line = super::form::line;
@@ -2151,7 +2446,7 @@ pub(super) fn actions(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits,
         .iter()
         .any(|(binding, _)| binding.action == Action::Menu(crate::tui::bindings::TaskAction::Move));
     let height = (items.len() as u16 + 2 + u16::from(has_separator)).min(area.height);
-    let panel = modal(frame, area, width, height, "Actions", p);
+    let panel = modal(frame, area, width, height, "Actions", None, p);
     let width = panel.width;
     let selected = app.action_selection();
     let separator = has_separator && usize::from(panel.height) > items.len();

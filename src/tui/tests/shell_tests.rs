@@ -341,7 +341,7 @@ fn list_actions_open_the_root_log_and_decision_writes_without_an_inspector() {
 }
 
 #[test]
-fn x_resolves_actions_before_links_before_the_filter() {
+fn u_removes_selected_links_while_x_archives_or_clears_filters() {
     let mut app = ready();
     app.project(PROJECT.into());
     let root = json!({"project":PROJECT,"id":"T1","title":"Inspect source","parent":null});
@@ -361,7 +361,7 @@ fn x_resolves_actions_before_links_before_the_filter() {
     task.index = index;
     task.work_selected = true;
     assert_eq!(
-        bindings::resolve(&app, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
+        bindings::resolve(&app, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)),
         Some(bindings::Action::RemoveLink)
     );
     press(&mut app, KeyCode::Char('a'));
@@ -379,7 +379,7 @@ fn x_resolves_actions_before_links_before_the_filter() {
     );
     assert!(!app.has_layer(Layer::RemoveLink));
     app.cancel_prepare();
-    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('u'));
     assert!(app.has_layer(Layer::RemoveLink));
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.tree.filters.text(), "inspect");
@@ -653,7 +653,7 @@ mod review_t2 {
             .unwrap();
         task.index = index;
         task.work_selected = true;
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('u'));
         assert!(app.top_layer() == app::Layer::RemoveLink);
         press(&mut app, KeyCode::Char('a'));
         assert_eq!(app.top_layer(), app::Layer::RemoveLink);
@@ -1797,7 +1797,7 @@ fn project_segments_and_workspace_segments() {
             (prev, 0),
         ] {
             respond(&mut app, json!({"items":[]}));
-            let text = render(&mut app, 120, 40).0;
+            let text = render(&mut app, 140, 40).0;
             assert!(text.contains("v next segment"), "{text}");
 
             press(&mut app, key);
@@ -1843,8 +1843,10 @@ fn project_navigation_chrome() {
     let text = render(&mut app, 120, 40).0;
     assert!(text.contains("1 Needs you") && text.contains("6 Files"));
     assert!(!text.contains("Alpha  Alpha") && !text.contains("Alpha Alpha"));
-    let footer = render(&mut app, 80, 24).0;
+    let footer = render(&mut app, 140, 40).0;
     assert!(footer.contains("tab next project") && footer.contains("v next segment"));
+    let footer = render(&mut app, 80, 24).0;
+    assert!(footer_row(&footer).contains("/ search") && footer_row(&footer).contains(": commands"));
 }
 
 #[test]
@@ -1935,10 +1937,10 @@ fn shell_roles_and_badge() {
             app.set_view(view);
             app.rows.clear();
             let (buf, _) =
-                render_buffer_with_theme(&mut app, 120, 40, jiff::Timestamp::UNIX_EPOCH, theme);
+                render_buffer_with_theme(&mut app, 160, 40, jiff::Timestamp::UNIX_EPOCH, theme);
             let first = buf
                 .content
-                .chunks(120)
+                .chunks(160)
                 .skip(1)
                 .find_map(|line| {
                     let text = line.iter().map(|c| c.symbol()).collect::<String>();
@@ -2119,6 +2121,15 @@ fn command_palette_filters_projects_active_tasks_and_decisions() {
             .push(json!({"type":"decision","id":"Q126","project":"/work/Beta","title":"Question"}));
         app.accept(id, Ok(Reply::Data(json!({"items":items}))));
         app.accept(old, Ok(Reply::Data(json!({"items":[]}))));
+        if matches!(kind, "task" | "decision") {
+            let text = render(&mut app, 140, 36).0;
+            assert!(
+                text.lines().any(|row| row.contains(label)
+                    && row.contains("· Beta")
+                    && !row.contains("/work/Beta")),
+                "{text}"
+            );
+        }
         press(&mut app, KeyCode::Enter);
         assert!(app.commands.is_none());
         match kind {
@@ -2891,9 +2902,470 @@ fn scope_bar_counts_tabs_it_cannot_show() {
     let bar = screen.lines().next().unwrap().trim_end();
     let shown = bar.matches("Pier").count() + 1;
     assert!(bar.contains("[All Projects]") && shown < 9, "{bar}");
-    let marker = format!("+{} ", 9 - shown);
+    let marker = "+R ";
     assert!(
-        bar.find(&marker).unwrap() > bar.find(&format!("Pier{}", shown - 1)).unwrap(),
+        bar.find(marker).unwrap() > bar.find(&format!("Pier{}", shown - 1)).unwrap(),
         "{bar}"
     );
+}
+
+#[test]
+fn browse_shell_uses_two_header_rows_and_omits_subbar_clutter() {
+    let mut app = ready();
+    let text = render(&mut app, 140, 30).0;
+    let lines: Vec<_> = text.lines().collect();
+    assert!(lines[1].contains("Open  All  Archived"), "{text}");
+    assert!(lines[3].contains("Inspect source"), "{text}");
+    for clutter in [
+        " / TASKS",
+        " rows",
+        "Times in",
+        PROJECT,
+        "ori tui · :",
+        "f filter",
+    ] {
+        assert!(!lines[..3].join("\n").contains(clutter), "{text}");
+    }
+}
+
+#[test]
+fn keys_modal_displays_daemon_port_on_top_border_with_surface_bg() {
+    let mut app = ready();
+    app.port = Some(56565);
+    press(&mut app, KeyCode::Char('?'));
+    for theme in [theme::Theme::Terminal, theme::Theme::Dark] {
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, 120, 40, jiff::Timestamp::UNIX_EPOCH, theme);
+        let rect = modal_rect(&buffer, "Keys");
+        let border: String = (rect.x..rect.right())
+            .map(|x| buffer[(x, rect.y)].symbol())
+            .collect();
+        let (before, _) = border
+            .split_once("ori tui · :56565")
+            .expect("port on border");
+        let port = &buffer[(rect.x + before.chars().count() as u16, rect.y)];
+        if theme.palette().terminal_theme() {
+            assert!(port.modifier.contains(ratatui::style::Modifier::DIM));
+        } else {
+            assert_eq!(
+                Some(port.bg),
+                theme.palette().style(theme::Role::Surface).bg
+            );
+        }
+    }
+}
+
+#[test]
+fn band1_pins_all_and_starting_project_with_bilateral_clickable_overflow() {
+    let paths = [
+        "Alpha",
+        "Basin-with-a-long-name",
+        "Canal-with-a-long-name",
+        "Docks",
+        "Estuary-with-a-long-name",
+        "Fjord-with-a-long-name",
+    ];
+    let mut app = App::new(Start::Directory(PROJECT.into()), jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({
+            "projects": paths.map(|name| project_row(&format!("/work/{name}"))),
+            "counts":{"attention":0,"open_decisions":0,"blocked":0}
+        }),
+        vec![],
+    );
+    app.project("/work/Docks".into());
+    let (text, hits) = render(&mut app, 80, 30);
+    let bar = text.lines().next().unwrap();
+    assert!(
+        bar.contains("All Projects   Alpha")
+            && bar.contains("+L")
+            && bar.contains("[Docks]")
+            && bar.contains("+R"),
+        "{bar}"
+    );
+    let overflows = hits
+        .iter()
+        .filter(|(_, hit)| matches!(hit, Hit::Projects))
+        .collect::<Vec<_>>();
+    assert_eq!(overflows.len(), 2, "{bar}");
+    for (rect, _) in overflows {
+        assert!(rect.width >= 3 && rect.height == 1);
+        mouse(
+            &mut app,
+            &hits,
+            *rect,
+            MouseEventKind::Down(MouseButton::Left),
+        );
+        assert_eq!(app.top_layer(), Layer::Projects);
+        press(&mut app, KeyCode::Esc);
+    }
+}
+
+#[test]
+fn band1_left_overflow_precedes_the_starting_project_when_all_is_folded() {
+    const START: &str = "/work/Starting-root";
+    let mut app = App::new(Start::Directory(START.into()), jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({
+            "projects": [project_row(START), project_row("/work/Other-project")],
+            "counts": {"attention":0,"open_decisions":0,"blocked":0}
+        }),
+        vec![],
+    );
+    let (text, hits) = render(&mut app, 28, 24);
+    let bar = text.lines().next().unwrap();
+    let overflow = bar.find("+L").expect(bar);
+    let starting = bar.find("[Starting").expect(bar);
+    assert!(overflow < starting, "{bar}");
+    assert!(
+        hits.iter()
+            .any(|(r, hit)| r.y == 0 && r.x < starting as u16 && matches!(hit, Hit::Projects))
+    );
+}
+
+#[test]
+fn band2_digit_collapses_before_dropping_flow_counts_and_60col_segment_clicks() {
+    let mut app = ready();
+    app.loc.project = None;
+    app.set_view(View::AllFlows(app::FlowSegment::Active));
+    for width in [140, 120, 100, 80, 60] {
+        let (text, hits) = render(&mut app, width, 30);
+        let bar = text.lines().nth(1).unwrap();
+        if width >= 100 {
+            assert!(
+                bar.contains("Active 0  Waiting 0  Running 0  Paused 0  Closed 0  All 0"),
+                "{bar}"
+            );
+            assert_eq!(bar.contains("1 Needs you"), width == 140, "{bar}");
+        } else if width == 80 {
+            assert!(
+                bar.contains("Active 0  Waiting  Running  Paused  Closed  All"),
+                "{bar}"
+            );
+        } else {
+            assert!(
+                bar.contains("Active 0") && !bar.contains("Waiting"),
+                "{bar}"
+            );
+            let rect = hits
+                .iter()
+                .find(|(_, h)| matches!(h, Hit::CycleSegment))
+                .unwrap()
+                .0;
+            mouse(
+                &mut app,
+                &hits,
+                rect,
+                MouseEventKind::Down(MouseButton::Left),
+            );
+            assert!(app.loc.view == View::AllFlows(app::FlowSegment::Waiting));
+        }
+    }
+}
+
+#[test]
+fn timeline_band2_shows_tz_and_clickable_active_only_controls() {
+    let mut app = ready();
+    app.set_view(View::Timeline);
+    let (text, hits) = render(&mut app, 120, 30);
+    let bar = text.lines().nth(1).unwrap();
+    assert!(
+        bar.contains("Times in UTC") && !bar.contains("logs off") && !bar.contains("F filter"),
+        "{bar}"
+    );
+    assert!(
+        !hits
+            .iter()
+            .any(|(r, h)| r.y == 1 && matches!(h, Hit::Cmd(Command::ToggleLogs)))
+    );
+    press(&mut app, KeyCode::Char('f'));
+    respond(&mut app, json!({"items":[]}));
+    app.loc.owner["task"] = json!("T1");
+    let (text, hits) = render(&mut app, 120, 30);
+    let bar = text.lines().nth(1).unwrap();
+    assert!(bar.contains("· logs on") && bar.contains("· T1"), "{bar}");
+    assert!(
+        hits.iter()
+            .any(|(r, h)| r.y == 1 && matches!(h, Hit::Cmd(Command::ToggleLogs)))
+    );
+    let rect = hits
+        .iter()
+        .find(|(r, h)| {
+            r.y == 1 && matches!(h, Hit::Cmd(Command::Navigate(Navigation::FilterTimeline)))
+        })
+        .unwrap()
+        .0;
+    mouse(
+        &mut app,
+        &hits,
+        rect,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(app.top_layer(), Layer::Form);
+}
+
+#[test]
+fn unregistered_folder_path_appears_inside_t3_box() {
+    let mut app = App::new(Start::Project("/elsewhere".into()), jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects":[project_row(PROJECT)],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
+        vec![],
+    );
+    let text = render(&mut app, 120, 30).0;
+    let mut rows = text.lines();
+    assert!(!rows.next().unwrap().contains('['), "{text}");
+    rows.find(|r| r.contains("This folder is not registered. Press R to register it."))
+        .expect("registration prompt");
+    assert!(rows.next().unwrap().contains("/elsewhere"), "{text}");
+}
+
+#[test]
+fn detail_views_show_s11_timezone() {
+    let mut app = ready();
+    app.set_view(View::History);
+    app.loc.owner = json!({"id":"Q1","title":"Which?"});
+    app.rows = vec![json!({"event_id":"E1","type":"created","recorded_at":"2025-12-04T12:00:00Z"})];
+    let text = render(&mut app, 120, 36).0;
+    assert!(text.contains("History · Q1  ·  Times in UTC"), "{text}");
+    press(&mut app, KeyCode::Enter);
+    let text = render(&mut app, 120, 36).0;
+    assert!(text.contains("Technical details (UTC)"), "{text}");
+
+    let mut app = ready();
+    let record = app.selected();
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"flow":{"state":"waiting","wait":{"key":"pilot"}}}),
+    );
+    for tab in [
+        app::TaskTab::Flow,
+        app::TaskTab::Timeline,
+        app::TaskTab::Log,
+    ] {
+        let ins = app.inspector.as_mut().unwrap();
+        ins.tab = tab;
+        ins.questions =
+            vec![json!({"type":"log","text":"Checked","recorded_at":"2025-12-04T12:00:00Z"})];
+        let text = render(&mut app, 120, 36).0;
+        assert_eq!(text.matches("Times in UTC").count(), 1, "{tab:?}: {text}");
+    }
+}
+
+#[test]
+fn d_toggles_rail_and_below_list_preview_and_respects_browse_guards() {
+    let mut app = ready();
+    for (width, heading) in [(140, "── PREVIEW"), (80, "Inspect source")] {
+        let shown = render(&mut app, width, 30).0;
+        assert!(footer_row(&shown).contains("d hide details"), "{shown}");
+        press(&mut app, KeyCode::Char('d'));
+        let hidden = render(&mut app, width, 30).0;
+        assert!(footer_row(&hidden).contains("d show details"), "{hidden}");
+        assert_eq!(
+            shown.matches(heading).count(),
+            hidden.matches(heading).count() + 1,
+            "{hidden}"
+        );
+        press(&mut app, KeyCode::Char('d'));
+    }
+    for (w, h, available) in [
+        (71, 30, false),
+        (80, 21, false),
+        (80, 22, true),
+        (140, 17, false),
+        (140, 18, true),
+    ] {
+        let (text, hits) = render(&mut app, w, h);
+        assert_eq!(
+            hits.iter().any(|(_, hit)| matches!(hit, Hit::Preview(_))),
+            available,
+            "{w}x{h}: {text}"
+        );
+        assert_eq!(
+            footer_row(&text).contains("d hide details"),
+            available,
+            "{w}x{h}: {text}"
+        );
+    }
+    press(&mut app, KeyCode::Char(':'));
+    paste(&mut app, "details pane");
+    assert!(render(&mut app, 120, 36).0.contains("Hide details pane"));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char(':'));
+    paste(&mut app, "details pane");
+    assert!(render(&mut app, 120, 36).0.contains("Show details pane"));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.details_visible);
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":{"id":"T1","project":PROJECT,"title":"Inspect source"}}),
+    );
+    assert_eq!(
+        bindings::resolve(&app, KeyEvent::from(KeyCode::Char('d'))),
+        None
+    );
+}
+
+#[test]
+fn view_bar_discovery_falls_back_to_footer_without_duplication() {
+    let mut app = ready();
+    for (width, top) in [(140, true), (80, false)] {
+        let text = render(&mut app, width, 30).0;
+        let bar = text.lines().nth(1).unwrap();
+        for hint in ["/ search", ": commands"] {
+            assert_eq!(bar.contains(hint), top, "{text}");
+            assert_eq!(footer_row(&text).contains(hint), !top, "{text}");
+        }
+    }
+}
+
+#[test]
+fn task_preview_shows_left_trimmed_ancestor_path_and_leads_below_list() {
+    let mut app = ready();
+    app.rows[0]["ancestors"] = json!([
+        {"title":"Very long outer ancestor that does not fit in either container"}, {"title":"Workbench"}, {"title":"Lamp"}
+    ]);
+    let text = render(&mut app, 140, 40).0;
+    let path = text
+        .lines()
+        .find(|row| row.contains("path"))
+        .expect("preview path");
+    assert!(
+        path.contains("… / Workbench / Lamp") && !path.contains("Very long"),
+        "{text}"
+    );
+    let leading = |app: &mut App| {
+        let (text, hits) = render(app, 80, 24);
+        let rect = hits
+            .iter()
+            .find(|(_, h)| matches!(h, Hit::Preview(_)))
+            .unwrap()
+            .0;
+        text.lines()
+            .nth(usize::from(rect.y + 2))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    assert!(leading(&mut app).starts_with("path"));
+    app.rows[0]["next"] = json!("Test lamp");
+    assert!(leading(&mut app).starts_with("next"));
+}
+
+#[test]
+fn empty_recent_events_omits_rail_heading() {
+    let mut app = ready();
+    app.loc.project = None;
+    app.set_view(View::Workspace);
+    app.overview.as_mut().unwrap().status["recent"] = json!([]);
+    let text = render(&mut app, 140, 40).0;
+    assert!(!text.contains("RECENT EVENTS"), "{text}");
+}
+
+#[test]
+fn preview_hints_match_footer_verbs() {
+    let mut app = ready();
+    let text = render(&mut app, 140, 40).0;
+    assert!(text.contains("enter open · a actions"), "{text}");
+    app.set_view(View::ProjectFiles);
+    app.rows = vec![json!({"name":"pilot.txt","source":"stored"})];
+    let text = render(&mut app, 140, 40).0;
+    assert!(text.contains("enter details"), "{text}");
+    app.set_view(View::Inbox(app::DecisionFilter::Open));
+    app.rows = vec![
+        json!({"id":"Q1","project":PROJECT,"type":"decision","title":"Which lamp?","options":["A","B","C","D","E"]}),
+    ];
+    let text = render(&mut app, 140, 30).0;
+    assert!(text.contains("2 more options · enter open"), "{text}");
+}
+
+#[test]
+fn row_click_selects_then_opens_while_preview_and_decision_options_activate_once() {
+    let mut app = flow_app("absent", "planned");
+    handle_hit(&mut app, Hit::Open(1)).unwrap();
+    assert_eq!(app.loc.index, 1);
+    assert_eq!(app.top_layer(), Layer::Browse);
+    handle_hit(&mut app, Hit::Open(1)).unwrap();
+    assert_eq!(app.top_layer(), Layer::Task);
+    let mut app = flow_app("absent", "planned");
+    handle_hit(&mut app, Hit::Preview(1)).unwrap();
+    assert_eq!(app.top_layer(), Layer::Task);
+    let mut app = ready();
+    review_first_option(&mut app);
+    press(&mut app, KeyCode::Esc);
+    handle_hit(&mut app, Hit::Open(1)).unwrap();
+    assert_eq!(app.top_layer(), Layer::Review);
+}
+
+#[test]
+fn clicking_preview_hint_runs_its_binding_without_opening_inspector() {
+    let mut app = ready();
+    let (_, hits) = render(&mut app, 140, 30);
+    let hint = hits
+        .iter()
+        .find(|(rect, hit)| {
+            rect.x >= 100
+                && rect.y < 29
+                && matches!(hit, Hit::Binding(b) if b.action == bindings::Action::Actions)
+        })
+        .expect("preview action")
+        .0;
+    mouse(
+        &mut app,
+        &hits,
+        hint,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(app.top_layer(), Layer::Actions);
+    assert!(app.inspector.is_none());
+    press(&mut app, KeyCode::Esc);
+    app.rows[0]["desc"] = json!("Long description ".repeat(40));
+    let (_, clipped) = render(&mut app, 140, 20);
+    assert!(
+        !clipped
+            .iter()
+            .any(|(r, h)| r.x >= 100 && r.y < 19 && matches!(h, Hit::Binding(_)))
+    );
+    assert!(
+        clipped
+            .iter()
+            .any(|(r, h)| r.x >= 100 && r.y < 19 && matches!(h, Hit::Preview(0)))
+    );
+    app.rows.clear();
+    let (_, hits) = render(&mut app, 140, 30);
+    assert!(!hits.iter().any(|(rect, hit)| rect.x >= 100
+        && rect.y < 29
+        && matches!(hit, Hit::Preview(_) | Hit::Binding(_))));
+}
+
+#[test]
+fn tab_buttons_and_scope_overflow_have_gapless_hit_targets() {
+    let mut app = ready();
+    app.loc.project = None;
+    app.set_view(View::AllFlows(app::FlowSegment::Active));
+    let (_, hits) = render(&mut app, 60, 30);
+    let mut tabs = hits
+        .iter()
+        .filter(|(r, h)| r.y == 1 && matches!(h, Hit::Cmd(_)));
+    let one = tabs.next().unwrap().0;
+    let two = tabs.next().unwrap().0;
+    assert_eq!(one, Rect::new(0, 1, 3, 1));
+    assert_eq!(one.right(), two.x);
+    let mut app = ready();
+    let (_, hits) = render(&mut app, 140, 30);
+    let nav_hit = |command| {
+        hits.iter()
+            .find(|(r, h)| r.y == 1 && matches!(h, Hit::Cmd(c) if *c == command))
+            .unwrap()
+            .0
+    };
+    let search = nav_hit(Command::Search);
+    let commands = nav_hit(Command::Commands);
+    assert_eq!((search.width, commands.width), (10, 12));
+    assert_eq!(search.right(), commands.x);
 }

@@ -253,8 +253,14 @@ fn project_tabs_keep_the_project_scope() {
         assert!(footer.starts_with(expected_footer), "{screen}");
 
         if view == View::Timeline {
-            assert!(screen.contains("ALPHA / TIMELINE"), "{screen}");
-            assert!(screen.contains("logs off"), "{screen}");
+            assert!(
+                screen.lines().nth(1).unwrap().contains("Times in UTC"),
+                "{screen}"
+            );
+            assert!(
+                !screen.lines().nth(1).unwrap().contains("logs off"),
+                "{screen}"
+            );
             assert!(screen.contains("Project timeline note."), "{screen}");
             assert!(!screen.contains("project-note"), "{screen}");
             press(&mut app, KeyCode::Char('i'));
@@ -276,7 +282,7 @@ fn project_tabs_keep_the_project_scope() {
             assert_eq!(args["task"], "T1");
             app.accept(id, Ok(Reply::Data(json!({"items":items}))));
             let (screen, _) = render(&mut app, 120, 40);
-            assert!(screen.contains("F filter · T1"), "{screen}");
+            assert!(screen.lines().nth(1).unwrap().contains("· T1"), "{screen}");
             assert!(footer_row(&screen).contains("tab next project"), "{screen}");
         }
     }
@@ -461,7 +467,7 @@ fn project_picker_leaves_only_the_selected_project_highlighted() {
             .collect::<Vec<_>>();
         positions.push((view, bars));
     }
-    assert_eq!(positions, [("2", vec![(1, 8)]), ("t", vec![(1, 8)])]);
+    assert_eq!(positions, [("2", vec![(1, 7)]), ("t", vec![(1, 7)])]);
 }
 
 #[test]
@@ -481,7 +487,7 @@ fn project_popup_preserves_page_cells_outside_the_panel() {
         assert!(app.project_popup());
         let (with_popup, hits) = render_buffer(&mut app, width, height, now);
 
-        assert_eq!(with_popup[(2, 3)].symbol(), "4");
+        assert_eq!(with_popup[(2, 2)].symbol(), "4");
         assert!(
             hits.iter().all(|(rect, hit)| {
                 matches!(hit, Hit::Binding(_)) || rect.right() <= panel_width
@@ -492,7 +498,7 @@ fn project_popup_preserves_page_cells_outside_the_panel() {
             .palette()
             .scrim(&mut scrimmed, Rect::new(0, 0, width, height - 1));
         for y in 0..height - 1 {
-            let first_visible = if y < 3 { 0 } else { panel_width };
+            let first_visible = if y < 2 { 0 } else { panel_width };
             for x in first_visible..width {
                 assert_overlay_preserves_cell(&scrimmed, &with_popup, x, y);
             }
@@ -829,7 +835,7 @@ mod start_directory {
             bar.contains("[ATL2") && !bar.contains("[All Projects]"),
             "{bar}"
         );
-        assert!(render(&mut app, 120, 36).0.contains("ATL2 / NEEDS YOU"));
+        assert!(render(&mut app, 120, 36).0.contains("1 Needs you"));
     }
 
     #[test]
@@ -1510,19 +1516,16 @@ mod unavailable_projects_beside_totals {
 
     #[test]
     fn the_view_totals_carry_the_unavailable_count_in_the_workspace_scope() {
-        for (key, heading) in [
-            ('2', "WORKSPACE / DECISIONS"),
-            ('4', "WORKSPACE / ALL TASKS"),
-            ('5', "WORKSPACE / ALL FLOWS"),
-        ] {
+        for key in ['2', '4', '5'] {
             let mut app = workspace_with_unreadable_projects(1);
             press(&mut app, KeyCode::Char(key));
-            let screen = render(&mut app, 160, 40).0;
-            let title = screen
-                .lines()
-                .find(|line| line.contains(heading))
-                .unwrap_or_else(|| panic!("{heading}: {screen}"));
-            assert!(title.contains("Unavailable projects: 1"), "{screen}");
+            for width in [60, 80, 160] {
+                let screen = render(&mut app, width, 40).0;
+                assert!(
+                    footer_row(&screen).contains("Unavailable projects: 1"),
+                    "{screen}"
+                );
+            }
         }
     }
 
@@ -1738,11 +1741,18 @@ mod several_unreadable_projects {
     fn the_header_drops_the_count_while_the_line_shows() {
         let mut app = workspace_with_unreadable_projects(3);
         let screen = render(&mut app, 160, 40).0;
-        let header = screen
-            .lines()
-            .find(|line| line.contains("WORKSPACE / NEEDS YOU"))
-            .unwrap_or_else(|| panic!("{screen}"));
-        assert!(!header.contains("Unavailable projects"), "{screen}");
+        assert!(
+            !screen
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains("Unavailable projects"),
+            "{screen}"
+        );
+        assert!(
+            !footer_row(&screen).contains("Unavailable projects"),
+            "{screen}"
+        );
     }
 
     #[test]
@@ -1929,11 +1939,7 @@ fn project_and_flow_segments_at_regular_and_short_heights() {
             app.load(false);
             let screen = render(&mut app, width, height).0;
             assert!(screen.contains("Waiting"), "{screen}");
-            assert_eq!(
-                screen.contains("Waiting 1"),
-                height == 15 || width >= 100,
-                "{screen}"
-            );
+            assert!(screen.contains("Waiting 1"), "{screen}");
         }
     }
 }

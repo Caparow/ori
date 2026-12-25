@@ -16,21 +16,21 @@ tui = runpy.run_path(str(tests / "check-tui.py"))
 
 def inspect(terminal, project, title, task=None):
     terminal.launch(project=project)
-    terminal.wait_row("Open", "All", "Archived", "f filter", footer=" shown · ")
+    terminal.wait_row("Open  All  Archived", footer=" shown · ")
     if task is not None:
         terminal.filter_tasks(task)
-        terminal.wait_row(f"f filter {task}", "x clear")
+        terminal.wait_row(f"· {task}", "x clear")
         terminal.wait_row(task, title[:20], "▌")
         terminal.keys("Enter")
     else:
-        terminal.click(title)
+        terminal.open_row(title)
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
 
 
 def inspector(terminal, admin, project, first, peer):
     inspect(terminal, project, "Inspect release")
     terminal.wait("Subtasks")
-    terminal.click("Verify transport")
+    terminal.open_row("Verify transport")
     terminal.wait("Transport checks")
     terminal.keys("a", "l")
     terminal.wait(f"Link {first} to another task")
@@ -42,7 +42,7 @@ def inspector(terminal, admin, project, first, peer):
     terminal.keys("C-s")
     terminal.wait("Link added.")
     terminal.wait("Blocked by " + peer)
-    terminal.click("Blocked by " + peer)
+    terminal.open_row("Blocked by " + peer)
     terminal.wait("Review peer evidence")
     assert admin.call("task_links", project=project, task=first)["items"] == [
         {"source": peer, "target": first, "relation": "block"}
@@ -50,7 +50,7 @@ def inspector(terminal, admin, project, first, peer):
     terminal.wait("Blocks " + first)
     terminal.keys("Home")
     terminal.wait_row("▌", "Blocks " + first)
-    terminal.keys("x")
+    terminal.keys("u")
     terminal.wait("Remove this link?")
     terminal.keys("Enter")
     terminal.wait("Removed the link")
@@ -113,7 +113,7 @@ def archive(terminal, admin, project, task, child):
     terminal.launch(project=project)
     terminal.wait("Peer inspection")
     terminal.keys("X")
-    terminal.click("Inspect release")
+    terminal.open_row("Inspect release")
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
     terminal.keys("a")
     terminal.wait("Restore branch")
@@ -129,12 +129,12 @@ def archive(terminal, admin, project, task, child):
     terminal.ready("Inspect release")
     terminal.wait("Peer inspection")
     terminal.filter_tasks("Transport checks")
-    terminal.wait_row("f filter Transport checks", "x clear")
+    terminal.wait_row("· Transport checks", "x clear")
     terminal.wait_row(child, "Verify transport")
     terminal.keys("x")
     terminal.wait("Peer inspection")
     terminal.filter_tasks("Transport checks")
-    terminal.wait_row("f filter Transport checks", "x clear")
+    terminal.wait_row("· Transport checks", "x clear")
     terminal.wait_row(child, "Verify transport")
     terminal.keys("f")
     terminal.wait("apply filters")
@@ -156,7 +156,7 @@ def link_and_note(terminal, admin, fixture):
                targets=[other], author=tui["OWNER"])
     inspect(terminal, project, "Release the harbour beacon", root)
     tui["select_link"](terminal, other)
-    terminal.keys("x")
+    terminal.keys("u")
     confirmation = terminal.wait("Remove this link?")
     assert confirmation.splitlines()[-1].strip() == "enter remove link · esc keep · ? keys", confirmation
     terminal.keys("Enter")
@@ -177,14 +177,14 @@ def link_and_note(terminal, admin, fixture):
     assert event(admin, project, root, "task_link")["type"] == "task_link"
 
     tui["select_link"](terminal, peer)
-    terminal.keys("x")
+    terminal.keys("u")
     assert "enter remove link · esc keep · ? keys" in terminal.wait("Remove this link?")
     terminal.keys("Escape")
     terminal.gone("Remove this link?")
     terminal.keys("Escape")
-    assert f"f filter {root}" in terminal.wait_row("f filter ", root)
+    assert f"· {root}" in terminal.wait_row("· ", root)
 
-    terminal.click("Release the harbour beacon")
+    terminal.open_row("Release the harbour beacon")
     terminal.wait("Next step")
     tui["select_link"](terminal, peer)
     terminal.keys("a")
@@ -195,7 +195,7 @@ def link_and_note(terminal, admin, fixture):
     assert "Archive is not available yet:" in archive, archive
     terminal.keys("Escape")
     tui["select_link"](terminal, peer)
-    terminal.keys("x")
+    terminal.keys("u")
     terminal.wait("Remove this link?")
     terminal.keys("Enter")
     terminal.wait(f"Removed the link blocked by {peer} from {root}.")
@@ -288,7 +288,7 @@ def artifacts(terminal, admin, fixture, directory):
     stored = files["stored"]
     for entry in (stored, files["url"], files["path"]):
         assert entry["name"] in screen, screen
-    terminal.click(stored["name"])
+    terminal.open_row(stored["name"])
     plain = terminal.wait("Revisions   2")
     assert "Stored file" in plain and "i details" in plain, plain
     tui["check_capture"](plain, fixture, 120)
@@ -305,22 +305,22 @@ def artifacts(terminal, admin, fixture, directory):
     assert sha256(destination.read_bytes()).hexdigest() == current["sha256"]
     terminal.keys("Escape")
     terminal.wait("Read-only here. Agents store and link files over MCP or the CLI.")
-    terminal.click(files["url"]["name"])
+    terminal.open_row(files["url"]["name"])
     screen = terminal.wait_row("Location", "https://example.test/charts/beacon", full_screen=True)
     assert "s save a copy" not in screen, screen
     terminal.keys("Escape")
     terminal.wait("Read-only here. Agents store and link files over MCP or the CLI.")
     terminal.keys("Escape")
-    terminal.wait(f"f filter {root}")
+    terminal.wait(f"· {root}")
     terminal.keys("A")
     screen = terminal.wait(files["project"]["name"])
     assert any(all(tab in line for tab in ("Tasks", "Decisions", "Timeline", "Files"))
                for line in screen.splitlines()), screen
     terminal.keys("4")
-    terminal.wait(f"f filter {root}")
+    terminal.wait(f"· {root}")
     terminal.keys("A")
     terminal.wait(files["project"]["name"])
-    terminal.click(files["project"]["name"])
+    terminal.open_row(files["project"]["name"])
     screen = terminal.wait_row("Owner", "project", full_screen=True)
     tui["check_task_controls"](screen)
 
@@ -386,7 +386,7 @@ def status_and_archive(terminal, admin, fixture):
     terminal.launch(project=project)
     terminal.project_ready()
     terminal.keys("X")
-    terminal.click("Retire the old foghorn")
+    terminal.open_row("Retire the old foghorn")
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
     terminal.keys("a")
     terminal.wait("Restore branch")

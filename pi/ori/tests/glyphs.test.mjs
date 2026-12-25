@@ -30,11 +30,11 @@ test("task rows show the status word without its glyph and the glyph in brackets
   const view = ui(t, fx);
   await view.ready("Stuck");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   const wide = listPane(view, 106);
   assert(wide.some(line => line.includes("Blocked") && !line.includes("■")), wide.join("\n"));
   assert(wide.some(line => line.includes("◌ Stuck")), wide.join("\n"));
-  assert(listPane(view, 30).some(line => line.includes("Stuck") && line.includes("[■]")), listPane(view, 30).join("\n"));
+  assert(listPane(view, 28).some(line => line.includes("Stuck") && line.includes("[■]")), listPane(view, 28).join("\n"));
   const narrow = listPane(view, 34);
   assert(narrow.some(line => /\[○\]/.test(line)), narrow.join("\n"));
   assert(narrow.every(line => !/ ○\s*$/.test(line)), narrow.join("\n"));
@@ -47,7 +47,7 @@ test("decision rows keep their glyph and word and never take the bracket form", 
   const view = ui(t, fx);
   await view.ready("Which way?");
   view.send("2");
-  await view.ready("[Decisions]");
+  await view.ready("[2 Decisions]");
   for (const width of [106, 40, 30]) {
     const lines = listPane(view, width);
     assert(!lines.some(line => line.includes("[?]")), width + "\n" + lines.join("\n"));
@@ -103,7 +103,7 @@ test("a truecolor terminal on the system theme glows roles that have no RGB colo
   const view = ui(t, fx, { animate: true, clock, theme });
   await view.ready("Stuck");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   const frames = [];
   for (let i = 0; i < 4; i++) {
     frames.push(view.pane.render(106).join("\n"));
@@ -124,7 +124,7 @@ test("on a 256-colour terminal a glowing mark on the selected row leaves the tit
   const view = ui(t, fx, { animate: true, clock, theme: fakeTheme("256color") });
   await view.ready("Waiting task");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   const boldAt = (line, at) => {
     let bold = false;
     for (const [code] of line.slice(0, at).matchAll(/\x1b\[(\d+(?:;\d+)*)m/g)) {
@@ -152,7 +152,7 @@ test("running spins, waiting glows, and the timer runs only while one is on scre
   const view = ui(t, fx, { animate: true, clock, theme: animatedTheme });
   await view.ready("Running task");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   view.send(down);
   assert.equal(clock.callbacks.length, 1);
   assert.equal(clock.intervals[0], ANIMATION_INTERVAL_MS);
@@ -186,7 +186,7 @@ test("no timer runs without an animated state or with animation off", async t =>
   const still = ui(t, fx, { animate: false, clock: off });
   await still.ready("Running task");
   still.send("4");
-  await still.ready("[Tasks]");
+  await still.ready("[4 Tasks]");
   assert.equal(off.callbacks.length, 0);
   assert(listPane(still, 106).some(line => line.includes("● Running task")));
 });

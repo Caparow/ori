@@ -215,21 +215,41 @@ fn the_waiting_flow_mark_glows_in_four_steps_on_a_truecolor_theme() {
 }
 
 #[test]
-fn the_word_of_a_blocked_task_glows_with_the_clock_and_stays_still_without_it() {
+fn only_the_glyph_of_a_blocked_task_glows() {
     let theme = theme::Theme::Dark;
-    let word = |frame: Option<u64>| {
+    let fg = |width, frame, muted, needle: &str, offset: usize| {
         let mut app = flow_app("absent", "blocked");
-        if let Some(frame) = frame {
-            app.animation = Animation::at_frame(frame);
-        }
-        row_cell(&mut app, theme, "Blocked", 0).1.fg
+        app.rows[1]["context"] = json!(muted);
+        app.animation = Animation::at_frame(frame);
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, width, 30, jiff::Timestamp::UNIX_EPOCH, theme);
+        buffer
+            .content()
+            .chunks(usize::from(width))
+            .find_map(|row| {
+                let text: String = row.iter().map(|c| c.symbol()).collect();
+                if !text.contains("T1") {
+                    return None;
+                }
+                let at = text.find(needle)?;
+                Some(row[text[..at].chars().count() + offset].style().fg)
+            })
+            .unwrap_or_else(|| panic!("missing status {needle}"))
     };
-    assert_ne!(word(Some(0)), word(Some(2)));
-    assert_eq!(
-        word(Some(2)),
-        theme.palette().style(theme::Role::Failure).fg
-    );
-    assert_eq!(word(None), theme.palette().style(theme::Role::Failure).fg);
+    let failure = theme.palette().style(theme::Role::Failure).fg;
+    for (width, needle, pulse, still) in [(80, "■ Blocked", 0, 2), (40, "[■]", 1, 0)] {
+        assert_ne!(
+            fg(width, 0, false, needle, pulse),
+            fg(width, 2, false, needle, pulse)
+        );
+        for frame in 0..=2 {
+            assert_eq!(fg(width, frame, false, needle, still), failure);
+            assert_eq!(
+                fg(width, frame, true, needle, pulse),
+                theme.palette().style(theme::Role::Muted).fg
+            );
+        }
+    }
 }
 
 #[test]
@@ -435,7 +455,7 @@ fn project_tree_uses_text_markers_for_attention() {
         .lines()
         .find(|line| line.contains("ALP-T-2"))
         .unwrap();
-    assert!(row.contains("Blocked") && !row.contains("■"), "{row}");
+    assert!(row.contains("■ Blocked"), "{row}");
     assert!(
         row.contains("High") && !row.trim_start().starts_with('!'),
         "{row}"
@@ -459,10 +479,7 @@ fn project_tree_keeps_ids_status_and_frame_05_title() {
             .lines()
             .find(|line| line.contains("▌") && line.contains("BCN-D-7"))
             .unwrap_or_else(|| panic!("{width}: {screen}"));
-        assert!(
-            row.contains("Blocked") && !row.contains("■"),
-            "{width}: {row}"
-        );
+        assert!(row.contains("■ Blocked"), "{width}: {row}");
         if matches!(width, 80 | 120) {
             assert!(row.contains(title), "{width}: {row}");
         }
@@ -603,7 +620,7 @@ fn project_tree_packs_markers_as_in_frame_05() {
             let column = |row: &str, word: &str| row.find(word).map(|at| row[..at].chars().count());
             assert_eq!(
                 column(&needs, "In progress"),
-                column(&defect, "Blocked"),
+                column(&defect, "■ Blocked"),
                 "{needs}"
             );
             assert!(needs.trim_end().ends_with("In progress"));
@@ -676,15 +693,13 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
     assert_eq!(app.selected()["id"], "BCN-T-8");
     let (buf, _) = render_buffer(&mut app, 80, 24, jiff::Timestamp::UNIX_EPOCH);
     let screen = render(&mut app, 80, 24).0;
-    assert_eq!(
-        screen
-            .lines()
-            .last()
-            .unwrap()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "),
-        "→/enter open · tab next project · ? keys 2 match, ancestors dimmed"
+    let footer = footer_row(&screen);
+    assert!(
+        footer.contains("→/enter open")
+            && footer.contains("ancestors dimmed")
+            && footer.contains("/ search")
+            && footer.contains(": commands"),
+        "{screen}"
     );
     for (title, dimmed) in [
         ("Release the harbour beacon", true),
@@ -964,10 +979,20 @@ fn tree_expansion_during_refresh_loads_visible_children() {
     assert_tree_selection(&mut app, "B", "Extra");
 }
 #[test]
-fn project_filter_follows_archived_by_four_spaces() {
+fn band2_shows_segments_and_only_active_task_filters() {
     let mut app = ready();
     let screen = render(&mut app, 80, 24).0;
-    assert!(screen.contains("Archived  f filter"), "{screen}");
+    let bar = screen.lines().nth(1).unwrap();
+    assert!(
+        bar.contains("Open  All  Archived") && !bar.contains("f filter"),
+        "{screen}"
+    );
+    app.loc.owner = json!({"text":"beacon"});
+    let screen = render(&mut app, 80, 24).0;
+    assert!(
+        screen.lines().nth(1).unwrap().contains("beacon"),
+        "{screen}"
+    );
 }
 #[test]
 fn initial_expanded_branches_appear_together() {
@@ -1402,7 +1427,7 @@ fn all_tasks_aligns_status_chips() {
                 "selection at {x}"
             );
         }
-        for chip in ["In progress", "Blocked"] {
+        for chip in ["In progress", "■ Blocked"] {
             let row = screen
                 .lines()
                 .map(|l| l.split('│').next().unwrap())
@@ -1610,6 +1635,12 @@ fn leaf_row_footer_omits_fold() {
         "{}",
         footer(&mut leaf)
     );
+    leaf.rows[0]["parent"] = json!("T0");
+    let parent = render(&mut leaf, 80, 24).0;
+    assert!(
+        footer_row(&parent).contains("← parent") && !footer_row(&parent).contains("←→ fold"),
+        "{parent}"
+    );
     let mut branch = arrow_navigation_tree(true);
     assert!(
         footer(&mut branch).contains("←→ fold"),
@@ -1654,8 +1685,8 @@ mod all_tasks_project_order {
     }
 
     #[test]
-    fn flow_segment_counts_start_at_one_hundred_columns() {
-        for (width, counted) in [(99, false), (100, true)] {
+    fn flow_segment_counts_shorten_at_eighty_columns() {
+        for (width, counted) in [(80, false), (100, true)] {
             let mut app = ready();
             app.loc.project = None;
             app.set_view(app::View::AllFlows(app::FlowSegment::Active));
@@ -1663,9 +1694,9 @@ mod all_tasks_project_order {
             app.overview.as_mut().unwrap().flows = vec![flow.clone()];
             app.rows = vec![flow];
             let screen = render(&mut app, width, 30).0;
-            let bar = screen.lines().nth(2).unwrap();
+            let bar = screen.lines().nth(1).unwrap();
             let count = bar
-                .split("Active ")
+                .split("Running ")
                 .nth(1)
                 .and_then(|rest| rest.chars().next())
                 .filter(char::is_ascii_digit);
@@ -1713,4 +1744,97 @@ mod archived_root {
             "{screen}"
         );
     }
+}
+
+#[test]
+fn archived_tree_row_does_not_duplicate_or_show_actions_hint() {
+    let mut app = ready();
+    let action_count = |app: &App| {
+        bindings::hints(app)
+            .into_iter()
+            .filter(|b| b.action == bindings::Action::Actions)
+            .count()
+    };
+    assert_eq!(action_count(&app), 1);
+    app.rows[0]["archived"] = json!(true);
+    assert_eq!(action_count(&app), 0);
+}
+
+#[test]
+fn tree_guides_terminate_branches_and_respect_project_boundaries() {
+    let mut app = ready();
+    let row =
+        |id, depth| json!({"id":id,"depth":depth,"title":id,"project":PROJECT,"status":"planned"});
+    app.rows = vec![
+        row("Root", 0),
+        row("Branch", 1),
+        row("Leaf1", 2),
+        row("Leaf2", 2),
+        row("Last", 1),
+        row("Child", 2),
+    ];
+    let text = render(&mut app, 100, 30).0;
+    for pattern in [
+        "├ · Branch",
+        "│ ├ · Leaf1",
+        "│ └ · Leaf2",
+        "└ · Last",
+        "  └ · Child",
+    ] {
+        assert!(text.contains(pattern), "{pattern}: {text}");
+    }
+    app.rows
+        .push(json!({"depth":2,"title":"Load more","project":PROJECT}));
+    assert!(render(&mut app, 100, 30).0.contains("  ├ · Child"));
+    app.loc.project = None;
+    app.set_view(View::AllTasks(app::TaskFilter::Current));
+    app.rows[6]["project"] = json!("/work/Beta");
+    assert!(render(&mut app, 100, 30).0.contains("  └ · Child"));
+}
+
+#[test]
+fn tree_depth_caps_at_ten_with_connector_depth_tag() {
+    let mut app = ready();
+    let row = |id, depth, has_children| json!({"id":id,"depth":depth,"title":id,"status":"planned","has_children":has_children,"expanded":has_children});
+    app.rows = vec![
+        row("T17", 17, false),
+        row("T11", 11, true),
+        row("T10", 10, true),
+        row("T12a", 12, false),
+        row("T12b", 12, false),
+        row("T100", 100, false),
+    ];
+    let text = render(&mut app, 100, 30).0;
+    for pattern in [
+        "└ ▾ T10",
+        "└11 ▾ T11",
+        "└17 · T17",
+        "├12 · T12a",
+        "└100 · T100",
+    ] {
+        assert!(text.contains(pattern), "{pattern}: {text}");
+    }
+    let column = |s: &str| {
+        let line = text.lines().find(|line| line.contains(s)).unwrap();
+        line[..line.find(s).unwrap()].chars().count()
+    };
+    assert_eq!(column("· T17"), 4 + 24);
+    assert_eq!(column("· T100"), 4 + 25);
+    let narrow = render(&mut app, 55, 30).0;
+    assert!(narrow.contains("T100"), "{narrow}");
+}
+
+#[test]
+fn disclosure_hit_covers_three_cells_without_overlapping_id_or_selection_bar() {
+    let mut app = arrow_navigation_tree(true);
+    let (buffer, hits) = render_buffer(&mut app, 120, 30, jiff::Timestamp::UNIX_EPOCH);
+    let toggle = hits
+        .iter()
+        .find(|(_, h)| matches!(h, Hit::TreeToggle(0)))
+        .unwrap()
+        .0;
+    assert_eq!(toggle.width, 3);
+    assert_eq!(buffer[(toggle.x + 1, toggle.y)].symbol(), "▸");
+    assert_eq!(buffer[(toggle.right(), toggle.y)].symbol(), "T");
+    assert!(toggle.x > 1);
 }

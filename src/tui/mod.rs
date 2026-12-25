@@ -58,20 +58,27 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
     }
     match hit {
         Hit::Scope(index) => app.select_scope(index),
+        Hit::Projects => app.toggle_projects(),
+        Hit::CycleSegment => app.cycle_segment(1)?,
+        Hit::Label => unreachable!("labels are not clickable"),
         Hit::TreeToggle(i) => app.tree_disclosure(i)?,
         Hit::FlowSegment(i) => app.show_flow_segment(i),
         Hit::Inspector(action) => app.inspector_action(action)?,
         Hit::InspectorIndex(index) => {
             let ins = app.inspector.as_mut().unwrap();
-            if ins.index != index {
-                ins.timeline_details = false;
-            }
-            ins.missing_selection = None;
-            ins.index = index;
-            ins.work_selected = true;
-            let action = ins.actions().nth(index);
-            if let Some(action) = action {
-                app.inspector_action(action)?;
+            let already_selected =
+                ins.index == index && (ins.tab != app::TaskTab::Work || ins.work_selected);
+            if already_selected {
+                if let Some(action) = ins.actions().nth(index) {
+                    app.inspector_action(action)?;
+                }
+            } else {
+                if ins.index != index {
+                    ins.timeline_details = false;
+                }
+                ins.missing_selection = None;
+                ins.index = index;
+                ins.work_selected = true;
             }
         }
         Hit::Cmd(key) => app.activate(key)?,
@@ -80,7 +87,14 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
         }
         Hit::Command(index) => app.run_command(index)?,
         Hit::Menu(index) => choose_menu(app, index)?,
-        Hit::Open(index) | Hit::Preview(index) => {
+        Hit::Open(index) => {
+            let open = app.on_decision_card() || index == app.loc.index;
+            app.select_row(index);
+            if open {
+                app.open()?;
+            }
+        }
+        Hit::Preview(index) => {
             app.select_row(index);
             app.open()?;
         }
@@ -144,6 +158,7 @@ enum Command {
     Answer,
     Reopen,
     ToggleLogs,
+    ToggleDetails,
     Context,
 }
 
@@ -450,6 +465,7 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.move_by(delta);
             }
         }
+        Action::ToggleDetails => app.toggle_details(),
         Action::Segment(delta) => app.cycle_segment(delta)?,
         Action::Tab(delta) => app.cycle_tab(delta)?,
         Action::Arrow(right) => app.arrow(right)?,

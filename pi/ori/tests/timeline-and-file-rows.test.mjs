@@ -19,7 +19,7 @@ test("the timeline lists day headings", async t => {
   const view = ui(t, fx);
   await view.ready("Work");
   view.send("3");
-  await view.ready("[Timeline]");
+  await view.ready("[3 Timeline]");
   await view.ready("Today");
 });
 
@@ -137,7 +137,7 @@ test("narrow rows keep the status chip when it fits and never lose the title", a
   const view = ui(t, fx, { currentProject: () => undefined });
   await view.ready("Inspect the harbour wall");
   view.send("4");
-  await view.ready("[All tasks]");
+  await view.ready("[4 Tasks]");
   for (const width of [48, 60, 80]) {
     const line = view.pane.render(width).find(text => text.includes("FIRETETHER") || text.includes("FIRETET"));
     assert(line, view.pane.render(width).join("\n"));

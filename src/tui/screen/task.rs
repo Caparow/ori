@@ -162,7 +162,9 @@ impl Row {
                 Self::parts(parts)
             }
             Some(InspectorAction::OlderNotes) => Self::muted(entry.text),
-            None => Self::parts(vec![part(entry.text, Role::Accent)]),
+            Some(InspectorAction::Tab(_)) | None => {
+                Self::parts(vec![part(entry.text, Role::Accent)])
+            }
             _ => Self::plain(entry.text),
         };
         if entry.action.is_some() {
@@ -511,7 +513,8 @@ pub(super) fn history_details(
         detail.insert_str(end, &format!("\n{body}"));
     }
     format!(
-        "Technical details\n{}\n{detail}",
+        "Technical details ({})\n{}\n{detail}",
+        time.zone_name(now),
         time.exact_with_utc(event_time)
     )
 }
@@ -703,14 +706,14 @@ fn break_between_facts(facts: &[String], width: usize) -> Vec<Row> {
     lines.into_iter().map(Row::muted).collect()
 }
 
-/// The glyph and word parts of the state line, which glow together.
-const STATE_PARTS: std::ops::Range<usize> = 1..3;
+/// The glyph part of the state line, which glows alone.
+const STATE_PARTS: std::ops::Range<usize> = 1..2;
 
 fn flow(
     time: &super::super::time::LocalTime,
     (animation, animated_on_screen): (crate::tui::animation::Animation, &std::cell::Cell<bool>),
     task: &Inspector,
-    _now: Timestamp,
+    now: Timestamp,
     width: u16,
 ) -> Vec<Row> {
     let status = &task.flow;
@@ -817,9 +820,10 @@ fn flow(
     let suffix = if task.next.is_null() { "" } else { "+" };
     let mut heading = Row::heading(FLOW_TIMELINE_HEADING);
     heading.section = Some(FLOW_TIMELINE_HEADING.into());
-    heading
-        .parts
-        .push(part(format!("  {}{suffix}", events.len()), Role::Muted));
+    heading.parts.push(part(
+        format!("  {}{suffix}  ·  {}", events.len(), time.label(now, width)),
+        Role::Muted,
+    ));
     rows.push(heading);
     let latest_wait = events
         .iter()
@@ -1208,14 +1212,15 @@ fn file_details(
         )),
         Row::heading(text(&row["name"])),
         Row::muted(format!(
-            "{kind}{} · updated by {} {}",
+            "{kind}{} · updated by {} {} · {}",
             if row["size"].is_u64() {
                 format!(" · {}", file_size(row))
             } else {
                 String::new()
             },
             author_label(&published["author"]),
-            age(&published["recorded_at"], now)
+            age(&published["recorded_at"], now),
+            time.zone_name(now)
         )),
         Row::plain(""),
         Row::parts(vec![
@@ -1276,8 +1281,16 @@ fn file_details(
     rows
 }
 
-fn log(task: &Inspector, time: &super::super::time::LocalTime) -> Vec<Row> {
+fn log(
+    task: &Inspector,
+    time: &super::super::time::LocalTime,
+    now: Timestamp,
+    width: u16,
+) -> Vec<Row> {
     let mut rows = Vec::new();
+    if !task.questions.is_empty() {
+        rows.push(Row::muted(time.label(now, width)));
+    }
     for (index, event) in task.questions.iter().enumerate() {
         if index != 0 {
             rows.push(Row::plain(""));
@@ -1564,24 +1577,6 @@ pub(super) fn render(
     } else {
         head(frame, &mut area, task, &project, p, now)
     };
-    if is_short(frame.area()) {
-        let labels = task
-            .tabs()
-            .into_iter()
-            .map(|tab| (tab, task.tab_label(tab)))
-            .collect::<Vec<_>>();
-        let tabs = labels
-            .iter()
-            .map(|(tab, name)| {
-                (
-                    name.as_str(),
-                    Hit::Inspector(InspectorAction::Tab(*tab)),
-                    *tab == task.tab,
-                )
-            })
-            .collect::<Vec<_>>();
-        tab_buttons(2, frame, take_rows(&mut area, 1), &tabs, hits, p);
-    }
     let status_panel = if let super::Mode::Form(form) = &app.mode
         && form.is_write(super::TaskWrite::Status)
         && !background
@@ -1770,7 +1765,7 @@ pub(super) fn render(
             now,
             area.width,
         ),
-        TaskTab::Log => log(task, &app.time),
+        TaskTab::Log => log(task, &app.time, now, area.width),
         TaskTab::Decisions => {
             let mut index = 0;
             if task.questions.is_empty() {

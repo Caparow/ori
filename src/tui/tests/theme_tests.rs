@@ -141,46 +141,46 @@ fn every_design_contrast_pair_meets_its_ratio() {
         (
             theme::Theme::Light,
             [
-                on_layers(Text, [15.00, 16.38, 13.32]),
-                on_layers(Ident, [7.85, 8.57, 6.97]),
-                on_layers(Muted, [5.41, 5.91, 4.81]),
-                on_layers(Accent, [5.60, 6.12, 4.98]),
-                on_layers(Progress, [5.97, 6.52, 5.30]),
-                on_layers(Needs, [7.56, 8.26, 6.71]),
-                on_layers(Failure, [6.00, 6.55, 5.33]),
-                on_layers(Attention, [5.50, 6.00, 4.88]),
-                on_layers(Success, [5.83, 6.37, 5.18]),
+                on_layers(Text, [15.19, 16.83, 13.83]),
+                on_layers(Ident, [8.08, 8.95, 7.35]),
+                on_layers(Muted, [5.86, 6.49, 5.33]),
+                on_layers(Accent, [6.08, 6.73, 5.53]),
+                on_layers(Progress, [5.96, 6.60, 5.42]),
+                on_layers(Needs, [7.31, 8.09, 6.65]),
+                on_layers(Failure, [5.55, 6.14, 5.05]),
+                on_layers(Attention, [6.09, 6.74, 5.54]),
+                on_layers(Success, [5.62, 6.22, 5.11]),
             ]
             .concat()
             .into_iter()
             .chain([
-                (SelectionText, Selection, 17.82),
-                (Guide, Canvas, 3.34),
-                (Guide, Surface, 3.65),
-                (CursorEdge, Canvas, 3.83),
+                (SelectionText, Selection, 13.34),
+                (Guide, Canvas, 3.79),
+                (Guide, Surface, 4.19),
+                (CursorEdge, Canvas, 5.55),
             ])
             .collect(),
         ),
         (
             theme::Theme::Dark,
             [
-                on_layers(Text, [14.00, 12.20, 10.03]),
-                on_layers(Ident, [9.85, 8.59, 7.06]),
-                on_layers(Muted, [7.24, 6.30, 5.19]),
-                on_layers(Accent, [9.31, 8.11, 6.67]),
-                on_layers(Progress, [8.09, 7.05, 5.80]),
-                on_layers(Needs, [8.32, 7.25, 5.96]),
-                on_layers(Failure, [7.17, 6.25, 5.14]),
-                on_layers(Attention, [10.25, 8.93, 7.34]),
-                on_layers(Success, [9.15, 7.97, 6.56]),
+                on_layers(Text, [17.08, 15.01, 12.26]),
+                on_layers(Ident, [11.54, 10.14, 8.28]),
+                on_layers(Muted, [8.27, 7.27, 5.94]),
+                on_layers(Accent, [8.08, 7.10, 5.80]),
+                on_layers(Progress, [9.27, 8.14, 6.65]),
+                on_layers(Needs, [8.16, 7.17, 5.85]),
+                on_layers(Failure, [7.29, 6.41, 5.23]),
+                on_layers(Attention, [13.11, 11.52, 9.41]),
+                on_layers(Success, [11.51, 10.11, 8.26]),
             ]
             .concat()
             .into_iter()
             .chain([
-                (SelectionText, Selection, 10.21),
-                (Guide, Canvas, 3.94),
-                (Guide, Surface, 3.44),
-                (CursorEdge, Canvas, 10.25),
+                (SelectionText, Selection, 12.17),
+                (Guide, Canvas, 4.76),
+                (Guide, Surface, 4.19),
+                (CursorEdge, Canvas, 13.11),
             ])
             .collect(),
         ),
@@ -194,10 +194,10 @@ fn every_design_contrast_pair_meets_its_ratio() {
                 expected,
                 "{theme:?} {fg:?} on {bg:?}"
             );
-            let minimum = if matches!(fg, Guide | CursorEdge) {
-                MINIMUM_INDICATOR_CONTRAST
-            } else {
-                MINIMUM_TEXT_CONTRAST
+            let minimum = match fg {
+                Guide | CursorEdge => MINIMUM_INDICATOR_CONTRAST,
+                SelectionText => 7.0,
+                _ => MINIMUM_TEXT_CONTRAST,
             };
             assert!(ratio >= minimum, "{theme:?} {fg:?} on {bg:?} {ratio}");
         }
@@ -620,7 +620,8 @@ fn review_role_and_column_contracts() {
                 .iter()
                 .find_map(|(rect, hit)| matches!(hit, Hit::TreeToggle(1)).then_some(*rect))
                 .unwrap();
-            assert_eq!(buffer[(toggle.x, toggle.y)].symbol(), "▾");
+            assert_eq!(toggle.width, 3);
+            assert_eq!(buffer[(toggle.x + 1, toggle.y)].symbol(), "▾");
             assert!(row.contains((toggle.x, toggle.y).into()));
             let mut app = ready();
             press(&mut app, KeyCode::Char('N'));
@@ -727,9 +728,9 @@ fn modal_background_has_reference_scrim() {
         rgb_of(before[canvas].bg),
         rgb(palette.style(theme::Role::Canvas).bg)
     );
-    // Scrim: (c * 45 + overlay * 55 + 50) / 100 toward #0d1117.
-    assert_eq!(rgb_of(after[surface].bg), [0x15, 0x1b, 0x24]);
-    assert_eq!(rgb_of(after[canvas].bg), [0x11, 0x16, 0x1d]);
+    // Scrim: (c * 44 + overlay * 56 + 50) / 100 toward #070b1c.
+    assert_eq!(rgb_of(after[surface].bg), [0x0c, 0x12, 0x2b]);
+    assert_eq!(rgb_of(after[canvas].bg), [0x08, 0x0d, 0x20]);
     assert_eq!(after[surface].symbol(), before[surface].symbol());
     let text = rgb(palette.style(theme::Role::Text).fg);
     let column = |x: u16| (0..before.area.height).map(move |y| (x, y));
@@ -737,7 +738,31 @@ fn modal_background_has_reference_scrim() {
         .flat_map(column)
         .find(|&cell| rgb_of(before[cell].fg) == text)
         .expect("text cell outside the modal");
-    assert_eq!(rgb_of(after[text_cell].fg), [0x6c, 0x72, 0x79]);
+    assert_eq!(rgb_of(after[text_cell].fg), [0x6d, 0x71, 0x80]);
+}
+
+#[test]
+fn empty_workspace_scope_bar_uses_canvas_at_80_by_24() {
+    use theme::Role;
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    overview_reply(
+        &mut app,
+        json!({"projects": [], "counts": {"attention": 0, "open_decisions": 0, "blocked": 0}}),
+        vec![],
+    );
+    for theme in [theme::Theme::Light, theme::Theme::Dark] {
+        let palette = theme.palette();
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, 80, 24, jiff::Timestamp::UNIX_EPOCH, theme);
+        for x in 0..80 {
+            assert_eq!(
+                Some(buffer[(x, 0)].bg),
+                palette.style(Role::Canvas).bg,
+                "{theme:?} scope bar at column {x}"
+            );
+        }
+        assert_eq!(Some(buffer[(0, 1)].bg), palette.style(Role::Bar).bg);
+    }
 }
 
 #[test]
@@ -860,13 +885,43 @@ mod quantisation {
     }
 
     #[test]
+    fn glow_phases_hold_non_text_contrast_and_distinct_steps() {
+        use crate::tui::animation::Glow;
+        for theme in [theme::Theme::Light, theme::Theme::Dark] {
+            let palette = theme.palette_for(false);
+            for state in [Failure, Attention, Needs] {
+                let steps = [Glow::Dim, Glow::Mid, Glow::Bright]
+                    .map(|phase| rgb(palette.glow(state, phase).fg));
+                assert_ne!(steps[0], steps[1]);
+                assert_ne!(steps[0], steps[2]);
+                assert_ne!(steps[1], steps[2]);
+                for layer in [Surface, Canvas] {
+                    let bg = rgb(palette.style(layer).bg);
+                    for fg in steps {
+                        assert!(
+                            contrast(fg, bg) >= MINIMUM_INDICATOR_CONTRAST,
+                            "{theme:?} {state:?} {layer:?}: {fg:?}"
+                        );
+                    }
+                }
+                let [dim, mid, bright] = steps.map(colour_find_rgb);
+                assert_ne!(dim, bright, "{theme:?} {state:?}");
+                if matches!(theme, theme::Theme::Dark) {
+                    assert_ne!(dim, mid, "{theme:?} {state:?}");
+                    assert_ne!(mid, bright, "{theme:?} {state:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rgb_palettes_survive_xterm_256_quantisation() {
         for theme in [theme::Theme::Dark, theme::Theme::Light] {
             let layers = LAYERS.map(|role| quantised(role, theme, false));
             assert_eq!(
                 layers,
                 match theme {
-                    theme::Theme::Dark => [234, 235, 237],
+                    theme::Theme::Dark => [233, 235, 237],
                     _ => [255, 231, 254],
                 },
                 "{theme:?} layers"
@@ -981,4 +1036,31 @@ fn one_flow_badge_everywhere() {
         !screen.contains("RUNNING") && !screen.contains("Flow running"),
         "{screen}"
     );
+}
+
+#[test]
+fn no_color_falls_back_rgb_themes_to_terminal_attributes() {
+    use ratatui::{buffer::Buffer, style::Modifier};
+    use theme::Role::*;
+    for theme in [theme::Theme::Light, theme::Theme::Dark] {
+        assert!(!theme.palette_for(false).terminal_theme());
+        let palette = theme.palette_for(true);
+        assert!(palette.terminal_theme());
+        assert!(
+            palette
+                .style(Selection)
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(palette.style(Muted).add_modifier.contains(Modifier::DIM));
+        let area = Rect::new(0, 0, 2, 2);
+        let before = Buffer::with_lines(["ab", "cd"]);
+        let mut after = before.clone();
+        palette.scrim(&mut after, area);
+        for (before, after) in before.content().iter().zip(after.content()) {
+            assert_eq!(before.fg, after.fg);
+            assert_eq!(before.bg, after.bg);
+            assert!(after.modifier.contains(Modifier::DIM));
+        }
+    }
 }

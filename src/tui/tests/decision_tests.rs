@@ -1182,7 +1182,7 @@ fn card_narrow_asker() {
     let mut app = crowded_card();
     app.loc.owner["id"] = json!("BCN-D-3");
     app.loc.owner["asker"] = json!({"kind":"agent","agent":"tide-reviewer"});
-    let screen = render(&mut app, 28, 9).0;
+    let screen = render(&mut app, 28, 10).0;
     assert!(screen.contains("asked by tide-…"), "{screen}");
 }
 
@@ -1194,7 +1194,7 @@ fn card_narrow_markers() {
     app.loc.owner["options"] = json!(vec!["Lamp"; 25]);
     for index in [0, 14] {
         app.scroll = index;
-        let screen = render(&mut app, 28, 9).0;
+        let screen = render(&mut app, 28, 10).0;
         assert!(
             screen
                 .lines()
@@ -1211,7 +1211,7 @@ fn card_single_remaining_option() {
     app.loc.owner["chosen_option"] = json!(1);
     app.loc.owner["answered_at"] = Value::Null;
     app.scroll = 0;
-    let screen = render(&mut app, 60, 9).0;
+    let screen = render(&mut app, 60, 10).0;
     assert!(
         screen
             .lines()
@@ -1273,9 +1273,9 @@ fn card_narrow_write() {
 #[test]
 fn card_narrow_conflict() {
     let mut app = small_conflict_card();
-    let screen = render(&mut app, 28, 9).0;
+    let screen = render(&mut app, 28, 10).0;
     assert!(
-        screen.lines().nth(6).unwrap().trim_end().ends_with('…'),
+        screen.lines().nth(7).unwrap().trim_end().ends_with('…'),
         "{screen}"
     );
     assert!(
@@ -1385,13 +1385,13 @@ fn single_option_row() {
     app.loc.owner["answered_at"] = Value::Null;
     app.loc.owner["reason"] = Value::Null;
     app.loc.owner["answerer"] = json!({"kind":"owner"});
-    let screen = render(&mut app, 28, 9).0;
+    let screen = render(&mut app, 28, 10).0;
     assert!(
         screen.contains("Chosen") && screen.contains("+1"),
         "{screen}"
     );
     app.loc.owner["options"][1] = json!("A long chosen option that needs truncation");
-    let screen = render(&mut app, 28, 9).0;
+    let screen = render(&mut app, 28, 10).0;
     assert!(screen.contains("Chosen +1"), "{screen}");
 }
 
@@ -1415,7 +1415,7 @@ fn confirm_context_uses_full_width() {
     let mut app = crowded_card();
     app.loc.owner["desc"] = json!("Compare delivery times. More details");
     press(&mut app, KeyCode::Enter);
-    let screen = render(&mut app, 28, 9).0;
+    let screen = render(&mut app, 28, 10).0;
     assert!(screen.contains("Compare delivery times.…"), "{screen}");
 }
 
@@ -1436,7 +1436,7 @@ fn crowded_confirm_single_context_row() {
     press(&mut app, KeyCode::Enter);
     paste(&mut app, "Fog test");
     press(&mut app, KeyCode::Char('+'));
-    for height in [9, 40] {
+    for height in [10, 40] {
         let screen = render(&mut app, 60, height).0;
         assert!(
             screen.contains("First line") && screen.contains("Fog test+"),
@@ -1780,7 +1780,7 @@ fn live_offline_answer() {
         small.contains("answer not saved") && small.contains("Green"),
         "{small}"
     );
-    for (w, h) in [(120, 40), (80, 24), (80, 16), (80, 12)] {
+    for (w, h) in [(120, 40), (80, 24), (80, 16), (80, 13)] {
         let s = render(&mut app, w, h).0;
         assert!(
             s.contains("Green")

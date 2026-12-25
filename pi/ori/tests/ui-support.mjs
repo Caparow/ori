@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { sliceByColumn, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { Author, Daemon, input, FlowService, ProjectService, TaskService } from "ori-api";
 import { initialRoute, workspaceAttention } from "../dist/ui/browse.js";
 import { createWorkbench, createWorkbenchSession } from "../dist/ui/index.js";
@@ -9,7 +10,15 @@ import { until } from "../../tests/fixture.mjs";
 export const owner = new Author("owner", undefined, undefined);
 
 // The rows of the left (list) pane of a rendered screen, without the frame.
-export const listPane = (view, width) => view.pane.render(width).map(line => (line.split("│")[1] ?? "").trimEnd());
+export function listPane(view, width) {
+  const inner = width - 7;
+  const left = Math.max(Math.round(inner / 2), inner - 84);
+  return view.pane.render(width).map(line => {
+    if (!stripTerminalSequences(line).startsWith("│ ")) return "";
+    const split = width >= 96 && stripTerminalSequences(sliceByColumn(line, left + 3, 1, true)) === "│";
+    return sliceByColumn(line, 1, split ? left + 1 : width - 2, true).trimEnd();
+  });
+}
 
 // Starts a flow on a new in-progress task; with a wait key the flow then waits on it.
 export async function startFlow(client, project, title, wait) {
@@ -42,7 +51,7 @@ export function counted(fx, suffix) {
   return { bodies, client: signal => daemon.client(signal) };
 }
 
-export const MENU_ENTRIES_LIMIT = 30;
+export const MENU_ENTRIES_LIMIT = 40;
 
 // Whether the selected row (marked ▌) of a rendered screen contains the text.
 export const isSelected = (screen, text) => screen.split("\n").some(line => line.includes("▌") && line.includes(text));
@@ -50,7 +59,7 @@ export const isSelected = (screen, text) => screen.split("\n").some(line => line
 export const enter = "\r", save = "\x13", esc = "\x1b", back = "\x7f", home = "\x1b[H", end = "\x1b[F", f1 = "\x1bOP", f2 = "\x1bOQ", f4 = "\x1bOS", ctrlR = "\x12";
 export const right = "\x1b[C", left = "\x1b[D", down = "\x1b[B", up = "\x1b[A", pageUp = "\x1b[5~", pageDown = "\x1b[6~", tab = "\t", shiftTab = "\x1b[Z";
 export const listing = { ...initialRoute(undefined), view: "Tasks" };
-const SEARCH_VIEW_MARK = "‹ Search ›";
+const SEARCH_VIEW_MARK = "Search ·";
 
 export async function search(view, text) {
   view.send("/", ...text, enter);

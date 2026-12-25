@@ -749,7 +749,7 @@ fn log_append_keeps_the_task_scope_and_pins_the_named_file() {
         &mut app,
         json!({"record":task,"page":{"items":[{"event_id":"E1","type":"log","text":"Earlier log entry"}]}}),
     );
-    let (screen, _) = render(&mut app, 80, 24);
+    let (screen, _) = render(&mut app, 120, 24);
     assert!(
         screen.contains("Earlier log entry") && screen.contains("L append log"),
         "{screen}"
@@ -981,15 +981,21 @@ fn the_file_detail_header_states_no_row_count() {
     );
     assert!(app.loc.view == View::File);
     let screen = render(&mut app, 120, 36).0;
-    let header = screen.lines().nth(2).unwrap();
+    let header = screen.lines().take(3).collect::<Vec<_>>().join("\n");
     assert!(
         !header.contains(" rows") && !header.contains(" row "),
         "{header}"
     );
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("updated by") && line.contains("UTC")),
+        "{screen}"
+    );
 }
 
 #[test]
-fn selected_link_keeps_task_write_shortcuts_without_footer_hints() {
+fn selected_link_keeps_task_write_shortcuts_and_footer_hints() {
     use bindings::Action;
     let mut app = ready();
     app.open().unwrap();
@@ -1010,7 +1016,10 @@ fn selected_link_keeps_task_write_shortcuts_without_footer_hints() {
         .iter()
         .map(|hint| hint.chord)
         .collect();
-    assert_eq!(hints, ["x", "→/enter", "←/esc", "?"]);
+    assert_eq!(
+        hints,
+        ["u", "→/enter", "tab", "s", "a", "c", "e", "←/esc", "i", "?"]
+    );
     let shortcuts = [
         (KeyCode::Tab, Action::Tab(1)),
         (KeyCode::Char('s'), Action::Run(Command::Status)),
@@ -1031,7 +1040,11 @@ fn selected_link_keeps_task_write_shortcuts_without_footer_hints() {
         ),
         (KeyCode::Char('i'), Action::Details),
         (KeyCode::Enter, Action::Open),
-        (KeyCode::Char('x'), Action::RemoveLink),
+        (KeyCode::Char('u'), Action::RemoveLink),
+        (
+            KeyCode::Char('x'),
+            Action::Menu(bindings::TaskAction::Archive),
+        ),
     ];
     let actual =
         shortcuts.map(|(code, _)| bindings::resolve(&app, KeyEvent::new(code, KeyModifiers::NONE)));
@@ -1259,7 +1272,7 @@ fn review_actions_keep_head() {
     assert!(screen.lines().nth(2).unwrap().contains("Work"));
 }
 #[test]
-fn review_work_opens_without_selection() {
+fn work_opens_with_row_zero_selected_without_scrolling() {
     let mut app = ready();
     let row = app.selected();
     app.open().unwrap();
@@ -1267,7 +1280,13 @@ fn review_work_opens_without_selection() {
         &mut app,
         json!({"record":row,"work":{"children":{"items":[{"id":"T2","title":"Child","status":"planned"}]}}}),
     );
-    assert!(!render(&mut app, 120, 40).0.contains('▌'));
+    let text = render(&mut app, 120, 40).0;
+    assert!(
+        text.contains("Inspect source") && text.contains("▌T2"),
+        "{text}"
+    );
+    let inspector = app.inspector.as_ref().unwrap();
+    assert_eq!((inspector.index, inspector.scroll), (0, 0));
 }
 #[test]
 fn review_task_overflow_names_partial_history() {
@@ -1892,7 +1911,8 @@ fn history_wait_key_and_age_alignment() {
         .filter(|line| line.contains("waiting for a reply"))
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].find("are waiting"), rows[1].find("is waiting"));
+    let col = |row: &str, verb| row[..row.find(verb).unwrap()].chars().count();
+    assert_eq!(col(rows[0], "are waiting"), col(rows[1], "is waiting"));
 }
 
 #[test]
@@ -1917,7 +1937,8 @@ fn work_down_follows_columns_and_highlights_each_action() {
             .is_some_and(|(_, right)| right.contains("History"))),
         "{screen}"
     );
-    for label in ["▌Q1        Choose", "▌T2", "▌Relates to T3"] {
+    assert!(screen.contains("▌Q1        Choose"), "{screen}");
+    for label in ["▌T2", "▌Relates to T3"] {
         press(&mut app, KeyCode::Down);
         let screen = render(&mut app, 160, 40).0;
         assert!(
@@ -1949,7 +1970,7 @@ fn work_down_follows_columns_and_highlights_each_action() {
     press(&mut app, KeyCode::Home);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('u'));
     assert!(render(&mut app, 160, 40).0.contains("Remove this link?"));
 }
 
@@ -2246,9 +2267,19 @@ mod inspector_flow_state_motion {
                         .map(|x| (x, y))
                 })
                 .expect("waiting glyph");
-            (buffer[(x, y)].fg, buffer[(x, y)].modifier)
+            (buffer[(x, y)].style(), buffer[(x + 2, y)].style())
         };
-        assert_ne!(colour_at(&mut app, 0), colour_at(&mut app, 2));
+        let (dim, word_dim) = colour_at(&mut app, 0);
+        let (bright, word_bright) = colour_at(&mut app, 2);
+        assert_ne!(dim, bright);
+        assert_eq!(word_dim, word_bright);
+        assert_eq!(
+            word_dim.fg,
+            theme::Theme::Terminal
+                .palette()
+                .style(theme::Role::Needs)
+                .fg
+        );
         assert!(app.animated_on_screen.get());
     }
 }
@@ -2318,4 +2349,48 @@ fn task_count_labels() {
         app.set_layer(Layer::MoveResult, true);
         assert!(render(&mut app, 120, 36).0.contains(moved));
     }
+}
+
+#[test]
+fn more_in_decisions_row_is_navigable_and_opens_decisions_tab() {
+    let mut app = ready();
+    let row = app.selected();
+    app.open().unwrap();
+    let decisions = (1..=4)
+        .map(|n| json!({"id":format!("Q{n}"),"title":format!("Decision {n}"),"type":"decision"}))
+        .collect::<Vec<_>>();
+    let reply = json!({"record":row,"page":{"items":decisions}});
+    respond(&mut app, reply.clone());
+    let index = app
+        .inspector
+        .as_ref()
+        .unwrap()
+        .actions()
+        .position(|a| matches!(a, app::InspectorAction::Tab(app::TaskTab::Decisions)))
+        .expect("navigable Decisions row");
+    let (text, hits) = render(&mut app, 140, 40);
+    assert!(text.contains("1 more in Decisions"), "{text}");
+    let rect = hits
+        .iter()
+        .find(|(_, h)| matches!(h, Hit::InspectorIndex(i) if *i == index))
+        .unwrap()
+        .0;
+    mouse(
+        &mut app,
+        &hits,
+        rect,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(app.inspector.as_ref().unwrap().tab, app::TaskTab::Work);
+    page_change(&mut app, 1);
+    burst_overview(&mut app, 1);
+    respond(&mut app, reply);
+    assert_eq!(app.inspector.as_ref().unwrap().index, index);
+    mouse(
+        &mut app,
+        &hits,
+        rect,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(app.inspector.as_ref().unwrap().tab, app::TaskTab::Decisions);
 }

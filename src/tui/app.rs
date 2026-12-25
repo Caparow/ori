@@ -496,6 +496,7 @@ pub(super) struct App {
     pub search: Option<Box<search::Search>>,
     pub commands: Option<commands::Commands>,
     pub theme: super::Theme,
+    pub details_visible: bool,
     pub prompt: Option<String>,
     pub status: String,
     pub error: bool,
@@ -659,6 +660,7 @@ impl App {
             search: None,
             commands: None,
             theme: super::Theme::Terminal,
+            details_visible: true,
             prompt: None,
             status: String::new(),
             error: false,
@@ -941,12 +943,15 @@ impl App {
                     return None;
                 }
                 match crate::ledger::containing_project(Path::new(&path), projects) {
-                    Ok(Containing::Registered(project)) if project != path => {
-                        self.tree = tree::TaskTree::default();
-                        self.tree_states.remove(&path);
-                        self.loc.project = Some(project.to_owned());
+                    Ok(Containing::Registered(project)) => {
+                        self.pinned_project = Some(project.to_owned());
+                        if project != path {
+                            self.tree = tree::TaskTree::default();
+                            self.tree_states.remove(&path);
+                            self.loc.project = Some(project.to_owned());
+                        }
                     }
-                    Ok(Containing::Registered(_) | Containing::Outside) => {}
+                    Ok(Containing::Outside) => {}
                     Ok(Containing::UnregisteredRoot(root)) => {
                         return self.scope_to_unregistered(root);
                     }
@@ -965,6 +970,12 @@ impl App {
             }
             Err(_) => Some("project path must be UTF-8".into()),
         }
+    }
+
+    pub(super) fn has_pinned_project(&self) -> bool {
+        self.pinned_project
+            .as_ref()
+            .is_some_and(|p| self.projects.first() == Some(p))
     }
 
     fn set_projects(&mut self, mut projects: Vec<String>) {
@@ -3071,6 +3082,17 @@ impl App {
         );
         self.start_inspector(row)
     }
+    pub fn toggle_details(&mut self) {
+        self.details_visible = !self.details_visible;
+    }
+
+    pub(super) fn can_toggle_details(&self) -> bool {
+        self.top_layer() == Layer::Browse
+            && !self.projects.is_empty()
+            && !self.empty_project()
+            && !self.unregistered
+    }
+
     pub fn toggle_projects(&mut self) {
         if self.has_layer(Layer::Projects) {
             self.set_focused_project(None, false);
@@ -3261,6 +3283,7 @@ impl App {
             AppendLog => self.append_log()?,
             Reopen => self.reopen_decision()?,
             ToggleLogs => self.toggle_logs(),
+            ToggleDetails => self.toggle_details(),
             SaveCopy => self.save_file()?,
             More if self.top_layer() == Layer::Search => {
                 self.search.as_mut().expect("search layer").more()

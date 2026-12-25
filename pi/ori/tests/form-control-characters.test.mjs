@@ -43,7 +43,7 @@ async function openEdit(t, fx) {
   const view = ui(t, fx);
   await view.ready("Edit me");
   view.send("4");
-  await view.ready("[Tasks]");
+  await view.ready("[4 Tasks]");
   for (let i = 0; i < 4 && !isSelected(view.screen(), "Edit me"); i++) view.send(down);
   view.send("e");
   await view.ready("Edit task");
@@ -86,7 +86,7 @@ for (const [name, option, answer] of [["poisoned", POISON, "ab\tc\nd"], ["plain"
     const view = ui(t, fx);
     await view.ready("Which?");
     view.send("2");
-    await view.ready("[Decisions]");
+    await view.ready("[2 Decisions]");
     view.send(enter);
     await view.ready("1–9 choose");
     view.send("1", "e");
@@ -162,7 +162,7 @@ for (const [key, label] of TEXT_FIELDS) {
     const view = ui(t, fx);
     await view.ready("Finding");
     view.send("4");
-    await view.ready("[Tasks]");
+    await view.ready("[4 Tasks]");
     view.send("e");
     await view.ready("Edit task");
     const header = new RegExp("Edit task  ·  \\d+/\\d+  " + label + " *│?$", "m");

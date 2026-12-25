@@ -43,8 +43,8 @@ def tui_flows(binary, temp, stack, port, project, ready, expected):
     terminal.wait("No flows in this state.")
     terminal.keys("v")
     terminal.wait_row("▌", expected[-1], "Flow 39")
-    header = terminal.wait_row("FLOWS", "All")
-    assert "ALL FLOWS" not in header, header
+    header = terminal.wait_row("5 Flows", "All")
+    assert "All flows" not in header and "ALL FLOWS" not in header, header
     terminal.wait(f"{len(expected)} shown, all loaded")
     for key, task, title in (("Home", expected[-1], "Flow 39"), ("End", expected[0], "Flow 0")):
         terminal.keys(key)

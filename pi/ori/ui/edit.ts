@@ -158,13 +158,14 @@ export interface Submission {
 }
 
 export interface WorkbenchSession {
+  detailsVisible: boolean;
   projects: string[];
   drafts: Map<string, Draft>;
   uncertain?: Submission;
 }
 
 export function createWorkbenchSession(): WorkbenchSession {
-  return { projects: [], drafts: new Map() };
+  return { detailsVisible: true, projects: [], drafts: new Map() };
 }
 
 export function draftKey(draft: Draft): string {

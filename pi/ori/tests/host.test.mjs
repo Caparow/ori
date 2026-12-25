@@ -301,14 +301,14 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
   const screen = () => pane.render(140).join("\n");
   const badge = () => f.badge.renderCompact(8);
   await until(() => badge() === (local ? "🧙 1" : "🧙 2"), "scoped counter");
-  assert(screen().includes("[Needs you]"));
+  assert(screen().includes("[1 Needs you]"));
   assert.equal(screen().includes("Other question"), !local);
   assert(screen().includes(local ? "All Projects  [project" : "[All Projects]"));
   assert.equal(screen().includes("⇥ project"), local);
   pane.handleInput("4");
-  await until(() => screen().includes(local ? "[Tasks]" : "[All tasks]") && !screen().includes("Loading…"), "tasks");
+  await until(() => screen().includes(local ? "[4 Tasks]" : "[4 All tasks]") && !screen().includes("Loading…"), "tasks");
   pane.handleInput("\t");
-  await until(() => screen().includes("[All Projects]") && screen().includes("[All tasks]"), "workspace tasks");
+  await until(() => screen().includes("[All Projects]") && screen().includes("[4 All tasks]"), "workspace tasks");
   if (local) {
     pane.handleInput("2");
     await until(() => screen().includes("Other question"), "workspace decisions");

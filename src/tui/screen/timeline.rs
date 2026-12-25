@@ -1,9 +1,8 @@
 use super::{
     App, DrawContext, Frame, Hit, Hits, Line, PROJECT_OWNER, Palette, Paragraph, Rect, Role,
-    SEPARATOR, Span, Stylize, Timestamp, Wrap, clean, is_short, row_within, styled,
+    SEPARATOR, Span, Stylize, Timestamp, Wrap, clean, row_within, styled,
     tree::{middle, summary_line},
 };
-use crate::tui::{Command, Navigation};
 use crate::tui::{
     app::{author_label, timeline_action},
     form::{timeline_categories, timeline_groups},
@@ -24,57 +23,37 @@ fn timestamp(item: &Value) -> &str {
         .unwrap_or("")
 }
 
-pub(super) fn filter_summary(app: &App) -> String {
-    let filter = &app.loc.owner;
-    let groups = timeline_groups(filter);
-    let showing = timeline_categories(&groups);
-    let logs = if groups.contains(&"logs") {
-        "logs on"
-    } else {
-        "logs off"
-    };
-    let mut summary = format!(" Showing {showing}  {logs}");
-    if let Some(task) = filter["task"].as_str() {
-        summary.push_str(&format!(" · {task}"));
-    }
-    for (key, label) in [("since", "from"), ("until", "before")] {
-        if let Some(instant) = filter[key].as_str() {
-            summary.push_str(&format!(" · {label} {}", app.time.period_input(instant)));
-        }
-    }
-    summary
+pub(super) struct TimelineControls {
+    pub logs_on: bool,
+    pub active_filters: Option<String>,
 }
 
-/// The timeline sub-bar's two controls: the logs toggle and the filter summary.
-pub(super) struct SubbarControls {
-    pub logs: String,
-    pub filters: String,
-}
-
-pub(super) fn subbar_summary(app: &App) -> SubbarControls {
-    let filter = &app.loc.owner;
+pub(super) fn view_bar_summary(app: &App) -> TimelineControls {
+    let filter = &app.top_bar_location().owner;
     let groups = timeline_groups(filter);
-    let logs = groups.contains(&"logs");
-    let categories = crate::vocabulary::TIMELINE_GROUPS
+    let mut summary = Vec::new();
+    if crate::vocabulary::TIMELINE_GROUPS
         .iter()
         .any(|group| group.key != "logs" && groups.contains(&group.key) != group.default)
-        .then(|| timeline_categories(&groups));
-    let mut summary = format!(
-        "{}{}",
-        crate::tui::bindings::timeline_filter_opener_hint(),
-        categories.map_or_else(String::new, |value| format!(" · {value}"))
-    );
+    {
+        let categories = timeline_categories(&groups);
+        summary.push(if categories == "logs" {
+            "no other categories".into()
+        } else {
+            categories
+        });
+    }
     if let Some(task) = filter["task"].as_str() {
-        summary.push_str(&format!(" · {task}"));
+        summary.push(task.to_owned());
     }
     for (key, label) in [("since", "from"), ("until", "before")] {
         if let Some(at) = filter[key].as_str() {
-            summary.push_str(&format!(" · {label} {}", app.time.period_input(at)));
+            summary.push(format!("{label} {}", app.time.period_input(at)));
         }
     }
-    SubbarControls {
-        logs: format!("logs {}", if logs { "on" } else { "off" }),
-        filters: summary,
+    TimelineControls {
+        logs_on: groups.contains(&"logs"),
+        active_filters: (!summary.is_empty()).then(|| format!("· {}", summary.join(" · "))),
     }
 }
 
@@ -470,15 +449,6 @@ pub(super) fn render(
 ) {
     let mut first_row = 1;
     let filtered = app.filters_active();
-    if is_short(frame.area()) {
-        let filter = row_within(area, 1);
-        put(frame, filter, &filter_summary(app), Role::Muted, p);
-        hits.push((
-            filter,
-            Hit::Cmd(Command::Navigate(Navigation::FilterTimeline)),
-        ));
-        first_row = 3;
-    }
     if filtered {
         put(
             frame,
@@ -539,7 +509,10 @@ pub(super) fn render_task(
     put(
         frame,
         row_within(area, 0),
-        &format!("{summary}logs hidden"),
+        &format!(
+            "{summary}logs hidden  ·  {}",
+            app.time.label(now, area.width)
+        ),
         Role::Muted,
         p,
     );

@@ -9,8 +9,8 @@ use ratatui::{
 };
 
 /// Share of a glowing state's colour kept at the two dimmer brightnesses, in percent.
-const GLOW_DIM_PERCENT: u16 = 45;
-const GLOW_MID_PERCENT: u16 = 72;
+const GLOW_DIM_PERCENT: u16 = 69;
+const GLOW_MID_PERCENT: u16 = 84;
 const GLOW_BRIGHT_PERCENT: u16 = FULL_PERCENT;
 const FULL_PERCENT: u16 = 100;
 
@@ -138,47 +138,47 @@ struct Colors {
 }
 
 const LIGHT: Colors = Colors {
-    canvas: Color::Rgb(0xF3, 0xF5, 0xF8),
-    surface: Color::Rgb(0xFF, 0xFF, 0xFF),
-    bar: Color::Rgb(0xE4, 0xE8, 0xEE),
-    cursor_edge: Color::Rgb(0xB3, 0x6B, 0x00),
-    text: Color::Rgb(0x18, 0x20, 0x2C),
-    ident: Color::Rgb(0x3F, 0x4D, 0x62),
-    muted: Color::Rgb(0x5A, 0x65, 0x75),
-    faint: Color::Rgb(0xC2, 0xCA, 0xD5),
-    guide: Color::Rgb(0x7B, 0x87, 0x97),
-    accent: Color::Rgb(0x00, 0x6D, 0x72),
-    progress: Color::Rgb(0x14, 0x58, 0xC4),
-    selection: Color::Rgb(0x11, 0x18, 0x23),
-    selection_text: Color::Rgb(0xFF, 0xFF, 0xFF),
-    success: Color::Rgb(0x16, 0x6E, 0x2A),
-    failure: Color::Rgb(0xB5, 0x22, 0x18),
-    attention: Color::Rgb(0x8F, 0x56, 0x00),
-    needs: Color::Rgb(0x5B, 0x2F, 0xB8),
-    scrim_overlay: [10, 15, 24],
+    canvas: Color::Rgb(0xED, 0xF0, 0xFA),
+    surface: Color::Rgb(0xFA, 0xFC, 0xFF),
+    bar: Color::Rgb(0xE0, 0xE6, 0xF4),
+    cursor_edge: Color::Rgb(0xB5, 0x12, 0x78),
+    text: Color::Rgb(0x0F, 0x18, 0x3B),
+    ident: Color::Rgb(0x35, 0x45, 0x7A),
+    muted: Color::Rgb(0x4A, 0x5A, 0x8F),
+    faint: Color::Rgb(0xB8, 0xC4, 0xE3),
+    guide: Color::Rgb(0x68, 0x78, 0xAC),
+    accent: Color::Rgb(0xA8, 0x14, 0x78),
+    progress: Color::Rgb(0x00, 0x55, 0xC4),
+    selection: Color::Rgb(0x14, 0x27, 0x6B),
+    selection_text: Color::Rgb(0xFA, 0xFC, 0xFF),
+    success: Color::Rgb(0x0B, 0x6E, 0x2E),
+    failure: Color::Rgb(0xBD, 0x1A, 0x1A),
+    attention: Color::Rgb(0x85, 0x4C, 0x00),
+    needs: Color::Rgb(0x64, 0x1E, 0xC4),
+    scrim_overlay: [11, 18, 46],
     scrim_percent: 45,
 };
 
 const DARK: Colors = Colors {
-    canvas: Color::Rgb(0x15, 0x1B, 0x25),
-    surface: Color::Rgb(0x1E, 0x27, 0x34),
-    bar: Color::Rgb(0x2A, 0x35, 0x46),
-    cursor_edge: Color::Rgb(0xFF, 0xBC, 0x13),
-    text: Color::Rgb(0xE1, 0xE8, 0xF1),
-    ident: Color::Rgb(0xB6, 0xC5, 0xD9),
-    muted: Color::Rgb(0x9B, 0xA9, 0xBC),
-    faint: Color::Rgb(0x3B, 0x4A, 0x60),
-    guide: Color::Rgb(0x67, 0x7A, 0x95),
-    accent: Color::Rgb(0x4F, 0xD1, 0xCB),
-    progress: Color::Rgb(0x82, 0xB4, 0xF8),
-    selection: Color::Rgb(0x4F, 0xD1, 0xCB),
-    selection_text: Color::Rgb(0x08, 0x12, 0x16),
-    success: Color::Rgb(0x6D, 0xD0, 0x97),
-    failure: Color::Rgb(0xF5, 0x88, 0x80),
-    attention: Color::Rgb(0xFF, 0xBC, 0x13),
-    needs: Color::Rgb(0xBF, 0xA6, 0xFF),
-    scrim_overlay: [13, 17, 23],
-    scrim_percent: 55,
+    canvas: Color::Rgb(0x0A, 0x0F, 0x24),
+    surface: Color::Rgb(0x12, 0x1C, 0x3D),
+    bar: Color::Rgb(0x1D, 0x2B, 0x59),
+    cursor_edge: Color::Rgb(0xFF, 0xD2, 0x2E),
+    text: Color::Rgb(0xEE, 0xF3, 0xFF),
+    ident: Color::Rgb(0xB8, 0xCA, 0xF2),
+    muted: Color::Rgb(0x95, 0xAB, 0xDE),
+    faint: Color::Rgb(0x32, 0x46, 0x85),
+    guide: Color::Rgb(0x65, 0x7E, 0xBD),
+    accent: Color::Rgb(0xFF, 0x7A, 0xD0),
+    progress: Color::Rgb(0x52, 0xBF, 0xFF),
+    selection: Color::Rgb(0x38, 0xE4, 0xFF),
+    selection_text: Color::Rgb(0x06, 0x13, 0x24),
+    success: Color::Rgb(0x4C, 0xE3, 0x96),
+    failure: Color::Rgb(0xFF, 0x76, 0x6E),
+    attention: Color::Rgb(0xFF, 0xD2, 0x2E),
+    needs: Color::Rgb(0xC4, 0x94, 0xFF),
+    scrim_overlay: [7, 11, 28],
+    scrim_percent: 56,
 };
 
 const PERCENT: u32 = 100;
@@ -234,8 +234,19 @@ pub(super) struct Palette {
     scrim: Option<Scrim>,
 }
 
+fn no_color_enabled() -> bool {
+    std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+}
+
 impl Theme {
     pub(super) fn palette(self) -> Palette {
+        self.palette_for(no_color_enabled())
+    }
+
+    pub(super) fn palette_for(self, no_color: bool) -> Palette {
+        if no_color {
+            return Palette::terminal();
+        }
         match self {
             Self::Terminal => Palette::terminal(),
             Self::Light => Palette::rgb(&LIGHT),

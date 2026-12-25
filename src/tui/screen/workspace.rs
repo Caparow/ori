@@ -1,7 +1,5 @@
 use super::*;
-use crate::tui::app::{
-    FlowSegment, REGISTER_ROW_FIELD, REGISTER_ROW_LABEL, TASK_SEGMENTS, TaskFilter, active_filters,
-};
+use crate::tui::app::{FlowSegment, REGISTER_ROW_FIELD, REGISTER_ROW_LABEL};
 use crate::vocabulary::Motion;
 use serde_json::Value;
 
@@ -124,69 +122,6 @@ pub(super) fn project_head(
     below(area, 1)
 }
 
-pub(super) fn task_segments(
-    frame: &mut Frame,
-    app: &App,
-    row: Rect,
-    filter: TaskFilter,
-    hits: &mut Hits,
-    p: &Palette,
-) {
-    let workspace = matches!(app.loc.view, View::AllTasks(_));
-    let heading = format!(
-        "{}{}",
-        " ".repeat(browse_indent(row).into()),
-        if workspace { "All tasks  " } else { "" }
-    );
-    text(frame, row, &heading, p.style(Role::Text).bold());
-    let x = heading.width() as u16;
-    let tabs = TASK_SEGMENTS.map(|(label, view, cmd)| (label, Hit::Cmd(cmd), view == filter));
-    tab_buttons(2, frame, columns(row, x, row.width), &tabs, hits, p);
-    let tabs_width: u16 = TASK_SEGMENTS
-        .iter()
-        .map(|(label, _, _)| label.width() as u16 + 2)
-        .sum();
-    let filter_rect = columns(row, x + tabs_width + 2, row.width);
-    let filters = active_filters(&app.loc.owner);
-    let description = if filters.is_empty() {
-        crate::tui::bindings::filter_hint()
-    } else {
-        format!(
-            "Filters {}  {}",
-            filters.join(", "),
-            crate::tui::bindings::filter_change_hint()
-        )
-    };
-    text(frame, filter_rect, &description, p.style(Role::Muted));
-    if !filter_rect.is_empty() {
-        hits.push((
-            filter_rect,
-            Hit::Cmd(Command::Navigate(Navigation::TaskFilters)),
-        ));
-    }
-}
-
-fn segment_header(
-    frame: &mut Frame,
-    area: Rect,
-    title: &str,
-    tabs: &[(&str, Hit, bool)],
-    hits: &mut Hits,
-    p: &Palette,
-) {
-    let row = row_within(area, 1);
-    let title = format!("{}{title}  ", " ".repeat(browse_indent(area).into()));
-    text(frame, row, &title, p.style(Role::Text).bold());
-    tab_buttons(
-        2,
-        frame,
-        columns(row, title.width() as u16, row.width),
-        tabs,
-        hits,
-        p,
-    );
-}
-
 /// A glyph and its style at the frame on screen: a spinning glyph shows the frame of the clock, a
 /// glowing one the brightness of the clock, a still one its still form. Drawing a moving glyph
 /// tells the run loop to redraw on the frame interval.
@@ -223,14 +158,35 @@ fn motion_style(app: &App, p: &Palette, role: Role, motion: Motion) -> Style {
     }
 }
 
-/// The style of a task status word or its bracketed glyph: a glowing status follows the clock.
-pub(in crate::tui) fn status_style(app: &App, p: &Palette, status: &str) -> Style {
-    motion_style(
-        app,
-        p,
-        status_role(status),
-        crate::vocabulary::status_motion(status),
-    )
+pub(in crate::tui) fn status_spans(
+    app: &App,
+    p: &Palette,
+    status: &str,
+    tight: bool,
+    muted: bool,
+) -> Vec<Span<'static>> {
+    let glyph = crate::vocabulary::status_glyph(status);
+    let label = crate::vocabulary::status_label(status);
+    let motion = crate::vocabulary::status_motion(status);
+    let glowing = motion == Motion::Glow;
+    let role = status_role(status);
+    let style = p.style(if muted { Role::Muted } else { role });
+    if muted || !glowing {
+        let text = if tight {
+            format!("[{glyph}]")
+        } else if glowing {
+            format!("{glyph} {label}")
+        } else {
+            label.into()
+        };
+        return vec![styled(text, style)];
+    }
+    let glyph = styled(glyph, motion_style(app, p, role, motion));
+    if tight {
+        vec![styled("[", style), glyph, styled("]", style)]
+    } else {
+        vec![glyph, styled(format!(" {label}"), style)]
+    }
 }
 
 /// The glyph a task row carries after its ID for its flow, and a flow row at its start: the
@@ -259,17 +215,8 @@ pub(in crate::tui) fn flow_badge_spans(app: &App, p: &Palette, state: &str) -> V
     let word = text.split_once(' ').map_or("", |(_, word)| word);
     vec![
         styled(glyph.to_owned(), style),
-        styled(format!(" {word}"), word_style(app, p, state, role)),
+        styled(format!(" {word}"), p.style(role)),
     ]
-}
-
-/// The word of a flow state glows with its glyph.
-fn word_style(app: &App, p: &Palette, state: &str, role: Role) -> Style {
-    let motion = match crate::vocabulary::flow_motion(state) {
-        Motion::Spin => Motion::Still,
-        motion => motion,
-    };
-    motion_style(app, p, role, motion)
 }
 
 pub(in crate::tui) fn flow_badge(state: &str) -> (String, Role) {
@@ -314,33 +261,11 @@ pub(super) fn flows(
     frame: &mut Frame,
     app: &App,
     area: Rect,
-    segment: FlowSegment,
     hits: &mut Hits,
     p: &DrawContext<'_>,
     now: Timestamp,
 ) {
-    let labels = FlowSegment::ALL.map(|state| flow_label(app, state));
-    let tabs = FlowSegment::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(index, state)| {
-            (
-                labels[index].as_str(),
-                Hit::FlowSegment(index),
-                segment == state,
-            )
-        })
-        .collect::<Vec<_>>();
-    let title = if app.loc.project.is_some() {
-        "Flows"
-    } else {
-        "All flows"
-    };
-    let compact = is_short(frame.area());
-    if compact {
-        segment_header(frame, area, title, &tabs, hits, p);
-    }
-    let list = below(area, if compact { 3 } else { 1 });
+    let list = below(area, 1);
     if app.rows.is_empty() {
         text(
             frame,
@@ -500,18 +425,7 @@ pub(super) fn projects(
     p: &DrawContext<'_>,
     _now: Timestamp,
 ) {
-    let tabs = crate::tui::app::PROJECT_SEGMENTS.map(|(label, state)| {
-        (
-            label,
-            Hit::Cmd(Command::Navigate(Navigation::Projects(state))),
-            app.loc.view == View::Projects(state),
-        )
-    });
-    let compact = is_short(frame.area());
-    if compact {
-        segment_header(frame, area, "All projects", &tabs, hits, p);
-    }
-    let list = below(area, if compact { 3 } else { 1 });
+    let list = below(area, 1);
     if app.rows.is_empty() {
         text(
             frame,
