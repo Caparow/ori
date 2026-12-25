@@ -1,7 +1,7 @@
 // Portal shell: router and history, top bar, sidebar, phone sheet, notices, live refresh and the modal layers.
 import { createApi, DAEMON_UNREACHABLE, DAEMON_UNREACHABLE_MESSAGE } from "/admin/api.js";
-import { positionFlowHint, arrangeChildren, createClock, createDrafts, createModalHost, createStorage, createToasts, dialogHead, el, focusableControls, focusHeading, ico, inputWithClear, operationError, plural,
-  time, unavailableProjects, zoneLabel } from "/admin/dom.js";
+import { positionFlowHint, arrangeChildren, createClock, createDrafts, createModalHost, createStorage, createToasts, button, dialogHead, el, focusableControls, focusHeading, ico, inputWithClear, operationError, pageHead, plural,
+  readPages, time, unavailableProjects, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
 import { mountProject } from "/admin/project.js";
 import { mountNeeds } from "/admin/needs.js";
 import { mountFlows, mountProjects, mountTasks } from "/admin/workspace.js";
@@ -18,14 +18,6 @@ const VIEWS = Object.freeze(["needs", "decisions", "timeline", "tasks", "flows",
 const MARK_LENGTH = 2;
 const TOP_VIEWS = Object.freeze(["needs", "decisions", "timeline"]);
 const WORKSPACE_PAGES = Object.freeze(["tasks", "flows", "projects"]);
-const TITLES = Object.freeze({
-  needs: "Needs you",
-  decisions: "Decisions",
-  timeline: "Timeline",
-  tasks: "All tasks",
-  flows: "All flows",
-  projects: "All projects",
-});
 const COUNT_TITLES = Object.freeze({
   tasks: "open top-level tasks",
   flows: "active flows",
@@ -38,7 +30,6 @@ const SEARCH_KEYS = Object.freeze(["search", "sscope", "mode", "stype", "sstatus
 const VIEW_MEMORY_KEYS = Object.freeze(["selection", "expanded", "pages"]);
 const SHELL_MEMORY_KEYS = Object.freeze(["scroll", "focus"]);
 const OVERVIEW_LIMIT = 100;
-const NOT_FOUND = "not_found";
 const FORM_KEY = "form:";
 const SEARCH_KEY = "search";
 const PHONE = "(max-width: 760px)";
@@ -131,18 +122,6 @@ function routeHref(route) {
 
 function withRoute(route, changes) {
   return Object.freeze({ ...route, ...changes });
-}
-
-function pageRoute(view, project) {
-  return Object.freeze({
-    view: project === null ? view : "project",
-    project,
-    tab: project === null ? null : PROJECT_TABS[0],
-    dialog: null,
-    form: null,
-    search: null,
-    filters: Object.freeze({}),
-  });
 }
 
 function isRef(value) {
@@ -251,9 +230,9 @@ function emptyWorkspace(ui, root, view, register) {
     : el("div", { class: "panel calm empty-workspace" },
       el("h3", {}, "Register a project to start"),
       el("p", { class: "muted" }, "Ori keeps one ledger per project directory. Register a directory, then create tasks here or let agents create them over MCP. Decisions, blocked work and waiting flows from every project collect on this page."),
-      el("button", { type: "button", class: "btn you", onClick: () => register(null) }, "Register project"));
+      button("Register project", () => register(null), "btn you"));
   root.replaceChildren(el("section", { "data-view": view, "data-empty": true },
-    el("div", { class: "page-head" }, el("div", {}, el("h1", {}, TITLES[view]), sub)), body));
+    pageHead(VIEW_TITLES[view], sub, null), body));
   return {
     update() {
       return true;
@@ -409,6 +388,12 @@ export function boot(window) {
   const router = {
     route: () => state.route,
     href: routeHref,
+    page(view, project, tab, filters) {
+      return Object.freeze({ view, project, tab, dialog: null, form: null, search: null, filters });
+    },
+    projectPage(path) {
+      return router.page("project", path, PROJECT_TABS[0], Object.freeze({}));
+    },
     go(route, { replace }) {
       const entry = replace ? base() : {};
       const current = state.route.dialog;
@@ -439,6 +424,10 @@ export function boot(window) {
       writeEntry({ ...base(), ...partial });
     },
   };
+
+  const pageRoute = (view, project) => project === null
+    ? router.page(view, null, null, Object.freeze({}))
+    : router.projectPage(project);
 
   // A drawer underneath a secondary dialog only survives while its original layer is held.
   function chain(route, entry) {
@@ -643,7 +632,7 @@ export function boot(window) {
   function commands() {
     const project = state.route.dialog?.project ?? state.route.project;
     return [
-      ...VIEWS.map((view, i) => ({ label: TITLES[view], key: String(i + 1),
+      ...VIEWS.map((view, i) => ({ label: VIEW_TITLES[view], key: String(i + 1),
         run: () => router.go(pageRoute(view, null), { replace: false }) })),
       { label: "Search", key: "/", run: () => dialogs.openSearch({}) },
       { label: "New task", key: "N", run: () => ui.projects.paths().length
@@ -817,7 +806,7 @@ export function boot(window) {
     close.autofocus = true;
     const skeleton = (kind) => el("div", { class: "skel skel-" + kind, "aria-hidden": "true" });
     close.before(skeleton("title"));
-    head.prepend(el("div", { class: "muted" }, dialogLabel(layer.ref), " · Loading…"));
+    head.append(el("div", { class: "muted" }, dialogLabel(layer.ref), " · Loading…"));
     layer.handle.show(el("div", { class: "dlg-frame dlg-loading", "data-dialog": "loading", "aria-busy": "true" },
       head, el("div", { class: "tabs" }, skeleton("line"), skeleton("line"), skeleton("line")),
       el("div", { class: "dlg-body" }, el("div", { class: "task-work" },
@@ -834,7 +823,7 @@ export function boot(window) {
     }, (error) => {
       if (!api.isError(error, null)) throw error;
       if (!state.layers.includes(layer)) return;
-      if (error.code === NOT_FOUND) {
+      if (api.isNotFound(error)) {
         missingNotice(layer);
         const next = withRoute(state.route, { dialog: null });
         replaceRoute(next, pageEntry());
@@ -852,8 +841,8 @@ export function boot(window) {
       dialogHead(title, null, close),
       el("div", { class: "dlg-body" }, operationError(null, error)),
       el("div", { class: "dlg-foot" },
-        el("button", { type: "button", class: "btn", onClick: close }, "Close"),
-        el("button", { type: "button", class: "btn primary", onClick: () => runOpener(layer) }, "Retry")));
+        button("Close", close, "btn"),
+        button("Retry", () => runOpener(layer), "btn primary")));
   }
 
   function renderNotice() {
@@ -870,8 +859,7 @@ export function boot(window) {
         current.redirected ? " Showing Needs you instead." : " The link was left out; the page is unchanged."];
     const parts = [el("span", { class: "grow" }, message)];
     if (current.kind === "unregistered") {
-      parts.push(el("button", { type: "button", class: "btn small", onClick: () => register(current.path) },
-        "Register this directory"));
+      parts.push(button("Register this directory", () => register(current.path), "btn small"));
     }
     parts.push(el("button", {
       type: "button",
@@ -903,7 +891,7 @@ export function boot(window) {
     return el("a", { href: routeHref(pageRoute(view, null)), "data-focus": "view:" + view,
       "aria-current": current ? "page" : null },
       el("kbd", { class: "kbd", "aria-hidden": "true" }, VIEWS.indexOf(view) + 1),
-      el("span", {}, TITLES[view]), tag);
+      el("span", {}, VIEW_TITLES[view]), tag);
   }
 
   function renderNav() {
@@ -1042,9 +1030,9 @@ export function boot(window) {
       parts.push(el("span", {}, "Showing data from ", time(state.lastData, clock, { format: "relative" }), "."));
     }
     parts.push(el("span", {}, "Start it with ", el("code", {}, "ori serve"), "; this page reconnects on its own."),
-      el("button", { type: "button", class: "btn small", onClick: () => {
+      button("Retry now", () => {
         retryConnection().catch((error) => window.reportError(error));
-      } }, "Retry now"));
+      }, "btn small"));
     banner.replaceChildren(...parts);
     banner.hidden = false;
     if (focused) banner.querySelector("button")?.focus();
@@ -1109,13 +1097,7 @@ export function boot(window) {
     ]);
     state.settings = settings;
     vectors.textContent = settings.semantic_search ? "Vectors on" : "Vectors off";
-    const flows = [];
-    let cursor = null;
-    do {
-      const page = await api.call("flow_list", cursor === null ? { all: true } : { all: true, cursor });
-      flows.push(...page.items);
-      cursor = page.next_cursor;
-    } while (cursor !== null);
+    const flows = await readPages(api, "flow_list", { all: true });
     const waiting = flows.filter((row) => row.state === "waiting");
     return Object.freeze({ status, flows, waiting });
   }
@@ -1248,6 +1230,25 @@ export function boot(window) {
   });
 
   /**
+   * Wraps a refresh's canApply: views call it as a gate before each step that may change the DOM, so the control
+   * focused in root at the latest permitted call is the one the refresh may remove, and settle() gives the page
+   * heading the focus if it did. A call made after the focus left root keeps the earlier record.
+   */
+  function watchFocus(root, canApply) {
+    let focused = null;
+    return {
+      canApply() {
+        const permitted = canApply();
+        if (permitted && root.contains(document.activeElement)) focused = document.activeElement;
+        return permitted;
+      },
+      settle() {
+        if (focused !== null && !focused.isConnected) focusHeading(document);
+      },
+    };
+  }
+
+  /**
    * One refresh at a time; requests arriving meanwhile join one follow-up. part: {fetch, projects (null for all),
    * view, layers, panels}. Resolves when the queue is empty.
    */
@@ -1324,10 +1325,11 @@ export function boot(window) {
       const permitted = (interactionHolds) => state.mounted === mount &&
         (reload || canRefresh(viewRoot, mount.stale, changes, interactionHolds));
       const canStart = () => permitted(false);
-      const canApply = () => permitted(true);
       if (canStart()) {
         mount.stale.clear();
-        await refreshOwner(part, viewRoot, mount.view, { projects: changes, overview, canApply, reload, initial: false });
+        const focus = watchFocus(viewRoot, () => permitted(true));
+        await refreshOwner(part, viewRoot, mount.view, { projects: changes, overview, canApply: focus.canApply, reload, initial: false });
+        if (state.mounted === mount) focus.settle();
         if (state.mounted === mount && mount.loading && !state.queue.pending?.reload) {
           mount.loading = false;
           applyRestore();
@@ -1631,9 +1633,8 @@ export function boot(window) {
   adopt();
   state.bootTimer = window.setTimeout(() => {
     if (state.overview === null && !state.lossSeen) {
-      const title = state.route.project === null ? TITLES[state.route.view] : "Project";
-      viewRoot.replaceChildren(el("div", { class: "page-head" }, el("div", {}, el("h1", {}, title),
-        el("div", { class: "sub", role: "status" }, "Connecting to Ori…"))),
+      const title = state.route.project === null ? VIEW_TITLES[state.route.view] : "Project";
+      viewRoot.replaceChildren(pageHead(title, el("div", { class: "sub", role: "status" }, "Connecting to Ori…"), null),
       el("div", { class: "loading-queue", "aria-hidden": "true" },
         el("div", { class: "metrics" }, Array.from({ length: SKELETON_METRICS }, () => el("div", { class: "panel metric" },
           el("span", { class: "skel" }), el("strong", { class: "skel" })))),

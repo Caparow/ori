@@ -156,6 +156,23 @@ def all_items(admin, operation, **arguments):
             return items
 
 
+KYIV = ZoneInfo("Europe/Kyiv")
+
+
+def day_heading(day, today):
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    return day.strftime("%A %d %B").replace(" 0", " ")
+
+
+def newest_day_heading(admin, **scope):
+    """The heading the timeline gives the day of the newest event in scope now; the clock may have passed midnight since the seeding."""
+    newest = admin.call("timeline", limit=1, **scope)["items"][0]
+    return day_heading(datetime.fromisoformat(newest["recorded_at"]).astimezone(KYIV).date(), datetime.now(KYIV).date())
+
+
 def badge_label(fixture, name):
     return f"{name}({fixture['attention'][name]})"
 
@@ -1353,15 +1370,7 @@ def check_timeline(terminal, fixture, admin):
     assert LOAD_OLDER not in screen, screen
     check_capture(screen, fixture, 120, technical=True)
 
-    kyiv = ZoneInfo("Europe/Kyiv")
-    today = datetime.now(kyiv).date()
-
-    def heading(day):
-        if day == today:
-            return "Today"
-        if day == today - timedelta(days=1):
-            return "Yesterday"
-        return day.strftime("%A %d %B").replace(" 0", " ")
+    today = datetime.now(KYIV).date()
 
     def event_row(event, screen):
         lines = screen.splitlines()
@@ -1375,7 +1384,7 @@ def check_timeline(terminal, fixture, admin):
 
     row, header = event_row(undated, screen)
     recorded_date = undated.get("recorded_date")
-    expected_day = heading(datetime.fromisoformat(recorded_date).date()) if recorded_date else "Undated"
+    expected_day = day_heading(datetime.fromisoformat(recorded_date).date(), today) if recorded_date else "Undated"
     assert row.startswith("—") and header == expected_day, f"Undated import without a date:\n{screen}"
 
     crosses_midnight = False
@@ -1388,12 +1397,12 @@ def check_timeline(terminal, fixture, admin):
         terminal.keys("i")
         screen = terminal.wait(event["event_id"])
         utc = datetime.fromisoformat(fixture["dates"]["events"][event["event_id"]]).astimezone(timezone.utc)
-        local = utc.astimezone(kyiv)
+        local = utc.astimezone(KYIV)
         row, header = event_row(event, screen)
-        assert row.startswith(local.strftime("%H:%M") + " ") and header == heading(local.date()), screen
+        assert row.startswith(local.strftime("%H:%M") + " ") and header == day_heading(local.date(), today), screen
         if utc.date() != local.date():
             crosses_midnight = True
-            assert header != heading(utc.date()), screen
+            assert header != day_heading(utc.date(), today), screen
     if not crosses_midnight:
         print("Timeline UTC-date exclusion not applicable: fixture instants stay on the same date in Europe/Kyiv.")
 

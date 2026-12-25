@@ -1,5 +1,5 @@
-import { arrangeChildren, childProgress, el, flowMark, flowPill, severityTag, projectReadErrors, queueRow, statusChip, taskFlow, time,
-  unavailableMark, WORK_TAB, zoneLabel } from "/admin/dom.js";
+import { arrangeChildren, childProgress, el, flowMark, flowPill, pageHead, severityTag, projectReadErrors, queueRow, relativeTime, statusChip, taskFlow,
+  unavailableMark, VIEW_TITLES, WORK_TAB, zoneLabel } from "/admin/dom.js";
 import { decisionCard, decisionKey, keepCards, updateMoreDecisions } from "/admin/decision.js";
 import { mountRail } from "/admin/rail.js";
 
@@ -39,17 +39,14 @@ export function mountNeeds(ui, root, route) {
   const queue = el("div", { class: "queue" });
   const rail = mountRail(ui, null);
   root.replaceChildren(el("section", { "data-view": "needs" },
-    el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Needs you"), counts),
-      el("div", { class: "needs-actions" },
-        el("button", { class: "btn", type: "button", "data-write": true, onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, "+ Register project"),
-        el("button", { class: "btn you", type: "button", "data-write": true, onClick: () => ui.dialogs.openForm("new-task", { project: null, task: null, path: null }) }, "+ New task"))), errors, unavailable, metrics,
+    pageHead(VIEW_TITLES.needs, counts, el("div", { class: "needs-actions" },
+      el("button", { class: "btn", type: "button", "data-write": true, onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, "+ Register project"),
+      el("button", { class: "btn you", type: "button", "data-write": true, onClick: () => ui.dialogs.openForm("new-task", { project: null, task: null, path: null }) }, "+ New task"))), errors, unavailable, metrics,
     el("div", { class: "cols" }, queue, rail.el)));
   let disposed = false;
   let projects = [];
   // The decisions group persists while it holds a kept card (2.1 Kept cards).
-  const decisionsRoute = Object.freeze({
-    view: DECISIONS_VIEW, project: null, tab: null, dialog: null, form: null, search: null, filters: Object.freeze({}),
-  });
+  const decisionsRoute = ui.router.page(DECISIONS_VIEW, null, null, Object.freeze({}));
   const decisions = { note: el("small", {}), handles: new Map(),
     more: el("a", { class: "needs-more", "data-focus": "needs-more", href: ui.router.href(decisionsRoute) }),
     panel: el("div", { class: "panel", "data-list": ITEM_LIST }) };
@@ -90,7 +87,7 @@ export function mountNeeds(ui, root, route) {
         reason: row.reason ? el("span", { class: "muted" }, "“", row.reason, "”") : null,
         chip: null, flow: flowMark(ui.vocabulary.flows, taskFlow(row)),
         side: [row.severity ? severityTag(row.severity) : null, statusChip(ui.vocabulary, row),
-          row.recorded_at === null ? null : time(row.recorded_at, ui.clock, { format: "relative" })], tab: undefined,
+          relativeTime(ui.clock, row.recorded_at)], tab: undefined,
       }));
       const waiting = waitingFlows.filter((row) => include(row.project, row.task_id))
         .map((row) => queueTask(ui, { ...row, id: row.task_id }, { reason: row.wait.reason, chip: null, flow: null,

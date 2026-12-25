@@ -1,5 +1,5 @@
 // Read-only file lists and artifact details.
-import { actor, ancestorPath, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, time, zoneLabel } from "/admin/dom.js";
+import { actor, ancestorPath, button, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, readPages, relativeTime, zoneLabel } from "/admin/dom.js";
 
 const HASH_DIGITS = 8;
 
@@ -33,10 +33,6 @@ function size(bytes, locale) {
   return el("span", { class: "file-size", title: bytes.toLocaleString(locale) + " bytes" }, display);
 }
 
-function stamp(ui, value) {
-  return value ? time(value, ui.clock, { format: "relative" }) : null;
-}
-
 function download(ui, scope, file, title, className) {
   return el("a", { class: className, href: ui.api.downloadUrl(scope, file.name, file.revision), download: "",
     onClick: () => ui.toast("Download started: " + file.name) }, title);
@@ -50,9 +46,9 @@ function actions(ui, scope, file) {
     return el("a", { class: "btn small", href: file.url, target: "_blank", rel: "noopener" }, ["Open link ", ico("external")]);
   }
   const value = file.url ?? file.location;
-  return el("button", { class: "btn small", type: "button", onClick: async (event) => {
+  return button(file.url ? "Copy link" : "Copy path", async (event) => {
     await copyText(event.currentTarget.ownerDocument.defaultView, value, ui.toast);
-  } }, file.url ? "Copy link" : "Copy path");
+  }, "btn small");
 }
 
 function versionRows(ui, scope, file, detailed) {
@@ -62,7 +58,7 @@ function versionRows(ui, scope, file, detailed) {
     const link = version.source === "stored"
       ? download(ui, scope, { ...version, name: file.name }, "Download r" + version.revision, "link-btn") : null;
     const revision = "r" + version.revision;
-    const recorded = stamp(ui, version.recorded_at);
+    const recorded = relativeTime(ui.clock, version.recorded_at);
     if (!detailed) return el("div", { class: "file-revision" },
       el("span", {}, revision), recorded ?? "—", el("span", {}, hash), link);
     return el("tr", {}, el("td", {}, revision), el("td", {}, recorded),
@@ -137,7 +133,7 @@ function renderRow(ui, project, file, withTask, restoreDownload) {
         panel.hidden = !panel.hidden;
         control.setAttribute("aria-expanded", String(!panel.hidden));
       } }, "r" + file.revision),
-    el("span", {}, stamp(ui, file.recorded_at)),
+    el("span", {}, relativeTime(ui.clock, file.recorded_at)),
     el("span", { class: "file-size" }, file.size === null ? "—" : size(file.size, ui.clock.locale)),
     el("div", { class: "file-actions", hidden: true }, action,
       file.version_count > 1 ? versionsDisclosure(ui, scope, file, key, restoreDownload) : null));
@@ -177,15 +173,8 @@ export function fileList(ui, scope) {
       : [el("p", { class: "file-empty muted" }, "No files or links yet.")]);
     if (restoreSummary) restoreSummary.focus({ preventScroll: true });
   }
-  async function load() {
-    const items = [];
-    let cursor = null;
-    do {
-      const page = await ui.api.call(LIST, { ...argsFor(scope), ...(cursor === null ? {} : { cursor }) });
-      items.push(...page.items);
-      cursor = page.next_cursor;
-    } while (cursor !== null);
-    return items;
+  function load() {
+    return readPages(ui.api, LIST, argsFor(scope));
   }
   let disposed = false;
   return {
@@ -217,7 +206,7 @@ export async function openArtifactDialog(ui, host, ref) {
   const controls = el("div", { class: "file-actions" });
   const body = el("div", { class: "dlg-body" });
   heading.querySelector("h2").before(path);
-  const close = el("button", { type: "button", class: "btn", onClick: () => ui.dialogs.close() }, "Close");
+  const close = button("Close", () => ui.dialogs.close(), "btn");
   popup.append(heading, body, el("div", { class: "dlg-foot" }, close, controls));
   let current = null;
   let generation = 0;
@@ -262,9 +251,8 @@ export async function openArtifactDialog(ui, host, ref) {
       ["Source", label(file)], ["Revision", el("span", { class: "id", "data-revision": file.revision }, "r" + file.revision)], ["Size", size(file.size, ui.clock.locale)],
       ["Author", actor(latest.author)],
       ["Owner", owner === null ? "The project " + ui.projects.name(ref.project) :
-        el("button", { type: "button", class: "link-btn", onClick: () => open(owner) },
-          "On ", el("span", { class: "id" }, owner.id), " ", owner.title)],
-      ["Updated", stamp(ui, latest.recorded_at)],
+        button(["On ", el("span", { class: "id" }, owner.id), " ", owner.title], () => open(owner), "link-btn")],
+      ["Updated", relativeTime(ui.clock, latest.recorded_at)],
     ]);
     const source = file.source === "stored"
       ? el("p", { class: "file-digest" }, "SHA-256 ", el("code", { class: "file-sha256" }, file.sha256))

@@ -1,11 +1,10 @@
 // Forms opened in the modal host.
-import { ACTIVE_STATES, actor, arrangeChildren, bindSubmitShortcut, copyText, plural, dialogHead, disclosure, el, operationError, statusChip, submissionKey } from "/admin/dom.js";
+import { ACTIVE_STATES, actor, arrangeChildren, bindSubmitShortcut, button, copyText, plural, dialogHead, el, operationError, OWNER_AUTHOR, readContinuation, readPages, statusChip, submissionKey } from "/admin/dom.js";
 
 /** Every form kind of plan 2.1 "Dialogs and flows"; the router accepts form= only from this list. */
 export const FORM_KINDS = Object.freeze(["register", "new-task", "subtask", "edit", "move", "archive", "link",
   "unlink", "restore"]);
 const KEY_LENGTH = 6;
-const PROJECT_TAB = "tasks";
 
 function lockFields(form, submit) {
   form.setAttribute("aria-busy", "true");
@@ -29,7 +28,7 @@ function frame(ui, kind, title, body, submit) {
     dialogHead(title, null, close),
     el("div", { class: "dlg-body" }, body),
     el("div", { class: "dlg-foot" },
-      el("button", { type: "button", class: "btn", onClick: close }, "Cancel"),
+      button("Cancel", close, "btn"),
       submit));
   bindSubmitShortcut(form);
   return form;
@@ -84,13 +83,11 @@ function register(ui, host, context) {
       await ui.dialogs.close();
       ui.toast("Registered " + result.project + ".");
       await ui.live.refresh();
-      ui.router.go({ ...ui.router.route(), view: "project", project: result.project, tab: PROJECT_TAB, dialog: null,
-        form: null, search: null, filters: {} }, { replace: false });
+      ui.router.go(ui.router.projectPage(result.project), { replace: false });
     });
   });
 }
 
-const OWNER_KIND = "owner";
 const TASK_SHOW = "task_show";
 const TASK_LIST = "task_list";
 const TASK_UPDATE = "task_update";
@@ -109,27 +106,12 @@ function select(name, options) {
   return el("select", { name, class: "ctrl-select" }, options.map(([value, label]) => el("option", { value }, label)));
 }
 
-function button(label, onClick, className) {
-  return el("button", { class: className, type: "button", onClick }, label);
-}
-
 function scopeOf(context) {
   return context.task === null ? { project: context.project } : { project: context.project, task: context.task };
 }
 
-async function list(ui, operation, args) {
-  const all = [];
-  let cursor = null;
-  do {
-    const page = await ui.api.call(operation, { ...args, ...(cursor === null ? {} : { cursor }) });
-    all.push(...page.items);
-    cursor = page.next_cursor;
-  } while (cursor !== null);
-  return all;
-}
-
 function branch(ui, scope) {
-  return list(ui, TASK_LIST, { ...scope, view: "all", limit: BRANCH_LIMIT });
+  return readPages(ui.api, TASK_LIST, { ...scope, view: "all", limit: BRANCH_LIMIT });
 }
 
 function descendants(count) {
@@ -146,13 +128,7 @@ async function readEditable(ui, scope) {
     const name = part.field.slice(1);
     if (!["title", "desc", "options", "next", "assignee", "acceptance", "evidence", "position", "working_revision", "pr_url"].includes(name)
         && part.field !== "/finding/evidence") continue;
-    let cursor = part.cursor;
-    let extra = "";
-    while (cursor !== null) {
-      const page = await ui.api.call("task_read", { ...scope, cursor });
-      extra += page.text;
-      cursor = page.next_cursor;
-    }
+    const extra = await readContinuation(ui.api, scope, part.cursor);
     const key = part.field === "/finding/evidence" ? "evidence" : name;
     task[key] = part.encoding === "json" ? JSON.parse(extra) : task[key] + extra;
   }
@@ -348,7 +324,7 @@ async function move(ui, scope, task) {
   const taskCount = size + plural(size, " task", " tasks");
   let pending = null;
   async function parents(path) {
-    const candidates = await list(ui, TASK_LIST, { project: path, view: "current", limit: BRANCH_LIMIT });
+    const candidates = await readPages(ui.api, TASK_LIST, { project: path, view: "current", limit: BRANCH_LIMIT });
     if (destination.value !== path) return;
     newParent.replaceChildren(el("option", { value: "" }, "Top level"),
       ...candidates.filter((row) => row.type !== "decision" && (path !== scope.project || !excluded.has(row.id)))
@@ -409,7 +385,7 @@ async function archive(ui, scope, task) {
       if (!ui.api.isError(error, "open_passes")) throw error;
       return error.detail;
     }),
-    list(ui, "flow_list", { project: scope.project }),
+    readPages(ui.api, "flow_list", { project: scope.project }),
   ]);
   const ids = new Set(members.map((row) => row.id));
   const open = flows.filter((flow) => flow.state !== "closed" && ids.has(flow.task_id));
@@ -474,7 +450,7 @@ export function composer(ui, operation, refusal, onSuccess) {
     const unlock = lockFields(form, submit);
     errors.replaceChildren();
     try {
-      await ui.api.call(operation, { ...args, author: { kind: "owner" },
+      await ui.api.call(operation, { ...args, author: OWNER_AUTHOR,
         request_key: key.forRequest(operation, args) });
     } catch (error) {
       if (!ui.api.isError(error, null)) throw error;
@@ -508,7 +484,7 @@ function relationOf(id, edge) {
 }
 
 export async function readLinks(ui, scope) {
-  const edges = await list(ui, "task_links", scope);
+  const edges = await readPages(ui.api, "task_links", scope);
   const peers = new Map();
   return Promise.all(edges.map(async (edge) => {
     const task = edge.source === scope.task ? edge.target : edge.source;
@@ -705,7 +681,7 @@ async function taskForm(ui, host, kind, context) {
       if (completed || submit.disabled || form.getAttribute("aria-busy") === "true") return;
       const unlock = lockFields(form, submit);
       errors.replaceChildren();
-      const write = (operation, args) => ui.api.call(operation, { ...args, author: { kind: OWNER_KIND },
+      const write = (operation, args) => ui.api.call(operation, { ...args, author: OWNER_AUTHOR,
         request_key: key.forRequest(operation, args) });
       let outcome;
       try {

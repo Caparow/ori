@@ -289,7 +289,7 @@ async function markdownRows() {
   assert.deepEqual(await evaluate(`(async()=>{
     const {eventRow}=await import("/admin/timeline.js");
     const vocabulary=await import("/admin/vocabulary.js");
-    const ui={vocabulary,projects:{name:()=>"Beacon",key:()=>"BCN"},router:{route:()=>({project:null}),href:()=>"/"}};
+    const ui={vocabulary,projects:{name:()=>"Beacon",key:()=>"BCN"},router:{route:()=>({project:null}),href:()=>"/",page:(view,project,tab,filters)=>({view,project,tab,dialog:null,form:null,search:null,filters})}};
     return ["note","log"].flatMap(type=>[true,false].map(mini=>{
       const row=eventRow(ui,{type,task_id:"BCN-T-1",author:{kind:"owner"},text:"**Report** [source](https://example.org)"},{mini});
       return [row.querySelector(".md-prose strong")?.textContent,row.querySelectorAll("a").length];
@@ -391,6 +391,7 @@ async function allHistory(base, fixture, expected, dateOnly) {
   }
 
   const headings = await evaluate(`[...document.querySelectorAll('.timeline-day-heading time')].map(t=>[t.dateTime,t.textContent])`);
+  // The page labels days by its clock, which may have passed midnight since the seeding: the headings follow the clock now.
   const expectedDays = await evaluate(`(()=>{
     const day=d=>d.toLocaleDateString('en-GB');
     const now=new Date(), yesterday=new Date(now);
@@ -404,9 +405,12 @@ async function allHistory(base, fixture, expected, dateOnly) {
   })()`);
   const actualDays = await evaluate(`${js(headings)}.filter(([at])=>at.includes('T')).map(([at,label])=>[new Date(at).toLocaleDateString('en-GB'),label])`);
   for (const day of expectedDays) assert(actualDays.some((actual) => js(actual) === js(day)), "Day header " + js(day));
-  assert(expectedDays.some(([, label]) => label === "Today"));
-  assert(expectedDays.some(([, label]) => label === "Yesterday"));
-  assert(expectedDays.some(([, label]) => !["Today", "Yesterday"].includes(label)));
+  // All three label kinds appear while the page's date is still the seeding's.
+  if (await evaluate(`new Date().toDateString()===new Date(${js(fixture.dates.start)}).toDateString()`)) {
+    assert(actualDays.some(([, label]) => label === "Today"), "The page labels a day Today");
+    assert(actualDays.some(([, label]) => label === "Yesterday"), "The page labels a day Yesterday");
+    assert(actualDays.some(([, label]) => !["Today", "Yesterday"].includes(label)), "The page labels a day by its date");
+  }
   const sticky = await evaluate(`(()=>{
     const day=[...document.querySelectorAll('.timeline-day')].find(e=>e.offsetHeight>innerHeight);
     const heading=day.querySelector('h2');
@@ -503,12 +507,12 @@ async function periodAndTasks(base, fixture) {
   await navigate(address(base));
   await ready(ROWS);
   for (const [preset, hours] of [["24h", 24], ["7d", 168]]) {
-    const before = Date.now();
+    const before = await evaluate("Date.now()");
     const args = await timelineRequest(() => fill(PERIOD, preset, "change"), ({ since }) =>
       Boolean(since) && Math.abs(Date.parse(since) + hours * 3600000 - before) < 15000);
     assert.equal(await query("period"), preset);
     const anchored = Date.parse(args.since) + hours * 3600000;
-    assert(anchored >= before - 1000 && anchored <= Date.now(), js(args));
+    assert(anchored >= before - 1000 && anchored <= await evaluate("Date.now()"), js(args));
     assert(!Object.hasOwn(args, "until"));
   }
   await fill(PERIOD, "custom", "change");
@@ -732,7 +736,7 @@ async function sharedSentences() {
     const { eventRow } = await import("/admin/timeline.js");
     const vocabulary = await import("/admin/vocabulary.js");
     const { task, status_event, reopen_event } = ${js(fixture)};
-    const ui = { vocabulary, router: { href: () => "/" }, projects: { name: () => "Harbor" },
+    const ui = { vocabulary, router: { href: () => "/", page: (view, project, tab, filters) => ({ view, project, tab, dialog: null, form: null, search: null, filters }) }, projects: { name: () => "Harbor" },
       clock: { locale: "en", zone: "UTC", date: value => new Date(value), now: Date.now } };
     const line = event => eventRow(ui, event, { mini: true }).querySelector(".timeline-mini-line");
     const file = { ...status_event, type: "artifact_add", new_status: undefined, revision: 9,

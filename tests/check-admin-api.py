@@ -56,7 +56,7 @@ RETIRED = ("/admin.js", "/admin-tree.js", "/admin-details.js", "/admin-workspace
            "/admin-workspace.css", "/project", "/artifact", "/record", "/item")
 SEMANTIC_FIX = "Restart the daemon with `ori serve --search-vectors usearch`."
 # Tree rows and their markers keep their box width: no horizontal margin or border on them.
-TREE_BOXES = re.compile(r"\.(row|gut|flowdot|cell|indent|guide|rowmain|disc|need|chip)\b|\[role=treeitem\]")
+TREE_BOXES = re.compile(r"\.(row|cell|guide|rowmain|disc|need|chip)\b|\[role=treeitem\]")
 WIDTH_PROPERTIES = re.compile(r"(^|;)\s*(margin|margin-(left|right|inline(-start|-end)?)|border|border-width|"
                               r"border-(left|right|inline(-start|-end)?))\s*:")
 COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(")
@@ -85,8 +85,7 @@ HOMES = {
                                  ".count-you", ".count-neutral", ".tabcount", ".kbd", ".kbd-hint", ".id", ".muted", ".faint",
                                  ".sr", ".chip-fit", ".ico", ".md-prose", ".skel", ".budget-due", ".input-wrap",
                                  ".input-clear", ".ctrl-select", ".ctrl-input", ".filter-chip")},
-    **{name: "base" for name in (".tree", ".tree-tools", ".tree-cols", ".more-row", ".empty-tree", ".mark",
-                                 ".hint", ".panel-head", ".ctx")},
+    **{name: "base" for name in (".tree-tools", ".more-row", ".empty-tree", ".mark", ".hint", ".ctx")},
     ".disc": "tree",
     ".search-input-wrap": "search",
     ".metric": "needs", ".metrics": "needs",

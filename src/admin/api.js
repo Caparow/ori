@@ -30,7 +30,8 @@ class ApiError extends Error {
 
 /**
  * @typedef {{call(name: string, args: object): Promise<object>, isError(value: unknown, code: string|null): boolean,
- *   isUnreachable(value: unknown): boolean, notFound(message: string): ApiError,
+ *   isUnreachable(value: unknown): boolean, isNotFound(value: unknown): boolean, notFound(message: string): ApiError,
+ *   blockWrites(blocked: boolean): void,
  *   downloadUrl(scope: {project: string, task: string|null}, name: string, revision: number): string,
  *   settings(): Promise<{semantic_search: boolean, semantic_fix: string|null}>}} Api
  */
@@ -146,6 +147,9 @@ export function createApi(fetch) {
     },
     isUnreachable(value) {
       return value instanceof ApiError && value.code === DAEMON_UNREACHABLE;
+    },
+    isNotFound(value) {
+      return value instanceof ApiError && value.code === NOT_FOUND;
     },
     notFound(message) {
       return new ApiError({ code: NOT_FOUND, message, fix: null, detail: null }, NOT_FOUND_STATUS);

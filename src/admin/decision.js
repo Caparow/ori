@@ -1,5 +1,5 @@
-import { actor, arrangeChildren, disclosure, el, ico, renderMarkdown, LAYER, operationError, projectReadErrors, unavailableMark,
-  bindSubmitShortcut, statusChip, submissionKey, time, zoneLabel } from "/admin/dom.js";
+import { actor, arrangeChildren, disclosure, el, ico, renderMarkdown, LAYER, operationError, pageHead, projectReadErrors, unavailableMark,
+  bindSubmitShortcut, OWNER_AUTHOR, readContinuation, readLeadingPages, relativeTime, statusChip, submissionKey, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
 
 const OPEN = "open";
 const ANSWERED = "answered";
@@ -18,8 +18,6 @@ const ANSWER_ATTEMPTS = 3;
 const DECISION = "decision";
 const CONFLICT = "conflict";
 const LIST = "task_decisions";
-const CURSOR_STALE = "cursor_stale";
-const STALE_RESTARTS = 3;
 
 const FOCUSABLE = "button, a[href], textarea, input, [tabindex]:not([tabindex='-1'])";
 
@@ -38,10 +36,6 @@ export function updateMoreDecisions(link, total, shown) {
   link.textContent = "All decisions →";
 }
 
-function when(value, ui) {
-  return value === null ? null : time(value, ui.clock, { format: "relative" });
-}
-
 function taskArgs(row) {
   return { project: row.project, task: row.id };
 }
@@ -50,13 +44,7 @@ async function fullField(ui, row, detail, field) {
   const part = detail.continuations.find((item) => item.field === field);
   const value = detail[field.slice(1)];
   if (part === undefined) return value;
-  let cursor = part.cursor;
-  let suffix = "";
-  while (cursor !== null) {
-    const page = await ui.api.call("task_read", { ...taskArgs(row), cursor });
-    suffix += page.text;
-    cursor = page.next_cursor;
-  }
+  const suffix = await readContinuation(ui.api, taskArgs(row), part.cursor);
   return part.encoding === "json" ? JSON.parse(suffix) : value + suffix;
 }
 
@@ -104,7 +92,7 @@ function answerLine(ui, row, lost) {
     lost === null ? null : el("div", { class: "refusal decision-conflict", role: "alert", tabindex: "-1",
       "data-answer-conflict": true, "data-focus": "decision-conflict:" + decisionKey(row) },
       lost.pressed ? el("b", {}, "Your answer was not recorded.") : null,
-      el("span", {}, actor(row.answerer), " answered this decision ", when(row.answered_at, ui),
+      el("span", {}, actor(row.answerer), " answered this decision ", relativeTime(ui.clock, row.answered_at),
         lost.pressed ? ", before you pressed Record answer. You chose " + lost.choice + "." : " while you were typing. ",
         lost.pressed ? null : el("b", {}, "Your answer was not recorded.")),
       lost.choice === "" && !lost.reason ? null : el("div", { class: "decision-unsent", "data-unsent": true },
@@ -112,7 +100,7 @@ function answerLine(ui, row, lost) {
     el("div", { class: "answer-line" }, el("span", {}, "Answer"),
       el("span", { class: typeof row.answer === "string" && row.answer.includes("\n") ? "ans ans-multi" : "ans" }, row.answer),
       el("span", { class: "muted" }, type), el("span", { class: "muted" }, "by"), actor(row.answerer),
-      el("span", { class: "muted" }, when(row.answered_at, ui))),
+      el("span", { class: "muted" }, relativeTime(ui.clock, row.answered_at))),
     row.reason ? el("div", { class: "answer-line why" }, "“", row.reason, "”") : null,
     answeredOptions(row),
   ];
@@ -181,7 +169,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict, retain }) 
     el("div", { class: "decision-state" }, statusChip(ui.vocabulary, row, { fit: true }),
       open ? el("button", { type: "button", class: "btn small", "data-focus": "decision-inspect:" + decisionKey(row),
         onClick: showDialog }, "Inspect") : null),
-    el("div", { class: "decision-asked" }, "Asked by ", actor(row.asker), " · ", when(row.created_at, ui)),
+    el("div", { class: "decision-asked" }, "Asked by ", actor(row.asker), " · ", relativeTime(ui.clock, row.created_at)),
     el("h3", { id: titleId }, row.title));
     if (desc.length || expandedDesc !== null) {
       const prose = renderMarkdown(expandedDesc ?? desc.slice(0, TEXT_LIMIT).join(""));
@@ -343,7 +331,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict, retain }) 
         return;
       }
       const why = reason.value.trim();
-      const args = { ...taskArgs(row), answer, author: { kind: "owner" } };
+      const args = { ...taskArgs(row), answer, author: OWNER_AUTHOR };
       if (why) args.reason = why;
       args.request_key = key.forRequest(ANSWER, args);
       busy = true;
@@ -559,7 +547,7 @@ async function reopenDecision(ui, row, button, errors, key, why) {
   button.ariaBusy = "true";
   button.ariaDisabled = "true";
   errors.replaceChildren();
-  const request = { ...taskArgs(row), author: { kind: "owner" }, if_revision: row.revision, ...why ? { reason: why } : {} };
+  const request = { ...taskArgs(row), author: OWNER_AUTHOR, if_revision: row.revision, ...why ? { reason: why } : {} };
   try {
     await ui.api.call("task_reopen", { ...request, request_key: key.forRequest("task_reopen", request) });
     key.clear();
@@ -688,9 +676,8 @@ export function mountDecisions(ui, root, route) {
   more.hidden = true;
   more.append(load);
   if (project === null) {
-    view.append(el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Decisions"),
-      el("div", { class: "sub" }, el("span", {}, "Answer agent questions inline or reopen past decisions"),
-        zoneLabel(ui.clock)))), errors);
+    view.append(pageHead(VIEW_TITLES.decisions, el("div", { class: "sub" }, el("span", {}, "Answer agent questions inline or reopen past decisions"),
+      zoneLabel(ui.clock)), null), errors);
   }
   view.append(el("div", { class: "decision-tools" }, el("div", { class: "seg decision-segments", role: "group", "aria-label": "Show" }, buttons), filter, clear), unavailable, list, more);
   root.replaceChildren(view);
@@ -723,25 +710,8 @@ export function mountDecisions(ui, root, route) {
       const version = sequence;
       const args = { ...(project === null ? { all: true } : { project }), state: currentScope === ALL ? "any" : currentScope,
         limit: PAGE_SIZE, ...filter.value.trim() ? { text: filter.value.trim() } : {} };
-      const rows = [];
-      let cursor = null;
-      // A change between two pages makes the cursor stale: the load restarts from the first page.
-      for (let restart = 0, read = 0; ; restart += 1) {
-        rows.length = 0;
-        cursor = null;
-        read = 0;
-        try {
-          do {
-            const page = await ui.api.call(LIST, cursor === null ? args : { ...args, cursor });
-            rows.push(...page.items);
-            cursor = page.next_cursor;
-            read += 1;
-          } while (cursor !== null && read < pages && version === sequence && !disposed);
-          break;
-        } catch (error) {
-          if (!ui.api.isError(error, CURSOR_STALE) || restart === STALE_RESTARTS) throw error;
-        }
-      }
+      const { items: rows, cursor } = await readLeadingPages(ui.api,
+        (from) => ui.api.call(LIST, from === null ? args : { ...args, cursor: from }), pages, () => version === sequence && !disposed);
       if (disposed || version !== sequence || !change.canApply()) return;
       projects = change.overview.status.projects;
       const projectEntry = project === null ? null : projects.find((entry) => entry.project === project);
@@ -819,7 +789,7 @@ export function decisionInspector(ui, initial, changed) {
   let current = initial;
   function renderHistory(row) {
     current = row;
-    const entry = (by, at, text) => el("li", {}, actor(by), when(at, ui), el("span", { class: "what" }, text));
+    const entry = (by, at, text) => el("li", {}, actor(by), relativeTime(ui.clock, at), el("span", { class: "what" }, text));
     entries.replaceChildren(entry(row.asker, row.created_at, "Asked with " + (row.options_total || "no") + " options"));
     if (row.resolution === ANSWERED) entries.append(entry(row.answerer, row.answered_at, "Answered " + row.answer));
   }

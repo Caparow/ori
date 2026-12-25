@@ -1,5 +1,5 @@
 // Workspace views share the shell's project and flow overview.
-import { budgetSummary, el, flowPill, ico, inputWithClear, plural, projectReadErrors, queueRow, unavailableMark, unavailableProjects, collapsesReadErrors, stateCounts, statusOptions, time, waitLabel, zoneLabel } from "/admin/dom.js";
+import { budgetSummary, el, flowPill, focusControl, ico, INPUT_DEBOUNCE_MS, inputWithClear, pageHead, plural, projectReadErrors, readLeadingPages, queueRow, relativeTime, unavailableMark, unavailableProjects, collapsesReadErrors, stateCounts, statusOptions, waitLabel, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
 import { maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
 
 const TASKS = "tasks";
@@ -11,9 +11,6 @@ const CLOSED = "closed";
 const ACTIVE = "active";
 const DECISION = "decision";
 const PAGE_LIMIT = 50;
-const STALE_RESTARTS = 3;
-const CURSOR_STALE = "cursor_stale";
-const DEBOUNCE_MS = 150;
 const FILTER_PLACEHOLDER = "Filter by ID, title, description, requirements or notes";
 const TASK_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
 const TASK_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
@@ -37,8 +34,7 @@ const FOCUS_PREFIX = "workspace:";
 
 function workspacePage(ui, root, view, title, sub, actions, ...contents) {
   root.replaceChildren(el("section", { class: "workspace-page", "data-view": view },
-    el("div", { class: "page-head" }, el("div", {}, el("h1", {}, title),
-      el("div", { class: "sub" }, sub, zoneLabel(ui.clock))), actions), contents));
+    pageHead(title, el("div", { class: "sub" }, sub, zoneLabel(ui.clock)), actions), contents));
 }
 
 function choice(value, labels, initial) {
@@ -61,13 +57,8 @@ function navigateFilter(ui, key, value, initial) {
   return ui.router.go({ ...route, filters }, { replace: false });
 }
 
-function focusControl(root, key) {
-  const control = [...root.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key);
-  if (control) control.focus({ preventScroll: true });
-}
-
 function projectHref(ui, project) {
-  return ui.router.href({ view: "project", project, tab: TASKS, filters: {}, dialog: null, form: null, search: null });
+  return ui.router.href(ui.router.projectPage(project));
 }
 
 function projectMark(ui, project) {
@@ -112,25 +103,14 @@ async function taskPages(ui, filters, count) {
     ...filters.roots ? { root: true } : {},
     ...treeContext(filters) ? { tree_context: true } : {},
   };
-  for (let restart = 0; ; restart += 1) {
-    const rows = new Map();
-    let pages = 0;
-    let cursor = null;
-    try {
-      do {
-        const page = await ui.api.call("task_list", cursor === null ? args : { ...args, cursor });
-        for (const row of page.items) {
-          const key = row.project + "\n" + row.id;
-          if (!rows.has(key) || !row.context) rows.set(key, row);
-        }
-        cursor = page.next_cursor;
-        pages += 1;
-      } while (cursor !== null && pages < count);
-      return { rows: [...rows.values()], pages, cursor };
-    } catch (error) {
-      if (!ui.api.isError(error, CURSOR_STALE) || restart === STALE_RESTARTS) throw error;
-    }
+  const { items, cursor, pages } = await readLeadingPages(ui.api,
+    (from) => ui.api.call("task_list", from === null ? args : { ...args, cursor: from }), count, () => true);
+  const rows = new Map();
+  for (const row of items) {
+    const key = row.project + "\n" + row.id;
+    if (!rows.has(key) || !row.context) rows.set(key, row);
   }
+  return { rows: [...rows.values()], pages, cursor };
 }
 
 export function mountTasks(ui, root, route) {
@@ -233,7 +213,7 @@ export function mountTasks(ui, root, route) {
     el("div", { class: "tree-tools" }, inputWrap.wrap, show, advanced),
     treeErrors,
     el("div", { class: "panel" }, groups, footer));
-  workspacePage(ui, root, TASKS, "All tasks", el("span", {}, "Hierarchical task ledger across all readable projects"),
+  workspacePage(ui, root, TASKS, VIEW_TITLES.tasks, el("span", {}, "Hierarchical task ledger across all readable projects"),
     el("button", { type: "button", class: "btn you", "data-write": true, onClick: () =>
       ui.dialogs.openForm("new-task", { project: null, task: null, path: null }) }, "+ New task"), panel);
   showClear();
@@ -400,7 +380,7 @@ export function mountTasks(ui, root, route) {
         debounceTimer = win.setTimeout(() => {
           debounceTimer = 0;
           if (!disposed) ui.live.reloadView();
-        }, DEBOUNCE_MS);
+        }, INPUT_DEBOUNCE_MS);
       } else {
         ui.live.reloadView();
       }
@@ -432,9 +412,13 @@ export function mountTasks(ui, root, route) {
   };
 }
 
-function overviewView(ui, root, route, key, labels, initial, render) {
+/** The page head is drawn once at mount and kept by every refresh, as the Needs you page keeps its own; render returns the rest. */
+function overviewView(ui, root, route, head, key, labels, initial, render) {
   let current = choice(route.filters[key], labels, initial);
   let refocus = false;
+  const pageHeading = pageHead(head.title, el("div", { class: "sub" }, head.sub, zoneLabel(ui.clock)), head.actions);
+  const page = el("section", { class: "workspace-page", "data-view": head.view }, pageHeading);
+  root.replaceChildren(page);
   return {
     update(next) {
       const value = choice(next.filters[key], labels, initial);
@@ -446,11 +430,12 @@ function overviewView(ui, root, route, key, labels, initial, render) {
       return true;
     },
     async refresh(change) {
+      if (!change.canApply()) return;
       const active = root.contains(root.ownerDocument.activeElement) ? root.ownerDocument.activeElement.dataset.focus : null;
       const focus = FOCUS_PREFIX + key + ":";
-      render(current, change.overview, focus, (value) => {
+      page.replaceChildren(pageHeading, ...render(current, change.overview, focus, (value) => {
         if (value !== current) navigateFilter(ui, key, value, initial);
-      });
+      }));
       if (refocus) focusControl(root, focus + current);
       else if (active) focusControl(root, active);
       refocus = false;
@@ -481,7 +466,8 @@ function flowRow(ui, flow) {
     side: flowPill(ui.vocabulary.flows, flow),
     onActivate: () => ui.dialogs.openTask({ project, id }, "flow"),
   });
-  if (flow.since) row.title = "Since " + time(flow.since, ui.clock, { format: "relative" }).title;
+  const since = relativeTime(ui.clock, flow.since);
+  if (since) row.title = "Since " + since.title;
   row.dataset.focus = "workspace-flow:" + project + "#" + id;
   const summary = row.querySelector(".workspace-flow-detail");
   if (summary) summary.title = summary.textContent;
@@ -492,7 +478,8 @@ function flowRow(ui, flow) {
 export function mountFlows(ui, root, route) {
   let projects = [];
   const labels = flowLabels(ui.vocabulary.flows);
-  return overviewView(ui, root, route, "fstate", labels, ACTIVE, (current, overview, focus, choose) => {
+  const head = { view: FLOWS, title: VIEW_TITLES.flows, sub: el("span", {}, "Multi-session agent workstreams, checkpoints, and round budgets"), actions: null };
+  return overviewView(ui, root, route, head, "fstate", labels, ACTIVE, (current, overview, focus, choose) => {
     projects = overview.status.projects;
     const all = overview.flows;
     const counts = { active: 0, waiting: 0, running: 0, paused: 0, closed: 0, all: all.length };
@@ -502,13 +489,13 @@ export function mountFlows(ui, root, route) {
     }
     const rows = all.filter((flow) => current === ALL || (current === ACTIVE ? flow.state !== CLOSED : flow.state === current))
       .sort(compareFlows).map((flow) => flowRow(ui, flow));
-    workspacePage(ui, root, FLOWS, "All flows", el("span", {}, "Multi-session agent workstreams, checkpoints, and round budgets"), null,
+    return [
       el("div", { class: "flow-read-errors" }, projectReadErrors(ui, projects, () => projects)),
       segments(labels, current, "State", focus, choose, counts, ACTIVE),
       el("div", { class: "flow-unavailable" }, unavailableMark(projects)),
       el("div", { class: "panel", "data-list": "items" }, rows.length ? rows
         : el("p", { class: "workspace-empty muted" }, "No flows in this state."),
-      rows.length ? el("div", { class: "more-row" }, rows.length + SHOWN + ", all loaded.") : null));
+      rows.length ? el("div", { class: "more-row" }, rows.length + SHOWN + ", all loaded.") : null)];
   });
 }
 
@@ -526,13 +513,16 @@ function projectRow(ui, row, flowCount) {
         row.error ? el("span", { class: "chip", "data-status": "blocked" }, "Unreadable")
           : el("span", { class: "workspace-project-counts", title: stateCounts(ui.vocabulary, row.states) }, row.open_tasks + " open · ",
             decisions + " dec · ", flowCount + plural(flowCount, " flow", " flows")),
-        row.error ? null : el("span", { class: "workspace-project-side" }, row.last_activity_at
-          ? time(row.last_activity_at, ui.clock, { format: "relative" }) : "No changes yet"))));
+        row.error ? null : el("span", { class: "workspace-project-side" },
+          relativeTime(ui.clock, row.last_activity_at) ?? "No changes yet"))));
 }
 
 export function mountProjects(ui, root, route) {
   let projects = [];
-  return overviewView(ui, root, route, "pfilter", PROJECT_LABELS, OPEN, (current, overview, focus, choose) => {
+  const head = { view: PROJECTS, title: VIEW_TITLES.projects, sub: el("span", {}, "Registered projects and local ledgers"),
+    actions: el("button", { type: "button", class: "btn you", "data-focus": "workspace-register", "data-write": true,
+      onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, ico("plus"), el("span", {}, "Register project")) };
+  return overviewView(ui, root, route, head, "pfilter", PROJECT_LABELS, OPEN, (current, overview, focus, choose) => {
     projects = overview.status.projects;
     const active = new Map();
     for (const flow of overview.flows) {
@@ -541,11 +531,9 @@ export function mountProjects(ui, root, route) {
     const openRows = projects.filter((row) => row.open_tasks > 0);
     const rows = (current === ALL ? projects : projects.filter((row) => row.open_tasks > 0 || row.error))
       .map((row) => projectRow(ui, row, active.get(row.project) ?? 0));
-    workspacePage(ui, root, PROJECTS, "All projects", el("span", {}, "Registered projects and local ledgers"),
-      el("button", { type: "button", class: "btn you", "data-focus": "workspace-register", "data-write": true,
-        onClick: () => ui.dialogs.openForm("register", { project: null, task: null, path: null }) }, ico("plus"), el("span", {}, "Register project")),
+    return [
       segments(PROJECT_LABELS, current, "Show", focus, choose, { open: openRows.length, all: projects.length }, OPEN),
       el("div", { class: "project-unavailable" }, unavailableProjects(projects)),
-      el("div", { class: "panel", "data-list": "items" }, rows));
+      el("div", { class: "panel", "data-list": "items" }, rows)];
   });
 }

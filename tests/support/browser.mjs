@@ -148,6 +148,18 @@ export function browserSession(directory) {
     if (process.env.ORI_TEST_CPU_THROTTLE) {
       await cdp("Emulation.setCPUThrottlingRate", { rate: Number(process.env.ORI_TEST_CPU_THROTTLE) });
     }
+    // Moves the page's clock forward, for example across a local midnight after the fixture was seeded.
+    if (process.env.ORI_TEST_PAGE_CLOCK_SHIFT_MS) {
+      const shift = Number(process.env.ORI_TEST_PAGE_CLOCK_SHIFT_MS);
+      assert(Number.isFinite(shift), "ORI_TEST_PAGE_CLOCK_SHIFT_MS is a number of milliseconds");
+      await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+        const Real = Date;
+        globalThis.Date = class extends Real {
+          constructor(...args) { super(...(args.length ? args : [Real.now() + ${shift}])); }
+          static now() { return Real.now() + ${shift}; }
+        };
+      })()` });
+    }
   }
   /** Queue one expected prompt, answered with accept; returns the expectation, whose `answered` turns true. */
   function expectDialog({ accept }) {

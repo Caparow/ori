@@ -1,4 +1,4 @@
-import { arrangeChildren, budgetSummary, el, flowPill } from "/admin/dom.js";
+import { arrangeChildren, budgetSummary, el, flowPill, VIEW_TITLES } from "/admin/dom.js";
 import { recentList } from "/admin/timeline.js";
 
 const RECENT_LIMIT = 6;
@@ -25,8 +25,7 @@ function renderRail(ui, rail, project, status, flows) {
   const active = flows.filter((row) => row.state !== CLOSED && (!scoped || row.project === project));
   const link = (view, label) => {
     const local = scoped && view === "timeline";
-    const route = { view: local ? "project" : view, project: local ? project : null, tab: local ? view : null,
-      dialog: null, form: null, search: null, filters: {} };
+    const route = ui.router.page(local ? "project" : view, local ? project : null, local ? view : null, {});
     return el("a", { href: ui.router.href(route), class: "link-btn", "data-focus": "rail:" + view }, label);
   };
   const budgets = active.map((row) => el("button", {
@@ -43,6 +42,6 @@ function renderRail(ui, rail, project, status, flows) {
       el("h3", {}, "Recent changes", link("timeline", "Timeline")),
       recentList(ui, status.recent.slice(0, RECENT_LIMIT))),
     el("section", { class: "rail-sec panel", "aria-label": "Flows" },
-      el("h3", {}, "Flow budgets (" + active.length + ")", link("flows", "All flows")),
+      el("h3", {}, "Flow budgets (" + active.length + ")", link("flows", VIEW_TITLES.flows)),
       el("div", {}, budgets.length ? budgets : el("p", { class: "muted" }, "No active flows.")))]);
 }

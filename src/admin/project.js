@@ -1,4 +1,4 @@
-import { el, retryRead, tabs, tabVisibility, zoneLabel } from "/admin/dom.js";
+import { button, copyText, el, retryRead, tabs, tabVisibility, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
 import { mountRail } from "/admin/rail.js";
 import { mountTree } from "/admin/tree.js";
 import { timelinePanel } from "/admin/timeline.js";
@@ -12,11 +12,6 @@ const PANEL_ID = "project-panel";
 const TAB_FOCUS = "project-tab:";
 const TAB_LABELS = Object.freeze({ tasks: "Tasks", decisions: "Decisions", timeline: "Timeline", files: "Files" });
 const IMPORT_COMMAND = "ori project import SNAPSHOT";
-
-function projectsRoute() {
-  return Object.freeze({ view: "projects", project: null, tab: null, dialog: null, form: null, search: null,
-    filters: Object.freeze({}) });
-}
 
 /** A tab's content with the view contract: update(route) -> boolean, refresh(change), dispose(). */
 function staticPart(holder, handle) {
@@ -42,7 +37,7 @@ export function mountProject(ui, root, route) {
   const body = el("div", { class: "project-body" });
   root.replaceChildren(el("section", { "data-view": "project", "data-project": project },
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
-      el("a", { href: ui.router.href(projectsRoute()) }, "All projects"), " / " + name),
+      el("a", { href: ui.router.href(ui.router.page("projects", null, null, Object.freeze({}))) }, VIEW_TITLES.projects), " / " + name),
     head,
     body));
   const state = { route, mode: null, bar: null, counts: null, overview: null, part: null, rail: null, disposed: false };
@@ -128,18 +123,7 @@ export function mountProject(ui, root, route) {
       el("p", { class: "muted" }, error.message),
       error.fix ? el("p", {}, error.fix) : null,
       el("div", { class: "project-actions" },
-        el("button", { type: "button", class: "btn primary", onClick: (event) => retryRead(ui, event.currentTarget, project, () => !state.disposed && state.mode !== "error") }, "Retry"))));
-  }
-
-  async function copyImport() {
-    try {
-      await root.ownerDocument.defaultView.navigator.clipboard.writeText(IMPORT_COMMAND);
-    } catch (error) {
-      ui.toast(el("span", {}, "Could not copy (" + error.message + "). Copy it by hand: ",
-        el("code", { class: "copy-by-hand" }, IMPORT_COMMAND)));
-      return;
-    }
-    ui.toast("Copied: " + IMPORT_COMMAND);
+        button("Retry", (event) => retryRead(ui, event.currentTarget, project, () => !state.disposed && state.mode !== "error"), "btn primary"))));
   }
 
   function showEmpty() {
@@ -157,7 +141,7 @@ export function mountProject(ui, root, route) {
           "data-write": true,
           onClick: () => ui.dialogs.openForm("new-task", Object.freeze({ project, task: null, path: null })),
         }, "Create the first task"),
-        el("button", { type: "button", class: "btn", onClick: () => copyImport() }, "Copy import command")),
+        button("Copy import command", () => copyText(root.ownerDocument.defaultView, IMPORT_COMMAND, ui.toast), "btn")),
       el("p", { class: "faint project-note" }, "Ori keeps this ledger in ", el("span", { class: "id project-path" }, project + "/.ori/"),
         ". Git ignores it.")));
   }

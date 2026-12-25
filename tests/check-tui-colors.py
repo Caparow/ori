@@ -711,7 +711,7 @@ def main():
                 terminal.project_ready()
                 terminal.keys("3")
                 terminal.wait(support["TIMELINE_FILTER"])
-                check("timeline", "Today")
+                check("timeline", support["newest_day_heading"](admin, project=fixture["projects"]["BCN"]))
                 terminal.keys("i")
                 check("timeline-details", "Recorded ", technical=True)
                 terminal.keys("F")

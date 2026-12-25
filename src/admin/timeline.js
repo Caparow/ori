@@ -1,5 +1,5 @@
 // Timeline views, event rows and recent changes.
-import { actor, dayKey, disclosure, el, ico, inputWithClear, operationError, projectReadErrors, renderMarkdown, time, zoneLabel } from "/admin/dom.js";
+import { actor, button, CURSOR_STALE, dayKey, disclosure, el, focusControl, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, pageHead, projectReadErrors, readContinuation, relativeTime, renderMarkdown, time, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
 
 const TIMELINE = "timeline";
 const CREATED = "created";
@@ -10,15 +10,12 @@ const NOTE = "note";
 const LOG = "log";
 const ANY = "any";
 const CUSTOM = "custom";
-const CURSOR_STALE = "cursor_stale";
-const NOT_FOUND = "not_found";
 const PAGE_LIMIT = 50;
 const HOUR_MS = 3600000;
 const FULL_TASK_ID = /^([A-Z0-9]+)-[A-Z]+-\d+$/;
 // Keep existing filter URLs, focus keys and CSS selectors.
 const FILTER_KEYS = Object.freeze({ status: "status", notes: "note", logs: "log", decisions: "decision", files: "artifact", flows: "flow", lifecycle: "structure" });
 const TAGS = Object.freeze({ status: "Status", note: "Note", log: "Log", decision: "Decision", artifact: "File", flow: "Flow", structure: "Lifecycle" });
-const TASK_DELAY = 150;
 const PERIODS = Object.freeze({ any: "Any time", "24h": "Last 24 hours", "7d": "Last 7 days", custom: "Custom range…" });
 const HOURS = Object.freeze({ "24h": 24, "7d": 168 });
 const LOAD_OLDER = "Load older";
@@ -142,14 +139,7 @@ function expandEvent(ui, item, body) {
       button.setAttribute("aria-disabled", "true");
       errors.replaceChildren();
       try {
-        let cursor = item.cursor;
-        let json = "";
-        do {
-          const page = await ui.api.call("task_read", { project: item.project, task: item.task_id, cursor });
-          json += page.text;
-          cursor = page.next_cursor;
-        } while (cursor !== null);
-        const full = eventBody(ui, JSON.parse(json), false);
+        const full = eventBody(ui, JSON.parse(await readContinuation(ui.api, { project: item.project, task: item.task_id }, item.cursor)), false);
         const focused = button === button.ownerDocument.activeElement;
         body.replaceChildren(...(full === null ? [] : [full]));
         if (focused) {
@@ -181,14 +171,13 @@ function renderEvent(ui, item, mini) {
       ...item.task_id ? { tl_task: item.task_id, tl_project: item.project } : {},
       ...item.type === LOG ? { types: ui.vocabulary.timelineGroups.map(filterKey).join(",") } : {},
     };
-    const href = ui.router.href({ view: TIMELINE, project: null, tab: null, dialog: null, form: null, search: null,
-      filters });
+    const href = ui.router.href(ui.router.page(TIMELINE, null, null, filters));
     const target = item.task_id ? el("span", { class: "id" }, item.task_id) : eventTarget(ui, item);
     const line = [actor(item.author), " ", verb, " ", target];
     return el("a", { ...attributes, href, "data-focus": "recent:" + JSON.stringify([item.project, item.event_id]), class: "timeline-mini", "data-preview": "event" },
       el("div", { class: "timeline-mini-line" }, line),
       el("div", { class: "timeline-mini-meta" }, ui.projects.name(item.project), " · ",
-        item.recorded_at ? time(item.recorded_at, ui.clock, { format: "relative" }) : eventTime(ui, item)));
+        relativeTime(ui.clock, item.recorded_at) ?? eventTime(ui, item)));
   }
   const content = eventBody(ui, item, mini);
   const body = el("div", { class: "timeline-event-body" }, content);
@@ -272,7 +261,7 @@ async function resolveTask(ui, scope, filters, projects) {
       await ui.api.call("task_show", { project, task: id });
       return project;
     } catch (error) {
-      if (!ui.api.isError(error, NOT_FOUND)) throw error;
+      if (!ui.api.isNotFound(error)) throw error;
       return null;
     }
   }));
@@ -451,7 +440,7 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
     if (stale) {
       footer.replaceChildren(el("div", { class: "timeline-stale", role: "status" },
         el("span", {}, "The history changed while you were loading older events, so the next page cannot follow on."),
-        el("button", { type: "button", class: "btn small", onClick: restart }, "Restart from newest")));
+        button("Restart from newest", restart, "btn small")));
     } else if (cursor !== null) {
       footer.replaceChildren(el("div", { class: "timeline-footer" }, el("button", {
         type: "button", class: "btn small", "data-focus": "timeline-load-older",
@@ -475,7 +464,7 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
       timer = view.setTimeout(() => {
         timer = null;
         reload();
-      }, TASK_DELAY);
+      }, INPUT_DEBOUNCE_MS);
     },
     dispose() {
       view.clearTimeout(timer);
@@ -489,7 +478,7 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
       } catch (error) {
         if (!ui.api.isError(error, null) || ui.api.isUnreachable(error)) throw error;
         if (canApply() && selected === getSettings()) errorBox.replaceChildren(operationError("Ori could not read the timeline.", error),
-          el("button", { type: "button", class: "btn small", onClick: reload }, "Retry"));
+          button("Retry", reload, "btn small"));
       }
     },
   };
@@ -555,11 +544,6 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
   }
 }
 
-function focusControl(root, key) {
-  const control = [...root.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key);
-  if (control) control.focus({ preventScroll: true });
-}
-
 function sameSettings(ui, incoming, selected) {
   return incoming.task === selected.task && incoming.project === selected.project && incoming.period === selected.period &&
     incoming.since === selected.since && incoming.until === selected.until &&
@@ -600,8 +584,7 @@ export function mountTimeline(ui, root, route) {
     ui.router.remember({ pages });
   });
   root.replaceChildren(el("section", { class: "timeline-page", "data-view": TIMELINE },
-    el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Timeline"),
-      el("div", { class: "sub" }, el("span", {}, "Chronological ledger across projects (Logs opt-in)"), zoneLabel(ui.clock)))),
+    pageHead(VIEW_TITLES.timeline, el("div", { class: "sub" }, el("span", {}, "Chronological ledger across projects (Logs opt-in)"), zoneLabel(ui.clock)), null),
     readErrors, content.panel));
 
   return {

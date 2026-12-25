@@ -100,8 +100,6 @@ a.btn:hover{text-decoration:none}
 .rail-meta .meter[data-size=mini]{order:1;width:100%;margin:0;height:5px}
 .rail-sec .fstate{max-width:100%}
 .rail-sec .actor{white-space:normal;overflow-wrap:anywhere}
-.panel-head{display:flex;align-items:center;gap:10px;padding:var(--sp-3) var(--sp-4);border-bottom:1px solid var(--line)}
-.panel-head h2{font-size:var(--text-title);font-weight:var(--w-semibold)}
 .calm{padding:36px 24px;display:grid;justify-items:center;text-align:center;gap:6px}
 .calm h3{font-size:var(--text-title);font-weight:var(--w-bold)}
 .seg{display:inline-flex;align-items:stretch;gap:2px;min-height:var(--ctrl-h);padding:2px;border-radius:var(--r-md);background:var(--raised);border:1px solid var(--line);max-width:100%}

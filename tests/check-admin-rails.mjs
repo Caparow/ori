@@ -227,7 +227,7 @@ async function eventSentences() {
   const sentences = await evaluate(`(async()=>{
     const {eventRow}=await import("/admin/timeline.js");
     const vocabulary=await import("/admin/vocabulary.js");
-    const ui={vocabulary,projects:{name:()=>"P",key:()=>"P"},router:{route:()=>({project:null}),href:()=>"/"}};
+    const ui={vocabulary,projects:{name:()=>"P",key:()=>"P"},router:{route:()=>({project:null}),href:()=>"/",page:(view,project,tab,filters)=>({view,project,tab,dialog:null,form:null,search:null,filters})}};
     const full=eventRow(ui,{type:"status",author:{kind:"owner"},task_type:"task",task_id:"ATL-T-1",
       previous_status:"planned",new_status:"blocked",project:"P"},{mini:false});
     return [full.querySelector(".timeline-verb").textContent,... ${js(["status", ...Object.keys(verbs)])}.map(type=>{

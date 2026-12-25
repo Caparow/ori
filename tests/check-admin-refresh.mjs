@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createApi, DAEMON_UNREACHABLE } from "../src/admin/api.js";
 
-import { parseMarkdown } from "../src/admin/dom.js";
+import { parseMarkdown, readContinuation, readLeadingPages, readPages } from "../src/admin/dom.js";
 
 test("Markdown blocks, code shielding and inline formatting", () => {
   const blocks = parseMarkdown("**bold** *italic*\n`**raw**`\n- one\n* two\n1. three\n```js\nx < y\n```\n```\nunfinished");
@@ -42,13 +42,13 @@ test("Markdown handles large unmatched delimiter runs without repeated suffix sc
 const app = await readFile(new URL("../src/admin/app.js", import.meta.url), "utf8");
 const restore = app.slice(app.indexOf("  function applyRestore("), app.indexOf("  function confirmNavigation("));
 const queue = app.slice(app.indexOf("  function enqueue("), app.indexOf("  function onSnapshot("));
-const COLLABORATORS = "api, DAEMON_UNREACHABLE, viewRoot, drafts, idle, loadOverview, renderNav, window, updateZone, interactionIdle, interacting";
+const COLLABORATORS = "api, DAEMON_UNREACHABLE, viewRoot, drafts, idle, loadOverview, renderNav, window, updateZone, interactionIdle, interacting, watchFocus";
 const buildQueue = new Function("state", "collaborators",
   "const { " + COLLABORATORS + " } = collaborators;\n" + restore + queue + "\nreturn { enqueue, applyRestore };");
 const quiet = Object.freeze({
   api: {}, DAEMON_UNREACHABLE, viewRoot: {}, drafts: { dirty: () => false }, idle: async () => {},
   loadOverview: async () => true, renderNav: () => {}, window: {}, updateZone: () => {},
-  interactionIdle: async () => {}, interacting: () => false,
+  interactionIdle: async () => {}, interacting: () => false, watchFocus: (root, canApply) => ({ canApply, settle: () => {} }),
 });
 const createQueue = (state, collaborators) => buildQueue(state, { ...quiet, ...collaborators });
 /** The shell's state with the shape app.js gives it. */
@@ -173,4 +173,113 @@ test("portal rejects unsafe integers and distinguishes HTTP errors from domain f
   await assert.rejects(api.call("task_list", { all: true }), RangeError);
   await assert.rejects(api.call("task_list", { limit: Number.MAX_SAFE_INTEGER + 1 }), /MAX_SAFE_INTEGER/);
   await assert.rejects(api.settings(), api.isUnreachable);
+});
+
+function scriptedApi(pages) {
+  const calls = [];
+  const queue = [...pages];
+  return {
+    calls,
+    call: async (operation, args) => {
+      calls.push([operation, args]);
+      const next = queue.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    isError: (error, code) => error.code === code,
+  };
+}
+
+const staleError = () => Object.assign(new Error("stale"), { code: "cursor_stale" });
+
+test("readPages concatenates every page and passes the cursor on", async () => {
+  const api = scriptedApi([
+    { items: [1, 2], next_cursor: "a" }, { items: [3], next_cursor: "b" }, { items: [4], next_cursor: null },
+  ]);
+  assert.deepEqual(await readPages(api, "task_list", { all: true }), [1, 2, 3, 4]);
+  assert.deepEqual(api.calls, [
+    ["task_list", { all: true }], ["task_list", { all: true, cursor: "a" }], ["task_list", { all: true, cursor: "b" }],
+  ]);
+});
+
+test("readContinuation joins the text and rejects a non-string or an unmoved cursor", async () => {
+  const api = scriptedApi([{ text: "x", next_cursor: "b" }, { text: "y", next_cursor: null }]);
+  assert.equal(await readContinuation(api, { project: "/p" }, "a"), "xy");
+  assert.deepEqual(api.calls.map(([, args]) => args.cursor), ["a", "b"]);
+  for (const start of [null, undefined, 3]) {
+    const served = scriptedApi([{ text: "x", next_cursor: null }]);
+    await assert.rejects(readContinuation(served, { project: "/p" }, start), /string cursor/);
+    assert.equal(served.calls.length, 0);
+  }
+  await assert.rejects(readContinuation(scriptedApi([{ text: "x", next_cursor: "a" }]), { project: "/p" }, "a"),
+    /Invalid task_read continuation/);
+  await assert.rejects(readContinuation(scriptedApi([{ text: 1, next_cursor: null }]), { project: "/p" }, "a"),
+    /Invalid task_read continuation/);
+});
+
+test("readLeadingPages reads up to count pages and stops when more() is false", async () => {
+  const request = (api) => (cursor) => api.call("task_list", { cursor });
+  const three = () => scriptedApi([
+    { items: [1], next_cursor: "a" }, { items: [2], next_cursor: "b" }, { items: [3], next_cursor: "c" },
+  ]);
+  const bounded = three();
+  assert.deepEqual(await readLeadingPages(bounded, request(bounded), 2, () => true), { items: [1, 2], cursor: "b", pages: 2 });
+  const stopped = three();
+  let reads = 0;
+  assert.deepEqual(await readLeadingPages(stopped, request(stopped), 3, () => (reads += 1) < 2),
+    { items: [1, 2], cursor: "b", pages: 2 });
+  const whole = scriptedApi([{ items: [1], next_cursor: "a" }, { items: [2], next_cursor: null }]);
+  assert.deepEqual(await readLeadingPages(whole, request(whole), 5, () => true), { items: [1, 2], cursor: null, pages: 2 });
+});
+
+test("readLeadingPages restarts from the first page after a stale cursor, three times at most", async () => {
+  const request = (api) => (cursor) => api.call("task_list", { cursor });
+  const recovers = scriptedApi([
+    { items: [1], next_cursor: "a" }, staleError(), { items: [9], next_cursor: "z" }, staleError(), staleError(),
+    { items: [5], next_cursor: null },
+  ]);
+  const result = await readLeadingPages(recovers, request(recovers), 2, () => true);
+  assert.deepEqual(result, { items: [5], cursor: null, pages: 1 });
+  assert.deepEqual(recovers.calls.map(([, args]) => args.cursor), [null, "a", null, "z", null, null]);
+  const exhausted = scriptedApi([staleError(), staleError(), staleError(), staleError(), { items: [1], next_cursor: null }]);
+  await assert.rejects(readLeadingPages(exhausted, request(exhausted), 1, () => true), { code: "cursor_stale" });
+  assert.equal(exhausted.calls.length, 4);
+  const other = scriptedApi([Object.assign(new Error("down"), { code: "unreachable" })]);
+  await assert.rejects(readLeadingPages(other, request(other), 1, () => true), { code: "unreachable" });
+  assert.equal(other.calls.length, 1);
+});
+
+const focusSource = app.slice(app.indexOf("  function watchFocus("), app.indexOf("\n  }\n", app.indexOf("  function watchFocus(")) + 5);
+const buildWatchFocus = new Function("document", "focusHeading", focusSource + "\nreturn watchFocus;");
+const control = (connected) => ({ isConnected: connected });
+const pageWith = (active) => ({ activeElement: active, headings: 0 });
+
+test("watchFocus follows the control focused at each permitted apply and hands the focus to the heading when it is removed", () => {
+  const inside = new Set();
+  const root = { contains: (node) => inside.has(node) };
+  const body = control(true);
+  const first = control(true);
+  const second = control(true);
+  for (const node of [first, second]) inside.add(node);
+  const document = pageWith(first);
+  const watch = buildWatchFocus(document, (page) => { page.headings += 1; })(root, () => true);
+  assert.equal(watch.canApply(), true);
+  document.activeElement = second;
+  assert.equal(watch.canApply(), true);
+  document.activeElement = body;
+  assert.equal(watch.canApply(), true);
+  second.isConnected = false;
+  watch.settle();
+  assert.equal(document.headings, 1, "The control focused at the last apply that found one is removed");
+  const unchanged = pageWith(first);
+  const quiet = buildWatchFocus(unchanged, (page) => { page.headings += 1; })(root, () => true);
+  quiet.canApply();
+  quiet.settle();
+  assert.equal(unchanged.headings, 0, "A control that survives leaves the focus alone");
+  const held = pageWith(first);
+  const gated = buildWatchFocus(held, (page) => { page.headings += 1; })(root, () => false);
+  assert.equal(gated.canApply(), false);
+  first.isConnected = false;
+  gated.settle();
+  assert.equal(held.headings, 0, "A refused apply records nothing");
 });

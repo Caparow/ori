@@ -61,7 +61,7 @@ export function openCommands(ui, host, kind, commands, projects, taskActions) {
   host.show(root, { size: "commands" });
   const choices = [...commands, ...projects.map((project) => ({
     label: ui.projects.name(project) + " · " + project,
-    run: () => ui.router.go({ view: "project", project, tab: "tasks", filters: {}, dialog: null, form: null, search: null }, { replace: false }),
+    run: () => ui.router.go(ui.router.projectPage(project), { replace: false }),
   }))];
   let loaded = false;
   let selection = 0;

@@ -1,10 +1,7 @@
 // Project task tree: rows with fixed marker columns, expansion, selection, keyboard, filter and paging.
-import { positionFlowHint, childProgress, el, flowIndicator, flowTooltip, inputWithClear, needsInput, statusChip, statusOptions, taskFlow, taskTags } from "/admin/dom.js";
+import { positionFlowHint, button, childProgress, el, flowIndicator, flowTooltip, focusControl, INPUT_DEBOUNCE_MS, inputWithClear, needsInput, readLeadingPages, statusChip, statusOptions, taskFlow, taskTags } from "/admin/dom.js";
 
 const PAGE_LIMIT = 256;
-const CURSOR_STALE = "cursor_stale";
-const STALE_RESTARTS = 3;
-const DEBOUNCE_MS = 150;
 const FILTER_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
 const FILTER_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
 const NO_FLOW = "absent";
@@ -422,16 +419,12 @@ export function mountTree(ui, root, route) {
     expandAllBtn.textContent = anyCollapsed ? "Expand all" : "Collapse all";
   }
 
-  function focusByKey(key) {
-    doc.querySelector(`[data-focus="${key}"]`)?.focus({ preventScroll: true });
-  }
-
   function chooseFilter(key) {
     if (key === state.query.filter) return;
     const filters = { ...state.route.filters, filter: key };
     if (key === DEFAULT_FILTER) delete filters.filter;
     invalidate();
-    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusByKey(FILTER_FOCUS + key);
+    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusControl(doc, FILTER_FOCUS + key);
   }
 
   function changeSubfilter(key, value) {
@@ -439,7 +432,7 @@ export function mountTree(ui, root, route) {
     if (value) filters[key] = value;
     else delete filters[key];
     invalidate();
-    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusByKey(SUBFILTER_FOCUS + key);
+    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusControl(doc, SUBFILTER_FOCUS + key);
   }
 
   function clearText() {
@@ -453,7 +446,7 @@ export function mountTree(ui, root, route) {
     const filters = { ...state.route.filters };
     for (const key of ["filter", "q", "ptype", "pstatus", "pflow", "proot"]) delete filters[key];
     invalidate();
-    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusByKey("tree-text");
+    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusControl(doc, "tree-text");
   }
 
   function toggleAllBranches() {
@@ -490,22 +483,8 @@ export function mountTree(ui, root, route) {
 
   /** Load count pages from the start; a cursor made stale by a change between pages restarts the load. */
   async function load(count, query) {
-    for (let restart = 0; ; restart += 1) {
-      try {
-        const rows = [];
-        let cursor = null;
-        let pages = 0;
-        do {
-          const page = await request(cursor, query);
-          rows.push(...page.items);
-          cursor = page.next_cursor;
-          pages += 1;
-        } while (cursor !== null && pages < count);
-        return { rows, cursor, pages };
-      } catch (error) {
-        if (!ui.api.isError(error, CURSOR_STALE) || restart === STALE_RESTARTS) throw error;
-      }
-    }
+    const { items, cursor, pages } = await readLeadingPages(ui.api, (from) => request(from, query), count, () => true);
+    return { rows: items, cursor, pages };
   }
 
   /** Expansion of the loaded rows: every branch while text or context filter is set, else override or open-by-default. */
@@ -582,7 +561,7 @@ export function mountTree(ui, root, route) {
     const count = group.querySelectorAll("[role=treeitem]:not([hidden])").length;
     const more = state.cursor !== null;
     foot.hidden = false;
-    const parts = more ? [el("button", { type: "button", class: "btn small", onClick: () => loadMore() }, "Load more")] : [];
+    const parts = more ? [button("Load more", () => loadMore(), "btn small")] : [];
     foot.replaceChildren(...parts,
       el("span", {}, count + " shown" + (more ? "" : ", all loaded") + ".",
         el("span", { class: "kbd-hint" }, " Use ",
@@ -595,16 +574,15 @@ export function mountTree(ui, root, route) {
     const name = ui.projects.name(project);
     if (state.query.text.trim()) {
       return ["Nothing in " + name + " matches “" + state.query.text.trim() + "”. ",
-        el("button", { type: "button", class: "link-btn", onClick: clearText }, "Clear the filter")];
+        button("Clear the filter", clearText, "link-btn")];
     }
     if (state.query.type || state.query.status || state.query.flow || state.query.roots) {
       return ["No tasks in " + name + " match these filters. ",
-        el("button", { type: "button", class: "link-btn", onClick: clearAllFilters }, "Clear filters")];
+        button("Clear filters", clearAllFilters, "link-btn")];
     }
     if (state.query.filter === "archived") return ["No archived tasks in " + name + "."];
     if (state.query.filter === DEFAULT_FILTER) {
-      return ["No open tasks. ", el("button", { type: "button", class: "link-btn", onClick: () => chooseFilter("all") },
-        "Show all tasks")];
+      return ["No open tasks. ", button("Show all tasks", () => chooseFilter("all"), "link-btn")];
     }
     return ["No tasks in " + name + "."];
   }
@@ -689,7 +667,7 @@ export function mountTree(ui, root, route) {
         state.debounceTimer = win.setTimeout(() => {
           state.debounceTimer = 0;
           if (!state.disposed) ui.live.reloadView();
-        }, DEBOUNCE_MS);
+        }, INPUT_DEBOUNCE_MS);
       } else {
         ui.live.reloadView();
       }

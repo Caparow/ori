@@ -1,6 +1,6 @@
 // Task dialog, including the Work, Decisions, Files, Log, Flow and Timeline tabs.
-import { arrangeChildren, statusOptions, factsGrid, tabVisibility, childProgress, actor, ancestorPath, budgetMeter, dialogHead, flowStateWord, disclosure, el, flowPill, fullBudgetText, ico, menu, renderMarkdown, needsInput,
-  operationError, plural, severityTag, statusChip, tabs, time, waitLabel, WORK_TAB, zoneLabel } from "/admin/dom.js";
+import { arrangeChildren, statusOptions, factsGrid, tabVisibility, childProgress, actor, ancestorPath, budgetMeter, button, CURSOR_STALE, dialogHead, flowStateWord, disclosure, el, flowPill, fullBudgetText, ico, menu, renderMarkdown, needsInput,
+  operationError, plural, readContinuation, readPages, relativeTime, severityTag, statusChip, tabs, time, waitLabel, WORK_TAB, zoneLabel } from "/admin/dom.js";
 import { decisionCard, decisionDetail, decisionInspector, keepCards } from "/admin/decision.js";
 import { composer, linkSection, readLinks } from "/admin/forms.js";
 import { fileList } from "/admin/files.js";
@@ -35,14 +35,6 @@ const FLOW_TAB = "flow";
 const ARCHIVE = "archive";
 const CLOSED = "closed";
 const DECISION = "decision";
-function button(label, onClick, className) {
-  return el("button", { type: "button", class: className, onClick }, label);
-}
-
-function stamp(ui, value) {
-  return value ? time(value, ui.clock, { format: "relative" }) : null;
-}
-
 function refreshSection(container, nodes) {
   const doc = container.ownerDocument;
   const focused = container.contains(doc.activeElement);
@@ -88,35 +80,13 @@ function facts(entries) {
     entries.filter(([, value]) => Boolean(value)).map(([key, value]) => [el("dt", {}, key), el("dd", {}, value)]));
 }
 
-async function readList(ui, operation, args) {
-  const items = [];
-  let cursor = null;
-  do {
-    const page = await ui.api.call(operation, { ...args, ...(cursor === null ? {} : { cursor }) });
-    items.push(...page.items);
-    cursor = page.next_cursor;
-  } while (cursor !== null);
-  return items;
-}
-
-async function readText(ui, scope, cursor) {
-  let text = "";
-  do {
-    const page = await ui.api.call("task_read", { ...scope, cursor });
-    if (typeof page.text !== "string" || page.next_cursor === cursor) throw new Error("Invalid task_read continuation");
-    text += page.text;
-    cursor = page.next_cursor;
-  } while (cursor !== null);
-  return text;
-}
-
 async function completeFields(ui, scope, record, fields) {
   for (const part of record.continuations ?? []) {
     if (!fields.includes(part.field)) continue;
     const path = part.field.slice(1).split("/");
     const key = path.pop();
     const owner = path.reduce((value, name) => value[name], record);
-    const text = await readText(ui, scope, part.cursor);
+    const text = await readContinuation(ui.api, scope, part.cursor);
     owner[key] = part.encoding === "json" ? JSON.parse(text) : owner[key] + text;
   }
 }
@@ -128,7 +98,7 @@ function expandable(ui, scope, text, cursor, decode, label) {
     more.disabled = true;
     message.replaceChildren();
     try {
-      const full = await readText(ui, scope, cursor);
+      const full = await readContinuation(ui.api, scope, cursor);
       content.replaceChildren(renderMarkdown(decode(full)));
       more.remove();
       content.focus();
@@ -287,7 +257,7 @@ function activity(ui, scope, kind, initial, total) {
       const text = expandable(ui, scope, item.text, item.cursor ?? null, (json) => JSON.parse(json).text,
         "Read the whole entry");
       const by = el("div", { class: "task-activity-by" }, actor(item.author), " ",
-        log && at !== undefined ? time(at, ui.clock, { format: "day" }) : stamp(ui, at));
+        log && at !== undefined ? time(at, ui.clock, { format: "day" }) : relativeTime(ui.clock, at));
       const pin = item.artifact;
       const content = el("div", {}, by, el("div", { class: "task-prose" }, text),
         pin ? el("div", { class: "task-evidence muted" }, "Evidence ",
@@ -323,13 +293,13 @@ function activity(ui, scope, kind, initial, total) {
         const next = await ui.api.call(TIMELINE, { ...scope, event: [kind], limit: log ? LOG_PER_PAGE : NOTES_PER_PAGE, cursor: before.cursor });
         page = { items: [...before.items, ...next.items], cursor: next.next_cursor };
       } catch (error) {
-        if (!ui.api.isError(error, "cursor_stale")) throw error;
+        if (!ui.api.isError(error, CURSOR_STALE)) throw error;
         page = await readActivities(ui, scope, kind, requestedPages);
       }
       let retries = 0;
       while (snapshot !== before && root.isConnected && pages < requestedPages) {
         if (retries === MAX_ACTIVITY_RETRIES) return refuse({
-          code: "cursor_stale", message: "The task changed during loading.", fix: "Try again.",
+          code: CURSOR_STALE, message: "The task changed during loading.", fix: "Try again.",
         });
         retries += 1;
         before = snapshot;
@@ -376,12 +346,12 @@ function flowContent(ui, snapshot, openTask) {
         el("span", { class: "flow-phase" }, live ? "Live" : FLOW_PHASES[event.type] ?? ui.vocabulary.flows[FLOW_PHASE_STATES[event.type]]),
         el("b", {}, title), el("span", { class: "id" }, event.key ?? event.wait_key)),
       detail && detail !== title ? el("div", { class: "flow-quote" }, renderMarkdown(detail)) : null,
-      el("div", { class: "task-pass-detail" }, actor(event.author), " ", stamp(ui, event.recorded_at))));
+      el("div", { class: "task-pass-detail" }, actor(event.author), " ", relativeTime(ui.clock, event.recorded_at))));
   }
   return el("div", { class: "task-flow" },
     el("div", { class: "panel flow-summary" },
       el("div", { class: "task-flow-head" }, flowPill(ui.vocabulary.flows, flow), el("span", { class: "id", "data-revision": flow.revision }, "r" + flow.revision),
-        flow.since ? el("span", { class: "faint" }, "since ", stamp(ui, flow.since)) : null,
+        flow.since ? el("span", { class: "faint" }, "since ", relativeTime(ui.clock, flow.since)) : null,
         bar?.meter ? el("div", { class: "flow-limit" }, bar.meter) : null),
       flow.state === CLOSED ? section("Final outcome", null, renderMarkdown(flow.outcome)) :
         el("div", { class: "flow-handoff" }, section("Latest checkpoint", null, renderMarkdown(flow.checkpoint || "No checkpoint.")),
@@ -408,11 +378,11 @@ async function readTask(ui, scope, task, notePages, logPages) {
   const project = scope.project;
   const [head, questions, openQuestions, files, flow, children, edges, statusHistory, notes, log] = await Promise.all([
     task.historical && task.parent !== null ? ui.api.call(TASK_SHOW, { project, task: task.root.id }) : task,
-    readList(ui, TASK_DECISIONS, { ...scope, state: "any" }),
-    readList(ui, TASK_DECISIONS, { ...scope, state: "open" }),
-    readList(ui, "artifact_list", scope),
+    readPages(ui.api, TASK_DECISIONS, { ...scope, state: "any" }),
+    readPages(ui.api, TASK_DECISIONS, { ...scope, state: "open" }),
+    readPages(ui.api, "artifact_list", scope),
     ui.api.call("flow_status", scope),
-    task.counts.children ? readList(ui, "task_list", { project, parent: scope.task, children: true, view: "all" }) : [],
+    task.counts.children ? readPages(ui.api, "task_list", { project, parent: scope.task, children: true, view: "all" }) : [],
     task.counts.links ? readLinks(ui, scope) : [],
     ui.api.call(TASK_HISTORY, scope),
     task.counts.notes ? readActivities(ui, scope, NOTE, notePages) : { items: [], cursor: null },
@@ -430,16 +400,16 @@ async function readTask(ui, scope, task, notePages, logPages) {
   const [archived, events] = await Promise.all([
     task.archived && task.parent === null
       ? ui.api.call(TIMELINE, { ...scope, event: [ARCHIVE], limit: 1 }).then((page) => page.items[0]) : null,
-    flow.state === "absent" ? [] : readList(ui, TIMELINE, { ...scope, event: eventTypes(ui, new Set(["flow"])) }),
+    flow.state === "absent" ? [] : readPages(ui.api, TIMELINE, { ...scope, event: eventTypes(ui, new Set(["flow"])) }),
   ]);
   for (const event of events) {
-    if (event.truncated) Object.assign(event, JSON.parse(await readText(ui, scope, event.cursor)));
+    if (event.truncated) Object.assign(event, JSON.parse(await readContinuation(ui.api, scope, event.cursor)));
   }
   return { task, readOnly: head.archived, questions, openQuestions, files, flow, children, edges, statusHistory: statusHistory.events,
     notes, log, archived, events };
 }
 
-export async function openTaskDialog(ui, host, ref, isActive = () => true) {
+export async function openTaskDialog(ui, host, ref, isActive) {
   const scope = { project: ref.project, task: ref.id };
   const initial = await ui.api.call(TASK_SHOW, scope);
   const decision = ref.kind === DECISION;
@@ -505,8 +475,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
   function paintHead() {
     const { task, readOnly } = snapshot;
     title.textContent = task.title;
-    const project = el("a", { "data-focus": "project:" + ref.project, href: ui.router.href({ view: "project", project: ref.project, tab: "tasks", filters: {},
-      dialog: null, form: null, search: null }) }, ui.projects.name(ref.project));
+    const project = el("a", { "data-focus": "project:" + ref.project, href: ui.router.href(ui.router.projectPage(ref.project)) }, ui.projects.name(ref.project));
     refreshSection(path, [decision && !task.ancestors.length
       ? el("span", { class: "decision-breadcrumb" }, project, " / Project decisions") : project,
     ...task.ancestors.length ? [
@@ -520,7 +489,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
     const actionKey = root.ownerDocument.activeElement.dataset.action;
     archived.replaceChildren(...readOnly ? [el("div", { class: "task-archived" },
       el("span", {}, archiveEvent ? ["Archived as ", archiveEvent.disposition, " by ",
-        actor(archiveEvent.author), " ", stamp(ui, archiveEvent.recorded_at), ". "] : null,
+        actor(archiveEvent.author), " ", relativeTime(ui.clock, archiveEvent.recorded_at), ". "] : null,
       "This branch is archived, so it is read-only.",
       task.parent === null ? null : [" Restore ", button(task.root.id, () => openTask(task.root.id), "link-btn"), " to change it."]),
       !decision && task.parent === null ? el("button", { type: "button", class: "btn small", "data-write": true, onClick: () => shortcuts.get("R")() }, "Restore branch") : null)] : []);
@@ -600,7 +569,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
       refreshSection(details, [factsGrid([
         ["Type", ui.vocabulary.kinds[task.type]], ["Assignee", task.assignee || "Unassigned"],
         ["Revision", el("span", { class: "id", "data-revision": task.revision }, "r" + task.revision)],
-        ["Created by", [actor(task.author), " ", stamp(ui, task.created_at)]],
+        ["Created by", [actor(task.author), " ", relativeTime(ui.clock, task.created_at)]],
         ["Position", task.position], ["Git revision", task.working_revision],
         ["Severity", task.severity && severityTag(task.severity, task.severity)],
         ["Blocking", task.blocking ? "Yes, blocks completion of its parent" : null],
@@ -660,7 +629,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
           card.querySelector(".decision-open").focus();
         } },
       el("span", {}, row.title), el("span", { class: "muted" }, row.id, row.parent_title ? " for " + row.parent_title : null,
-        row.created_at ? [", ", stamp(ui, row.created_at)] : null)));
+        row.created_at ? [", ", relativeTime(ui.clock, row.created_at)] : null)));
       const moreDecisions = open.length > WORK_DECISIONS_LIMIT
         ? el("button", { type: "button", class: "link-btn task-questions-more", "data-focus": "preview-all", onClick: openDecisionsTab },
           "View all " + open.length + " in Decisions") : null;
@@ -668,7 +637,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
         const label = historyLabel(ui.vocabulary, task.type, event);
         if (label === null) return null;
         const reason = event.reason || event.description || event.patch?.reason;
-        return el("li", {}, el("div", {}, actor(event.author), " ", stamp(ui, event.recorded_at)),
+        return el("li", {}, el("div", {}, actor(event.author), " ", relativeTime(ui.clock, event.recorded_at)),
           el("div", { class: "task-transition" }, label),
           reason ? el("p", { class: "muted" }, "“" + reason + "”") : null);
       });
@@ -678,7 +647,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
           related.length ? related : el("p", { class: "muted" }, "None.")), moreDecisions),
         section("History", null, el("ul", { class: "task-history" },
           historyRows,
-          el("li", {}, actor(task.author), " ", stamp(ui, task.created_at), el("div", {}, "Created")))),
+          el("li", {}, actor(task.author), " ", relativeTime(ui.clock, task.created_at), el("div", {}, "Created")))),
         technical]);
     }
     return { el: grid, paint, activity: notes, refresh() {}, dispose() {} };
@@ -808,7 +777,7 @@ export async function openTaskDialog(ui, host, ref, isActive = () => true) {
         task = await ui.api.call(TASK_SHOW, scope);
       } catch (error) {
         if (ui.api.isError(error, null) && !change.canApply()) return;
-        if (!ui.api.isError(error, "not_found")) throw error;
+        if (!ui.api.isNotFound(error)) throw error;
         await ui.dialogs.missingTask(root);
         return;
       }

@@ -1,4 +1,4 @@
-import { dialogHead, el, flowMark, ico, inputWithClear, operationError, plural, statusChip, taskFlow, WORK_TAB } from "/admin/dom.js";
+import { button, CURSOR_STALE, dialogHead, el, flowMark, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, plural, STALE_RESTARTS, statusChip, taskFlow, WORK_TAB } from "/admin/dom.js";
 
 const MODES = Object.freeze({
   ranked: "Best match", exact: "Exact text", regex: "Pattern", semantic: "Similar meaning",
@@ -22,11 +22,7 @@ const FILE = "file";
 const DECISION = "decision";
 const KBD = "kbd";
 const TASK_SHOW = "task_show";
-const NOT_FOUND = "not_found";
 const UNAVAILABLE = "unavailable";
-const CURSOR_STALE = "cursor_stale";
-const STALE_RESTARTS = 3;
-const INPUT_DELAY_MS = 150;
 const PAGE_SIZE = 20;
 const SNIPPET_LIMIT = 3;
 const RESULTS_ID = "search-results";
@@ -208,7 +204,7 @@ async function taskPath(ui, hit) {
       ...task.ancestors.map(({ title }) => title),
     ];
   } catch (error) {
-    if (!ui.api.isError(error, NOT_FOUND)) throw error;
+    if (!ui.api.isNotFound(error)) throw error;
     return [];
   }
 }
@@ -424,10 +420,10 @@ export function openSearch(ui, host, params) {
           "Search by ID, title, notes, logs or stored file contents. One result per task; matched fields are listed under it."),
           el("div", { class: "search-suggestions" }, ui.projects.paths().slice(0, SUGGESTION_LIMIT).map((path) => {
             const term = ui.projects.key(path) ?? ui.projects.name(path);
-            return el("button", { class: "filter-chip", type: "button", onClick: () => {
+            return button(term, () => {
               change({ search: term }, true);
               input.focus();
-            } }, term);
+            }, "filter-chip");
           })));
         return;
       }
@@ -518,7 +514,7 @@ export function openSearch(ui, host, params) {
       timer = win.setTimeout(() => {
         timer = null;
         load(null);
-      }, INPUT_DELAY_MS);
+      }, INPUT_DEBOUNCE_MS);
     }
     if (timer !== null || settings === null || !state.query.trim() || (state.mode === SEMANTIC && !settings.semantic_search)) drawResults();
     else load(null);

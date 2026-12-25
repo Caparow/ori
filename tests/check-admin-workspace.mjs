@@ -676,6 +676,37 @@ async function liveRows(base, api, fixture, label) {
   await screen(fixture.known);
 }
 
+/** A live refresh rebuilds the lists and keeps the page head, so a focused heading is not replaced. */
+async function pageHeadKept(base, api, fixture, label) {
+  const project = fixture.projects.BCN;
+  for (const view of ["flows", "projects"]) {
+    const root = "#view [data-view=" + view + "]";
+    await navigate(address(base, view));
+    await ready(root + " [data-list=items]");
+    await evaluate(`document.querySelector(${js(root + " h1")}).dataset.mark = "kept";
+      document.querySelector(${js(root + " [data-list=items]")}).dataset.mark = "old"`);
+    await api("task_note", { project, task: fixture.ids.BCN.root, text: label + " " + view, author: OWNER });
+    await wait(async () => await prop(root + " [data-list=items]", "dataset.mark") === null, "The " + view + " list is rebuilt by the refresh");
+    assert.equal(await prop(root + " h1", "dataset.mark"), "kept", "The " + view + " page head survives the refresh");
+  }
+}
+
+const headingFocused = (message) => wait(() => evaluate("document.activeElement.matches('#view h1')"), message);
+
+/** In All flows a focused row that a live update removes from the segment hands the focus to the heading. */
+async function flowFocusRemoved(base, api, fixture, label) {
+  const project = fixture.projects.ATL2;
+  const { id } = await api("task_add", { project, type: "task", title: label, author: OWNER });
+  await api("flow_start", { project, task: id, author: OWNER });
+  await navigate(address(base, "flows"));
+  const row = flowRow(project, id);
+  await ready(row);
+  await evaluate("document.querySelector(" + js(row) + ").focus()");
+  await api("flow_close", { project, task: id, outcome: "Closed by the check.", author: OWNER });
+  await wait(async () => !await exists(row), "The closed flow leaves the Active segment");
+  await headingFocused("The page heading takes the focus when the focused flow row leaves the segment");
+}
+
 async function seedExtraTasks(api, fixture) {
   const project = fixture.projects.BCN;
   let last = "";
@@ -999,6 +1030,7 @@ async function sidebarBadges() {
     const suggestions = await evaluate("[...document.querySelectorAll('.search-suggestions button')].map(button => button.textContent)");
     assert.deepEqual(suggestions, ["SBB"], "an unreadable project is not suggested for search");
     await navigate(address(long.base, "tasks"));
+    await ready(entry + " .proj");
     await evaluate(`document.querySelector(${js(entry + " .proj")}).click()`);
     await ready("#view .project-callout");
     const callout = await text("#view .project-callout");
@@ -1276,6 +1308,8 @@ try {
     // Submitting changes the fixture's registered count. Exercise the same form on every layout and submit on the last.
     await projectPages(base, fixture, flows, layout === 4, api);
     await liveRows(base, api, fixture, "Workspace live task " + width + " " + scheme);
+    await pageHeadKept(base, api, fixture, "Workspace head " + width + " " + scheme);
+    await flowFocusRemoved(base, api, fixture, "Workspace focus " + width + " " + scheme);
     assert.deepEqual(session.errors, []);
   }, { phone: true });
   console.log("Workspace task trees, flow segments, project rows, read errors, history and live refresh verified.");

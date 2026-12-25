@@ -79,17 +79,18 @@ async function openTask(project, task, dtab = "work") {
   await ready(TASK + "[data-task=" + js(task) + "][data-tab=" + dtab + "]");
 }
 
-async function press(expression, label) {
-  const point = await wait(() => evaluate(`(()=>{
+const clickPoint = (expression, label) => wait(() => evaluate(`(()=>{
     const e=${expression};
     if(!e?.checkVisibility()||e.disabled)return null;
     e.scrollIntoView({block:"center",inline:"nearest"});
     const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
     return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
   })()`), "Clickable " + label);
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-  }
+const mouse = (type, point) => cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+
+async function press(expression, label) {
+  const point = await clickPoint(expression, label);
+  for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, point);
 }
 
 const click = (selector) => press(query(selector), selector);
@@ -1159,8 +1160,108 @@ async function moveDone() {
   await named(form("move"), "Done");
   await gone(MODAL);
   assert.equal(await evaluate("history.state.id"), entry, "Done returns to the original page entry");
-  assert(await evaluate("document.activeElement.matches('#view h1')"));
+  await headingFocused("Done leaves the focus on the page heading");
   assert.equal(await evaluate("history.state.pushed ?? null"), null);
+}
+
+const HELD_MS = 600;
+
+/** The focus moves to the heading after the dialog has closed, so it can sit on the opener row for a moment first. */
+const headingFocused = (message) => wait(() => evaluate("document.activeElement.matches('#view h1')"), message)
+  .catch(async (error) => {
+    throw Error(error.message + "; focus is on " + await evaluate("document.activeElement.tagName+'.'+document.activeElement.className"));
+  });
+
+/** A refresh held while the pointer is pressed removes the opener row after the dialog has closed: the heading takes the focus. */
+async function focusAfterOpenerRemoved() {
+  const { BCN: project, ATL: destination } = fixture.projects;
+  const id = await create(project, "Opener removed after close", { status: "in-progress" });
+  await navigate(base);
+  const row = "#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
+  await ready(row);
+  await click(row);
+  await ready(TASK + "[data-task=" + js(id) + "]");
+  const point = await clickPoint(query(CLOSE), CLOSE);
+  await mouse("mousePressed", point);
+  await api("task_move", { project, task: id, to_project: destination, author: OWNER });
+  await new Promise((resolve) => setTimeout(resolve, HELD_MS));
+  assert(await exists(row), "The held refresh has not removed the row while the pointer is pressed");
+  await mouse("mouseReleased", point);
+  await gone(MODAL);
+  await wait(async () => !await exists(row), "The refresh removes the moved task's row");
+  await headingFocused("The page heading holds the focus once the focused row is gone");
+}
+
+const CLOSE_BUTTON = 'dialog#modal[open] button[aria-label="Close"]';
+const closeRect = () => evaluate(`(()=>{const r=document.querySelector(${js(CLOSE_BUTTON)}).getBoundingClientRect();return [r.left,r.top,r.width,r.height].map((v)=>Math.round(v*100)/100)})()`);
+
+/**
+ * The Close button of a task dialog stays where it is when the dialog finishes loading, for a short and for a wrapping
+ * title. In a file dialog, which is centred in the viewport, it keeps its size and its distance from the right edge.
+ */
+async function closeKeepsPlaceOnLoad() {
+  const project = fixture.projects.BCN;
+  const long = "A title long enough to wrap across several lines in every layout " + "word ".repeat(40);
+  const cases = [];
+  for (const title of ["Short title", long]) {
+    const task = await create(project, title);
+    cases.push({ label: title.slice(0, 20), read: "task_show", address: url({ project, tproject: project, task, dtab: "work" }), sameTop: true });
+  }
+  cases.push({ label: "decision", read: "task_show",
+    address: url({ project, tproject: project, decision: fixture.ids.BCN.decisions[0] }), sameTop: true });
+  const { stored } = fixture.artifacts;
+  cases.push({ label: "file " + stored.name, read: "artifact_show",
+    address: url({ project, tab: "files", tproject: project, artifact: stored.name, ...(stored.task === null ? {} : { atask: stored.task }) }), sameTop: false });
+  for (const { label, read, address, sameTop } of cases) {
+    let held = false;
+    const hold = await interceptRequests("*" + methodPath(read) + "*", () => {
+      if (held) return "continue";
+      held = true;
+      return "hold";
+    });
+    try {
+      await navigate(address);
+      await wait(() => held, "The dialog's read is held");
+      await ready(CLOSE_BUTTON);
+      const loading = await closeRect();
+      await hold.release();
+      await wait(() => evaluate("!document.querySelector('dialog#modal[open] .dlg-loading')"), "The dialog is loaded");
+      const loaded = await closeRect();
+      const compared = sameTop ? (rect) => rect : ([left, , width, height]) => [left, width, height];
+      assert.deepEqual(compared(loaded), compared(loading), "Close keeps its place when the dialog finishes loading: " + label);
+    } finally {
+      await hold.remove();
+    }
+  }
+}
+
+/** Nothing is focused when a refresh's read starts; focus moves to a row during the read and that refresh removes the row: the page heading takes it. */
+async function focusMovedDuringRead() {
+  const project = fixture.projects.BCN;
+  const dropped = await create(project, "Focus moves to this row during the read", { status: "in-progress" });
+  const row = (id) => "#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
+  await navigate(base);
+  await ready(row(dropped));
+  await evaluate("document.activeElement.blur()");
+  let armed = false;
+  let held = false;
+  // The Needs you view's own read of the in-progress tasks, after the overview's reads.
+  const read = await interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
+    if (!armed || held || readRequest(postData).status !== "in-progress") return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    armed = true;
+    await api("task_update", { project, task: dropped, status: "planned", author: OWNER });
+    await wait(() => held, "The refresh's read is held");
+    await evaluate(query(row(dropped)) + ".focus()");
+    await read.release();
+    await wait(async () => !await exists(row(dropped)), "The refresh removes the row that holds the focus");
+    await headingFocused("The page heading holds the focus once the focused row is gone");
+  } finally {
+    await read.remove();
+  }
 }
 
 async function moveAndArchive() {
@@ -2500,7 +2601,7 @@ async function scrollWaitKey() {
           return b.left>=0&&b.right<=innerWidth&&b.top>=0&&b.bottom<=innerHeight&&
             h.scrollWidth<=h.clientWidth&&h.scrollHeight>h.clientHeight})()`),"Wait key fits in a scrollable viewport at " + width);
       };
-      // The hint opens on the pointer entering the info button; a refresh that replaces the button first loses that one event, so enter again.
+      // A first hover was once lost under load without a known cause; a resting pointer reopens the hint after a refresh, so enter again.
       let enteredAt = 0;
       await wait(async () => {
         if ((await text(tip))?.includes(waitKey)) return true;
@@ -2603,6 +2704,7 @@ try {
     await noteAndLogViews();
     await fileViews(layout);
     await flowViews();
+    await closeKeepsPlaceOnLoad();
   }, { phone: true });
   await heldDraft();
   await activityDuringRefresh();
@@ -2616,6 +2718,8 @@ try {
   await statusAndDrafts();
   await editAndCreate();
   await moveDone();
+  await focusAfterOpenerRemoved();
+  await focusMovedDuringRead();
   await moveAndArchive();
   await links();
   await fileActions();

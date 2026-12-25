@@ -170,6 +170,7 @@
 @media (max-width:760px){
   .task-dialog .dlg-title{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
   .task-dialog .close-x{grid-area:1/2;width:var(--ctrl-h-touch);height:var(--ctrl-h-touch)}
+  #modal:is([data-size=wide],[data-size=decision]) .dlg-loading .close-x{width:var(--ctrl-h-touch);height:var(--ctrl-h-touch)}
   .dlg-title-controls{grid-area:1/1;justify-self:end;flex-wrap:wrap}
   .dlg-title-controls .btn:not(.menu-heading .btn){min-height:var(--ctrl-h-touch);min-width:var(--ctrl-h-touch)}
   .task-identity{grid-area:2/1/auto/-1}

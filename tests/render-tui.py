@@ -530,7 +530,7 @@ def render_size(binary, output, directory, stack, theme, width, height, observed
     session.project_ready()
     session.keys("3")
     session.wait(tui["TIMELINE_FILTER"])
-    record("timeline", "Today")
+    record("timeline", tui["newest_day_heading"](admin, project=project))
     session.keys("i")
     record("timeline-details", "Recorded ", technical=True)
     session.launch(project=project, theme=theme)
@@ -657,7 +657,7 @@ def render_size(binary, output, directory, stack, theme, width, height, observed
     session.keys("Tab")
     record("task-flow", "3 of 8 rounds used, 1 in progress")
     session.keys("Tab")
-    record("task-timeline", "Today")
+    record("task-timeline", tui["newest_day_heading"](admin, project=project, task=root_id))
     session.keys("Tab")
     session.wait("Next step")
 

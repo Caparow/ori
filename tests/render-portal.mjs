@@ -1402,15 +1402,22 @@ async function timelinePositions(stem, width, scheme, client) {
   }
 }
 
-// The mock dates its events from the minute it loads (up to ten hours back) and groups them by local day, so its day
-// headings depend on the time of day. Its clock runs from a fixed local time of day on the current date; the portal,
-// served over http, keeps the real clock that stamps the fixture's events.
-const MOCK_LOCAL_MINUTES = 12 * 60;
-const MOCK_CLOCK = `(() => {
-  if (location.protocol !== "file:") return;
+// The mock dates its events from the minute it loads, up to ten hours back (docs/ui/mock.html, `hrsAgo(10)`), and groups
+// them by local day, so its day headings depend on the time of day. Its clock runs from noon on the current date, which
+// puts all of its events on today, as the fixture's events are. The portal's clock is moved back by whole days to the
+// date the fixture was seeded on, so that a midnight passing during the run changes neither side's labels.
+const MOCK_OLDEST_EVENT_MINUTES = 10 * 60;
+// The mock's clock reads this many minutes past midnight, which keeps its oldest event on the same day.
+const MOCK_CLOCK_MINUTES = MOCK_OLDEST_EVENT_MINUTES + 2 * 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const pinnedClock = (seededAt) => `(() => {
   const Real = Date;
   const start = new Real();
-  const offset = new Real(start.getFullYear(), start.getMonth(), start.getDate(), 0, ${MOCK_LOCAL_MINUTES}).getTime() - start.getTime();
+  const midnight = (date) => new Real(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const offset = location.protocol === "file:"
+    ? new Real(start.getFullYear(), start.getMonth(), start.getDate(), 0, ${MOCK_CLOCK_MINUTES}).getTime() - start.getTime()
+    : -Math.round((midnight(start) - midnight(new Real(${js(seededAt)}))) / ${DAY_MS}) * ${DAY_MS};
+  if (offset === 0) return;
   globalThis.Date = class extends Real {
     constructor(...args) { super(...(args.length ? args : [Real.now() + offset])); }
     static now() { return Real.now() + offset; }
@@ -1420,13 +1427,17 @@ const MOCK_CLOCK = `(() => {
 let failure;
 try {
   await session.start();
-  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: MOCK_CLOCK });
+  let pinnedMock = null;
   for (const [width, height] of LAYOUTS) {
     for (const scheme of SCHEMES) {
       const fixtureDirectory = join(directory, "fixture-" + width + "-" + scheme);
       await mkdir(fixtureDirectory);
       const started = await startFixture(resolve(binary), fixtureDirectory, ["--timeline-days"]);
       try {
+        assert.equal(new Date().toDateString(), new Date(started.fixture.dates.start).toDateString(),
+          "The fixture's seeding crossed local midnight; run again");
+        if (pinnedMock !== null) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: pinnedMock });
+        ({ identifier: pinnedMock } = await cdp("Page.addScriptToEvaluateOnNewDocument", { source: pinnedClock(started.fixture.dates.start) }));
         if (width === LAYOUTS[0][0]) {
           const base = "http://127.0.0.1:" + started.fixture.port + "/";
           const phoneShot = async (name, selector) => {

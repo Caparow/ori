@@ -11,6 +11,12 @@ const ori = resolve(process.argv[2] || "./result/bin/ori");
 const PAGE_SIZE = 12;
 const NEEDS_DECISION_LIMIT = 6;
 const OPTION_LIMIT = 20;
+const MAX_PRESS_ATTEMPTS = 5;
+const ABANDONED = Symbol("abandoned");
+const PROBE_ENABLE_MS = 400;
+const pressesRepeated = [];
+// The press helper's own probe repeats a press on purpose; the summary counts the other repeats.
+const COVERED_PROBE = "#covered-probe";
 const OWNER = Object.freeze({ kind: "owner" });
 const AGENT = Object.freeze({ kind: "agent", agent: "Portal reviewer", session: "decisions-suite" });
 const EMPTY_KNOWN = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
@@ -20,7 +26,7 @@ const MODAL = "dialog#modal[open]";
 const NEEDS = "#view [data-view=needs]";
 const CARDS = "#view .dcard";
 const PATH = MODAL + ' input[name="project"]';
-const CLOSE = MODAL + ' button[aria-label="Close"]';
+const CLOSE = 'dialog#modal[open]:not(:has(.dlg-loading)) button[aria-label="Close"]';
 const REGISTER = '#sidebar button[aria-label="Register project from the sidebar"]';
 const js = JSON.stringify;
 
@@ -43,6 +49,8 @@ const text = (selector) => node(selector, "innerText");
 const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
 const ready = (selector) => wait(() => exists(selector), selector);
 const LOAD_MORE = "[data-focus=decision-load-more]";
+// The product sets aria-disabled while the page it requested is being read and rendered, and clears it afterwards.
+const LOAD_MORE_IDLE = LOAD_MORE + ":not([aria-disabled=true])";
 async function checkDismissButton() {
   assert.equal(await evaluate("document.querySelectorAll('#toasts button.toast-close').length"), 1);
   assert(!await exists("#toasts button:not(.toast-close)"));
@@ -77,10 +85,7 @@ async function reveal(selector) {
   while (!(await exists(selector))) {
     const count = (await shown()).length;
     // The last page removes the button together with the card appearing: the button is acted on only while it is there.
-    const point = await wait(async () => (await exists(selector)) ? "found" : clickPoint(LOAD_MORE),
-      "The card or a further page of decisions");
-    if (point === "found") return;
-    await pressAt(point);
+    if (!await pressElement(LOAD_MORE_IDLE, "The card or a further page of decisions", () => exists(selector))) return;
     await wait(async () => (await exists(selector)) || (await shown()).length > count, "A further page of decisions");
   }
 }
@@ -106,7 +111,7 @@ const enter = () => key("Enter", 13);
 
 const clickPoint = (selector) => evaluate(`(()=>{
     const e=document.querySelector(${js(selector)});
-    if(!e||!e.checkVisibility())return null;
+    if(!e||e.disabled||!e.checkVisibility())return null;
     e.scrollIntoView({block:"center",inline:"nearest"});
     const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
     return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
@@ -118,7 +123,65 @@ async function pressAt(point) {
   }
 }
 
-const click = async (selector) => pressAt(await wait(() => clickPoint(selector), "Clickable " + selector));
+/**
+ * Presses the element at the centre of its box. A render between resolving the point and the press can put another
+ * element under the pointer or disable the target. The press is repeated from a fresh point only when the page proves
+ * it had no effect: the pointer went down elsewhere (the page then discards that press at pointerdown, pointerup and
+ * click, and prevents the default of pointerdown, so no mouse event, focus change or press hold follows), or it went
+ * down on a target that was disabled. A pointer that went down on an enabled target without a click on it following
+ * is a failure, not a repeat: the product's hold on renders under a pressed pointer, or the target, did not survive
+ * the press. Every repeat is logged and counted in the final line. Resolves false when `abandoned` holds first.
+ */
+async function pressElement(selector, description, abandoned) {
+  for (let attempt = 0; attempt < MAX_PRESS_ATTEMPTS; attempt++) {
+    let point;
+    try {
+      point = await wait(async () => (await abandoned()) ? ABANDONED : clickPoint(selector), description);
+    } catch (error) {
+      error.message += "; after " + pressesRepeated.length + " repeated presses, the page had " + await evaluate(`JSON.stringify({exists:Boolean(document.querySelector(${js(selector)})),disabled:document.querySelector(${js(selector)})?.disabled,dialogs:document.querySelectorAll("dialog[open]").length,cards:document.querySelectorAll("#view .dcard").length})`);
+      throw error;
+    }
+    if (point === ABANDONED) return false;
+    await evaluate(`(()=>{
+      const seen=window.__press={down:null,disabledAtDown:null,downTarget:null,landed:false,clickTarget:null};
+      const target=()=>document.querySelector(${js(selector)});
+      const describe=(event)=>event.target.tagName+"."+event.target.className;
+      const discard=(event)=>{event.preventDefault();event.stopImmediatePropagation();};
+      window.__guards={
+        pointerdown:(event)=>{
+          const e=target();
+          seen.down=e?.contains(event.target)?"target":"elsewhere";
+          seen.disabledAtDown=e?e.disabled:null;
+          seen.downTarget=describe(event);
+          if(seen.down==="elsewhere")discard(event);
+        },
+        pointerup:(event)=>{if(seen.down==="elsewhere")discard(event);},
+        click:(event)=>{
+          if(target()?.contains(event.target))seen.landed=true;
+          else{seen.clickTarget=describe(event);discard(event);}
+        },
+      };
+      for(const [type,handler] of Object.entries(window.__guards))addEventListener(type,handler,true);
+    })()`);
+    let press;
+    try {
+      await pressAt(point);
+    } finally {
+      press = await evaluate(`(()=>{for(const [type,handler] of Object.entries(window.__guards))removeEventListener(type,handler,true);return window.__press})()`);
+    }
+    if (press.landed) return true;
+    const repeatable = press.down === "elsewhere" || (press.down === "target" && press.disabledAtDown === true);
+    const record = { selector, attempt, point, press };
+    assert(repeatable, "The pointer went down on " + selector + " and no click on it followed: " + JSON.stringify(record));
+    pressesRepeated.push(record);
+    console.log("Press repeated: " + JSON.stringify(record));
+  }
+  assert.fail("Pressing " + selector + " did not click it in " + MAX_PRESS_ATTEMPTS + " attempts: " + JSON.stringify(pressesRepeated.slice(-MAX_PRESS_ATTEMPTS)));
+}
+
+const click = async (selector) => {
+  await pressElement(selector, "Clickable " + selector, async () => false);
+};
 
 async function type(selector, value) {
   await ready(selector);
@@ -785,7 +848,7 @@ async function loadMoreDirty(base, api, fixture, round) {
   const title = "Hold the first lantern order " + round;
   await api("task_update", { ...argumentsFor(project, first), title, author: AGENT });
   await wait(async () => await exists(LOAD_MORE), "Load more offered");
-  await click(LOAD_MORE);
+  await click(LOAD_MORE_IDLE);
   await wait(async () => (await shown()).length > before, "Load more appends the next page over a dirty draft");
   assert.equal(await node(reason(selector), "value"), REASON);
   assert.notEqual(await text(selector + " h3"), title, "The dirty card keeps its title until it settles");
@@ -939,14 +1002,21 @@ async function layerLosesTop(base, api, fixture, round) {
   }
 }
 
-/** In the All scope a lost reply followed by the daemon's commit shows the answered card, never a live panel (2.1). */
-async function allScope(base, selector) {
+/**
+ * Opens the All scope once the page shows the daemon's open decisions as the suite's preceding write left them: the live
+ * refresh for that write re-sorts the list and moves everything below the changed card, Load more included. The wait
+ * detects only writes that change the open count; a write that leaves the count unchanged is not waited for.
+ */
+async function allScope(base, api, selector) {
   await navigate(address(base, { view: "decisions", scope: "all" }));
+  await wait(async () => await text("[data-scope=open] .tabcount") === String((await api("project_status", { all: true })).counts.open_decisions),
+    "The page counts the open decisions the daemon holds");
   await reveal(selector);
   // Answered decisions sort after the open ones, so the second page keeps the card on screen once it is answered.
-  if (await evaluate(`Boolean(document.querySelector(${js(LOAD_MORE)})?.checkVisibility())`)) {
+  const moreShown = () => evaluate(`Boolean(document.querySelector(${js(LOAD_MORE)})?.checkVisibility())`);
+  if (await moreShown()) {
     const before = (await shown()).length;
-    await click(LOAD_MORE);
+    await pressElement(LOAD_MORE_IDLE, "Clickable " + LOAD_MORE_IDLE, async () => !await moreShown());
     await wait(async () => (await shown()).length > before, "The second page of All");
   }
 }
@@ -955,7 +1025,7 @@ async function lostReply(base, api, fixture) {
   const project = fixture.projects.BCN;
   const id = fixture.ids.BCN.decisions[1];
   const selector = card(project, id);
-  await allScope(base, selector);
+  await allScope(base, api, selector);
   await click(option(selector, 2));
   await ready(selector + " .confirm");
   const lost = await interceptRequests("*/api/DecisionService/taskAnswer*", () => ({
@@ -971,7 +1041,7 @@ async function lostReply(base, api, fixture) {
   await answeredCard(api, project, id, "option 2 of 2", null);
   await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
 
-  await allScope(base, selector);
+  await allScope(base, api, selector);
   await click(option(selector, 1));
   await type(reason(selector), REASON);
   await record(selector);
@@ -987,7 +1057,7 @@ async function readFailsAfterAnswer(base, api, fixture) {
   const project = fixture.projects.BCN;
   const id = fixture.ids.BCN.decisions[1];
   const selector = card(project, id);
-  await allScope(base, selector);
+  await allScope(base, api, selector);
   await click(option(selector, 1));
   await ready(selector + " .confirm");
   let answered = false;
@@ -1019,7 +1089,7 @@ async function refreshDuringSubmit(base, api, fixture) {
   const project = fixture.projects.BCN;
   const [, picked, other] = fixture.ids.BCN.decisions;
   const selector = card(project, picked);
-  await allScope(base, selector);
+  await allScope(base, api, selector);
   await click(option(selector, 2));
   await ready(selector + " .confirm");
   let armed = false;
@@ -1078,14 +1148,14 @@ async function listCardKeys(base, api, fixture) {
   }
   const selector = card(project, id);
   const press = (name) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${js(name)},bubbles:true,cancelable:true}))`);
-  await allScope(base, selector);
+  await allScope(base, api, selector);
   await evaluate(`document.querySelector(${js(selector + " .decision-open")}).focus()`);
   await press("w");
   await ready(selector + " textarea[name=answer]");
   assert(await evaluate("document.activeElement.matches('textarea[name=answer]')"), "w focuses the written answer");
   await cancel(selector);
   await api("task_answer", { ...argumentsFor(project, id), answer: 2, author: OWNER });
-  await allScope(base, selector);
+  await allScope(base, api, selector);
   await ready(selector + " .answer-line");
   const reopen = selector + " [data-focus^='decision-reopen:']";
   const review = selector + " [data-reopen-review]";
@@ -1212,7 +1282,7 @@ async function answeredElsewhere(base, api, fixture) {
   const project = fixture.projects.BCN;
   const id = fixture.ids.BCN.decisions[1];
   const selector = card(project, id);
-  await allScope(base, selector);
+  await allScope(base, api, selector);
   await click(option(selector, 1));
   await ready(selector + " .confirm");
   await api("task_answer", { ...argumentsFor(project, id), answer: 2, author: AGENT });
@@ -1685,6 +1755,70 @@ async function editDuringAnswer(base, api, fixture) {
   }
 }
 
+/** A press on a button that is disabled when the pointer arrives waits for it to be enabled and then clicks it once. */
+async function pressWaitsForEnabled(base) {
+  await navigate(base);
+  await ready("#view");
+  await evaluate(`(()=>{
+    const probe=document.createElement("button");
+    probe.id="press-probe";probe.type="button";probe.disabled=true;probe.textContent="Probe";probe.dataset.clicks="0";
+    probe.addEventListener("click",()=>{probe.dataset.clicks=String(Number(probe.dataset.clicks)+1);});
+    document.body.append(probe);
+    setTimeout(()=>{probe.disabled=false;},${PROBE_ENABLE_MS});
+  })()`);
+  await click("#press-probe");
+  assert.equal(await attr("#press-probe", "data-clicks"), "1", "A disabled button is clicked once, after it is enabled");
+  await evaluate(`document.querySelector("#press-probe").remove()`);
+}
+
+/** A target replaced while the pointer is down is a failure: the press is not repeated. */
+async function pressFailsWhenTargetReplaced(base) {
+  await navigate(base);
+  await ready("#view");
+  await evaluate(`(()=>{
+    const probe=document.createElement("button");
+    probe.id="replaced-probe";probe.type="button";probe.textContent="Probe";
+    probe.addEventListener("pointerdown",()=>probe.replaceWith(probe.cloneNode(true)));
+    document.body.append(probe);
+  })()`);
+  const repeated = pressesRepeated.length;
+  await assert.rejects(click("#replaced-probe"), /no click on it followed/);
+  assert.equal(pressesRepeated.length, repeated, "A press that failed is not counted as repeated");
+  await evaluate(`document.querySelector("#replaced-probe").remove()`);
+}
+
+/** A press that goes down on another element is swallowed without moving the focus to it, and is repeated. */
+async function swallowedPressKeepsFocus(base) {
+  await navigate(base);
+  await ready("#view");
+  await evaluate(`(()=>{
+    const probe=document.createElement("button");
+    probe.id="covered-probe";probe.type="button";probe.textContent="Probe";probe.dataset.clicks="0";
+    probe.style.cssText="position:fixed;left:50%;top:50%;z-index:2147483646";
+    probe.addEventListener("click",()=>{probe.dataset.clicks=String(Number(probe.dataset.clicks)+1);});
+    const cover=document.createElement("div");
+    cover.id="probe-cover";cover.tabIndex=0;
+    cover.style.cssText="position:fixed;inset:0;z-index:2147483647";
+    document.body.append(probe);
+    const resolve=document.elementFromPoint.bind(document);
+    document.elementFromPoint=(x,y)=>{
+      const found=resolve(x,y);
+      document.elementFromPoint=resolve;
+      document.body.append(cover);
+      return found;
+    };
+    window.__focused=[];
+    addEventListener("focusin",(event)=>window.__focused.push(event.target.id),true);
+    addEventListener("pointerdown",(event)=>{if(event.target===cover)setTimeout(()=>cover.remove(),0);},true);
+  })()`);
+  const repeated = pressesRepeated.length;
+  await click(COVERED_PROBE);
+  assert.equal(pressesRepeated.length, repeated + 1, "The press that went down on the cover is repeated once");
+  assert.equal(await attr("#covered-probe", "data-clicks"), "1");
+  assert.deepEqual(await evaluate("window.__focused"), ["covered-probe"], "The swallowed press did not focus the element it went down on");
+  await evaluate(`document.querySelector("#covered-probe").remove()`);
+}
+
 async function listOptions(base, api, fixture) {
   const project = fixture.projects.BCN;
   const previewLength = 512;
@@ -1928,7 +2062,7 @@ async function taskDecisionRedirect(base, fixture) {
     await navigate(address(base, { view: "decisions", tproject: project, task: id }));
     await wait(() => held, "Decision task_show held before close");
     await ready(MODAL + " [data-dialog=loading]");
-    await click(CLOSE);
+    await click(MODAL + ' button[aria-label="Close"]');
     await gone(MODAL);
     await click('#sidebar .views a[href="/?view=timeline"]');
     await ready("#view [data-view=timeline]");
@@ -2000,6 +2134,9 @@ try {
     await calm(empty);
     await calmUnreadable(empty);
   }, { phone: true });
+  await pressWaitsForEnabled(base);
+  await pressFailsWhenTargetReplaced(base);
+  await swallowedPressKeepsFocus(base);
   await decisionLifecycle(base, api, fixture);
   await moveDestinations(base, api, fixture);
   await dialogReopen(base, api, fixture);
@@ -2011,7 +2148,7 @@ try {
   await heldMenuProjectChange(base, api, fixture);
   await needsDecisionCap(empty);
   assert.deepEqual(errors, []);
-  console.log("Verified Needs you, Decisions, decision answers and history, paging, live drafts, and phone navigation.");
+  console.log("Verified Needs you, Decisions, decision answers and history, paging, live drafts, and phone navigation. Presses repeated: " + pressesRepeated.filter((press) => press.selector !== COVERED_PROBE).length + ".");
 } catch (error) {
   failure = error;
   throw error;

@@ -1,7 +1,25 @@
 // Shared components. This module imports nothing: the vocabulary and the clock arrive as parameters.
 
+/** The title of each top-level view, as the heading, the palette and the links to it spell it. */
+export const VIEW_TITLES = Object.freeze({
+  needs: "Needs you",
+  decisions: "Decisions",
+  timeline: "Timeline",
+  tasks: "All tasks",
+  flows: "All flows",
+  projects: "All projects",
+});
+/** The author of a write the owner makes from the portal. */
+export const OWNER_AUTHOR = Object.freeze({ kind: "owner" });
+
 /** The default tab of a task dialog, the first of TASK_TABS in task.js. */
 export const WORK_TAB = "work";
+/** The error code of a list cursor that a change made between two pages has invalidated. */
+export const CURSOR_STALE = "cursor_stale";
+/** How many times a load restarts from the first page after a stale cursor before the error is rethrown. */
+export const STALE_RESTARTS = 3;
+/** The delay between the last keystroke in a filter field and the reload it triggers. */
+export const INPUT_DEBOUNCE_MS = 150;
 
 const MINUTE = 60000;
 const HOUR_MINUTES = 60;
@@ -76,6 +94,16 @@ export function el(tag, props, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
+}
+
+/** A plain button: its label (text or nodes), its click handler and its class name. */
+export function button(label, onClick, className) {
+  return el("button", { type: "button", class: className, onClick }, label);
+}
+
+/** The heading band of a page: title with its subtitle node, and the actions node or null. */
+export function pageHead(title, sub, actions) {
+  return el("div", { class: "page-head" }, el("div", {}, el("h1", {}, title), sub), actions);
 }
 
 const MARKDOWN_URL = /^(?:https?:\/\/|mailto:)[^\s<>"'`\x00-\x1f\x7f-\x9f]+$/i;
@@ -321,6 +349,11 @@ export function time(iso, clock, { format }) {
     ? value.toLocaleDateString(locale, { dateStyle: "full" })
     : value.toLocaleString(locale, { dateStyle: "full", timeStyle: "long", timeZone: zone });
   return el("time", { datetime: iso, title: exact }, text);
+}
+
+/** The relative `time` of a recorded timestamp, or null when the record carries none (null, undefined or empty). */
+export function relativeTime(clock, value) {
+  return value ? time(value, clock, { format: "relative" }) : null;
 }
 
 export function zoneLabel(clock) {
@@ -739,6 +772,51 @@ export function focusHeading(doc) {
   heading.focus({ preventScroll: true });
 }
 
+/** Every page of a list operation, concatenated. */
+export async function readPages(api, operation, args) {
+  const items = [];
+  let cursor = null;
+  do {
+    const page = await api.call(operation, cursor === null ? args : { ...args, cursor });
+    items.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor !== null);
+  return items;
+}
+
+/** The text of a task_read continuation from a served cursor on; the cursor of a served continuation is always a string. */
+export async function readContinuation(api, scope, cursor) {
+  if (typeof cursor !== "string") throw new TypeError("A continuation starts from a string cursor");
+  let text = "";
+  do {
+    const page = await api.call("task_read", { ...scope, cursor });
+    if (typeof page.text !== "string" || page.next_cursor === cursor) throw new Error("Invalid task_read continuation");
+    text += page.text;
+    cursor = page.next_cursor;
+  } while (cursor !== null);
+  return text;
+}
+
+/** The first count pages, while more() holds after each; a cursor made stale by a change between pages restarts the load from the first page. */
+export async function readLeadingPages(api, request, count, more) {
+  for (let restart = 0; ; restart += 1) {
+    try {
+      const items = [];
+      let cursor = null;
+      let pages = 0;
+      do {
+        const page = await request(cursor);
+        items.push(...page.items);
+        cursor = page.next_cursor;
+        pages += 1;
+      } while (cursor !== null && pages < count && more());
+      return { items, cursor, pages };
+    } catch (error) {
+      if (!api.isError(error, CURSOR_STALE) || restart === STALE_RESTARTS) throw error;
+    }
+  }
+}
+
 /** Retry reading a project: refresh everything, then toast when that project reads again (P24). */
 export async function retryRead(ui, button, project, readable) {
   const doc = button.ownerDocument;
@@ -748,11 +826,19 @@ export async function retryRead(ui, button, project, readable) {
   if (readable()) ui.toast(ui.projects.name(project) + " is readable again.");
 }
 
+/** Focus the control under root whose data-focus is key; false when there is none. */
+export function focusControl(root, key) {
+  const control = [...root.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key);
+  if (!control) return false;
+  control.focus({ preventScroll: true });
+  return true;
+}
+
 /** The redrawn Retry replaces the focused one; focus goes to it, else to the collapsed line or the next banner, else to the view's heading. */
 function refocusReadErrors(doc, key) {
   const view = doc.querySelector("#view");
-  const target = [...view.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key)
-    ?? view.querySelector(".readerr-toggle, .readerr button");
+  if (focusControl(view, key)) return;
+  const target = view.querySelector(".readerr-toggle, .readerr button");
   if (target) target.focus({ preventScroll: true });
   else focusHeading(doc);
 }
@@ -765,7 +851,7 @@ export function unavailableProjects(projects) {
 
 /** The mark for a view whose banners collapse: from COLLAPSE_FROM projects up, the collapsed line carries the count. */
 export function unavailableMark(projects) {
-  return projects.filter((row) => row.error).length < COLLAPSE_FROM ? unavailableProjects(projects) : [];
+  return collapsesReadErrors(projects) ? [] : unavailableProjects(projects);
 }
 
 const COLLAPSE_FROM = 2;
@@ -831,8 +917,7 @@ export function arrangeChildren(container, nodes) {
   if (active === doc.activeElement) return;
   if (container.contains(active)) active.focus({ preventScroll: true });
   else if (key) {
-    const replacement = [...container.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key);
-    replacement?.focus({ preventScroll: true });
+    focusControl(container, key);
   }
 }
 
