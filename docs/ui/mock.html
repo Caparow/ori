@@ -2269,6 +2269,9 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
 
 .modal-box.wide { width: min(760px, 95vw); }
 
+/* The artifact preview sits where a centred box at its 88vh cap would start, so it grows downward while the file loads. */
+.modal-box.artifact { align-self: flex-start; margin-top: calc(6vh - 16px); }
+
 .dlg-head {
   padding: 14px 18px;
   border-bottom: 1px solid var(--border);
@@ -5323,7 +5326,8 @@ function renderModal() {
   const host = $("modal-host");
   if (!store.modal) { scrim.hidden = true; return; }
   scrim.hidden = false;
-  host.className = "modal-box" + (["search", "artifact", "help"].includes(store.modal.kind) ? " wide" : "");
+  host.className = "modal-box" + (["search", "artifact", "help"].includes(store.modal.kind) ? " wide" : "")
+    + (store.modal.kind === "artifact" ? " artifact" : "");
 
   const m = store.modal;
   if (m.kind === "register") {

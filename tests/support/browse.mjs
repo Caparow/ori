@@ -221,6 +221,8 @@ const drawerStates = new Set(["task-work", "task-decisions", "task-files", "task
 const formStates = new Set(["register", "new-task", "add-subtask", "edit-fields", "edit-conflict", "move-warning",
   "archive-warnings", "restore", "link", "remove-link-actions"]);
 const menus = new Set(["actions", "decision-reopen"]);
+// Dialogs anchored at the top, not centred: the box grows downward while its content loads.
+const anchoredStates = new Set(["artifact"]);
 
 export function overlayState(name) {
   return drawerStates.has(name) || formStates.has(name) || menus.has(name) ||
@@ -265,7 +267,8 @@ function compareOverlay(name, live, mock) {
   for (const key of ["x", "width"]) check("sheet." + key, live.sheet[key], mock.sheet[key]);
   if (drawerStates.has(name)) {
     for (const key of ["y", "height"]) check("sheet." + key, live.sheet[key], mock.sheet[key]);
-  } else check("center", live.sheet.y + live.sheet.height / 2, mock.sheet.y + mock.sheet.height / 2);
+  } else if (anchoredStates.has(name)) check("top", live.sheet.y, mock.sheet.y);
+  else check("center", live.sheet.y + live.sheet.height / 2, mock.sheet.y + mock.sheet.height / 2);
   for (const key of ["head","body","foot","summary","facts","step","stamp","file","facets","editor","card"]) {
     if (!mock[key]) continue;
     check(key + ".left", live[key].x - live.sheet.x, mock[key].x - mock.sheet.x);

@@ -4,6 +4,8 @@
 .drawer-context>.task-dialog{flex:none;width:var(--drawer-w);background:var(--surface);border-left:1px solid var(--line);box-shadow:var(--shadow-lg)}
 #modal:is([data-size=help],[data-size=artifact],[data-size=search]){width:min(680px,95vw,100vw - 32px)}
 #modal[data-size=search]{max-height:82dvh}
+/* The top edge of a centred dialog at its 88dvh cap: a file dialog grows downward when its preview renders. */
+#modal[data-size=artifact]{margin:6dvh auto auto}
 #modal[data-size=commands] .ctrl-input{width:100%;margin-bottom:10px}
 #modal .shortcut-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 #modal .command-item{display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;overflow-wrap:anywhere;padding:10px 14px;width:100%;font-size:var(--text-base);line-height:16px}

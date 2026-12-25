@@ -194,18 +194,44 @@ export function fileList(ui, scope) {
   };
 }
 
+/** The head of a file dialog: the path row above the file name. The loading frame builds the same head, so Close stays put. */
+export function fileDialogHead(name, onClose, options) {
+  const heading = dialogHead(name, null, onClose, options);
+  const path = el("div", { class: "file-path" });
+  heading.querySelector("h2").before(path);
+  return { heading, path };
+}
+
+/** A dialog frame element with the file dialog class added to the class in `attributes`. */
+export function fileDialogFrame(attributes, ...children) {
+  return el("div", { ...attributes, class: attributes.class + " file-dialog" }, ...children);
+}
+
+/** The head of the loading frame of a file dialog: the loaded head with the parts known from the reference. */
+export function fileLoadingHead(ui, ref, onClose) {
+  const { heading, path } = fileDialogHead(ref.name, onClose, { focusTitle: false });
+  let owner;
+  if (ref.task === null) {
+    owner = "Project";
+  } else {
+    // A disabled link keeps the row as tall as the loaded one; plain text is 0.36 px shorter.
+    owner = ancestorPath([{ id: ref.task, title: ref.task }], 0, () => {});
+    owner.querySelector("button").disabled = true;
+  }
+  path.replaceChildren(ui.projects.name(ref.project), el("span", { class: "faint" }, "/"), owner);
+  return heading;
+}
+
 export async function openArtifactDialog(ui, host, ref) {
   const read = () => Promise.all([
     ui.api.call(SHOW, { ...argsFor(ref), name: ref.name, versions: true }),
     ref.task === null ? null : ui.api.call("task_show", argsFor(ref)),
   ]);
   const [initial, initialOwner] = await read();
-  const popup = el("div", { "data-dialog": "artifact", "data-artifact": ref.name, class: "dlg-frame file-dialog" });
-  const heading = dialogHead(ref.name, null, () => ui.dialogs.close(), { focusTitle: true });
-  const path = el("div", { class: "file-path" });
+  const popup = fileDialogFrame({ "data-dialog": "artifact", "data-artifact": ref.name, class: "dlg-frame" });
+  const { heading, path } = fileDialogHead(ref.name, () => ui.dialogs.close(), { focusTitle: true });
   const controls = el("div", { class: "file-actions" });
   const body = el("div", { class: "dlg-body" });
-  heading.querySelector("h2").before(path);
   const close = button("Close", () => ui.dialogs.close(), "btn");
   popup.append(heading, body, el("div", { class: "dlg-foot" }, close, controls));
   let current = null;

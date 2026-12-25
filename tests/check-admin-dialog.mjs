@@ -36,8 +36,8 @@ const AGENT = Object.freeze({ kind: "agent", agent: "Portal surveyor", session: 
 const js = JSON.stringify;
 const query = (selector) => "document.querySelector(" + js(selector) + ")";
 const { exists, text, visible, shown: ready } = pageProbes(evaluate, wait);
-// The file dialog is centred, so it moves when a text preview renders and a point resolved earlier misses: press after it.
-const fileDialogReady = async (selector) => {
+// Content below the text preview moves when the preview renders: press it after that.
+const readyBelowPreview = async (selector) => {
   await ready(selector);
   await wait(async () => !(await text(ARTIFACT + " .file-preview"))?.startsWith("Loading preview"), "The file preview has loaded");
 };
@@ -1196,7 +1196,8 @@ const closeRect = () => evaluate(`(()=>{const r=document.querySelector(${js(CLOS
 
 /**
  * The Close button of a task dialog stays where it is when the dialog finishes loading, for a short and for a wrapping
- * title. In a file dialog, which is centred in the viewport, it keeps its size and its distance from the right edge.
+ * title, and in a file dialog while its path row does not wrap: the loaded row can add ancestors and the zone chip,
+ * which the loading frame cannot know.
  */
 async function closeKeepsPlaceOnLoad() {
   const project = fixture.projects.BCN;
@@ -1204,14 +1205,14 @@ async function closeKeepsPlaceOnLoad() {
   const cases = [];
   for (const title of ["Short title", long]) {
     const task = await create(project, title);
-    cases.push({ label: title.slice(0, 20), read: "task_show", address: url({ project, tproject: project, task, dtab: "work" }), sameTop: true });
+    cases.push({ label: title.slice(0, 20), read: "task_show", address: url({ project, tproject: project, task, dtab: "work" }) });
   }
   cases.push({ label: "decision", read: "task_show",
-    address: url({ project, tproject: project, decision: fixture.ids.BCN.decisions[0] }), sameTop: true });
+    address: url({ project, tproject: project, decision: fixture.ids.BCN.decisions[0] }) });
   const { stored } = fixture.artifacts;
   cases.push({ label: "file " + stored.name, read: "artifact_show",
-    address: url({ project, tab: "files", tproject: project, artifact: stored.name, ...(stored.task === null ? {} : { atask: stored.task }) }), sameTop: false });
-  for (const { label, read, address, sameTop } of cases) {
+    address: url({ project, tab: "files", tproject: project, artifact: stored.name, ...(stored.task === null ? {} : { atask: stored.task }) }) });
+  for (const { label, read, address } of cases) {
     let held = false;
     const hold = await interceptRequests("*" + methodPath(read) + "*", () => {
       if (held) return "continue";
@@ -1226,11 +1227,34 @@ async function closeKeepsPlaceOnLoad() {
       await hold.release();
       await wait(() => evaluate("!document.querySelector('dialog#modal[open] .dlg-loading')"), "The dialog is loaded");
       const loaded = await closeRect();
-      const compared = sameTop ? (rect) => rect : ([left, , width, height]) => [left, width, height];
-      assert.deepEqual(compared(loaded), compared(loading), "Close keeps its place when the dialog finishes loading: " + label);
+      assert.deepEqual(loaded, loading, "Close keeps its place when the dialog finishes loading: " + label);
     } finally {
       await hold.remove();
     }
+  }
+}
+
+/** The Close button of a file dialog stays where it is while the text preview renders: the dialog does not move. */
+async function fileCloseKeepsPlaceOnPreview() {
+  const project = fixture.projects.BCN;
+  const { stored } = fixture.artifacts;
+  let held = false;
+  const preview = await interceptRequests("*/artifacts/download*", () => {
+    if (held) return "continue";
+    held = true;
+    return "hold";
+  });
+  try {
+    await navigate(url({ project, tab: "files", tproject: project, artifact: stored.name, ...(stored.task === null ? {} : { atask: stored.task }) }));
+    await wait(() => held, "The preview read is held");
+    await ready(CLOSE_BUTTON);
+    await contains(ARTIFACT, "Loading preview");
+    const loading = await closeRect();
+    await preview.release();
+    await ready(ARTIFACT + " .file-preview-body");
+    assert.deepEqual(await closeRect(), loading, "Close does not move when the preview renders");
+  } finally {
+    await preview.remove();
   }
 }
 
@@ -1611,7 +1635,7 @@ async function fileViews({ width }) {
     const params = { project, tab: "files", tproject: project, artifact: file.name,
       ...(file.task === null ? {} : { atask: file.task }) };
     await navigate(url(params));
-    await fileDialogReady(ARTIFACT + "[data-artifact=" + js(file.name) + "]");
+    await readyBelowPreview(ARTIFACT + "[data-artifact=" + js(file.name) + "]");
     assert.equal(await count(ARTIFACT + " .file-actions a"), 1);
     assert.equal(await text(ARTIFACT + " .dlg-foot .file-actions a"), "Save copy");
     assert.equal(await text(TITLE), file.name);
@@ -1758,7 +1782,7 @@ async function fileActions() {
   await opened.discard();
 
   await click(fileRow(BODY, stored.name) + " .file-name");
-  await fileDialogReady(ARTIFACT);
+  await readyBelowPreview(ARTIFACT);
   await click(ARTIFACT + " summary");
   for (const version of artifact.versions) {
     const link = await evaluate(`[...document.querySelectorAll(${js(ARTIFACT + " details a")})]
@@ -1768,7 +1792,7 @@ async function fileActions() {
     assert.equal(createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex"), version.sha256);
   }
   await reload();
-  await fileDialogReady(ARTIFACT);
+  await ready(ARTIFACT);
   assert.equal((await route()).atask, stored.task);
   await click(ARTIFACT + " .facts-grid button");
   await ready(TASK);
@@ -1780,7 +1804,7 @@ async function fileActions() {
   await ready(TASK);
   const projectFile = fixture.artifacts.project;
   await navigate(url({ project, tab: "files", tproject: project, artifact: projectFile.name }));
-  await fileDialogReady(ARTIFACT);
+  await readyBelowPreview(ARTIFACT);
   await click(ARTIFACT + " summary");
   const projectDownload = await attr(ARTIFACT + " details tbody a", "href");
   const projectBytes = await fetch(new URL(projectDownload, base));
@@ -2704,6 +2728,7 @@ try {
     await fileViews(layout);
     await flowViews();
     await closeKeepsPlaceOnLoad();
+    await fileCloseKeepsPlaceOnPreview();
   }, { phone: true });
   await heldDraft();
   await activityDuringRefresh();

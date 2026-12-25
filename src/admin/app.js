@@ -10,7 +10,7 @@ import { mountDecisions } from "/admin/decision.js";
 import { mountTimeline } from "/admin/timeline.js";
 import { openTaskDialog, TASK_ACTIONS, TASK_TABS } from "/admin/task.js";
 import { FORM_KINDS, openForm } from "/admin/forms.js";
-import { openArtifactDialog } from "/admin/files.js";
+import { fileDialogFrame, fileLoadingHead, openArtifactDialog } from "/admin/files.js";
 import { openSearch } from "/admin/search.js";
 import { openCommands } from "/admin/commands.js";
 import * as vocabulary from "/admin/vocabulary.js";
@@ -784,15 +784,21 @@ export function boot(window) {
   }
 
   function runOpener(layer) {
-    const head = dialogHead("Loading...", null, () => dialogs.close(), { hideTitle: true });
-    const close = head.querySelector(".close-x");
-    close.autofocus = true;
+    const file = layer.ref.kind === "artifact";
     const skeleton = (kind) => el("div", { class: "skel skel-" + kind, "aria-hidden": "true" });
-    close.before(skeleton("title"));
-    head.append(el("div", { class: "muted" }, dialogLabel(layer.ref), " · Loading…"));
-    layer.handle.show(el("div", { class: "dlg-frame dlg-loading", "data-dialog": "loading", "aria-busy": "true" },
+    let head;
+    if (file) {
+      head = fileLoadingHead(ui, layer.ref, () => dialogs.close());
+    } else {
+      head = dialogHead("Loading...", null, () => dialogs.close(), { hideTitle: true });
+      head.querySelector(".close-x").before(skeleton("title"));
+      head.append(el("div", { class: "muted" }, dialogLabel(layer.ref), " · Loading…"));
+    }
+    head.querySelector(".close-x").autofocus = true;
+    const frame = (attributes, ...children) => (file ? fileDialogFrame(attributes, ...children) : el("div", attributes, ...children));
+    layer.handle.show(frame({ class: "dlg-frame dlg-loading", "data-dialog": "loading", "aria-busy": "true" },
       head, el("div", { class: "tabs" }, skeleton("line"), skeleton("line"), skeleton("line")),
-      el("div", { class: "dlg-body" }, el("div", { class: "task-work" },
+      el("div", { class: "dlg-body" }, file ? el("p", { class: "muted" }, "Loading…") : null, el("div", { class: "task-work" },
         el("div", {}, skeleton("block"), skeleton("line"), skeleton("line"), skeleton("line")),
         el("div", {}, skeleton("block"), skeleton("line"))))),
     { size: layer.ref.kind === "task" ? "wide" : layer.ref.kind });
