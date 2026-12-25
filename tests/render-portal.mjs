@@ -15,7 +15,7 @@ import { LAYOUTS, PHONE, SCHEMES, adminApi, finishSuite, readRequest, portalSess
 
 const [, , binary, output] = process.argv;
 assert(binary && output, "usage: node tests/render-portal.mjs ORI OUTPUT");
-const MOCK = new URL("../docs/ui/mock.html", import.meta.url);
+const MOCK = new URL("../docs/ui/design-mock.html", import.meta.url);
 await access(fileURLToPath(MOCK));
 const TEXT_CONTRAST = 4.5;
 const LARGE_TEXT_CONTRAST = 3;
@@ -1394,7 +1394,7 @@ async function timelinePositions(stem, width, scheme, client) {
   }
 }
 
-// The mock dates its events from the minute it loads, up to ten hours back (docs/ui/mock.html, `hrsAgo(10)`), and groups
+// The mock dates its events from the minute it loads, up to ten hours back (docs/ui/design-mock.html, `hrsAgo(10)`), and groups
 // them by local day, so its day headings depend on the time of day. Its clock runs from noon on the current date, which
 // puts all of its events on today, as the fixture's events are. The portal's clock is moved back by whole days to the
 // date the fixture was seeded on, so that a midnight passing during the run changes neither side's labels.
