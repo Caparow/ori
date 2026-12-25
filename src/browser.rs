@@ -159,7 +159,7 @@ const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const STYLESHEET: &str = "text/css; charset=utf-8";
 
 /// Portal assets: served path, content type and body.
-static ASSETS: [(&str, &str, &str); 18] = [
+static ASSETS: [(&str, &str, &str); 19] = [
     (
         "/api/browser.mjs",
         JAVASCRIPT,
@@ -176,6 +176,11 @@ static ASSETS: [(&str, &str, &str); 18] = [
         include_str!("admin/commands.js"),
     ),
     ("/admin/app.js", JAVASCRIPT, include_str!("admin/app.js")),
+    (
+        "/admin/refresh.js",
+        JAVASCRIPT,
+        include_str!("admin/refresh.js"),
+    ),
     ("/admin/api.js", JAVASCRIPT, include_str!("admin/api.js")),
     ("/admin/dom.js", JAVASCRIPT, include_str!("admin/dom.js")),
     ("/admin/rail.js", JAVASCRIPT, include_str!("admin/rail.js")),

@@ -37,11 +37,12 @@ ADMIN = Path(__file__).resolve().parents[1] / "src/admin"
 CSS_ORDER = ("tokens", "base", "shell", "tree", "project", "needs", "workspace", "decision", "timeline", "dialog",
              "forms", "files", "search")
 MODULES = ("app", "commands", "api", "dom", "rail", "tree", "project", "decision", "needs", "workspace", "timeline", "task", "forms",
-           "files", "search")
+           "files", "search", "refresh")
 # Plan 3.3 import graph; vocabulary is the daemon's /admin/vocabulary.js.
 IMPORTS = {
     "app": {"commands", "api", "dom", "project", "needs", "workspace", "decision", "timeline", "task", "forms", "files", "search",
-            "vocabulary"},
+            "refresh", "vocabulary"},
+    "refresh": set(),
     "project": {"dom", "tree", "timeline", "decision", "files", "rail"},
     "rail": {"dom", "timeline"},
     "needs": {"dom", "decision", "rail"},
@@ -114,6 +115,7 @@ GLOBALS = ("window", "document", "Date", "Intl", "navigator", "location", "histo
            "frames", "opener", "addEventListener", "removeEventListener", "crypto", "queueMicrotask", "Function", "eval")
 # Plan 3.3: parameters named like globals, accepted inside the function that declares them.
 PARAMETERS = {
+    "refresh": {"createRefresh": {"window"}},
     "api": {"createApi": {"fetch", "location"}},
     "dom": {"createClock": {"Intl", "Date"}, "createDrafts": {"window"}, "createStorage": {"sessionStorage"},
             "el": {"document"}},

@@ -3,7 +3,7 @@ import * as api from "../../api/browser.mjs";
 const TIMEOUT_MS = 30000;
 const DOWNLOAD = "/admin/api/artifacts/download";
 /** The one spelling of the code for a daemon that cannot be reached. */
-export const DAEMON_UNREACHABLE = "daemon_unreachable";
+const DAEMON_UNREACHABLE = "daemon_unreachable";
 /** The banner's sentence; also the reason a write is refused while the daemon cannot be reached. */
 export const DAEMON_UNREACHABLE_MESSAGE = "Ori daemon is not reachable.";
 const DAEMON_UNREACHABLE_FIX = "Start it with ori serve; this page reconnects on its own.";

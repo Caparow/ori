@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createApi, DAEMON_UNREACHABLE } from "../src/admin/api.js";
-
+import { createApi } from "../src/admin/api.js";
+import { createRefresh } from "../src/admin/refresh.js";
 import { parseMarkdown, readContinuation, readLeadingPages, readPages } from "../src/admin/dom.js";
 import { startDaemon } from "./support/daemon.mjs";
 
@@ -44,22 +43,20 @@ test("Markdown handles large unmatched delimiter runs without repeated suffix sc
   assert(performance.now() - start < 2000);
 });
 
-// Exercise the shell's private queue without starting the DOM or EventSource.
-const app = await readFile(new URL("../src/admin/app.js", import.meta.url), "utf8");
-const restore = app.slice(app.indexOf("  function applyRestore("), app.indexOf("  function confirmNavigation("));
-const queue = app.slice(app.indexOf("  function enqueue("), app.indexOf("  function onSnapshot("));
-const COLLABORATORS = "api, DAEMON_UNREACHABLE, viewRoot, drafts, idle, loadOverview, renderNav, window, updateZone, interactionIdle, interacting, watchFocus";
-const buildQueue = new Function("state", "collaborators",
-  "const { " + COLLABORATORS + " } = collaborators;\n" + restore + queue + "\nreturn { enqueue, applyRestore };");
+const unexpected = (name) => () => { throw new Error("Unexpected call of shell." + name); };
+const quietWindow = { document: { activeElement: null } };
 const quiet = Object.freeze({
-  api: {}, DAEMON_UNREACHABLE, viewRoot: {}, drafts: { dirty: () => false }, idle: async () => {},
-  loadOverview: async () => true, renderNav: () => {}, window: {}, updateZone: () => {},
-  interactionIdle: async () => {}, interacting: () => false, watchFocus: (root, canApply) => ({ canApply, settle: () => {} }),
+  viewRoot: { contains: () => false }, render: unexpected("render"), offline: unexpected("offline"),
+  focusHeading: unexpected("focusHeading"),
+  unreachable: createApi(assert.fail).isUnreachable,
+  drafts: { dirty: () => false }, idle: async () => {},
+  loadOverview: async () => true, renderNav: () => {}, updateZone: () => {},
+  interactionIdle: async () => {}, interacting: () => false,
 });
-const createQueue = (state, collaborators) => buildQueue(state, { ...quiet, ...collaborators });
+const createQueue = (state, { window, ...overrides }) => createRefresh(window ?? quietWindow, state, { ...quiet, ...overrides });
 /** The shell's state with the shape app.js gives it. */
 const shellState = (fields) => ({
-  queue: { pending: null, running: null }, layers: [], restore: null,
+  layers: [], restore: null,
   press: { pointers: new Set(), timer: 0, released: null, release: null, skipped: false, panels: new Set() },
   ...fields,
 });
@@ -76,7 +73,7 @@ test("a refresh skipped for a dirty draft cannot defer scroll restoration until 
   let dirty = true;
   const { enqueue, applyRestore } = createQueue(state, {
     drafts: { dirty: () => dirty },
-    window: { scrollTo: (_, y) => { assert(measured); scroll = y; } },
+    window: { document: { activeElement: null }, scrollTo: (_, y) => { assert(measured); scroll = y; } },
     updateZone: () => { measured = true; },
   });
   const pending = enqueue({ fetch: true, projects: null, view: true, layers: new Set() });
@@ -88,6 +85,27 @@ test("a refresh skipped for a dirty draft cannot defer scroll restoration until 
   dirty = false;
   await enqueue({ fetch: false, projects: state.mounted.stale, view: true, layers: new Set() });
   assert.equal(scroll, 1150);
+});
+
+test("a draft that becomes dirty while a refresh is in flight marks the project stale", async () => {
+  const project = "BCN";
+  const reading = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let reads = 0;
+  const state = shellState({
+    route: { project }, overview: { status: { projects: [{ project }] } },
+    mounted: { view: { refresh: async () => { reads += 1; started.resolve(); await reading.promise; } }, stale: new Set(), loading: false },
+  });
+  let dirty = false;
+  const { enqueue } = createQueue(state, { drafts: { dirty: () => dirty } });
+  const pending = enqueue({ fetch: false, projects: null, view: true, layers: new Set() });
+  await started.promise;
+  assert.equal(state.mounted.stale.size, 0, "The refresh started on a clean view");
+  dirty = true;
+  reading.resolve();
+  await pending;
+  assert.equal(reads, 1);
+  assert(state.mounted.stale.has(project), "The refresh in flight leaves the project stale for the draft");
 });
 
 for (const owner of ["project", "task", "task with failed read", "opening task"]) {
@@ -128,7 +146,7 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
       mounted: task ? null : { view, stale: new Set() },
       layers: task ? [{ kind: "dialog", object: view, ref: { project }, handle: { root: () => root }, stale: new Set() }] : [],
     });
-    const { enqueue } = createQueue(state, { api, viewRoot: root });
+    const { enqueue } = createQueue(state, { unreachable: api.isUnreachable, viewRoot: root });
     const live = () => enqueue({ fetch: true, projects: new Set([project]), view: false, layers: new Set() });
     if (owner === "opening task") {
       held.resolve();
@@ -255,10 +273,11 @@ test("readLeadingPages restarts from the first page after a stale cursor, three 
   assert.equal(other.calls.length, 1);
 });
 
-const focusSource = app.slice(app.indexOf("  function watchFocus("), app.indexOf("\n  }\n", app.indexOf("  function watchFocus(")) + 5);
-const buildWatchFocus = new Function("document", "focusHeading", focusSource + "\nreturn watchFocus;");
 const control = (connected) => ({ isConnected: connected });
 const pageWith = (active) => ({ activeElement: active, headings: 0 });
+
+const focusHeading = (page) => { page.headings += 1; };
+const focusFor = (page) => createRefresh({ document: page }, shellState({}), { ...quiet, focusHeading }).watchFocus;
 
 test("watchFocus follows the control focused at each permitted apply and hands the focus to the heading when it is removed", () => {
   const inside = new Set();
@@ -268,7 +287,7 @@ test("watchFocus follows the control focused at each permitted apply and hands t
   const second = control(true);
   for (const node of [first, second]) inside.add(node);
   const document = pageWith(first);
-  const watch = buildWatchFocus(document, (page) => { page.headings += 1; })(root, () => true);
+  const watch = focusFor(document)(root, () => true);
   assert.equal(watch.canApply(), true);
   document.activeElement = second;
   assert.equal(watch.canApply(), true);
@@ -278,12 +297,12 @@ test("watchFocus follows the control focused at each permitted apply and hands t
   watch.settle();
   assert.equal(document.headings, 1, "The control focused at the last apply that found one is removed");
   const unchanged = pageWith(first);
-  const quiet = buildWatchFocus(unchanged, (page) => { page.headings += 1; })(root, () => true);
+  const quiet = focusFor(unchanged)(root, () => true);
   quiet.canApply();
   quiet.settle();
   assert.equal(unchanged.headings, 0, "A control that survives leaves the focus alone");
   const held = pageWith(first);
-  const gated = buildWatchFocus(held, (page) => { page.headings += 1; })(root, () => false);
+  const gated = focusFor(held)(root, () => false);
   assert.equal(gated.canApply(), false);
   first.isConnected = false;
   gated.settle();
