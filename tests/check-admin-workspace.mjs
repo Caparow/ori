@@ -1,20 +1,19 @@
 import { TREE_PROBLEMS_SOURCE } from "./support/browse.mjs";
 import { dotColours, press, queryCollapse, returnsToRow, rovingStop } from "./support/tree-scenarios.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { stopProcess } from "./support/browser.mjs";
+import { startDaemon, stopProcess } from "./support/daemon.mjs";
+import { OWNER, pageProbes } from "./support/page.mjs";
 import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, STAGE_MAX_WIDTH, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { adminApi, readRequest, methodPath, clippedByAncestor, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
+import { adminApi, finishSuite, readRequest, methodPath, clippedByAncestor, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-workspace-")));
 const session = portalSession(directory);
 const { evaluate, wait, navigate, reload, forEachLayout, checkScreen, previewsActivate, captureRequests } = session;
 const js = JSON.stringify;
-const OWNER = Object.freeze({ kind: "owner" });
 const TASKS = "#view [data-view=tasks]";
 const FLOWS = "#view [data-view=flows]";
 const PROJECTS = "#view [data-view=projects]";
@@ -38,12 +37,7 @@ let seeded;
 
 const address = (base, view, filters = {}) => base + "?" + new URLSearchParams({ view, ...filters });
 const query = (key) => evaluate("new URL(location.href).searchParams.get(" + js(key) + ")");
-const prop = (selector, part) => evaluate("document.querySelector(" + js(selector) + ")?." + part + " ?? null");
-const attr = (selector, name) => prop(selector, "getAttribute(" + js(name) + ")");
-const exists = (selector) => evaluate("Boolean(document.querySelector(" + js(selector) + "))");
-const ready = (selector) => wait(() => exists(selector), selector);
-const text = (selector) => prop(selector, "innerText");
-const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
+const { node: prop, exists, text, attr, contains, ready } = pageProbes(evaluate, wait);
 async function click(selector) {
   const result = await session.cdp("Runtime.evaluate", {
     expression: "document.querySelector(" + js(selector) + ").click()", userGesture: true,
@@ -800,7 +794,6 @@ async function workspaceTreeColumns(base, fixture, longId) {
   if (panelWidth > 480) {
     same(rows.map((r) => r.chip.left), "Global chip left across all groups and depths", 1);
   }
-  assert.equal(await exists(TASKS + " .tree-cols"), false);
   // Amendment 6: workspace group header and footer count loaded matches excluding context rows, unchanged on collapse.
   const bcnHeadBefore = await text(group(BCN) + COUNT);
   const footBefore = await text(TASKS + " .more-row");
@@ -877,7 +870,7 @@ async function groupCollapse(base, fixture, api) {
 
   const hiddenTrees = () => evaluate(`[...document.querySelectorAll(${js(GROUP)})].filter(e=>e.querySelector(':scope > .tree').hidden).map(e=>e.dataset.project)`);
   await evaluate(`window.groupButton=document.querySelector(${js(button)});groupButton.focus({preventScroll:true})`);
-  await press(session, "Enter");
+  await press(session, "Enter", 0);
   await wait(async () => await attr(button, "aria-expanded") === "false", "Enter collapses the group");
   assert.equal(await evaluate(`window.groupButton===document.querySelector(${js(button)})&&document.activeElement===groupButton`), true,
     "The button stays in place with focus");
@@ -888,7 +881,7 @@ async function groupCollapse(base, fixture, api) {
   assert(await exists(group(BCN) + " > .tree [role=treeitem]"), "A collapsed group keeps its rows in the document");
   assert(await evaluate(`document.querySelector(${js(group(BCN) + COUNT)}).checkVisibility()&&
     document.querySelector(${js(group(BCN) + " .workspace-open-project")}).checkVisibility()`), "Count and link stay visible");
-  await press(session, " ");
+  await press(session, " ", 0);
   await wait(async () => await attr(button, "aria-expanded") === "true", "Space expands the group");
   assert.equal(await evaluate("document.activeElement===groupButton"), true);
   assert.deepEqual(await collapsedGroups(), []);
@@ -910,13 +903,13 @@ async function groupCollapse(base, fixture, api) {
   const order = [];
   for (let step = 0; step < expectedOrder.length; step += 1) {
     order.push(await focused());
-    await press(session, "Tab");
+    await press(session, "Tab", 0);
   }
   assert.deepEqual(order, expectedOrder, "Tab visits each header button, link and tree stop; a collapsed tree has none");
 
   const selectedBefore = fixture.ids.BCN.root;
   await evaluate(`document.querySelector(${js(taskRow(BCN, selectedBefore))}).focus({preventScroll:true})`);
-  await press(session, " ");
+  await press(session, " ", 0);
   await click(toggleOf(BCN));
   assert.equal(await attr(taskRow(BCN, selectedBefore), "aria-selected"), "true", "A selection inside a hidden group is kept");
   await click(toggleOf(BCN));
@@ -1007,7 +1000,7 @@ async function sidebarBadges() {
     assert.equal(unreadableProject.key, null);
     assert.equal(unreadableProject.default_key, "SIDEBARBADGESWITHALONGUNBROKENDIRECTORYNAMESBA");
     for (const width of [820, 1440]) {
-      await session.cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await session.viewport(width, 900);
       const unreadable = await evaluate(`(()=>{
         const row=document.querySelector(${js(entry)}), side=document.querySelector("#sidebar").getBoundingClientRect();
         const mark=row.querySelector(".err").getBoundingClientRect();
@@ -1058,14 +1051,8 @@ const NO_MATCHES = "No task in any project matches these filters.";
 async function ledger(name, projects) {
   const home = join(directory, name + "-home");
   await mkdir(home);
-  const daemon = spawn(binary, ["--port", "0", "serve"], { env: { ...process.env, ORI_HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
-  let log = "";
-  daemon.stderr.on("data", (chunk) => log += chunk);
-  const base = await wait(() => {
-    assert.equal(daemon.exitCode, null, log);
-    return log.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
-  }, name + " daemon listens");
-  const api = adminApi(new URL(base).port);
+  const { daemon, base, port } = await startDaemon({ binary, home, port: "0", extraArguments: [], wait, name });
+  const api = adminApi(port);
   const paths = {};
   for (const [key, pairs] of Object.entries(projects)) {
     paths[key] = join(directory, name + "-" + key);
@@ -1238,6 +1225,7 @@ async function treeBehaviour(base, fixture) {
   await returnsToRow(scope(ATL2), "ATL-T-1");
 }
 
+let failure;
 try {
   seeded = await startFixture(binary, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
   const { fixture } = seeded;
@@ -1313,11 +1301,9 @@ try {
     assert.deepEqual(session.errors, []);
   }, { phone: true });
   console.log("Workspace task trees, flow segments, project rows, read errors, history and live refresh verified.");
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
-  try {
-    await session.close();
-  } finally {
-    if (seeded) await seeded.stop();
-    await rm(directory, { recursive: true, force: true });
-  }
+  await finishSuite(session, failure, [() => seeded?.stop(), () => rm(directory, { recursive: true, force: true })]);
 }

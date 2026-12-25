@@ -9,8 +9,9 @@ import runpy
 import sys
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))
-Mcp, invoke, start, until = (support[k] for k in ("Mcp", "invoke", "start", "until"))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
+until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
 
 
 def check(binary, directory):

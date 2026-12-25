@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, TABLET_VIEWPORT_WIDTH, DRAWER_MAX_WIDTH, DRAWER_WIDTH_FRACTION, FLOW_PULSE_MS, FLOW_STATES, PHONE_VIEWPORT_WIDTH, RESOLVE_STYLE_SOURCE,
   TOUCH_VIEWPORT_WIDTH, contrastRatio } from "./support/design.mjs";
+import { mouseClick, pressKey } from "./support/input.mjs";
+import { OWNER, pageProbes } from "./support/page.mjs";
 import { LAYOUTS, PHONE, TOUCH_HEIGHT, adminApi, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 const DESKTOP = LAYOUTS[0];
 const DESKTOP_COMPOSER_HEIGHT = 32;
@@ -30,17 +32,18 @@ const TITLE = MODAL + " #modal-title";
 const STATUS = TASK + " select[name=status]";
 const ACTIONS = TASK + " .task-actions";
 const TOASTS = "#toasts";
-const OWNER = Object.freeze({ kind: "owner" });
 const AGENT = Object.freeze({ kind: "agent", agent: "Portal surveyor", session: "dialog-suite" });
 const js = JSON.stringify;
 const query = (selector) => "document.querySelector(" + js(selector) + ")";
-const exists = (selector) => evaluate("Boolean(" + query(selector) + ")");
-const visible = (selector) => evaluate("Boolean(" + query(selector) + "?.checkVisibility())");
-const ready = (selector) => wait(() => visible(selector), selector);
+const { exists, text, visible, shown: ready } = pageProbes(evaluate, wait);
+// The file dialog is centred, so it moves when a text preview renders and a point resolved earlier misses: press after it.
+const fileDialogReady = async (selector) => {
+  await ready(selector);
+  await wait(async () => !(await text(ARTIFACT + " .file-preview"))?.startsWith("Loading preview"), "The file preview has loaded");
+};
 const gone = (selector) => wait(async () => !await visible(selector), selector + " is hidden");
 const value = (selector) => evaluate(query(selector) + "?.value ?? null");
 const attr = (selector, name) => evaluate(query(selector) + "?.getAttribute(" + js(name) + ") ?? null");
-const text = (selector) => evaluate(query(selector) + "?.innerText ?? null");
 const count = (selector) => evaluate("document.querySelectorAll(" + js(selector) + ").length");
 const contains = (selector, fragment) => wait(async () => (await text(selector))?.includes(fragment),
   selector + " contains " + fragment);
@@ -90,7 +93,7 @@ const mouse = (type, point) => cdp("Input.dispatchMouseEvent", { type, ...point,
 
 async function press(expression, label) {
   const point = await clickPoint(expression, label);
-  for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, point);
+  await mouseClick(cdp, point);
 }
 
 const click = (selector) => press(query(selector), selector);
@@ -99,11 +102,7 @@ const namedControl = (within, name, selector) =>
     .find(e=>e.checkVisibility()&&e.innerText.trim()===${js(name)})`;
 const named = (within, name, selector = "button") => press(namedControl(within, name, selector), name);
 
-async function key(keyName, code) {
-  const text = keyName === "Enter" ? "\r" : undefined;
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: keyName, code: keyName, windowsVirtualKeyCode: code, text });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: keyName, code: keyName, windowsVirtualKeyCode: code });
-}
+const key = (name) => pressKey(cdp, name, 0);
 
 async function type(selector, content) {
   await ready(selector);
@@ -288,30 +287,30 @@ async function workAndDecisions({ width }) {
   assert.equal(await text(entries), "Change status");
   assert(!(await text(ACTIONS)).includes("Ask a decision"));
   assert(!(await text(ACTIONS)).includes("Remove a link…"), "No Remove action for a task without links");
-  await key("ArrowDown", 40);
+  await key("ArrowDown");
   assert.equal(await evaluate("document.activeElement.textContent"), "Add note");
-  await key("k", 75);
+  await key("k");
   assert.equal(await evaluate("document.activeElement.textContent"), "Change status");
-  await key("End", 35);
+  await key("End");
   assert.equal(await evaluate("document.activeElement.textContent"), "Archive branch");
-  await key("Escape", 27);
+  await key("Escape");
   assert.equal(await evaluate("document.activeElement.textContent"), "Actions");
   assert(!(await visible(ACTIONS + " [role=menu]")));
 
   await evaluate(query(tab("work")) + ".focus()");
-  await key("ArrowRight", 39);
+  await key("ArrowRight");
   await ready(TASK + "[data-tab=decisions]");
   assert.equal(await attr(tab("decisions"), "aria-selected"), "true");
   assert.equal(await attr(tab("work"), "tabindex"), "-1");
   assert.equal(await attr(tab("decisions"), "aria-controls"), await attr(BODY, "id"));
   assert.equal(await evaluate("document.activeElement.dataset.tab"), "decisions");
   assert.deepEqual(await shape(TASK), workspaceShape, "The task renders the workspace and project card structure");
-  await key("Home", 36);
+  await key("Home");
   await ready(TASK + "[data-tab=work]");
   await click(sideColumn + " > summary");
   await click(sideColumn + " .task-questions-more");
   await ready(TASK + "[data-tab=decisions]");
-  await key("Home", 36);
+  await key("Home");
   await ready(TASK + "[data-tab=work]");
   await click(sideColumn + " > summary");
   await click(BODY + " .task-question[data-task-id=" + js(decision) + "]");
@@ -321,7 +320,7 @@ async function workAndDecisions({ width }) {
   assert(await evaluate("document.activeElement.matches('.decision-open')"), "The decision card regains focus");
   const option = TASK + " " + cardSelector + " [data-option]";
   await click(option);
-  await key("Escape", 27);
+  await key("Escape");
   assert(!await exists(TASK + " .confirm") && await evaluate("document.activeElement === " + query(option)));
   await screen();
 
@@ -668,11 +667,11 @@ async function statusAndDrafts() {
   await select(STATUS, "blocked");
   const panel = TASK + " [data-status-panel]";
   await contains(panel, "Change status from Planned to Blocked");
-  await key("Escape", 27);
+  await key("Escape");
   assert(await visible(TASK) && !await exists(panel), "Escape dismisses only the status panel");
   assert(await evaluate("document.activeElement === " + query(STATUS)));
   assert.equal(await value(STATUS), "planned");
-  await key("Escape", 27);
+  await key("Escape");
   await gone(TASK);
   await navigate(url({ project, q: "Status", tproject: project, task }));
   await ready(TASK);
@@ -792,7 +791,7 @@ async function markdownAndLoading() {
     await wait(() => held, "Loading task detail");
     await ready(MODAL + " [data-dialog=loading][aria-busy=true] .skel");
     assert(await evaluate("document.activeElement === " + query(CLOSE)));
-    await key("Escape", 27);
+    await key("Escape");
     await gone(MODAL);
     await wait(async () => !("task" in await route()), "Escape removes the loading task from the route");
     const reads = ["task_show", "task_decisions", "task_decisions", "artifact_list", "flow_status", "task_history"];
@@ -1404,7 +1403,7 @@ async function moveAndArchive() {
   assert.equal(await text(TASK + " .task-archived button"), "Restore branch");
   assert.equal(await count(ACTIONS + " [role=menuitem]"), 1);
   assert.equal(await text(ACTIONS + " [data-key=R]"), "Restore branch");
-  await key("R", 82);
+  await key("R");
   await firstFocus("restore", "reason");
   await contains(form("restore"), "and its 1 descendant");
   await contains(form("restore"), "In progress");
@@ -1428,7 +1427,7 @@ async function moveAndArchive() {
   assert.equal(await text(TASK + " .task-archived button"), "Restore branch");
   assert.equal(await count(ACTIONS + " [role=menuitem]"), 1);
   await evaluate(query(TASK + " .task-archived button") + ".focus()");
-  await key("Enter", 13);
+  await key("Enter");
   await ready(form("restore"));
   await write(project, "reopen", async () => {
     await submit("restore");
@@ -1461,9 +1460,9 @@ async function links() {
   await contains(taskRow(source) + " .tag", "Blocks " + targets[0]);
   await openTask(project, source);
   const remove = TASK + ' button[aria-label=' + js("Remove link blocks " + targets[0]) + "]";
-  await key("u", 85);
+  await key("u");
   await ready(form("unlink"));
-  await key("Escape", 27);
+  await key("Escape");
   await gone(form("unlink"));
   const link = TASK + " .task-links li:has(.task-relation):first-child";
   const [relationBox, peerBox, chipBox] = await session.rects(link + " > :is(.task-relation,.link-btn,.chip)");
@@ -1474,7 +1473,7 @@ async function links() {
   await contains(TASK + " [data-unlink-panel]", "Remove the link blocks " + targets[0]);
   assert.equal(await evaluate("innerWidth"), DESKTOP_VIEWPORT_WIDTH);
   const confirm = TASK + " [data-unlink-panel]";
-  await key("Escape", 27);
+  await key("Escape");
   assert(!await exists(confirm) && await evaluate("document.activeElement === " + query(remove)));
   await click(remove);
   const [question, cancel, submitLink] = await session.rects(confirm + " > span, " + confirm + " button");
@@ -1612,7 +1611,7 @@ async function fileViews({ width }) {
     const params = { project, tab: "files", tproject: project, artifact: file.name,
       ...(file.task === null ? {} : { atask: file.task }) };
     await navigate(url(params));
-    await ready(ARTIFACT + "[data-artifact=" + js(file.name) + "]");
+    await fileDialogReady(ARTIFACT + "[data-artifact=" + js(file.name) + "]");
     assert.equal(await count(ARTIFACT + " .file-actions a"), 1);
     assert.equal(await text(ARTIFACT + " .dlg-foot .file-actions a"), "Save copy");
     assert.equal(await text(TITLE), file.name);
@@ -1759,7 +1758,7 @@ async function fileActions() {
   await opened.discard();
 
   await click(fileRow(BODY, stored.name) + " .file-name");
-  await ready(ARTIFACT);
+  await fileDialogReady(ARTIFACT);
   await click(ARTIFACT + " summary");
   for (const version of artifact.versions) {
     const link = await evaluate(`[...document.querySelectorAll(${js(ARTIFACT + " details a")})]
@@ -1769,7 +1768,7 @@ async function fileActions() {
     assert.equal(createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex"), version.sha256);
   }
   await reload();
-  await ready(ARTIFACT);
+  await fileDialogReady(ARTIFACT);
   assert.equal((await route()).atask, stored.task);
   await click(ARTIFACT + " .facts-grid button");
   await ready(TASK);
@@ -1781,7 +1780,7 @@ async function fileActions() {
   await ready(TASK);
   const projectFile = fixture.artifacts.project;
   await navigate(url({ project, tab: "files", tproject: project, artifact: projectFile.name }));
-  await ready(ARTIFACT);
+  await fileDialogReady(ARTIFACT);
   await click(ARTIFACT + " summary");
   const projectDownload = await attr(ARTIFACT + " details tbody a", "href");
   const projectBytes = await fetch(new URL(projectDownload, base));
@@ -1845,7 +1844,7 @@ async function histories() {
   await click(tab("timeline"));
   await ready(BODY + " [data-event-id]");
   const timeline = await entry();
-  await key("Escape", 27);
+  await key("Escape");
   await gone(MODAL);
   assert.equal((await entry()).id, page.id);
   await evaluate("history.back()");
@@ -1919,7 +1918,7 @@ async function scopedShortcuts() {
     await navigate(url(params));
     await ready(control);
     await focus(control);
-    await key("x", 88);
+    await key("x");
     await wait(async () => (await route())[attribute] !== params[attribute], "Clear " + attribute);
     assert(!await visible(MODAL));
   }
@@ -1927,19 +1926,19 @@ async function scopedShortcuts() {
   const toggle = BODY + " .timeline-filters button";
   await ready(toggle);
   await click(toggle);
-  await key("x", 88);
+  await key("x");
   assert.equal((await route()).form, undefined);
   assert.equal((await route()).pstatus, "blocked");
   assert(await evaluate(query(BODY + " .timeline-filters .btn:last-child") + ".disabled"));
   await click(tab("work"));
-  await key("a", 65);
-  await key("x", 88);
+  await key("a");
+  await key("x");
   await ready(form("archive"));
   assert.equal((await route()).pstatus, "blocked");
   assert(await evaluate("document.querySelector('.drawer-context[inert] .task-dialog')?.dataset.task===" + js(root)));
-  await key("Escape", 27);
+  await key("Escape");
   await ready(TASK);
-  await key("R", 82);
+  await key("R");
   assert.equal((await route()).form, undefined);
   await click(tab("files"));
   await evaluate(`window.downloads=[];document.addEventListener("click",e=>{
@@ -1950,12 +1949,12 @@ async function scopedShortcuts() {
   const externalFile = fileRow(BODY, external.name) + " .file-name";
   await ready(externalFile);
   await focus(externalFile);
-  await key("s", 83);
+  await key("s");
   assert.equal(await attr(TASK,"data-tab"),"files");
   assert.deepEqual(await evaluate("window.downloads"),[]);
   const row = fileRow(BODY, stored.name);
   await focus(row + " .file-name");
-  await key("s", 83);
+  await key("s");
   const href = await attr(row + " .file-actions a[download]", "href");
   assert.deepEqual(await evaluate("window.downloads"),[new URL(href,base).href]);
   await click(row + " [data-revision]");
@@ -1963,7 +1962,7 @@ async function scopedShortcuts() {
   const previous = row + " .file-revision:last-child a[download]";
   await ready(previous);
   await focus(previous);
-  await key("s", 83);
+  await key("s");
   const historical = await attr(previous,"href");
   assert.notEqual(historical,href);
   assert.deepEqual(await evaluate("window.downloads"),[href,historical].map(link=>new URL(link,base).href));
@@ -1973,7 +1972,7 @@ async function scopedShortcuts() {
   await focus(target);
   const selected = await evaluate(`(()=>{const e=document.activeElement.closest(".dcard");return [e.dataset.project,e.dataset.taskId]})()`);
   const calls = await captureRequests(async () => {
-    await key("R",82);
+    await key("R");
     await ready(".dcard [data-reopen-review]");
     await click(".dcard [data-reopen-review] button[type=submit]");
     await toast("Reopened " + selected[1]);
@@ -2015,12 +2014,12 @@ async function decisionTabs() {
   const opener = drawer + " .file-name";
   await click(opener);
   await ready(ARTIFACT);
-  await key("Escape", 27);
+  await key("Escape");
   await ready(opener);
   assert(await evaluate(query(opener) + "===document.activeElement"));
   await choose("work");
   assert.equal(await value(reason), draft);
-  await key("Escape", 27);
+  await key("Escape");
   await gone(reason);
 }
 
@@ -2038,20 +2037,20 @@ async function decisionWork() {
   await contains(drawer + " .task-links", task);
   for (const [shortcut, name] of [["n","subtask"],["l","link"]]) {
     await evaluate(query(drawer + " h2") + ".focus()");
-    await key(shortcut, shortcut.toUpperCase().charCodeAt(0));
+    await key(shortcut);
     await ready(form(name));
-    await key("Escape",27);
+    await key("Escape");
     await ready(drawer);
   }
   await evaluate(query(drawer + " h2") + ".focus()");
-  await key("k", 75);
+  await key("k");
   assert(!await visible(form("link")), "k no longer opens the link form");
   await click(drawer + " [data-tab=decisions]");
   await ready(drawer + " .dcard[data-task-id=" + js(other) + "]");
   assert.equal(await count(drawer + " .dcard"),2);
   const childCard = drawer + " .dcard[data-task-id=" + js(other) + "]";
   await evaluate(query(childCard + " .decision-open") + ".focus()");
-  const calls = await captureRequests(() => key("R",82));
+  const calls = await captureRequests(() => key("R"));
   assert.equal(calls.filter(r=>r.url.endsWith(methodPath("task_reopen"))).length, 0, "No reopen of the containing decision");
   assert.equal((await api("task_show", { project, task:id })).resolution, "answered", "A nested question consumes R without reopening its parent");
 }
@@ -2132,7 +2131,7 @@ async function inspectorRefresh() {
     await api("task_unlink",{...link,targets:[peer]});
     await gone(remove);
     assert(await evaluate("document.activeElement.matches('[data-links] h3')"));
-    await key("x",88);
+    await key("x");
     assert(!(await route()).form && !await visible("[data-unlink-panel]"), "Removed edge cannot target Archive or another edge");
   }
 }
@@ -2154,7 +2153,7 @@ async function pendingEdits() {
       if (action === "Edit") await actions("Edit fields");
       if (action === "Status") await select(STATUS, "blocked");
       await type(selector, saved);
-      if (action === "Note" || action === "Log") await key("Enter",13);
+      if (action === "Note" || action === "Log") await key("Enter");
       else await evaluate(query(selector) + ".form.requestSubmit()");
       await wait(() => requests > 0, "Submitted " + operation);
       await cdp("Input.insertText", {text:" UNSENT"});
@@ -2187,27 +2186,27 @@ async function hierarchyLinks() {
   assert.equal(await count(linked(decision)), 1);
   await screen();
   await focus(linked(child) + " .link-btn");
-  await key("k", 75);
+  await key("k");
   assert(!await visible(form("link")), "List navigation owns k even on its first item");
-  await key("j", 74);
-  await key("k", 75);
+  await key("j");
+  await key("k");
   await focus(linked(child) + " .task-remove");
   await api("task_update", { project, task, title: "Links after refresh", author: AGENT });
   await contains(TITLE, "Links after refresh");
   assert(await evaluate("document.activeElement===" + query(linked(child) + " .task-remove")), "Refresh preserves the selected edge and action");
-  await key("x", 88);
+  await key("x");
   await ready(confirm);
-  await key("x", 88);
-  await key("R", 82);
+  await key("x");
+  await key("R");
   assert(await visible(confirm) && !(await route()).form, "Confirmation consumes shortcuts over the root");
-  await key("Escape", 27);
+  await key("Escape");
   assert.equal((await api("task_links", { project, task })).items.length, 2);
   for (const peer of [child, decision]) {
     await click(linked(peer) + " .link-btn");
     await ready(MODAL + (peer === child ? " [data-task=" : " [data-decision=") + js(peer) + "]");
     assert.equal(await count(linked(task)), 1, peer + " shows the incoming link");
     await focus(linked(task) + " .task-remove");
-    await key("x", 88);
+    await key("x");
     const changes = await write(project, "task_unlink", async () => {
       await named(confirm, "Remove link");
       await toast("Removed the link");
@@ -2275,7 +2274,7 @@ async function drawerHead(project, task, title, width, height) {
     near(head.identity.width, head.title.width, "Identity width");
   }
   assert((await session.rects(BODY))[0].height >= height * 0.45);
-  await key("Escape", 27);
+  await key("Escape");
   await gone(TASK);
 }
 
@@ -2310,7 +2309,7 @@ async function drawerTabStrip(width) {
   } finally {
     await cdp("Emulation.setTouchEmulationEnabled", { enabled:false });
   }
-  await key("End",35);
+  await key("End");
   await wait(async () => (await attr(TASK,"data-tab")) === "timeline", "Return to Timeline");
 }
 
@@ -2318,16 +2317,16 @@ async function drawerTabStrip(width) {
 async function drawerTabKeys(width) {
   await evaluate(query(tab("timeline")) + ".focus()");
   for (let i = 0; i < 12; i++) {
-    await key(i < 6 ? "ArrowLeft" : "ArrowRight", i < 6 ? 37 : 39);
+    await key(i < 6 ? "ArrowLeft" : "ArrowRight");
     const current = TASK + " [role=tab][aria-selected=true]";
     await checkTabFade("after arrow " + i + " at " + width);
     assert(await evaluate("document.activeElement===" + query(current)) && await hitsCentre(current), "Selected tab visible at " + width);
   }
-  await key("Home", 36);
+  await key("Home");
   await evaluate("window.focusins=0;document.addEventListener('focusin',()=>window.focusins++)");
   for (const modifiers of [0, 8]) {
     for (let i = 0; i < 12; i++) {
-      for (const type of ["keyDown","keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key:"Tab", windowsVirtualKeyCode:9, modifiers });
+      await pressKey(cdp, "Tab", modifiers);
       const missed = await evaluate(`(()=>{const e=document.activeElement,r=e.getBoundingClientRect();
         if(e===document.body||e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))return null;
         return [e.outerHTML.slice(0,155),r.top,r.bottom]})()`);
@@ -2402,7 +2401,7 @@ async function menuHeadingButton() {
       const height = await evaluate(`document.querySelector(${js(ACTIONS + " [role=menu] .menu-heading .btn")}).getBoundingClientRect().height`);
       if (width > PHONE_VIEWPORT_WIDTH) assert(height <= 30, "Esc in the menu heading is a small button at " + width + ": " + height);
       else assert(height >= TOUCH_HEIGHT, "Esc in the menu heading has the touch height at " + width + ": " + height);
-      await key("Escape", 27);
+      await key("Escape");
     }
   } finally {
     await viewport(...DESKTOP);
@@ -2535,18 +2534,18 @@ async function flowMarkers() {
     await gone(tooltip);
     await click(info);
     await check();
-    await key("Escape",27);
+    await key("Escape");
     await gone(tooltip);
-    await key("Home",36);
-    await key("End",35);
+    await key("Home");
+    await key("End");
     await ready(tooltip);
     assert.equal(await text(tooltip), await evaluate("document.activeElement.ariaDescription"));
     if (params.project) {
-      await key("ArrowUp",38);
+      await key("ArrowUp");
       await ready(tooltip);
       await evaluate("scrollBy(0,-560)");
       await gone(tooltip);
-      await key("Home",36);
+      await key("Home");
       await ready(tooltip);
     }
     await viewport(320, 720);
@@ -2557,7 +2556,7 @@ async function flowMarkers() {
       const h=hint.getBoundingClientRect();
       return h.left>=0&&h.right<=innerWidth&&h.top>=0&&h.bottom<=innerHeight&&
         (Math.abs(h.bottom-b.top)<1||Math.abs(h.top-b.bottom)<1);})()`));
-    await key("Escape",27);
+    await key("Escape");
     await gone(tooltip);
     await cdp("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
     try {
@@ -2617,16 +2616,16 @@ async function scrollWaitKey() {
       await cdp("Input.dispatchMouseEvent",{type:"mouseMoved",...center});
       await cdp("Input.dispatchMouseEvent",{type:"mouseWheel",...center,deltaX:0,deltaY:3000});
       await wait(end,"Mouse wheel reaches the last line of a long wait key");
-      await key("Escape",27);
+      await key("Escape");
       await gone(tip);
       await click(info);
       await bounds();
       assert.equal(await evaluate(query(tip)+".scrollTop"),0);
-      for(let i=0; i<12 && !await end(); i++) await key("PageDown",34);
+      for(let i=0; i<12 && !await end(); i++) await key("PageDown");
       assert(await end(),"PageDown reaches the last line");
-      await key("PageUp",33);
+      await key("PageUp");
       assert(!await end(),"PageUp moves toward the top of the key");
-      await key("Escape",27);
+      await key("Escape");
       await gone(tip);
       assert(await evaluate("document.activeElement==="+query(taskRow(task))));
       if (width !== 320) continue;
@@ -2641,7 +2640,7 @@ async function scrollWaitKey() {
         for (let dy=30;dy>=-50;dy-=20) await touch("touchMove",{x,y:y+dy});
         await touch("touchEnd",null);
         await wait(()=>evaluate(query(tip)+".scrollTop>0"),"Touch scrolls the wait key");
-        await key("Escape",27);
+        await key("Escape");
         await gone(tip);
       } finally {
         await cdp("Emulation.setTouchEmulationEnabled",{enabled:false});

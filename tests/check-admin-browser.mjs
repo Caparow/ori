@@ -2,18 +2,17 @@
 // Portal shell: empty workspace, registration, sidebar, views and history, phone sheet, notices, read errors, offline,
 // router memory, modal layers and the dialog return, zone labels, refused registrations.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { stopProcess } from "./support/browser.mjs";
+import { startDaemon, stopProcess } from "./support/daemon.mjs";
 import { PHONE_DEVICE_WIDTH } from "./support/design.mjs";
-import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
+import { mouseClick, pressKey } from "./support/input.mjs";
+import { LAYOUTS, PHONE, adminApi, finishSuite, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
-const PHONE = Object.freeze({ width: PHONE_DEVICE_WIDTH, height: 844 });
-const DESKTOP = Object.freeze({ width: 1440, height: 900 });
+const [DESKTOP, TABLET] = LAYOUTS;
 const SIDEBAR_PLUS = "Register project from the sidebar";
 const RELATIVE_FIX = "Give an absolute path.";
 const DIRECTORY_FIX = "Give the absolute path of an existing directory.";
@@ -22,7 +21,6 @@ const HOLD_MS = 700;
 const LOOP_HOLD_MS = 2000;
 const MEMORY_SCROLL = 200;
 const TREE_PAGE = 256;
-const KEY_TEXT = Object.freeze({ Enter: "\r" });
 const VIEWS = Object.freeze(["needs", "decisions", "timeline", "tasks", "flows", "projects"]);
 const TITLES = Object.freeze({
   needs: "Needs you",
@@ -91,18 +89,9 @@ async function press(selector) {
   await mouse(point);
 }
 
-async function mouse(point) {
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-  }
-}
-
-async function key(name, code, keyCode) {
-  const text = Object.hasOwn(KEY_TEXT, name) ? KEY_TEXT[name] : name.length === 1 ? name : undefined;
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: keyCode, text });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: keyCode });
-}
-const escape = () => key("Escape", "Escape", 27);
+const mouse = (point) => mouseClick(cdp, point);
+const key = (name) => pressKey(cdp, name, 0);
+const escape = () => key("Escape");
 
 async function type(selector, text) {
   await evaluate(`document.querySelector(${js(selector)}).focus()`);
@@ -119,9 +108,7 @@ const modalClosed = () => wait(() => evaluate("!document.querySelector('dialog#m
 const visibleZones = () => evaluate("[...document.querySelectorAll('[data-zone]')].filter((e)=>!e.closest('dialog')&&e.checkVisibility({visibilityProperty:true})).length");
 const zonesAre = (count, description) => wait(async () => await visibleZones() === count, description);
 
-async function viewport({ width, height }) {
-  await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-}
+const viewport = ([width, height]) => session.viewport(width, height);
 
 /** Run action and assert it raised exactly one prompt, answered with accept. */
 async function prompted(accept, action) {
@@ -134,21 +121,12 @@ async function prompted(accept, action) {
   assert.equal(session.prompts() - before, 1, "Prompts for one action");
 }
 
-async function startDaemon(home, port) {
-  const daemon = spawn(ori, ["--port", port, "serve"], { env: { ...process.env, ORI_HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
-  let log = "";
-  daemon.stderr.on("data", (chunk) => log += chunk);
-  const url = await wait(() => {
-    assert.equal(daemon.exitCode, null, "Ori daemon exited: " + log);
-    return log.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
-  }, "Ori daemon did not listen");
-  return { daemon, port: new URL(url).port, base: url };
-}
+const serve = (home, port) => startDaemon({ binary: ori, home, port, extraArguments: [], wait, name: "Ori" });
 
 /** Empty workspace, registration, its error, the offline banner and the draft it keeps. */
 async function emptyWorkspace() {
   const home = join(directory, "home");
-  const started = await startDaemon(home, "0");
+  const started = await serve(home, "0");
   processes.daemon = started.daemon;
   const { port, base } = started;
   await navigate(base);
@@ -229,7 +207,7 @@ async function emptyWorkspace() {
   await zonesAre(1, "The banner time shows the zone label");
   await checkScreen(NO_DATA);
   assert.equal(await evaluate("document.querySelector('input[name=project]').value"), draft);
-  processes.daemon = (await startDaemon(home, port)).daemon;
+  processes.daemon = (await serve(home, port)).daemon;
   await wait(() => evaluate("document.querySelector('#banner').hidden"), "Reconnected");
   assert.equal(await evaluate("document.querySelector('input[name=project]').value"), draft);
   await prompted(true, () => clickByName("button", "Cancel"));
@@ -401,7 +379,7 @@ async function search(base) {
     await modalClosed();
     assert.deepEqual(await query(), { view: "decisions" });
   }
-  await key("/", "Slash", 191);
+  await key("/");
   await wait(() => modalRoot("[data-dialog=search]"), "Search dialog");
   assert(await focused("dialog#modal [data-dialog=search] input"), "Search input focused");
   assert.equal((await query()).search, "");
@@ -454,16 +432,16 @@ async function commands(base, fixture) {
   await expect("[data-dialog=help]");
   assert.deepEqual(keyList.sections, KEY_LIST, "Key list columns and rows");
   assert.equal(keyList.columns, 2, "Two columns on a wide window");
-  await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await viewport(PHONE);
   await wait(async () => await evaluate(`getComputedStyle(document.querySelector("[data-dialog=help] .shortcut-columns")).gridTemplateColumns.split(" ").length`) === 1,
     "One column at 390");
-  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await viewport(DESKTOP);
   await close();
   const pick = async (term) => {
     await wait(() => focused(command), "Focus command filter");
     await type(command, term);
     await wait(() => evaluate(`document.querySelector("${selection}")?.innerText.includes(${js(term)})`), "Command " + term);
-    await key("Enter", "Enter", 13);
+    await key("Enter");
   };
   await press(".command-trigger");
   await pick(fixture.projects.BCN);
@@ -711,11 +689,11 @@ async function sheet(base, fixture, want) {
     assert.deepEqual(links, VIEWS.map((v) => TITLES[v]));
     assert(await evaluate("document.querySelector('#sidebar .side-head .link-btn').checkVisibility()"), "Register in the sheet");
     await evaluate("[...document.querySelectorAll('#sidebar a')].filter(e=>e.checkVisibility()).at(-1).focus()");
-    await key("Tab", "Tab", 9);
+    await key("Tab");
     assert(await evaluate("document.activeElement.matches('#sidebar .sheet-head button')"));
     await evaluate("document.querySelector('#sidebar').append(document.createElement('select'))");
     await evaluate("document.querySelector('#sidebar > select').focus()");
-    await key("Tab", "Tab", 9);
+    await key("Tab");
     assert(await evaluate("document.activeElement.matches('#sidebar .sheet-head button')"));
     await evaluate("document.querySelector('#sidebar > select').remove()");
     await checkScreen(fixture.known);
@@ -790,7 +768,7 @@ async function readError(base, fixture) {
   try {
     await navigate(base);
     await wait(() => evaluate(`document.querySelector(${js(entry + " .err")})?.textContent==='!'`), "Unreadable mark in the sidebar");
-    assert.equal(await evaluate(`Boolean(document.querySelector(${js(entry + " .side-error")}))`), false, "The sidebar carries the mark only");
+    assert(!(await evaluate(`document.querySelector(${js(entry)}).innerText`)).includes(READ_FIX), "The sidebar carries the mark only");
     await wait(() => evaluate(`document.querySelector('#view .readerr')?.innerText.includes(${js(READ_FIX)})`), "Read error with fix text in the banner");
     const banner = await evaluate("document.querySelector('#view .readerr').innerText");
     assert(!banner.includes("Cannot read the project: "), "The banner states the failure once: " + banner);
@@ -802,7 +780,7 @@ async function readError(base, fixture) {
   await clickByName("button", "Retry reading HRB");
   await toastShows("HRB is readable again.");
   assert(await evaluate("document.activeElement.matches('#view h1')"));
-  await wait(() => evaluate(`document.querySelector(${js(entry)}).querySelector('.proj') && !document.querySelector(${js(entry + ' .side-error')})`), "Recovered entry");
+  await wait(() => evaluate(`Boolean(document.querySelector(${js(entry + " .proj")})) && !document.querySelector(${js(entry + " .err")})`), "Recovered entry");
 }
 
 /** P22 notices for stale and unregistered links; unknown parameters are ignored. */
@@ -826,7 +804,7 @@ async function links(base, fixture) {
   assert.equal(await evaluate("document.querySelector('dialog#modal').open"), false);
   await checkScreen(fixture.known);
 
-  await viewport({ width: 820, height: 1180 });
+  await viewport(TABLET);
   await navigate(base + "?" + new URLSearchParams({ project: nowhere, tab: "files" }));
   await viewIs("needs");
   assert((await noticeText()).includes("The link points to " + nowhere + ", which is not a registered project. Showing Needs you instead."));
@@ -899,7 +877,7 @@ async function dialogReturn(base, fixture) {
     decision = target.id;
     const opener = `dialog#modal [data-focus=${js(target.focus)}]`;
     await evaluate(`document.querySelector(${js(opener)}).focus()`);
-    await key("Enter", "Enter", 13);
+    await key("Enter");
     await wait(async () => (await dialogRoot())?.decision === decision, "Decision dialog " + decision);
     const state = await stateOf();
     assert.deepEqual(state.under, { kind: "task", project, id: task, tab });
@@ -1159,6 +1137,18 @@ async function loading(base, fixture) {
   assert.deepEqual(errors, []);
   await transient.remove();
 
+  // Answering a held request the page has abandoned is not an error: Chrome has dropped its interception.
+  const PROBE_BODY = "{}";
+  const abandoned = await interceptRequests("*/api/ProjectService/projectStatus*", ({ postData }) => postData === PROBE_BODY ? "hold" : "continue");
+  await evaluate(`(()=>{window.abandon=new AbortController();
+    fetch("/api/ProjectService/projectStatus",{method:"POST",body:${js(PROBE_BODY)},signal:abandon.signal}).catch(()=>{});})()`);
+  await wait(() => abandoned.held() === 1, "The probe request is held");
+  await evaluate("abandon.abort()");
+  await wait(() => abandoned.failed(), "Chrome reports the abandoned request failed");
+  await abandoned.release();
+  await abandoned.remove();
+  assert.deepEqual(errors, []);
+
   // A view fetch that keeps failing while the overview succeeds: one follow-up overview fetch, no loop (R-M3a-4).
   const failed = { lists: 0, overviews: 0 };
   const failing = await interceptRequests("*/api/TaskService/taskList*", () => {
@@ -1214,7 +1204,7 @@ async function linkedFileKey(base, fixture) {
     if(e.target.matches("a[download]")){e.preventDefault();window.downloads.push(e.target.href)}})`);
   await evaluate(`document.querySelector("dialog#modal " + ${js(linked)} + " .file-name").focus()`);
   const beforeDialog = errors.length;
-  await key("s", "s", 83);
+  await key("s");
   await evaluate("new Promise((r)=>setTimeout(r,200))");
   assert.equal((await dialogRoot()).tab, "files", "s on a file row without a download link keeps the Files tab");
   assert.deepEqual(await evaluate("window.downloads"), []);
@@ -1293,8 +1283,8 @@ async function refusedRegistration(base) {
         await clickByName("button", "Register");
       } else {
         await evaluate(`document.querySelector(${js(submit)}).focus()`);
-        if (how === "Enter") await key("Enter", "Enter", 13);
-        else await key(" ", "Space", 32);
+        if (how === "Enter") await key("Enter");
+        else await key(" ");
       }
       await wait(() => evaluate("Boolean(document.querySelector('dialog#modal .refusal'))"), "Refusal for " + path + " by " + how);
       const refusal = await evaluate(`({code:document.querySelector('dialog#modal .refusal details .id').textContent,
@@ -1357,11 +1347,6 @@ try {
   failure = error;
   throw error;
 } finally {
-  try {
-    await session.close(failure);
-  } finally {
-    await stopProcess(processes.daemon, "SIGINT");
-    await processes.fixture?.stop();
-    await rm(directory, { recursive: true, force: true, maxRetries: 4 });
-  }
+  await finishSuite(session, failure, [() => stopProcess(processes.daemon, "SIGINT"), () => processes.fixture?.stop(),
+    () => rm(directory, { recursive: true, force: true, maxRetries: 4 })]);
 }

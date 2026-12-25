@@ -6,14 +6,14 @@ from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import subprocess
 import sys
 import tempfile
 from support.rpc import post
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 owner = {"kind": "owner"}
 maximum = (1 << 63) - 1
 
@@ -50,7 +50,7 @@ def contracts(cli, mcp, project):
         bad = subprocess.run([*update, *flags], cwd=project, capture_output=True, text=True)
         assert bad.returncode and error in bad.stderr, bad
     assert mcp.call("task_show", project, task=task)["title"] == "CLI"
-    support["invoke"](cli, project, "task", "update", task, "--title", "Owner edit")
+    invoke(cli, project, "task", "update", task, "--title", "Owner edit")
     assert mcp.call("task_history", project, task=task)["events"][0]["author"] == owner
 
 
@@ -131,7 +131,7 @@ def revisions(cli, mcp, project):
     task = mcp.add_task(project, "Log", "")
     rev = mcp.call("task_show", project, task=task)["revision"]
     def append(_):
-        client = support["Mcp"](cli)
+        client = Mcp(cli)
         return client.call("task_log", project, task=task, text="Progress", author=owner,
                            request_key="simultaneous", if_revision=rev)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -169,8 +169,8 @@ def run(binary, case, root):
     project = root / "project"
     project.mkdir()
     def connect(stack):
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        return cli, support["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        return cli, Mcp(cli)
     with ExitStack() as stack:
         cli, mcp = connect(stack)
         mcp.call("project_add", project, key="SRC")

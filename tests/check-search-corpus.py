@@ -5,13 +5,13 @@ from hashlib import sha256
 import os
 from pathlib import Path
 from support.static_snapshot import entry, write
-import runpy
 import sqlite3
 import sys
 import tempfile
 import time
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def eventually(read, predicate, description, timeout=20):
@@ -56,9 +56,9 @@ if __name__ == "__main__":
         legacy = beta / "snapshot" / "files"
         legacy.mkdir(parents=True)
         (legacy / "notes.txt").write_text("older unbound artifact")
-        cli = support["start"](stack, sys.argv[1], home, os.environ, "--search-vectors", "usearch")
+        cli = start(stack, sys.argv[1], home, os.environ, "--search-vectors", "usearch")
         def call(project, *args):
-            return support["invoke"](cli, project, *args)
+            return invoke(cli, project, *args)
         for p in (alpha, beta):
             call(p, "project","add", "--key", "SYNC")
             if p==beta:
@@ -101,7 +101,7 @@ if __name__ == "__main__":
         db = sqlite3.connect(home / "search/corpus.db")
         def rows(sql, *args):
             return db.execute(sql, args).fetchall()
-        mcp = support["Mcp"](cli)
+        mcp = Mcp(cli)
         for table, removed in [("entries", {"label"}), ("entry_details", {"title"}),
                                ("sources", {"text","label","location"})]:
             assert not removed.intersection(r[1] for r in rows(f"PRAGMA table_info({table})"))

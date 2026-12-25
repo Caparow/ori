@@ -3,14 +3,14 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { RAIL_GAP, RAIL_NARROW_COLUMN, RAIL_NARROW_GAP, RAIL_NARROW_WIDTH, RAIL_STACK_WIDTH, rootTokenPx } from "./support/design.mjs";
-import { adminApi, readRequest, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { OWNER, pageProbes } from "./support/page.mjs";
+import { adminApi, finishSuite, readRequest, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-rails-")));
 const session = portalSession(directory);
 const { evaluate, wait, navigate, rects, forEachLayout, checkScreen, previewsActivate, captureRequests } = session;
 const js = JSON.stringify;
-const OWNER = Object.freeze({ kind: "owner" });
 const BUDGET = Object.freeze({ finished: 3, open: 1, cap: 8 });
 const WIDTH_TOLERANCE = 1;
 const RAIL = "#view aside.rail";
@@ -26,7 +26,7 @@ const PROJECT_TIMELINE = '#view [role=tabpanel][data-tab=timeline]' + PANEL;
 const TASK_TIMELINE = TASK + '[data-tab=timeline]' + PANEL;
 
 const query = (selector) => "document.querySelector(" + js(selector) + ")";
-const ready = (selector) => wait(() => evaluate("Boolean(" + query(selector) + "?.checkVisibility())"), selector);
+const { shown: ready } = pageProbes(evaluate, wait);
 const text = (selector) => evaluate(query(selector) + ".textContent");
 const click = (selector) => evaluate(query(selector) + ".click()");
 const values = (selector, key) => evaluate(
@@ -377,6 +377,7 @@ async function liveTimeline(base, api, fixture, params, panel, task, marker) {
 }
 
 let seeded;
+let failure;
 try {
   seeded = await startFixture(binary, directory, []);
   const { fixture } = seeded;
@@ -418,14 +419,9 @@ try {
     assert.deepEqual(session.errors, []);
   }, { phone: false });
   console.log("Verified rail rows, counts, budget meters, activation and live Timeline tabs.");
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
-  try {
-    await session.close();
-  } finally {
-    try {
-      await seeded?.stop();
-    } finally {
-      await rm(directory, { recursive: true, force: true, maxRetries: 4 });
-    }
-  }
+  await finishSuite(session, failure, [() => seeded?.stop(), () => rm(directory, { recursive: true, force: true, maxRetries: 4 })]);
 }

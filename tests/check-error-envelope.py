@@ -3,7 +3,6 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import sys
@@ -15,13 +14,14 @@ from ori_api.ori.api.ProjectService_Client import ProjectServiceClient
 from ori_api.ori.api.projectservice.projectstatus.In import In as ProjectStatus
 from support.rpc import client, post
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def verify(binary, root):
     with ExitStack() as stack:
-        cli = support["start"](stack, str(binary), root / "registry", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, str(binary), root / "registry", os.environ)
+        mcp = Mcp(cli)
         url = "http://127.0.0.1:" + cli[2]
         project = root / "registered"
         unknown = root / "unregistered"
@@ -33,7 +33,7 @@ def verify(binary, root):
         nested = project / "nested"
         for p in (sub, nested / "x"):
             p.mkdir(parents=True)
-        support["invoke"](cli, project, "project", "add")
+        invoke(cli, project, "project", "add")
 
         errors = []
         status, error = post(url, "ProjectService/projectStatus", {"project": str(unknown)})
@@ -160,7 +160,7 @@ def verify(binary, root):
 
         lost = root / "lost-ledger"
         lost.mkdir()
-        support["invoke"](cli, lost, "project", "add")
+        invoke(cli, lost, "project", "add")
         (lost / ".ori").rename(root / "moved-ledger")
         for service, tool, route in (("ProjectService", "project_status", "projectStatus"),
                                      ("TaskService", "task_list", "taskList")):
@@ -202,10 +202,10 @@ def check_unreachable_folders(binary, root, errors):
     for directory in (gone, blocked, nested / "sub" / "deep", source, target, locked):
         directory.mkdir(parents=True)
     with ExitStack() as first:
-        cli = support["start"](first, str(binary), home, os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(first, str(binary), home, os.environ)
+        mcp = Mcp(cli)
         for directory in (gone, blocked, nested, source, target, locked):
-            support["invoke"](cli, directory, "project", "add")
+            invoke(cli, directory, "project", "add")
         moved = mcp.call("task_add", source, type="task", title="Moved", author=author)["id"]
     shutil.rmtree(gone)
     sub_data = nested / "sub" / ".ori"
@@ -218,8 +218,8 @@ def check_unreachable_folders(binary, root, errors):
         (locked / ".ori").chmod(0)
     try:
         with ExitStack() as second:
-            cli = support["start"](second, str(binary), home, os.environ)
-            mcp = support["Mcp"](cli)
+            cli = start(second, str(binary), home, os.environ)
+            mcp = Mcp(cli)
             url = "http://127.0.0.1:" + cli[2]
             requests = [("gone", gone)]
             if restricted:
@@ -288,11 +288,11 @@ def check_damaged_ledgers(binary, root, errors):
     projects = {"garbage": root / "garbage", "denied": root / "denied", "locked": root / "locked", "sealed": root / "sealed"}
     tasks = {}
     with ExitStack() as first:
-        cli = support["start"](first, str(binary), home, os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(first, str(binary), home, os.environ)
+        mcp = Mcp(cli)
         for name, directory in projects.items():
             directory.mkdir()
-            support["invoke"](cli, directory, "project", "add")
+            invoke(cli, directory, "project", "add")
             tasks[name] = mcp.call("task_add", directory, type="task", title=name, author={"kind": "owner"})["id"]
     corrupt_ledger(projects["garbage"] / ".ori" / "ledger.db")
     denied = projects["denied"] / ".ori" / "ledger.db"
@@ -306,8 +306,8 @@ def check_damaged_ledgers(binary, root, errors):
         sealed.chmod(0)
     try:
         with ExitStack() as second:
-            cli = support["start"](second, str(binary), home, os.environ)
-            mcp = support["Mcp"](cli)
+            cli = start(second, str(binary), home, os.environ)
+            mcp = Mcp(cli)
             url = "http://127.0.0.1:" + cli[2]
             author = {"kind": "owner"}
             for name, directory in projects.items():

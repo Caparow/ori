@@ -278,6 +278,14 @@ def check_project_counts(screen, width):
     assert any(re.search(r"\b1 flow\b", row) for row in rows), "E9: no singular flow count"
 
 
+SETTLED_VIEWS = {
+    "decision-toast": (lambda screen: "Loading selected task…" not in screen,
+                       "preview pane still shows 'Loading selected task…'"),
+    "move-result": (lambda screen: " 0 rows " in screen.splitlines()[2],
+                    "task list header does not show '0 rows' after the move"),
+}
+
+
 def capture(terminal, output, theme, view, width, height, heading, hint, observed, ansi=None, *, attention_total):
     stem = f"{theme}-{width}x{height}-{view}"
     loaded = {
@@ -290,6 +298,9 @@ def capture(terminal, output, theme, view, width, height, heading, hint, observe
         "all-tasks": lambda screen: "replacement motor" in screen and "Blocked" in screen,
         "decision-toast": lambda screen: f"Needs you {attention_total - 1}" in screen.splitlines()[1] and "── DECISIONS ──" in screen,
     }.get(view)
+    settled = SETTLED_VIEWS.get(view)
+    if ansi is None and settled:
+        terminal.frame(settled[0], f"{stem}: {settled[1]}")
     if ansi is None:
         ansi = terminal.decisions_ready() if view == "decisions" else terminal.ready(heading, hint, loaded=loaded)
     assert theme == "terminal" or "38;2;" in ansi, f"{stem}: tmux did not keep RGB colours"

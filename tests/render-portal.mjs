@@ -2,30 +2,27 @@
 // Captures portal states beside the approved mock as NAME-WIDTH-SCHEME-{portal,mock}.png and asserts contrast,
 // focus visibility and the absence of horizontal overflow on the portal.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTRAST_SOURCE } from "./support/design.mjs";
 import { browseMetrics, compareBrowse, overlayState } from "./support/browse.mjs";
-import { stopProcess } from "./support/browser.mjs";
-import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
+import { startDaemon, stopProcess } from "./support/daemon.mjs";
+import { pressKey } from "./support/input.mjs";
+import { OWNER, pageProbes } from "./support/page.mjs";
+import { LAYOUTS, PHONE, SCHEMES, adminApi, finishSuite, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const [, , binary, output] = process.argv;
 assert(binary && output, "usage: node tests/render-portal.mjs ORI OUTPUT");
 const MOCK = new URL("../docs/ui/mock.html", import.meta.url);
 await access(fileURLToPath(MOCK));
-const LAYOUTS = Object.freeze([[1440, 900], [820, 1180]]);
-const PHONE = Object.freeze([390, 844]);
-const SCHEMES = Object.freeze(["light", "dark"]);
 const TEXT_CONTRAST = 4.5;
 const LARGE_TEXT_CONTRAST = 3;
 const LARGE_TEXT_PX = 24;
 const LARGE_BOLD_TEXT_PX = 18.66;
 const BOLD = 700;
 const FOCUS_CONTRAST = 3;
-const OWNER = Object.freeze({ kind: "owner" });
 const AGENT = Object.freeze({ kind: "agent", agent: "Harbour reviewer", session: "portal-render" });
 const MODAL = "dialog#modal[open]";
 const TASK = MODAL + " [data-dialog=task]";
@@ -85,8 +82,7 @@ const { cdp, evaluate, wait, navigate, clickByName, interceptRequests } = sessio
 const problems = [];
 
 const query = (selector) => "document.querySelector(" + js(selector) + ")";
-const visible = (selector) => evaluate("Boolean(" + query(selector) + "?.checkVisibility())");
-const ready = (selector) => wait(() => visible(selector), selector);
+const { visible, shown: ready } = pageProbes(evaluate, wait);
 const form = (kind) => MODAL + " [data-form=" + kind + "]";
 const card = (id) => ".dcard[data-task-id=" + js(id) + "]";
 const file = (name) => "[data-file=" + js(name) + "]";
@@ -223,7 +219,7 @@ async function capture(file, selector) {
 }
 
 async function layout(width, height, scheme) {
-  await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  await session.viewport(width, height);
   await cdp("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-color-scheme", value: scheme }, { name: "prefers-reduced-motion", value: "reduce" }],
   });
@@ -240,11 +236,7 @@ async function measureFocus(name, width, scheme) {
   await cdp("Page.bringToFront");
   await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
   await wait(() => evaluate("document.hasFocus()"), "The portal document has focus");
-  const tab = async () => {
-    for (const type of ["keyDown", "keyUp"]) {
-      await cdp("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
-    }
-  };
+  const tab = () => pressKey(cdp, "Tab", 0);
   await tab();
   // Tab from the last tabbable element leaves the document; the next Tab enters it at the first one.
   if (await evaluate("document.activeElement === document.body")) await tab();
@@ -1549,16 +1541,9 @@ try {
   }
   const emptyHome = join(directory, "empty-home");
   await mkdir(emptyHome);
-  const emptyDaemon = spawn(resolve(binary), ["--port", "0", "serve"], {
-    env: { ...process.env, ORI_HOME: emptyHome }, stdio: ["ignore", "ignore", "pipe"],
-  });
-  let emptyLog = "";
-  emptyDaemon.stderr.on("data", (chunk) => emptyLog += chunk);
+  const { daemon: emptyDaemon, base: emptyBase } = await startDaemon({ binary: resolve(binary), home: emptyHome, port: "0",
+    extraArguments: [], wait, name: "Empty" });
   try {
-    const emptyBase = await wait(() => {
-      assert.equal(emptyDaemon.exitCode, null, emptyLog);
-      return emptyLog.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
-    }, "Empty daemon listens");
     for (const [width, height] of [...LAYOUTS, PHONE]) {
       for (const scheme of SCHEMES) {
         await layout(width, height, scheme);
@@ -1655,9 +1640,5 @@ try {
   failure = error;
   throw error;
 } finally {
-  try {
-    await session.close(failure);
-  } finally {
-    await rm(directory, { recursive: true, force: true, maxRetries: 4 });
-  }
+  await finishSuite(session, failure, [() => rm(directory, { recursive: true, force: true, maxRetries: 4 })]);
 }

@@ -5,18 +5,18 @@ from contextlib import ExitStack, closing
 import os
 from pathlib import Path
 from support.static_snapshot import entry, write
-import runpy
 import shutil
 import sqlite3
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 rules = ["Match Äß", "Repeat", "Repeat", "Keep markup <!-- X -->\n- [x] D99"]
 
 
 def daemon(stack, binary, home):
-    cli = support["start"](stack, binary, home, os.environ)
-    return cli, support["Mcp"](cli)
+    cli = start(stack, binary, home, os.environ)
+    return cli, Mcp(cli)
 
 
 def check(binary, directory, layout):
@@ -42,8 +42,8 @@ def check(binary, directory, layout):
     home = directory / "home"
     with ExitStack() as stack:
         cli, api = daemon(stack, binary, home)
-        support["invoke"](cli, project, "project", "add")
-        support["invoke"](cli, project, "project", "import", source)
+        invoke(cli, project, "project", "add")
+        invoke(cli, project, "project", "import", source)
         def call(tool, **args):
             return api.call(tool,project,**args)
         rows=call("task_list",limit=100)["items"]
@@ -96,7 +96,7 @@ def check(binary, directory, layout):
     with ExitStack() as stack:
         cli,api=daemon(stack,binary,home)
         for target in (project,restored):
-            support["invoke"](cli,target,"project", "add")
+            invoke(cli,target,"project", "add")
             assert [n["text"] for n in api.call("task_show",target,task=child)["notes"]]==rules
             assert [n["text"] for n in api.call("task_show",target,task=orphan)["notes"]]==rules+["Still applies"]
             assert api.call("task_show",target,task=decision["id"])["answer"]=="Yes"

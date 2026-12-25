@@ -12,7 +12,9 @@ import runpy
 import sys
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke as call
+until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
 pdf = runpy.run_path(str(Path(__file__).with_name("check-search-corpus.py")))["pdf"]
 
 
@@ -23,11 +25,11 @@ def check(binary, root):
     legacy.write_text("before\nLegacyReadMarker\n")
     beta.mkdir()
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        mcp = support["Mcp"](cli)
-        invoke = lambda *cmd: support["invoke"](cli, alpha, *cmd)
+        cli = start(stack, binary, root / "home", os.environ)
+        mcp = Mcp(cli)
+        invoke = lambda *cmd: call(cli, alpha, *cmd)
         for p in (alpha, beta):
-            support["invoke"](cli, p, "project", "add")
+            call(cli, p, "project", "add")
         invoke("project","import",write(legacy.parent.parent,[],[(legacy,"evidence/loose.txt",None)]))
         task = mcp.add_task(alpha, "Read task", "EntryReadMarker")
         question = mcp.call("task_add",alpha,type="decision", parent=task, author={"kind":"agent","agent":"fixture","session":"setup"},title="DecisionReadMarker",options=["First","Second"])
@@ -41,7 +43,7 @@ def check(binary, root):
         def hit(token):
             def query():
                 return mcp.call("search_query",alpha,text=token,mode="exact",verbose=True)
-            return support["until"](query,lambda v: v["items"] and not v["partial"])["items"][0]
+            return until(query,lambda v: v["items"] and not v["partial"])["items"][0]
         def args(h,offset=None,limit=4096):
             return {"hit":h["hit"],"offset":h["start_byte"] if offset is None else offset,"limit":limit}
         def reject(p,values):
@@ -87,7 +89,7 @@ def check(binary, root):
             digest = sha256(content).hexdigest()
             assert before[2:] == ("",digest,len(content))
             assert not (root/"home/search/text"/(digest+".txt")).exists()
-            support["until"](lambda: index.execute("SELECT count(*) FROM substring_jobs").fetchone()[0],
+            until(lambda: index.execute("SELECT count(*) FROM substring_jobs").fetchone()[0],
                              lambda count: count == 0)
             version = index.execute("PRAGMA data_version").fetchone()
             time.sleep(3.5)
@@ -95,7 +97,7 @@ def check(binary, root):
             replacement = root / "replacement"
             replacement.write_bytes(content)
             replacement.replace(path)
-            support["until"](state, lambda row: row[0]=="ready" and row[1]!=before[1])
+            until(state, lambda row: row[0]=="ready" and row[1]!=before[1])
             assert "conflict" in reject(alpha,args(pinned,0,13))
             current = hit("ManagedMarker")
             assert current["hit"] != pinned["hit"]
@@ -106,7 +108,7 @@ def check(binary, root):
                 assert "conflict" in reject(alpha,args(current,0,13))
             finally:
                 index.rollback()
-            support["until"](state, lambda row: row[0]=="integrity_error")
+            until(state, lambda row: row[0]=="integrity_error")
             assert "not_found" in reject(alpha,args(current,0,13))
             replacement.write_bytes(content)
             replacement.replace(path)
@@ -116,7 +118,7 @@ def check(binary, root):
             spool, = index.execute("SELECT spool FROM sources WHERE id=?", (linked_id,)).fetchone()
             snapshot = root/"home/search/text"/spool
             mcp.add_task(beta, "Secondary", "FileReadMarker")
-            support["until"](lambda: mcp.call("search_query", beta, text="FileReadMarker"),
+            until(lambda: mcp.call("search_query", beta, text="FileReadMarker"),
                              lambda page: page["items"] and not page["partial"])
             for remove in (True, False):
                 index.execute("BEGIN IMMEDIATE")
@@ -161,7 +163,7 @@ def check(binary, root):
         Path(report["path"]).unlink()
         unavailable=reject(alpha,args(hits["PageTwoReadMarker"]))
         assert "conflict" in unavailable or "not_found" in unavailable,unavailable
-        result=support["until"](
+        result=until(
             lambda: mcp.call("search_query",alpha,text="PageTwoReadMarker",mode="exact",verbose=True),
             lambda r: not r["partial"] and r["coverage"][0]["states"].get("missing")==1)
         assert result["items"]==[] and result["coverage"][0]["unavailable_count"]==1,result
@@ -180,13 +182,13 @@ def check(binary, root):
     hidden=root/"offline"
     alpha.rename(hidden)
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        mcp = Mcp(cli)
         task = mcp.add_task(beta, "Available", "Fixture")
         secondary = beta/"secondary.txt"
         secondary.write_text("AvailableFileMarker")
         mcp.call("artifact_link",beta,author={"kind":"owner"}, task=task,name="Linked",location=str(secondary))
-        support["until"](lambda: mcp.call("search_query",beta,text="AvailableFileMarker",mode="exact"),
+        until(lambda: mcp.call("search_query",beta,text="AvailableFileMarker",mode="exact"),
                          lambda result: result["items"] and not result["partial"])
         hidden.rename(alpha)
         hit("ManagedMarker")

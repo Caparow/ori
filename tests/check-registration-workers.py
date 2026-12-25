@@ -4,17 +4,16 @@ from contextlib import ExitStack
 from pathlib import Path
 from support.static_snapshot import entry, write
 import json
-import runpy
 from support.daemon import start_daemon
+from support.harness import invoke
+from support.registration import pause_rename, wait_until
 import subprocess
 import sys
 import tempfile
 
-fixture = runpy.run_path(str(Path(__file__).with_name("support") / "registration.py"))
-
 
 def check(binary, tmp):
-    arm, entered, release, env = fixture["pause_rename"](tmp, "first.bin", source=Path(__file__).parent/"support/pause-import.c")
+    arm, entered, release, env = pause_rename(tmp, "first.bin", source=Path(__file__).parent/"support/pause-import.c")
     env["ORI_WORKERS"] = "1"
     known = tmp / "known"
     known.mkdir()
@@ -29,7 +28,6 @@ def check(binary, tmp):
         target.mkdir()
     with ExitStack() as stack:
         client = start_daemon(stack, binary, tmp / "registry", env)
-        invoke = fixture["call"]
         invoke(client, known, "project", "add")
         source = write(assets.parent, [], [(assets / name, "evidence/" + name, None)
                                           for name in ("first.bin", "second.bin")])
@@ -45,7 +43,7 @@ def check(binary, tmp):
 
         try:
             launch(project)
-            fixture["wait_until"](entered.exists, "first immutable object did not reach publication")
+            wait_until(entered.exists, "first immutable object did not reach publication")
             for target in queued:
                 launch(target)
             invoke(client, known, "project", "add")

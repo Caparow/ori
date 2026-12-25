@@ -10,7 +10,7 @@ AGENT = {"kind": "agent", "agent": "release-reviewer", "session": "winter-build"
 
 
 def verify(call, invalid, cli, root):
-    invoke = runpy.run_path(str(Path(__file__).resolve().parents[1] / "check-decisions.py"))["invoke"]
+    from support.harness import invoke
 
     alpha, beta = (root / name for name in ("matrix-alpha", "matrix-beta"))
     for project in (alpha, beta):

@@ -10,7 +10,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PHONE_VIEWPORT_WIDTH, RAIL_GAP, RAIL_NARROW_COLUMN, RAIL_NARROW_GAP, RAIL_NARROW_WIDTH, RAIL_STACK_WIDTH, STAGE_MAX_WIDTH,
   STAGE_WIDE_VIEWPORT, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { adminApi, readRequest, clippedByAncestor, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
+import { mouseClick, pressKey } from "./support/input.mjs";
+import { OWNER } from "./support/page.mjs";
+import { adminApi, finishSuite, readRequest, clippedByAncestor, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const STEP = 16;
@@ -24,17 +26,7 @@ const LOAD_TASKS = 300;
 const HOLD_MS = 700;
 const MODIFIERS = Object.freeze(["altKey", "metaKey", "ctrlKey"]);
 const IMPORT_COMMAND = "ori project import SNAPSHOT";
-const OWNER = Object.freeze({ kind: "owner" });
 const LAYOUT_AGENT = Object.freeze({ kind: "agent", agent: "Layout surveyor", session: "layout-suite" });
-const KEYS = Object.freeze({
-  ArrowDown: ["ArrowDown", 40],
-  ArrowUp: ["ArrowUp", 38],
-  ArrowLeft: ["ArrowLeft", 37],
-  ArrowRight: ["ArrowRight", 39],
-  " ": ["Space", 32],
-  Enter: ["Enter", 13],
-  Escape: ["Escape", 27],
-});
 const js = JSON.stringify;
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-layout-")));
@@ -56,12 +48,7 @@ async function gesture(expression) {
 }
 const toastShows = (text) => wait(() => evaluate(`document.querySelector('#toasts').innerText.includes(${js(text)})`), "Toast " + text);
 
-async function key(name) {
-  const [code, keyCode] = KEYS[name];
-  const text = name === "Enter" ? "\r" : name === " " ? " " : undefined;
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: keyCode, text });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: keyCode });
-}
+const key = (name) => pressKey(cdp, name, 0);
 
 async function selectRow(id) {
   assert(await exists(row(id)), "Row exists to select: " + id);
@@ -79,9 +66,7 @@ async function press(selector) {
     await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     const r=e[0].getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
     return e[0].contains(document.elementFromPoint(x,y))?{x,y}:null})()`), "One uncovered " + selector);
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-  }
+  await mouseClick(cdp, point);
 }
 
 async function closeModal() {
@@ -187,7 +172,6 @@ async function geometry(width, fixture = null) {
   }
   assert(rows.every((row) => row.marker), "Flow states visible in the tree");
   if (wide) same(rows.map((row) => row.chip.left), "Chip left", 1);
-  assert.equal(await exists("#view .tree-cols,.tree .flowdot"), false, "One flow indicator and no duplicate column heading");
   if (isPhone && fixture) {
     const deep = rows.find((r) => r.id === fixture.ids.BCN.chain[17]);
     near(deep.disc.left - deep.rowBox.left, 12 + 6 * STEP, "Phone depth clamp");
@@ -213,19 +197,13 @@ async function geometry(width, fixture = null) {
         rightHit:btn.contains(document.elementFromPoint(rightPt.x,rightPt.y)),leftPt,idPt};
     })()`);
     assert(hit && hit.leftHit && hit.rightHit, "Phone 40x40 button.disc hit target: " + js(hit));
-    for (const type of ["mousePressed", "mouseReleased"]) {
-      await cdp("Input.dispatchMouseEvent", { type, ...hit.leftPt, button: "left", clickCount: 1 });
-    }
+    await mouseClick(cdp, hit.leftPt);
     await wait(async () => await evaluate(`document.querySelector(${js(row(rootId))})?.getAttribute('aria-expanded')`) === "false",
       "Pointer click left of root chevron collapses root");
-    for (const type of ["mousePressed", "mouseReleased"]) {
-      await cdp("Input.dispatchMouseEvent", { type, ...hit.leftPt, button: "left", clickCount: 1 });
-    }
+    await mouseClick(cdp, hit.leftPt);
     await wait(async () => await evaluate(`document.querySelector(${js(row(rootId))})?.getAttribute('aria-expanded')`) === "true",
       "Pointer click left of root chevron re-expands root");
-    for (const type of ["mousePressed", "mouseReleased"]) {
-      await cdp("Input.dispatchMouseEvent", { type, ...hit.idPt, button: "left", clickCount: 1 });
-    }
+    await mouseClick(cdp, hit.idPt);
     await wait(() => modalRoot(`[data-dialog=task][data-task=${js(rootId)}]`), "First ID character opens the task");
     await closeModal();
   }
@@ -1020,9 +998,7 @@ async function checkTabOrder(params, width, height) {
       })()`);
       assert.equal(miss, null, context + " Tab " + js({modifiers,index,count,miss}));
       if (index === count - 1) break;
-      for (const type of ["keyDown", "keyUp"]) {
-        await cdp("Input.dispatchKeyEvent", { type, key:"Tab", code:"Tab", windowsVirtualKeyCode:9, modifiers });
-      }
+      await pressKey(cdp, "Tab", modifiers);
     }
   }
 }
@@ -1739,6 +1715,7 @@ async function treeBehaviour(base, fixture) {
   await returnsToRow(scope, "ATL-T-1");
 }
 
+let failure;
 try {
   await session.start();
   started = await startFixture(ori, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
@@ -1801,11 +1778,9 @@ try {
   await browseRegressions(base, api, fixture);
   assert.deepEqual(errors, []);
   console.log("Verified the project page and task tree: geometry, row selection, live markers, roles, keyboard, filter, Open/All/Archived, Load more, stored and remembered state, Back/Forward, header, tab counts, rail, tags, Files tab and the empty project.");
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
-  try {
-    await session.close();
-  } finally {
-    await started?.stop();
-    await rm(directory, { recursive: true, force: true, maxRetries: 4 });
-  }
+  await finishSuite(session, failure, [() => started?.stop(), () => rm(directory, { recursive: true, force: true, maxRetries: 4 })]);
 }

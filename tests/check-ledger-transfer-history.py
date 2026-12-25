@@ -5,12 +5,12 @@ from pathlib import Path
 from support.static_snapshot import entry, write
 import base64
 import os
-import runpy
 import sqlite3
 import sys
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 baseline = b"# Retained handoff history\n<!-- loop-state:finished --> - Round 1 `review`: Check import\tAccepted\n"
 messages = ["Reviewed Δ", "Second receipt ✓"]
 
@@ -35,15 +35,15 @@ def verify(binary, root):
     reference.write_text("Signed review")
 
     def connect(stack):
-        cli = support["start"](stack, binary, root / "registry", os.environ)
-        return cli, support["Mcp"](cli)
+        cli = start(stack, binary, root / "registry", os.environ)
+        return cli, Mcp(cli)
 
     curator = {"kind":"agent","agent":"curator","session":"revision"}
     with ExitStack() as stack:
         cli, api = connect(stack)
         for project in (src, dst):
-            support["invoke"](cli, project, "project", "add")
-        support["invoke"](cli, src, "project", "import", folder.parent)
+            invoke(cli, project, "project", "add")
+        invoke(cli, src, "project", "import", folder.parent)
         owner = api.call("task_list", src, children=True)["items"][0]["id"]
         api.call("artifact_link", src, author={"kind":"owner"}, task=owner, name="Reference", location=reference.name)
         proof = api.call("artifact_add", src, author={"kind":"owner"}, task=owner, name="Report", filename="proof.txt",
@@ -88,7 +88,7 @@ def verify(binary, root):
     move = dict(task=owner, to_project=str(dst), request_key="whole-task")
     with ExitStack() as stack:
         cli, api = connect(stack)
-        support["invoke"](cli, src, "project", "add")
+        invoke(cli, src, "project", "add")
         read_log(api, src, owner)
         before = provenance(api, src, owner)
         rows, versions, more = before
@@ -123,7 +123,7 @@ def verify(binary, root):
         assert base64.b64decode(original["bytes_base64"]) == b"\0\xfe proof"
         onward = root / "third"
         onward.mkdir()
-        support["invoke"](cli, onward, "project", "add")
+        invoke(cli, onward, "project", "add")
         args = dict(task=destination_id, to_project=str(onward), request_key="second-transfer")
         transferred = api.call("task_move", dst, author={"kind":"owner"}, **args)
         read_log(api, onward, transferred["id"])
@@ -136,15 +136,15 @@ def collision(binary, root, same_bytes):
         project.mkdir(parents=True)
 
     def connect(stack):
-        cli = support["start"](stack, binary, root / "registry", os.environ)
-        return cli, support["Mcp"](cli)
+        cli = start(stack, binary, root / "registry", os.environ)
+        return cli, Mcp(cli)
 
     owners = {}
     proofs = {}
     with ExitStack() as stack:
         cli, api = connect(stack)
         for project in (source, resident, destination):
-            support["invoke"](cli, project, "project", "add")
+            invoke(cli, project, "project", "add")
         for project in (source, resident):
             owners[project] = api.call("task_add", project, type="task", title="Artifact owner", desc="Retain proof",
                 author={"kind":"agent","agent":"test","session":"collision"})["id"]
@@ -162,7 +162,7 @@ def collision(binary, root, same_bytes):
     with ExitStack() as stack:
         cli, api = connect(stack)
         for project in (source, resident):
-            support["invoke"](cli, project, "project", "add")
+            invoke(cli, project, "project", "add")
         # A resident history/finding pin must prevent its owning version leaving the backup.
         target = owners[resident]
 

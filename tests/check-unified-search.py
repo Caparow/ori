@@ -3,15 +3,14 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 import json
 import os
-import runpy
 import shutil
 import sqlite3
 import sys
 import tempfile
 import time
 
-helpers = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
-invoke, start, Mcp = (helpers[name] for name in ("invoke", "start", "Mcp"))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def until(probe, accepts):

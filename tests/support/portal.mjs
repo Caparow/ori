@@ -8,17 +8,18 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { browserCoverage } from "./browser-coverage.mjs";
-import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, TABLET_VIEWPORT_WIDTH } from "./design.mjs";
+import { DESKTOP_VIEWPORT_HEIGHT, DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, TABLET_VIEWPORT_WIDTH } from "./design.mjs";
 import { browserSession } from "./browser.mjs";
+import { mouseClick } from "./input.mjs";
 
 /** Smallest height of a control at phone widths (book W13). */
 export const TOUCH_HEIGHT = 40;
 /** The height of a viewport set to a width of its own, as atViewport does. */
 const VIEWPORT_HEIGHT = 900;
 const LOCALE = "en-GB";
-export const LAYOUTS = Object.freeze([[DESKTOP_VIEWPORT_WIDTH, 900], [TABLET_VIEWPORT_WIDTH, 1180]]);
+export const LAYOUTS = Object.freeze([[DESKTOP_VIEWPORT_WIDTH, DESKTOP_VIEWPORT_HEIGHT], [TABLET_VIEWPORT_WIDTH, 1180]]);
 export const PHONE = Object.freeze([PHONE_DEVICE_WIDTH, 844]);
-const SCHEMES = Object.freeze(["light", "dark"]);
+export const SCHEMES = Object.freeze(["light", "dark"]);
 const TIMELINE_LIMIT = 100;
 const POST_DATA_LIMIT = 1048576;
 // browser.mjs starts Chrome with this profile below the session directory.
@@ -57,6 +58,23 @@ const layers=()=>{const dialogs=[...document.querySelectorAll('dialog[open]')];
   return [{name:'page',root:document.body,inLayer:(e)=>!e.closest('dialog[open]')},
     ...dialogs.map((d)=>({name:'dialog#'+d.id,root:d,inLayer:()=>true}))];};
 `;
+
+/**
+ * Closes the suite's session, then runs each teardown step in order; a step runs even when an earlier one threw. With a
+ * failure, teardown errors are logged and the failure stays the one reported; otherwise the first teardown error is thrown.
+ */
+export async function finishSuite(session, failure, steps) {
+  const problems = [];
+  for (const step of [() => session.close(failure), ...steps]) {
+    try {
+      await step();
+    } catch (error) {
+      problems.push(error);
+    }
+  }
+  if (failure === undefined && problems.length > 0) throw problems[0];
+  for (const problem of problems) console.error(problem);
+}
 
 /** Start tests/support/portal_fixture.py and read its JSON line; stop() closes its stdin and waits for it. */
 export async function startFixture(binary, directory, options) {
@@ -217,8 +235,7 @@ export function portalSession(directory) {
   const intercepts = [];
   const pendingResponses = new Map();
   const pendingPauses = new Set();
-  // Loader of the main frame's current document.
-  let documentLoader = null;
+  const failedRequests = new Set();
 
   /** Prepare a new tab while it waits for the debugger, then let it run. */
   async function attachNewTab({ sessionId, targetInfo, waitingForDebugger }) {
@@ -334,10 +351,12 @@ export function portalSession(directory) {
     }
     endpoint.on("Network.loadingFinished", responseSettled);
     endpoint.on("Network.loadingFailed", responseSettled);
+    endpoint.on("Network.loadingFailed", ({ requestId }, sessionId) => {
+      if (sessionId === main) failedRequests.add(requestId);
+    });
     // Chrome reports neither loadingFinished nor loadingFailed for the requests a replaced document left unfinished.
     endpoint.on("Page.frameNavigated", ({ frame }, sessionId) => {
       if (sessionId !== main || frame.parentId) return;
-      documentLoader = frame.loaderId;
       for (const [requestId, response] of pendingResponses) {
         if (response.loaderId !== frame.loaderId) responseSettled({ requestId }, sessionId);
       }
@@ -362,9 +381,8 @@ export function portalSession(directory) {
     await attached;
     endpoint.on("Fetch.requestPaused", (params, sessionId) => {
       if (sessionId !== main) return;
-      const loaderId = pendingResponses.get(params.networkId)?.loaderId;
       responseSettled({ requestId: params.networkId }, sessionId);
-      const handling = paused(params, loaderId).catch((e) => errors.push(e.message));
+      const handling = paused(params).catch((e) => errors.push(e.message));
       pendingPauses.add(handling);
       handling.then(() => pendingPauses.delete(handling));
     });
@@ -388,25 +406,23 @@ export function portalSession(directory) {
     }, main);
   }
 
-  async function paused({ requestId, request }, loaderId) {
+  async function paused({ requestId, networkId, request }) {
     const intercept = intercepts.find((i) => i.active && patternMatches(i.pattern, request.url));
     const choice = intercept === undefined
       ? "continue"
       : intercept.handler({ url: request.url, method: request.method, postData: request.postData ?? null }) ??
         "continue";
-    if (choice === "hold") intercept.held.push({ requestId, loaderId });
-    else await answerRequest({ requestId, loaderId }, choice);
+    if (choice === "hold") intercept.held.push({ requestId, networkId });
+    else await answerRequest(requestId, choice);
   }
 
-  async function answerRequest({ requestId, loaderId }, choice) {
+  // A navigation, a reload or the page itself can cancel a request while it is held; Chrome then drops its interception.
+  // A request held past the portal's 30 s timeout and then answered is dropped the same way, without a report.
+  async function answerRequest(requestId, choice) {
     try {
       await sendAnswer(requestId, choice);
     } catch (error) {
       if (error.message !== INVALID_INTERCEPTION) throw error;
-      // Replacing the document cancels its requests and Chrome drops their interception. The round trip delivers
-      // the commit's Page.frameNavigated before the check.
-      await endpoint.send("Runtime.evaluate", { expression: "0" }, main);
-      if (loaderId === undefined || loaderId === documentLoader) throw error;
     }
   }
 
@@ -436,10 +452,16 @@ export function portalSession(directory) {
     await syncIntercepts();
     async function release(choice = "continue") {
       const held = intercept.held.splice(0);
-      for (const request of held) await answerRequest(request, choice);
+      for (const { requestId, networkId } of held) {
+        await answerRequest(requestId, choice);
+        failedRequests.delete(networkId);
+      }
     }
     return {
       release,
+      held: () => intercept.held.length,
+      /** True once Chrome has reported failed every request this interception holds, and at least one is held. */
+      failed: () => intercept.held.length > 0 && intercept.held.every(({ networkId }) => failedRequests.has(networkId)),
       async remove() {
         if (!intercept.active) return;
         intercept.active = false;
@@ -529,9 +551,7 @@ export function portalSession(directory) {
       returnByValue: true,
     });
     assert(result.value, role + " named " + name + " is disabled or covered at its centre");
-    for (const type of ["mousePressed", "mouseReleased"]) {
-      await cdp("Input.dispatchMouseEvent", { type, ...result.value, button: "left", clickCount: 1 });
-    }
+    await mouseClick(cdp, result.value);
   }
 
   async function checkToastPaint() {

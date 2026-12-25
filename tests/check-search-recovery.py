@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 from support.static_snapshot import entry, write
-import runpy
 import sqlite3
 import tempfile
 import time
@@ -21,8 +20,8 @@ def import_files(cli, project):
                                  for path in files.rglob("*") if path.is_file()])
         call(cli,project,"project","import",files.parent)
 
-helpers = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
-start, call, Mcp = (helpers[key] for key in ("start", "invoke", "Mcp"))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke as call
 
 
 def copy_database(source, dest):

@@ -812,3 +812,175 @@ fn address_and_snapshot_values() -> Result<()> {
     );
     flow("running")
 }
+
+fn check_page_bytes(
+    db: &mut Connection,
+    mut args: Value,
+    read: impl Fn(&mut Connection, Value) -> Result<Value>,
+    total: impl Fn(&[Value]) -> usize,
+    key: &str,
+    field: &str,
+    update: impl Fn(&Connection, &Value, &str) -> Result<usize>,
+) -> Result<()> {
+    use crate::ledger::native::PAGE_BYTES;
+
+    let mut baseline = read(db, args.clone())?;
+    assert!(baseline["next_cursor"].is_null());
+    let rows = baseline[key].as_array_mut().unwrap();
+    let count = rows.len();
+    assert!(count > 1);
+    let padding = PAGE_BYTES - total(rows);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let extra = padding / count + usize::from(index < padding % count);
+        let text = format!("{}{}", req(row, field)?, "x".repeat(extra));
+        assert_eq!(update(db, row, &text)?, 1);
+        row[field] = text.into();
+    }
+    assert_eq!(total(rows), PAGE_BYTES);
+    let exact = read(db, args.clone())?;
+    assert!(
+        exact["next_cursor"].is_null(),
+        "exact fit returned a cursor"
+    );
+    assert_eq!(exact[key].as_array().unwrap(), rows);
+
+    let last = rows.last_mut().unwrap();
+    let text = format!("{}x", req(last, field)?);
+    assert_eq!(update(db, last, &text)?, 1);
+    last[field] = text.into();
+    assert_eq!(total(rows), PAGE_BYTES + 1);
+    let first = read(db, args.clone())?;
+    assert!(!first["next_cursor"].is_null());
+    assert_eq!(first[key].as_array().unwrap(), &rows[..count - 1]);
+    args["cursor"] = first["next_cursor"].clone();
+    let second = read(db, args)?;
+    assert_eq!(second[key].as_array().unwrap(), &rows[count - 1..]);
+    assert!(second["next_cursor"].is_null());
+    Ok(())
+}
+
+fn row_bytes(rows: &[Value]) -> usize {
+    rows.iter().map(|row| row.to_string().len()).sum()
+}
+
+#[test]
+fn flow_list_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
+    let mut db = fixture()?;
+    for _ in 0..110 {
+        let task = add(&mut db, "task", None, "Flow")?;
+        invoke(
+            &mut db,
+            "flow_start",
+            json!({"task":task,"author":{"kind":"owner"}}),
+        )?;
+    }
+    check_page_bytes(
+        &mut db,
+        json!({"limit":150}),
+        |db, args| crate::ledger::dashboard::flows(db, "/project", &args),
+        row_bytes,
+        "items",
+        "title",
+        |db, row, text| {
+            Ok(db.execute(
+                "UPDATE work_nodes SET data=json_set(data,'$.title',?)
+                WHERE id=(SELECT owner FROM task_ids WHERE public_id=?)",
+                params![text, req(row, "task_id")?],
+            )?)
+        },
+    )
+}
+
+fn check_task_page_bytes(tool: &str, kind: &str, separator: usize) -> Result<()> {
+    let mut db = fixture()?;
+    for _ in 0..85 {
+        invoke(
+            &mut db,
+            "task_add",
+            json!({"type":kind,"title":"Title","desc":"Text","author":{"kind":"owner"}}),
+        )?;
+    }
+    check_page_bytes(
+        &mut db,
+        json!({"limit":100}),
+        |db, args| invoke(db, tool, args),
+        |rows| row_bytes(rows) + separator * rows.len(),
+        "items",
+        "desc",
+        |db, row, text| {
+            Ok(db.execute(
+                "UPDATE work_nodes SET data=json_set(data,'$.desc',?)
+                WHERE id=(SELECT owner FROM task_ids WHERE public_id=?)",
+                params![text, req(row, "id")?],
+            )?)
+        },
+    )
+}
+
+#[test]
+fn task_list_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
+    check_task_page_bytes("task_list", "task", 0)
+}
+
+#[test]
+fn task_decisions_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
+    check_task_page_bytes("task_decisions", "decision", 1)
+}
+
+#[test]
+fn task_links_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
+    let mut db = fixture()?;
+    let task = add(&mut db, "task", None, "Source")?;
+    let a = add(&mut db, "task", None, "First")?;
+    let b = add(&mut db, "task", None, "Last")?;
+    invoke(
+        &mut db,
+        "task_link",
+        json!({"task":task,"targets":[a,b],"relation":"block","author":{"kind":"owner"}}),
+    )?;
+    let start = 256 + json!("/project").to_string().len();
+    // Generated IDs are short. Pad the stored target IDs without changing edge order.
+    check_page_bytes(
+        &mut db,
+        json!({"task":task}),
+        |db, args| invoke(db, "task_links", args),
+        |rows| start + row_bytes(rows) + rows.len(),
+        "items",
+        "target",
+        |db, row, text| {
+            Ok(db.execute(
+                "UPDATE task_ids SET public_id=? WHERE public_id=?",
+                params![text, req(row, "target")?],
+            )?)
+        },
+    )
+}
+
+#[test]
+fn task_history_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
+    let mut db = fixture()?;
+    let task = add(&mut db, "task", None, "History")?;
+    let owner = tasks::resolve(&db, &task)?;
+    for _ in 0..20 {
+        db.execute("INSERT INTO entry_status_history(entry_id,new_status,description) VALUES(?,'blocked','Text')", [owner])?;
+    }
+    let mut args = json!({"task":task,"status":["blocked"],"limit":1});
+    let mut cursor = invoke(&mut db, "task_history", args.clone())?["next_cursor"].take();
+    cursor["offset"] = json!(i64::MAX);
+    let envelope = json!({"project":"/project","task_id":task,"events":[],"next_cursor":cursor});
+    args["limit"] = json!(50);
+    check_page_bytes(
+        &mut db,
+        args,
+        |db, args| invoke(db, "task_history", args),
+        |rows| envelope.to_string().len() + row_bytes(rows) + rows.len() - 1,
+        "events",
+        "description",
+        |db, row, text| {
+            Ok(db.execute(
+                "UPDATE entry_status_history SET description=? WHERE id=?",
+                params![text, row["id"].as_i64()],
+            )?)
+        },
+    )
+}

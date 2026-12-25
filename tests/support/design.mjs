@@ -14,6 +14,7 @@ export const rootTokenPx = (name) => `(() => {
 })()`;
 /** Viewport widths of the layout matrix: not stylesheet breakpoints. */
 export const DESKTOP_VIEWPORT_WIDTH = 1440;
+export const DESKTOP_VIEWPORT_HEIGHT = 900;
 export const TABLET_VIEWPORT_WIDTH = 820;
 export const PHONE_DEVICE_WIDTH = 390;
 export const RAIL_STACK_WIDTH = 960;
@@ -39,10 +40,10 @@ export const PHONE_CELL_TALL = 41;
 export const PHONE_SIDE_TALL = 24;
 export const FLOW_PULSE_MS = Object.freeze({ inactive: 0, running: 1600, waiting: 1600, paused: 1600, closed: 0 });
 export const FLOW_STATES = Object.freeze(Object.keys(FLOW_PULSE_MS));
-export const WCAG_SRGB_LINEAR_THRESHOLD = 0.04045;
+const WCAG_SRGB_LINEAR_THRESHOLD = 0.04045;
 
 /** WCAG relative luminance of a colour whose first three entries are the 0-255 red, green and blue channels. */
-export function relativeLuminance(rgb) {
+function relativeLuminance(rgb) {
   return rgb.slice(0, 3).map((channel) => channel / 255)
     .map((v) => v <= WCAG_SRGB_LINEAR_THRESHOLD ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
     .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);

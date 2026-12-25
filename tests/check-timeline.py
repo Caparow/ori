@@ -6,18 +6,19 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
+from support.static_snapshot import entry, write
 
 
 def check(binary):
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
         root = Path(directory).resolve()
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        api = support["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        api = Mcp(cli)
         project = root / "project"
         project.mkdir()
         api.call("project_add", project, key="TL")
@@ -42,17 +43,17 @@ def check(binary):
         call("project_activity", error="not_found")
         assert initial["items"][0]["reason"] == "Waiting"
         assert initial["items"][1]["desc"] == "Original"
-        assert json.loads(support["invoke"](cli, project, "timeline", "--json")) == initial
-        summary = support["invoke"](cli, project, "timeline", "--limit", "1")
+        assert json.loads(invoke(cli, project, "timeline", "--json")) == initial
+        summary = invoke(cli, project, "timeline", "--limit", "1")
         assert all(v in summary for v in ("Mira", "42", "Waiting", task, "--cursor"))
-        assert "timeline" in support["invoke"](cli, project, "timeline", "--help")
+        assert "timeline" in invoke(cli, project, "timeline", "--help")
         question = call("task_add", type="decision", parent=task, title="Which corpus?",
                         options=["July", "June"], author=actor)["id"]
         call("task_answer", task=question, author=owner, answer=1, reason="Complete")
         call("task_reopen", task=question, author=owner, reason="Review")
         call("task_update", task=question, author=actor, title="Revised")
         cursor = page(limit=1)["next_cursor"]
-        continuation = support["invoke"](cli, project, "timeline", "--limit", "1", "--cursor", cursor)
+        continuation = invoke(cli, project, "timeline", "--limit", "1", "--cursor", cursor)
         for text in (summary, continuation):
             token = text.split("--cursor ", 1)[1].split()[0]
             assert text.count(token) == 1, text.count(token)
@@ -98,7 +99,7 @@ def check(binary):
         assert detail(artifact) == full
         path = root / "document"
         path.write_bytes(blob)
-        support["invoke"](cli, project, "artifact", "add", str(path), "--task", task,
+        invoke(cli, project, "artifact", "add", str(path), "--task", task,
                           "--author", "Mira", "--session", "42")
         publication, = page(event=["artifact_add"], task=task)["items"]
         assert publication["author"] == actor
@@ -153,7 +154,7 @@ def check(binary):
         mixed_page = page(event=["log", "status"], limit=1)
         assert mixed_page["items"] == logs["items"]
         assert page(event=["status", "log", "status"], cursor=mixed_page["next_cursor"])["items"] == page(event=["status"])["items"]
-        assert json.loads(support["invoke"](cli, project, "timeline", "--event", "status", "--event", "log", "--json")) == page(event=["status", "log"])
+        assert json.loads(invoke(cli, project, "timeline", "--event", "status", "--event", "log", "--json")) == page(event=["status", "log"])
         page(cursor=row["cursor"], error="cursor_stale")
         call("task_read", task=task, cursor=cursor, error="cursor_invalid")
         page(since="wrong", error="invalid_argument")
@@ -172,14 +173,14 @@ def check(binary):
         paused = page(task=probe)["items"][0]
         expanded = detail(paused, task=probe)
         created = page(task=question, event=["created"])["items"][0]
-        rendered = support["invoke"](cli, project, "timeline", "--task", question, "--event", "created")
+        rendered = invoke(cli, project, "timeline", "--task", question, "--event", "created")
         missing = [v for v in (task, created["event_id"], "decision") if v not in rendered]
         proof = call("artifact_link", author={"kind":"owner"}, task=probe, name="proof/report.txt", location="https://example.test/proof")
         call("task_log", task=probe, text="Reviewed", author=actor, artifact="proof/report.txt",
              artifact_revision=proof["revision"], working_revision="abc123")
-        logs = support["invoke"](cli, project, "timeline", "--task", probe, "--event", "log")
+        logs = invoke(cli, project, "timeline", "--task", probe, "--event", "log")
         missing += [v for v in ("proof/report.txt", str(proof["revision"]), "abc123") if v not in logs]
-        linked = support["invoke"](cli, project, "timeline", "--task", probe, "--event", "artifact_link")
+        linked = invoke(cli, project, "timeline", "--task", probe, "--event", "artifact_link")
         observed = expanded["type"], missing, "artifact_link" in linked, no_op, mixed
         assert observed == ("status", [], False, True, {"desc": "Actual fix"}), observed
         assert paused["truncated"] and paused["task_title"] == "Index"
@@ -189,7 +190,7 @@ def check(binary):
         args = {"project": str(project), "task": probe, "event": ["status"], "limit": 1}
         reply = api.send("tools/call", {"name": "timeline", "arguments": args})
         assert reply["structuredContent"]["items"][0]["patch"] == {"status":"in-progress","title":"Updated name"}
-        command = support["invoke"](cli, project, "timeline", "--task", probe, "--event", "status", "--limit", "1")
+        command = invoke(cli, project, "timeline", "--task", probe, "--event", "status", "--limit", "1")
         for output in (command, reply["content"][0]["text"]):
             assert "Title  Updated name" in output and output.count("Second review") == 1, output
             assert output.count("in-progress") == 1 and '"title":' not in output, output
@@ -219,7 +220,7 @@ def check(binary):
             while True:
                 batch = call("recap", **query)
                 cursor = ["--cursor", query["cursor"]] if "cursor" in query else []
-                command = support["invoke"](cli, project, "recap", "--json", "--limit", "3", *flags, *cursor)
+                command = invoke(cli, project, "recap", "--json", "--limit", "3", *flags, *cursor)
                 assert json.loads(command) == batch
                 actual.extend(batch["items"])
                 if batch["next_cursor"] is None:
@@ -233,18 +234,17 @@ def check(binary):
         reply = api.send("tools/call", {"name": "recap", "arguments": {
             "project": str(project), "task": task, "descendants": True, "event": ["task_answer"]}})
         assert reply["structuredContent"]["items"] == page(task=question, event=["task_answer"])["items"]
-        human = support["invoke"](cli, project, "recap", "--task", task, "--descendants", "--event", "task_answer")
+        human = invoke(cli, project, "recap", "--task", task, "--descendants", "--event", "task_answer")
         for text in (human, reply["content"][0]["text"]):
             assert all(word in text for word in ("Owner", "answered", question, "July", "Complete")), text
 
         imported = root / "imported"
         imported.mkdir()
         api.call("project_add", imported, key="IMP")
-        snapshot = runpy.run_path(str(Path(__file__).parent / "support/static_snapshot.py"))
-        source = snapshot["write"](root / "snapshot", [snapshot["entry"]("a", "Imported", author=owner)])
-        support["invoke"](cli, imported, "project", "import", source)
+        source = write(root / "snapshot", [entry("a", "Imported", author=owner)])
+        invoke(cli, imported, "project", "import", source)
         assert api.call("timeline", imported, event=["import"])["items"]
-        empty = json.loads(support["invoke"](cli, imported, "recap", "--event", "import", "--json"))
+        empty = json.loads(invoke(cli, imported, "recap", "--event", "import", "--json"))
         assert empty == {"items": [], "next_cursor": None, "unavailable": []}
         print("Timeline capture, stable pages, filters, attribution and pinned details passed.")
 

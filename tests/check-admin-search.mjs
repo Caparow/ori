@@ -8,10 +8,11 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, PHONE_VIEWPORT_WIDTH, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { adminApi, readRequest, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
+import { mouseClick, pressKey } from "./support/input.mjs";
+import { OWNER, pageProbes } from "./support/page.mjs";
+import { LAYOUTS, adminApi, finishSuite, readRequest, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
-const OWNER = { kind: "owner" };
 const MODAL = "dialog#modal[open]";
 const SEARCH = MODAL + " [data-dialog=search]";
 const INPUT = SEARCH + " input";
@@ -26,8 +27,6 @@ const SETTINGS_PATH = "/api/StatusService/settings";
 const QUERY_PATH = "/api/SearchService/searchQuery";
 const SEMANTIC_TITLE = "Restore interrupted transfers when the laptop wakes up.";
 const SEMANTIC_TEXT = "Restart downloads after notebook sleep";
-const KEY_CODES = { "/": ["Slash", 191], Escape: ["Escape", 27], Tab: ["Tab", 9], Enter: ["Enter", 13],
-  ArrowUp: ["ArrowUp", 38], ArrowDown: ["ArrowDown", 40] };
 const js = JSON.stringify;
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-search-")));
@@ -37,16 +36,9 @@ let lexical;
 let vectors;
 const release = join(directory, "release");
 
-const node = (selector, property) => evaluate(`document.querySelector(${js(selector)})?.${property} ?? null`);
-const text = (selector) => node(selector, "innerText");
-const attr = (selector, name) => node(selector, `getAttribute(${js(name)})`);
-const exists = (selector) => evaluate(`Boolean(document.querySelector(${js(selector)}))`);
-const visible = (selector) => evaluate(`Boolean(document.querySelector(${js(selector)})?.checkVisibility())`);
+const { node, exists, text, attr, contains, ready, gone, visible } = pageProbes(evaluate, wait);
 const focused = (selector) => evaluate(`document.activeElement.matches(${js(selector)})`);
-const ready = (selector) => wait(() => exists(selector), selector);
-const gone = (selector) => wait(async () => !await exists(selector), selector + " disappears");
 const count = (selector) => evaluate(`document.querySelectorAll(${js(selector)}).length`);
-const contains = (selector, value) => wait(async () => (await text(selector))?.includes(value), selector + " contains " + value);
 const idle = () => wait(async () => await attr(RESULTS, "aria-busy") === "false", "Search results loaded");
 const project = (fixture) => fixture.projects.BCN;
 const origin = (fixture) => "http://127.0.0.1:" + fixture.port;
@@ -88,11 +80,7 @@ function startWithIndexingHold(path) {
   };
 }
 
-async function mouse(point) {
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-  }
-}
+const mouse = (point) => mouseClick(cdp, point);
 
 async function click(selector) {
   const point = await wait(() => evaluate(`(()=>{
@@ -105,12 +93,7 @@ async function click(selector) {
   await mouse(point);
 }
 
-async function key(name, modifiers = 0) {
-  const [code, windowsVirtualKeyCode] = KEY_CODES[name];
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode, modifiers,
-    text: name === "/" ? name : name === "Enter" ? "\r" : undefined });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode, modifiers });
-}
+const key = (name) => pressKey(cdp, name, 0);
 
 async function type(query) {
   await evaluate(`(()=>{const input=document.querySelector(${js(INPUT)});input.focus();input.select();})()`);
@@ -237,7 +220,7 @@ async function searchGeometry(width) {
 
 async function shortSearch(fixture) {
   for (const [width,height] of [[820,320],[800,300],[1024,280],[761,320],[760,320],[390,320],[320,320]]) {
-    await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await session.viewport(width, height);
     await navigate(url(fixture,{project:project(fixture),search:"beacon"}));
     await ready(RESULTS + " .search-hit");
     await click(control("stype"));
@@ -271,7 +254,7 @@ async function shortSearch(fixture) {
       await searchScreen(fixture);
     }
   }
-  await cdp("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await session.viewport(...LAYOUTS[0]);
 }
 
 async function debounce(fixture) {
@@ -863,7 +846,7 @@ async function closedStates(fixture, api) {
   await evaluate(`document.querySelector(${js(control("closed-hidden"))}).focus()`);
   for (const [next, modifiers, expected] of [["Tab", 0, "closed-shown"], ["Tab", 0, "closed-archived"],
     ["Tab", SHIFT, "closed-shown"], ["Tab", SHIFT, "closed-hidden"]]) {
-    await key(next, modifiers);
+    await pressKey(cdp, next, modifiers);
     assert.equal(await attr(":focus", "data-focus"), "search-" + expected, "Focus moves with Tab and Shift+Tab");
     assert(await evaluate(`getComputedStyle(document.activeElement).outlineStyle!=="none"||getComputedStyle(document.activeElement).boxShadow!=="none"`),
       "Visible focus on " + expected);
@@ -878,7 +861,7 @@ async function closedStates(fixture, api) {
   }
 
   for (const [width, height] of [[390, 844], [320, 720]]) {
-    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await session.viewport(width, height);
     await navigate(page({ search: CLOSED_PHRASE }));
     await idle();
     const geometry = await evaluate(`(()=>{const dialog=document.querySelector(${js(SEARCH)}).getBoundingClientRect(),
@@ -893,7 +876,7 @@ async function closedStates(fixture, api) {
     }
     for (const group of geometry.groups) assert(group.overflow <= 0, "Group has no overflow at " + width + js(group));
   }
-  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await session.viewport(...LAYOUTS[0]);
 }
 
 const COUNT_TEXT = /^(\d+)(\+?) match(es)?$/;
@@ -945,7 +928,7 @@ async function filtersAndTotals(fixture) {
   await ready(control("clear-filters"));
 
   for (const [width, height] of [[390, 844], [320, 720]]) {
-    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await session.viewport(width, height);
     await navigate(page({ search: CLOSED_PHRASE, sstatus: "closed,planned" }));
     await idle();
     await click(control("sstatus"));
@@ -958,7 +941,7 @@ async function filtersAndTotals(fixture) {
     assert(outer.length >= 1);
     for (const button of outer) assert(button.height >= 39, "Clear is 40px at " + width + ": " + js(button));
   }
-  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await session.viewport(...LAYOUTS[0]);
 }
 
 async function semanticResults(fixture) {
@@ -993,6 +976,7 @@ async function semanticResults(fixture) {
   }, { phone: true });
 }
 
+let failure;
 try {
   lexical = startWithIndexingHold(await mkdir(join(directory, "lexical"), { recursive: true }));
   const fixture = await lexical.read();
@@ -1019,19 +1003,11 @@ try {
   await semanticResults(vectors.fixture);
   assert.deepEqual(errors, [], "The original page has no errors");
   console.log("Verified portal search, facets, paging, coverage notices and entry links with vectors off and on.");
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
   await writeFile(release, "");
-  try {
-    await session.close();
-  } finally {
-    try {
-      await vectors?.stop();
-    } finally {
-      try {
-        await lexical?.stop();
-      } finally {
-        await rm(directory, { recursive: true, force: true, maxRetries: 4 });
-      }
-    }
-  }
+  await finishSuite(session, failure, [() => vectors?.stop(), () => lexical?.stop(),
+    () => rm(directory, { recursive: true, force: true, maxRetries: 4 })]);
 }

@@ -5,7 +5,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import runpy
 import shlex
 import subprocess
 import sys
@@ -13,8 +12,8 @@ import tempfile
 from threading import Thread
 import time
 from urllib.request import Request, urlopen
-
-start = runpy.run_path(str(Path(__file__).parent / "support/daemon.py"))["start_daemon"]
+from support.daemon import start_daemon as start
+from support.harness import Mcp
 
 
 def check_status(binary, root):
@@ -258,7 +257,7 @@ def check(binary, root):
         finally:
             os.close(write_end)
         assert result.returncode == 0 and not result.stderr, result
-        mcp = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))["Mcp"](cli)
+        mcp = Mcp(cli)
         author = {"kind":"owner"}
         assert "More available" not in output("project","status","--limit","1")
         for index in range(51):

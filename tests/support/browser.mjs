@@ -4,13 +4,8 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { browserCoverage } from "./browser-coverage.mjs";
-
-export async function stopProcess(proc, signal) {
-  if (!proc || proc.exitCode != null || proc.signalCode) return;
-  const done = new Promise((r) => proc.once("exit", r));
-  proc.kill(signal);
-  await done;
-}
+import { stopProcess } from "./daemon.mjs";
+import { DESKTOP_VIEWPORT_HEIGHT, DESKTOP_VIEWPORT_WIDTH } from "./design.mjs";
 
 // A suite's uncaught failure goes to stdout as well, so a log captured with `| tee` is never empty. The suites' finally
 // blocks have run by then; the browser a failed session left behind is killed by its exit hook, the fixture by the
@@ -140,8 +135,8 @@ export function browserSession(directory) {
     await cdp("Page.enable");
     captureCoverage = await browserCoverage(cdp, scripts);
     await cdp("Emulation.setDeviceMetricsOverride", {
-      width: 1440,
-      height: 900,
+      width: DESKTOP_VIEWPORT_WIDTH,
+      height: DESKTOP_VIEWPORT_HEIGHT,
       deviceScaleFactor: 1,
       mobile: false,
     });

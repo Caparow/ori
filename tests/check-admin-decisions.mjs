@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PHONE_DEVICE_WIDTH, RAIL_NARROW_COLUMN, RAIL_NARROW_WIDTH, RAIL_STACK_WIDTH, TOUCH_VIEWPORT_WIDTH, rootTokenPx } from "./support/design.mjs";
-import { stopProcess } from "./support/browser.mjs";
-import { adminApi, readRequest, portalSession, startFixture } from "./support/portal.mjs";
+import { startDaemon, stopProcess } from "./support/daemon.mjs";
+import { mouseClick, pressKey } from "./support/input.mjs";
+import { OWNER, pageProbes } from "./support/page.mjs";
+import { adminApi, finishSuite, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const PAGE_SIZE = 12;
@@ -17,7 +18,6 @@ const PROBE_ENABLE_MS = 400;
 const pressesRepeated = [];
 // The press helper's own probe repeats a press on purpose; the summary counts the other repeats.
 const COVERED_PROBE = "#covered-probe";
-const OWNER = Object.freeze({ kind: "owner" });
 const AGENT = Object.freeze({ kind: "agent", agent: "Portal reviewer", session: "decisions-suite" });
 const EMPTY_KNOWN = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
 const REASON = "The alternative misses the delivery date.";
@@ -43,11 +43,7 @@ function address(base, params) {
   return url.href;
 }
 
-const node = (selector, value) => evaluate("document.querySelector(" + js(selector) + ")?." + value + " ?? null");
-const exists = (selector) => evaluate("Boolean(document.querySelector(" + js(selector) + "))");
-const text = (selector) => node(selector, "innerText");
-const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
-const ready = (selector) => wait(() => exists(selector), selector);
+const { node, exists, text, attr, contains, ready, gone } = pageProbes(evaluate, wait);
 const LOAD_MORE = "[data-focus=decision-load-more]";
 // The product sets aria-disabled while the page it requested is being read and rendered, and clears it afterwards.
 const LOAD_MORE_IDLE = LOAD_MORE + ":not([aria-disabled=true])";
@@ -89,7 +85,6 @@ async function reveal(selector) {
     await wait(async () => (await exists(selector)) || (await shown()).length > count, "A further page of decisions");
   }
 }
-const gone = (selector) => wait(async () => !await exists(selector), selector + " disappears");
 const card = (project, id, within = "#view") => within + " .dcard[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
 const row = (project, id, within = NEEDS) => within + " .qrow[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
 const option = (selector, i) => selector + " [data-option=" + js(String(i)) + "]";
@@ -98,16 +93,11 @@ const record = (selector) => click(selector + ' button[type="submit"]');
 const cancel = (selector) => click(selector + ' .row-btns [data-panel-cancel]');
 const segment = (scope) => click('[data-scope=' + scope + ']');
 const shown = () => evaluate("[...document.querySelectorAll('#view .dcard')].map(e=>[e.dataset.project,e.dataset.taskId])");
-const attr = (selector, name) => node(selector, "getAttribute(" + js(name) + ")");
 const argumentsFor = (project, task) => ({ project, task });
 
-async function key(keyName, code) {
-  const text = keyName === "Enter" ? "\r" : undefined;
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: keyName, code: keyName, windowsVirtualKeyCode: code, text });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: keyName, code: keyName, windowsVirtualKeyCode: code });
-}
+const key = (name) => pressKey(cdp, name, 0);
 
-const enter = () => key("Enter", 13);
+const enter = () => key("Enter");
 
 const clickPoint = (selector) => evaluate(`(()=>{
     const e=document.querySelector(${js(selector)});
@@ -117,11 +107,7 @@ const clickPoint = (selector) => evaluate(`(()=>{
     return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
   })()`);
 
-async function pressAt(point) {
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-  }
-}
+const pressAt = (point) => mouseClick(cdp, point);
 
 /**
  * Presses the element at the centre of its box. A render between resolving the point and the press can put another
@@ -1384,19 +1370,11 @@ async function phoneMenu(base, fixture) {
 async function startEmpty() {
   const project = join(directory, "HRB");
   await mkdir(project);
-  emptyDaemon = spawn(ori, ["--port", "0", "serve"], {
-    env: { ...process.env, ORI_HOME: join(directory, "empty-home") }, stdio: ["ignore", "ignore", "pipe"],
-  });
-  let log = "";
-  emptyDaemon.stderr.on("data", (chunk) => log += chunk);
-  const base = await wait(() => {
-    assert.equal(emptyDaemon.exitCode, null, log);
-    return log.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
-  }, "The isolated HRB daemon listens");
-  const { port } = new URL(base);
-  assert(!["7319", "7411", "7420"].includes(port));
-  await adminApi(port)("project_add", { project, key: "HRB" });
-  return base;
+  const started = await startDaemon({ binary: ori, home: join(directory, "empty-home"), port: "0", extraArguments: [], wait,
+    name: "The isolated HRB" });
+  emptyDaemon = started.daemon;
+  await adminApi(started.port)("project_add", { project, key: "HRB" });
+  return started.base;
 }
 
 const METRIC_COLOURS = {
@@ -1644,7 +1622,7 @@ async function heldRefresh(base, api, fixture) {
 const ACTIONS_BUTTON = MODAL + " [data-dialog=task] .task-actions > .menu-wrap > button";
 const ACTIONS_MENU = MODAL + " [data-dialog=task] .task-actions [role=menu]";
 const menuOpen = () => evaluate(`(()=>{const m=document.querySelector(${js(ACTIONS_MENU)});return Boolean(m&&m.checkVisibility())})()`);
-const escape = () => key("Escape", 27);
+const escape = () => key("Escape");
 
 async function heldMenu(base, api, fixture) {
   const project = fixture.projects.BCN;
@@ -2153,11 +2131,6 @@ try {
   failure = error;
   throw error;
 } finally {
-  try {
-    await session.close(failure);
-  } finally {
-    await stopProcess(emptyDaemon, "SIGINT");
-    await seeded?.stop();
-    await rm(directory, { recursive: true, force: true, maxRetries: 4 });
-  }
+  await finishSuite(session, failure, [() => stopProcess(emptyDaemon, "SIGINT"), () => seeded?.stop(),
+    () => rm(directory, { recursive: true, force: true, maxRetries: 4 })]);
 }

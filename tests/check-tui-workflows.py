@@ -6,12 +6,12 @@ import re
 import runpy
 import sys
 import tempfile
+from support.harness import invoke
 from support.rpc import post
 
 
 tests = Path(__file__).resolve().parent
 tui = runpy.run_path(str(tests / "check-tui.py"))
-support = runpy.run_path(str(tests / "check-decisions.py"))
 
 
 def inspect(terminal, project, title, task=None):
@@ -565,7 +565,7 @@ def verify(binary, directory, stack):
     move(terminal, admin, fixture)
     project = directory / "Release"
     project.mkdir()
-    support["invoke"](cli, project, "project", "add")
+    invoke(cli, project, "project", "add")
     project = str(project)
     task = admin.add(project, "task", "Inspect release", tui["OWNER"], desc="Release evidence")
     first = admin.add(project, "sub_task", "Verify transport", tui["OWNER"],

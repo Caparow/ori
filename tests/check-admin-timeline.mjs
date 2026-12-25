@@ -1,18 +1,19 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { stopProcess } from "./support/browser.mjs";
+import { startDaemon, stopProcess } from "./support/daemon.mjs";
 import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, STAGE_MAX_WIDTH, TABLET_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { adminApi, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { pressKey } from "./support/input.mjs";
+import { OWNER, pageProbes } from "./support/page.mjs";
+import { adminApi, finishSuite, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-timeline-")));
 const session = portalSession(directory);
 const { evaluate, wait, navigate, forEachLayout, captureRequests, interceptRequests, checkScreen, previewsActivate } = session;
-const OWNER = Object.freeze({ kind: "owner" });
 const EMPTY_KNOWN = Object.freeze({ eventIds: [], sha256: [], sessions: [] });
 const VIEW = "#view [data-view=timeline]";
 const ROWS = VIEW + " .timeline-event";
@@ -42,11 +43,7 @@ function row(event) {
   return ROWS + "[data-event-id=" + js(event.event_id) + "]";
 }
 
-const value = (selector, property) => evaluate("document.querySelector(" + js(selector) + ")?." + property + " ?? null");
-const text = (selector) => value(selector, "innerText");
-const exists = (selector) => evaluate("Boolean(document.querySelector(" + js(selector) + "))");
-const ready = (selector) => wait(() => exists(selector), selector);
-const contains = (selector, part) => wait(async () => (await text(selector))?.includes(part), selector + " contains " + part);
+const { node: value, exists, text, contains, ready } = pageProbes(evaluate, wait);
 const click = (selector) => evaluate("document.querySelector(" + js(selector) + ").click()");
 const count = () => evaluate("document.querySelectorAll(" + js(ROWS) + ").length");
 const pressed = (selector) => value(selector, "getAttribute('aria-pressed')");
@@ -198,9 +195,7 @@ async function dayBoundaries(base, fixture) {
     await evaluate("document.querySelector(" + js(root + " .timeline-event summary") + ").focus()");
     for (const modifiers of [0, 8]) {
       for (let i = 0; i < 30; i++) {
-        for (const type of ["keyDown", "keyUp"]) {
-          await session.cdp("Input.dispatchKeyEvent", { type, key:"Tab", code:"Tab", windowsVirtualKeyCode:9, modifiers });
-        }
+        await pressKey(session.cdp, "Tab", modifiers);
         const obscured = await evaluate(`(()=>{
           const el=document.activeElement;
           if(!el.closest(".timeline-event"))return null;
@@ -825,19 +820,11 @@ async function reopenedStatus(base, api, fixture) {
 async function startEmpty() {
   const project = join(directory, "Empty");
   await mkdir(project);
-  emptyDaemon = spawn(binary, ["--port", "0", "serve"], {
-    env: { ...process.env, ORI_HOME: join(directory, "empty-home") }, stdio: ["ignore", "ignore", "pipe"],
-  });
-  let log = "";
-  emptyDaemon.stderr.on("data", (chunk) => { log += chunk; });
-  const base = await wait(() => {
-    assert.equal(emptyDaemon.exitCode, null, log);
-    return log.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
-  }, "The isolated empty daemon listens");
-  const { port } = new URL(base);
-  assert(!["7319", "7411", "7420"].includes(port));
-  await adminApi(port)("project_add", { project, key: "EMP" });
-  return { base, project };
+  const started = await startDaemon({ binary, home: join(directory, "empty-home"), port: "0", extraArguments: [], wait,
+    name: "The isolated empty" });
+  emptyDaemon = started.daemon;
+  await adminApi(started.port)("project_add", { project, key: "EMP" });
+  return { base: started.base, project };
 }
 
 async function emptyStates(empty) {
@@ -940,6 +927,7 @@ async function live(base, api, fixture, text) {
   await previewsActivate();
 }
 
+let failure;
 try {
   seeded = await startFixture(binary, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
   const { fixture } = seeded;
@@ -1010,7 +998,7 @@ try {
   await api("task_add", {project:fixture.projects.BCN, type:"task", title:"Read every author name",
     author:{kind:"agent", agent, session:"survey"}});
   for (const width of [1440, 820, 390, 320]) {
-    await session.cdp("Emulation.setDeviceMetricsOverride", {width, height:650, deviceScaleFactor:1, mobile:false});
+    await session.viewport(width, 650);
     await navigate(base + "?view=timeline");
     await ready(ROWS);
     assert(await evaluate(`[...document.querySelectorAll(".timeline-event .actor")].some(el=>el.innerText.includes(${js(agent)})
@@ -1028,12 +1016,10 @@ try {
   await unknownStatus();
   assert.deepEqual(session.errors, []);
   console.log("Timeline event verbs, dates, filters, paging, details, empty states and live refresh verified.");
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
-  try {
-    await session.close();
-  } finally {
-    await stopProcess(emptyDaemon, "SIGINT");
-    if (seeded) await seeded.stop();
-    await rm(directory, { recursive: true, force: true });
-  }
+  await finishSuite(session, failure, [() => stopProcess(emptyDaemon, "SIGINT"), () => seeded?.stop(),
+    () => rm(directory, { recursive: true, force: true })]);
 }

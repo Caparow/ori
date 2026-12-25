@@ -756,3 +756,62 @@ fn projected_query_timings() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn workspace_root_list_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
+    let f = Fixture::new()?;
+    let store = f.start()?;
+    f.add(&store)?;
+    let tree = Tree::create(&store, &f.project, &[("Q", "")])?;
+    for _ in 0..80 {
+        store.native_call(
+            &f.project,
+            "task_add",
+            &json!({"author":{"kind":"owner"},"type":"task","parent":tree.ids["Q"],"title":"Title","desc":"Text"}),
+        )?;
+    }
+    let mut args = json!({"all":true,"root":true,"exclude_decisions":true,"limit":100});
+    let total = |rows: &[Value]| -> usize { rows.iter().map(|row| row.to_string().len()).sum() };
+    let mut rows = list(&store, &args)?["items"].as_array().unwrap().clone();
+    let count = rows.len();
+    assert_eq!(count, 80);
+    let padding = native::PAGE_BYTES - total(&rows);
+    let set_desc = |row: &mut Value, text: String| -> Result<()> {
+        store.write_native(&f.project, |db| {
+            let updated = db.execute(
+                "UPDATE work_nodes SET data=json_set(data,'$.desc',?)
+                WHERE id=(SELECT owner FROM task_ids WHERE public_id=?)",
+                rusqlite::params![text, row["id"].as_str().unwrap()],
+            )?;
+            assert_eq!(updated, 1);
+            Ok(())
+        })?;
+        row["desc"] = text.into();
+        Ok(())
+    };
+    for (index, row) in rows.iter_mut().enumerate() {
+        let extra = padding / count + usize::from(index < padding % count);
+        let text = format!("{}{}", row["desc"].as_str().unwrap(), "x".repeat(extra));
+        set_desc(row, text)?;
+    }
+    assert_eq!(total(&rows), native::PAGE_BYTES);
+    let exact = list(&store, &args)?;
+    assert!(
+        exact["next_cursor"].is_null(),
+        "exact fit returned a cursor"
+    );
+    assert_eq!(exact["items"].as_array().unwrap(), &rows);
+
+    let last = rows.last_mut().unwrap();
+    let text = format!("{}x", last["desc"].as_str().unwrap());
+    set_desc(last, text)?;
+    assert_eq!(total(&rows), native::PAGE_BYTES + 1);
+    let first = list(&store, &args)?;
+    assert!(!first["next_cursor"].is_null());
+    assert_eq!(first["items"].as_array().unwrap(), &rows[..count - 1]);
+    args["cursor"] = first["next_cursor"].clone();
+    let second = list(&store, &args)?;
+    assert_eq!(second["items"].as_array().unwrap(), &rows[count - 1..]);
+    assert!(second["next_cursor"].is_null());
+    Ok(())
+}

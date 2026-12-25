@@ -3,19 +3,19 @@ from contextlib import ExitStack
 from json import dumps, loads
 import os
 from pathlib import Path
-import runpy
 import sys
 import subprocess
 from urllib.request import urlopen
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def verify(binary, directory):
     with ExitStack() as stack:
-        cli = support["start"](stack, str(binary), directory / "registry", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, str(binary), directory / "registry", os.environ)
+        mcp = Mcp(cli)
         with urlopen("http://127.0.0.1:" + cli[2] + "/admin/vocabulary.js", timeout=5) as response:
             module = response.read()
         subprocess.run(["node","--check","--input-type=module"],input=module,check=True)
@@ -69,7 +69,7 @@ if (failures.length) { console.error(JSON.stringify(failures)); process.exit(1);
         expected = []
         for project in projects:
             project.mkdir()
-            support["invoke"](cli, project, "project", "add", "--key", "REL")
+            invoke(cli, project, "project", "add", "--key", "REL")
             root = add(project, "Release", "Coordinate work")
             child = add(project, "Check build", "Await user", parent=root, status="blocked")
             active = add(project, "Check build", "Compare versions", parent=child, status="in-progress")
@@ -231,13 +231,13 @@ if (failures.length) { console.error(JSON.stringify(failures)); process.exit(1);
 
 def verify_decision_order(binary, directory):
     with ExitStack() as stack:
-        cli = support["start"](stack, str(binary), directory / "registry", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, str(binary), directory / "registry", os.environ)
+        mcp = Mcp(cli)
         agent = {"kind": "agent", "agent": "fixture", "session": "order"}
         first, second = (directory / name for name in ("first", "second"))
         for project in (first, second):
             project.mkdir()
-            support["invoke"](cli, project, "project", "add")
+            invoke(cli, project, "project", "add")
         created = []
         for project in (second, first):
             parent = mcp.add_task(project, "Collect answers", "Hold questions")
@@ -256,12 +256,12 @@ def verify_decision_order(binary, directory):
 def verify_single_count(binary, directory):
     """A task counts once in attention: in the first of Decisions, Blocked, Waiting on a reply that applies."""
     with ExitStack() as stack:
-        cli = support["start"](stack, str(binary), directory / "registry", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, str(binary), directory / "registry", os.environ)
+        mcp = Mcp(cli)
         owner = {"kind": "owner"}
         project = directory / "single"
         project.mkdir()
-        support["invoke"](cli, project, "project", "add")
+        invoke(cli, project, "project", "add")
         blocked = mcp.call("task_add", project, type="task", title="Blocked and waiting", status="blocked", author=owner)["id"]
         waiting = mcp.call("task_add", project, type="task", title="Only waiting", status="in-progress", author=owner)["id"]
         mcp.call("task_add", project, type="decision", parent=waiting, title="Which?", author=owner)

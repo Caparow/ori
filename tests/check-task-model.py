@@ -5,11 +5,11 @@ import argparse
 import json
 import os
 from pathlib import Path
-import runpy
 import tempfile
 
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def run(binary, root):
@@ -17,13 +17,13 @@ def run(binary, root):
     project.mkdir()
     other.mkdir()
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        mcp = Mcp(cli)
         for path in (project, other):
-            support["invoke"](cli, path, "project", "add", "--key", "ORI")
+            invoke(cli, path, "project", "add", "--key", "ORI")
 
         def command(path, *args):
-            return json.loads(support["invoke"](cli, path, "task", *args, "--json"))
+            return json.loads(invoke(cli, path, "task", *args, "--json"))
 
         def create(path, kind, title, *extra):
             return command(path, "add", "--type", kind, "--title", title, "--desc", title,
@@ -121,8 +121,8 @@ def run(binary, root):
         assert sorted(int(row["id"].rsplit("-", 1)[1]) for row in added) == list(range(6, 13))
 
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        mcp = Mcp(cli)
         restored = mcp.call("task_show", project, task=defect["id"])
         assert restored["notes"] == notes and restored["parent"] == milestone["id"]
         assert triples(mcp.call("task_links", project, task=source)["items"]) == {
@@ -142,7 +142,7 @@ def run(binary, root):
 
         long_key_project = root / "long-key"
         long_key_project.mkdir()
-        support["invoke"](cli, long_key_project, "project", "add", "--key", "K" * 1200)
+        invoke(cli, long_key_project, "project", "add", "--key", "K" * 1200)
         hub, *targets = [mcp.add_task(long_key_project, "Task", "Check link pagination")
                          for _ in range(33)]
         mcp.call("task_link", long_key_project, author={"kind":"owner"}, task=hub, targets=targets, relation="block")

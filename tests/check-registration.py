@@ -4,13 +4,13 @@ from contextlib import ExitStack, closing
 import fcntl
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 binary = str(Path(sys.argv[1]).resolve(strict=True))
 
 
@@ -66,8 +66,8 @@ def check(root):
     database = base / "ledger.db"
     for restart in range(2):
         with ExitStack() as stack:
-            cli = support["start"](stack, binary, home, os.environ)
-            api = support["Mcp"](cli)
+            cli = start(stack, binary, home, os.environ)
+            api = Mcp(cli)
             if not restart:
                 replaced_root(root, api)
                 api.call("project_add", home, error="invalid_argument")
@@ -95,7 +95,7 @@ def check(root):
                 api.call("project_add", redirected, error="invalid_argument")
                 assert not (legacy / "ledger.db").exists()
             with ThreadPoolExecutor(2) as pool:
-                add = pool.submit(support["invoke"], cli, project, "project", "add")
+                add = pool.submit(invoke, cli, project, "project", "add")
                 api.call("project_add", project)
                 add.result()
             assert database.is_file() and ignore.read_bytes() == b"*\n"
@@ -121,7 +121,7 @@ def check(root):
                 api.call("project_add", project, error="conflict")
                 assert ignore.is_symlink()
                 ignore.rename(root / "link")
-                support["invoke"](cli, project, "project", "add")
+                invoke(cli, project, "project", "add")
             paths = [".ori/" + name for name in (".gitignore", "ledger.db", "ledger.meta",
                      "ledger.db-wal", "ledger.db-shm", "storage/abc/file", "storage/.staging/upload")]
             ignored = subprocess.check_output(["git", "check-ignore", "--no-index", *paths],
@@ -132,8 +132,8 @@ def check(root):
         path.rename(saved)
         for _ in range(2):
             with ExitStack() as stack:
-                cli = support["start"](stack, binary, home, os.environ)
-                api = support["Mcp"](cli)
+                cli = start(stack, binary, home, os.environ)
+                api = Mcp(cli)
                 error = api.call("project_add", project, error="project_unavailable")
                 assert ".ori/" in error["fix"] and "restore" in error["fix"].lower(), error
                 result = subprocess.run([*cli, "project", "add"], cwd=project, text=True,
@@ -142,8 +142,8 @@ def check(root):
                 assert not path.exists() and registration(home, project) == initial
         saved.rename(path)
         with ExitStack() as stack:
-            cli = support["start"](stack, binary, home, os.environ)
-            support["invoke"](cli, project, "project", "add")
+            cli = start(stack, binary, home, os.environ)
+            invoke(cli, project, "project", "add")
             assert registration(home, project) == initial
 
 

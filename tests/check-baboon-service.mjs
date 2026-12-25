@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
@@ -8,9 +8,12 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BaboonBinWriter, BaboonCodecContext, Failure } from "../api/browser.mjs";
+import { startDaemon, stopProcess } from "./support/daemon.mjs";
 import { binding } from "./support/baboon.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+const DAEMON_POLLS = 300;
+const DAEMON_POLL_MS = 100;
 const binary = resolve(process.argv[2]);
 const ctx = BaboonCodecContext.Default;
 const camel = (key) => key.replace(/_(.)/g, (_, c) => c.toUpperCase());
@@ -20,28 +23,23 @@ const agent = { kind: "agent", agent: "reviewer", session: "session-1" };
 
 async function daemon(folder, vectors, check) {
   const dir = await realpath(await mkdtemp(resolve(folder, "instance-")));
-  const proc = spawn(binary, ["--port", "0", "serve", "--search-vectors", vectors], {
-    env: { ...process.env, ORI_HOME: dir + "/home" },
-  });
-  const end = once(proc, "exit");
-  let log = "";
-  proc.stderr.setEncoding("utf8").on("data", (data) => {
-    log += data;
-  });
+  const { daemon: proc, base, log } = await startDaemon({ binary, home: dir + "/home", port: "0",
+    extraArguments: ["--search-vectors", vectors], wait: poll, name: "Ori" });
   try {
-    const url = await new Promise((done, fail) => {
-      proc.stderr.on("data", () => {
-        const match = log.match(/Ori listening on (http:\/\/127\.0\.0\.1:\d+)\//);
-        if (match) done(match[1]);
-      });
-      end.then(() => fail(new Error(log)));
-    });
-    await check(dir, url);
+    await check(dir, new URL(base).origin);
   } finally {
-    proc.kill("SIGINT");
-    const [code] = await end;
-    assert.equal(code, 0, log);
+    await stopProcess(proc, "SIGINT");
+    assert.equal(proc.exitCode, 0, log());
   }
+}
+
+async function poll(check, description) {
+  for (let attempt = 0; attempt < DAEMON_POLLS; attempt++) {
+    const value = await check();
+    if (value) return value;
+    await sleep(DAEMON_POLL_MS);
+  }
+  throw new Error("Timed out: " + description);
 }
 
 async function control(origin) {

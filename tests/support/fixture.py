@@ -8,7 +8,10 @@ import runpy
 import sys
 import time
 
-support = runpy.run_path(str(Path(__file__).resolve().parents[1] / "check-decisions.py"))
+support = Path(__file__).resolve().parent
+harness = runpy.run_path(str(support / "harness.py"))
+Mcp, invoke = harness["Mcp"], harness["invoke"]
+start = runpy.run_path(str(support / "daemon.py"))["start_daemon"]
 
 
 def seed(cli, directory):
@@ -16,8 +19,8 @@ def seed(cli, directory):
     for project in (active, empty, unregistered):
         project.mkdir()
     for project in (active, empty):
-        support["invoke"](cli, project, "project", "add")
-    mcp = support["Mcp"](cli)
+        invoke(cli, project, "project", "add")
+    mcp = Mcp(cli)
 
     def add(kind, title, desc, **fields):
         return mcp.add_task(active, title, desc, kind=kind, **fields)
@@ -57,7 +60,7 @@ def seed(cli, directory):
 if __name__ == "__main__":
     binary, directory = Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True)
     with ExitStack() as stack:
-        cli = support["start"](stack, str(binary), directory / "registry", os.environ)
+        cli = start(stack, str(binary), directory / "registry", os.environ)
         print(json.dumps({"port": cli[2], **seed(cli, directory)}), flush=True)
         # The browser harness closes stdin when it finishes with the daemon.
         sys.stdin.read()

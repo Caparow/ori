@@ -3,13 +3,13 @@ from contextlib import ExitStack, closing
 import hashlib
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import sys
 import tempfile
 
 
-helpers = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def verify(binary, root):
@@ -21,12 +21,12 @@ def verify(binary, root):
     actor = {"kind": "agent", "agent": "reviewer", "session": "regression-log"}
 
     def connect(stack):
-        cli = helpers["start"](stack, binary, root / "home", os.environ)
-        return cli, helpers["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        return cli, Mcp(cli)
 
     with ExitStack() as stack:
         cli, api = connect(stack)
-        helpers["invoke"](cli, project, "project", "add")
+        invoke(cli, project, "project", "add")
         owner = api.call("task_add", project, type="task", title="Task log", desc="Verify logged bytes",
                          author={"kind":"agent","agent":"test","session":"log"})["id"]
         path = f"tasks/{owner}/log.md"
@@ -50,7 +50,7 @@ def verify(binary, root):
         assert occurrences == {"task_log_messages": 1}, occurrences
     with ExitStack() as stack:
         cli, api = connect(stack)
-        helpers["invoke"](cli, project, "project", "add")
+        invoke(cli, project, "project", "add")
         assert api.call("task_log", project, **arguments, author=actor) == first
         api.call("task_log",project,task=owner,text="Verified the handoff", author={"kind":"owner"})
         assert not output.exists()

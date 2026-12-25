@@ -3,20 +3,20 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
-h = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp).resolve()
     p = root / "project"
     p.mkdir()
-    cli = h["start"](stack, sys.argv[1], root / "home", os.environ)
+    cli = start(stack, sys.argv[1], root / "home", os.environ)
     def call(*args):
-        return h["invoke"](cli, p, *args)
+        return invoke(cli, p, *args)
     def output(*args):
         return json.loads(call(*args, "--json"))
     def read(addr):
@@ -24,14 +24,14 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     def change(addr, status, *args):
         return output("task", "update", addr, "--status", status, *args)
     call("project", "add")
-    catalog = {t["name"]: t for t in h["Mcp"](cli).send("tools/list", {})["tools"]}
+    catalog = {t["name"]: t for t in Mcp(cli).send("tools/list", {})["tools"]}
     fields = catalog["task_show"]["outputSchema"]["properties"]
     for name in ["status", "next", "needs_input", "continuations", "acceptance", "position", "working_revision"]:
         assert name in fields, ("missing task_show field", name)
     for tool in ["search_query", "timeline"]:
         spec = catalog[tool]["inputSchema"]
         assert "task" not in spec.get("required", []) and "task" in spec["properties"], tool
-    invalid = h["Mcp"](cli).call("task_add", p, id="CHOICE-T-1", type="task",
+    invalid = Mcp(cli).call("task_add", p, id="CHOICE-T-1", type="task",
                                   title="Example", desc="Invalid ID override", author={"kind":"agent","agent":"writer","session":"status"}, error="invalid_argument")
     assert "id" in invalid["message"], invalid
     def add(kind, title, desc, *extra):
@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     assert [r["title"] for r in output("task","list","--title","cafe","--desc",chr(34)+"quoted"+chr(34))["items"]] == ["Café"]
     print("CLI/HTTP canonical status, history, closed branch filtering/reopen, entry descriptions and log ownership passed.")
 
-    mcp = h["Mcp"](cli)
+    mcp = Mcp(cli)
     parent = mcp.add_task(p, "Release", "Release")
     finding = mcp.add_task(p, "Checked", "Review", kind="defect", parent=parent)
     mcp.call("task_update", p, task=finding, status="blocked", author={"kind":"owner"})

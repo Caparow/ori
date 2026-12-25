@@ -4,6 +4,12 @@ import test from "node:test";
 import { createApi, DAEMON_UNREACHABLE } from "../src/admin/api.js";
 
 import { parseMarkdown, readContinuation, readLeadingPages, readPages } from "../src/admin/dom.js";
+import { startDaemon } from "./support/daemon.mjs";
+
+test("The daemon helper refuses a reserved port before it spawns anything", async () => {
+  await assert.rejects(startDaemon({ binary: "unused", home: "unused", port: "7319", extraArguments: [], wait: null, name: "Reserved" }),
+    /reserved port 7319/);
+});
 
 test("Markdown blocks, code shielding and inline formatting", () => {
   const blocks = parseMarkdown("**bold** *italic*\n`**raw**`\n- one\n* two\n1. three\n```js\nx < y\n```\n```\nunfinished");

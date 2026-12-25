@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import sqlite3
 import subprocess
 import sys
@@ -17,8 +16,10 @@ from ori_api.ori.api.taskservice.taskshow.In import In as TaskShow
 from support.rpc import client
 
 HERE = Path(__file__).resolve().parent
-support = runpy.run_path(str(HERE / "check-decisions.py"))
-assert_conforms = runpy.run_path(str(HERE / "support/schema.py"))["assert_conforms"]
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
+from support.operations import verify as verify_operations
+from support.schema import assert_conforms
 
 
 def check_source_contract():
@@ -228,8 +229,8 @@ def compact_mutations(mcp, project, destination):
 def verify(binary,root):
     check_source_contract()
     with ExitStack() as stack:
-        cli=support["start"](stack,str(binary),root/"registry",os.environ)
-        m=support["Mcp"](cli)
+        cli=start(stack,str(binary),root/"registry",os.environ)
+        m=Mcp(cli)
         tools={v["name"]:v for v in m.send("tools/list",{})["tools"]}
         schema(binary,tools)
         authored = set()
@@ -256,7 +257,7 @@ def verify(binary,root):
         assert empty_status["project"] == p and empty_status["flow_states"] == {}
         assert not {"project","generation","flow_states"}.intersection(call("project_status", all=True))
         note=lambda tool,**args: call(tool,project=p,**args)
-        def user(*args):return json.loads(support["invoke"](cli,a,*args,"--json"))
+        def user(*args):return json.loads(invoke(cli,a,*args,"--json"))
         one=user("task","add","--type","task","--title","Scope")
         rid=one["id"]
         assert "notes" not in one and note("task_show",task=rid)["author"]==owner
@@ -428,7 +429,6 @@ def verify(binary,root):
         scoped = note("project_status", priorities=True)
         assert scoped["last_activity_at"] and scoped["flow_states"]["closed"]
         compact_mutations(m, a, b)
-        verify_operations = runpy.run_path(str(HERE / "support/operations.py"))["verify"]
         verify_operations(call, invalid, cli, root)
         writes = {n for n, t in tools.items() if "author" in t["inputSchema"]["properties"]}
         assert authored == writes, sorted(writes - authored)

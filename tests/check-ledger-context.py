@@ -6,12 +6,12 @@ import json
 import os
 from pathlib import Path
 from support.static_snapshot import entry, write
-import runpy
 import sys
 import tempfile
 
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 def check(binary, root):
     project = root / "project"
     project.mkdir()
@@ -86,11 +86,11 @@ def check(binary, root):
 
     for first in [True, False]:
         with ExitStack() as stack:
-            cli = support["start"](stack, binary, home, os.environ)
+            cli = start(stack, binary, home, os.environ)
             if first:
-                support["invoke"](cli, project, "project", "add")
-                support["invoke"](cli, project,"project","import",agents)
-            read_context(support["Mcp"](cli))
+                invoke(cli, project, "project", "add")
+                invoke(cli, project,"project","import",agents)
+            read_context(Mcp(cli))
 
 
 if __name__ == "__main__":

@@ -4,15 +4,15 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
-hooks = runpy.run_path(str(Path(__file__).with_name("support") / "registration.py"))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
+from support.registration import pause_rename, wait_until
 binary = str(Path(sys.argv[1]).resolve(strict=True))
 version = subprocess.check_output([binary, "--version"], text=True).strip().split()[-1]
 expected = dict(meta_version=1, ori_version=version, application_id=0x4F525031,
@@ -55,14 +55,14 @@ def markdown(base):
 def registration(cli, root):
     project = root / "fresh"
     project.mkdir()
-    registration = support["Mcp"](cli).send("tools/call", {"name": "project_add", "arguments": {
+    registration = Mcp(cli).send("tools/call", {"name": "project_add", "arguments": {
         "project": str(project), "key": "ORI"}})
     assert not registration.get("isError"), registration
     original = verify(project)
-    task = support["Mcp"](cli).add_task(project, "Inspect data", "Confirm unchanged metadata",
+    task = Mcp(cli).add_task(project, "Inspect data", "Confirm unchanged metadata",
                                         request_key="stable-task")
     for _ in range(2):
-        support["invoke"](cli, project, "project", "add")
+        invoke(cli, project, "project", "add")
         assert verify(project) == original
     moved = root / "relocated"
     base = moved / ".ori"
@@ -70,15 +70,15 @@ def registration(cli, root):
     with closing(sqlite3.connect(project / ".ori/ledger.db")) as src, \
          closing(sqlite3.connect(base / "ledger.db")) as dst:
         src.backup(dst)
-    support["invoke"](cli, moved, "project", "add")
+    invoke(cli, moved, "project", "add")
     verify(moved)
-    assert support["Mcp"](cli).call("task_show", moved, task=task)["id"] == task
+    assert Mcp(cli).call("task_show", moved, task=task)["id"] == task
     meta = base / "ledger.meta"
     meta.write_text(json.dumps(dict(expected, project_key="OLD", ori_version="0.0.1")))
-    support["invoke"](cli, moved, "project", "add")
+    invoke(cli, moved, "project", "add")
     restored = verify(moved)
     meta.unlink()
-    support["invoke"](cli, moved, "project", "add")
+    invoke(cli, moved, "project", "add")
     assert verify(moved)[-1] == restored[-1]
     assert not (root / "registry/ledger.meta").exists()
 
@@ -88,9 +88,9 @@ def markdown_registration(cli, root):
     base = project / "agents/ledger"
     base.mkdir(parents=True)
     markdown(base)
-    support["invoke"](cli, project, "project", "add", "--key", "ORI")
+    invoke(cli, project, "project", "add", "--key", "ORI")
     verify(project)
-    assert not support["Mcp"](cli).call("task_list", project)["items"]
+    assert not Mcp(cli).call("task_list", project)["items"]
 
 
 def conflicts(cli, root):
@@ -112,7 +112,7 @@ def conflicts(cli, root):
             markdown(base)
             source = base / "tasks.md"
         if kind == "current":
-            support["invoke"](cli, project, "project", "add", "--key", "ORI")
+            invoke(cli, project, "project", "add", "--key", "ORI")
             (base / "ledger.meta").unlink()
         meta = base / "ledger.meta"
         before_source = fingerprint(source) if source else None
@@ -165,16 +165,16 @@ def race(root, recognized):
     meta = base / "ledger.meta"
     if recognized:
         meta.write_text(json.dumps(dict(expected, ori_version="0.0.1")))
-    arm, entered, release, env = hooks["pause_rename"](
+    arm, entered, release, env = pause_rename(
         root, "ledger.meta" if sys.platform == "darwin" else "before-metadata",
         source=Path(__file__).with_name("support") / "pause-metadata.c")
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, root / "registry", env)
+        cli = start(stack, binary, root / "registry", env)
         arm.touch()
         result = subprocess.Popen(cli + ["project", "add", "--key", "ORI"], cwd=project,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            hooks["wait_until"](entered.exists, "registration did not reach metadata publication")
+            wait_until(entered.exists, "registration did not reach metadata publication")
             if recognized:
                 meta.unlink()
             meta.write_text("Owner replaced metadata")
@@ -191,7 +191,7 @@ def race(root, recognized):
         before = state()
         assert not before[0] and len(before[1]) == 1
         meta.unlink()
-        support["invoke"](cli, project, "project", "add")
+        invoke(cli, project, "project", "add")
         verify(project)
         assert state() == before
 
@@ -202,11 +202,11 @@ def killed(root, *, replace, after):
     base = project / ".ori"
     if replace:
         with ExitStack() as stack:
-            cli = support["start"](stack, binary, root / "registry", os.environ)
-            support["invoke"](cli, project, "project", "add", "--key", "ORI")
+            cli = start(stack, binary, root / "registry", os.environ)
+            invoke(cli, project, "project", "add", "--key", "ORI")
         (base / "ledger.meta").write_text(json.dumps(dict(expected, ori_version="0.0.1")))
     name = "after-metadata" if after else ("ledger.meta" if sys.platform == "darwin" else "before-metadata")
-    arm, entered, release, env = hooks["pause_rename"](
+    arm, entered, release, env = pause_rename(
         root, name, source=Path(__file__).with_name("support") / "pause-metadata.c")
     with subprocess.Popen([binary, "--port", "0", "serve"], text=True, stderr=subprocess.PIPE,
                           env=dict(env, ORI_HOME=str(root / "registry"))) as daemon:
@@ -216,7 +216,7 @@ def killed(root, *, replace, after):
             with subprocess.Popen([binary, "--port", port, "project", "add", "--key", "ORI"], cwd=project,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as register:
                 try:
-                    hooks["wait_until"](entered.exists, f"metadata replacement={replace} after={after}")
+                    wait_until(entered.exists, f"metadata replacement={replace} after={after}")
                     stages = list(base.glob(".ori-ledger-meta-*"))
                     assert len(stages) == 1, stages
                     entries = list(stages[0].iterdir())
@@ -236,8 +236,8 @@ def killed(root, *, replace, after):
     unrelated = base / ".tmp-owner"
     unrelated.write_text("owner file")
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, root / "registry", os.environ)
-        support["invoke"](cli, project, "project", "add")
+        cli = start(stack, binary, root / "registry", os.environ)
+        invoke(cli, project, "project", "add")
         verify(project)
     assert not list(base.glob(".ori-ledger-meta-*")) and unrelated.read_text() == "owner file"
 
@@ -245,7 +245,7 @@ def killed(root, *, replace, after):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ori-meta-") as tmp, ExitStack() as stack:
         root = Path(tmp).resolve()
-        cli = support["start"](stack, binary, root / "registry", os.environ)
+        cli = start(stack, binary, root / "registry", os.environ)
         registration(cli, root)
         markdown_registration(cli, root)
         conflicts(cli, root)

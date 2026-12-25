@@ -6,7 +6,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import sqlite3
 import subprocess
@@ -23,8 +22,7 @@ from support.daemon import start_daemon
 from support.rpc import client
 from support.static_snapshot import entry, write
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
-invoke = support["invoke"]
+from support.harness import Mcp, invoke
 owner = {"kind": "owner"}
 first = "2026-04-01T00:00:00.000000001Z"
 last = "2026-04-01T00:00:00.000000002Z"
@@ -83,7 +81,7 @@ def examples(cli, root):
 
 
 def clients(cli, project, snapshot):
-    api = support["Mcp"](cli)
+    api = Mcp(cli)
     assert not any("import" in t["name"] for t in api.send("tools/list", {})["tools"])
     api.call("project_import", project, snapshot=str(snapshot), error="not_found")
     url = "http://127.0.0.1:" + cli[2]
@@ -237,7 +235,7 @@ def validate_fields(cli, root):
         row["decision"] = dict(options=[], answer=dict(value="Approved", author=owner, recorded_at=last))
         questions.append(row)
     invoke(cli, project, "project", "import", write(source, [task, budget, flow, *questions]))
-    api = support["Mcp"](cli)
+    api = Mcp(cli)
     result = api.call("flow_budget_adopt", project, author={"kind":"owner"}, task="SC-T-1", used=0, cap=3, deadline=deadline)
     assert result["deadline"] == deadline
     imported_flow_history(cli, project, api)
@@ -344,7 +342,7 @@ def check(binary, root):
             attempts = list(pool.map(lambda path: attempt(cli, race, path), inputs))
         assert sum(not r.returncode for r in attempts) == 1, attempts
         winner = inputs[next(i for i, r in enumerate(attempts) if not r.returncode)]
-        items = support["Mcp"](cli).call("task_list", race)["items"]
+        items = Mcp(cli).call("task_list", race)["items"]
         assert [item["title"] for item in items] == [winner.name]
         args = ("project", "import", "snapshot", "--project", "review", "--json")
         dbfile = project / ".ori/ledger.db"
@@ -362,7 +360,7 @@ def check(binary, root):
                     f"NOT IN ('owner','agent')) FROM {table}"
                 ).fetchone()
                 assert total and invalid_count == 0, (table, total, invalid_count)
-        state(support["Mcp"](cli), project)
+        state(Mcp(cli), project)
     with ExitStack() as stack:
         cli = start_daemon(stack, binary, home, os.environ)
         assert json.loads(invoke(cli, root, *args)) == results[0]
@@ -375,7 +373,7 @@ def check(binary, root):
         receipt = json.loads(invoke(cli, restored, "project", "import", snapshot, "--json"))
         assert receipt == dict(results[0], project=str(restored)), receipt
         reject(cli, project, write(root / "other-snapshot", [entry("new", "Replace")]))
-        assert len(support["Mcp"](cli).call("task_list", project)["items"]) == 5
+        assert len(Mcp(cli).call("task_list", project)["items"]) == 5
 
 
 if __name__ == "__main__":

@@ -4,13 +4,10 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
-
-
-start = runpy.run_path(str(Path(__file__).parent / "support/daemon.py"))["start_daemon"]
+from support.daemon import start_daemon as start
 
 
 def check(binary, root):

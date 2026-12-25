@@ -2,20 +2,12 @@
 // reach them and the operations that change the ledger; the scenarios run unchanged in both.
 import assert from "node:assert/strict";
 import { FLOW_STATES, RESOLVE_COLOUR_SOURCE } from "./design.mjs";
+import { pressKey } from "./input.mjs";
 
 const js = JSON.stringify;
-const KEYS = Object.freeze({
-  ArrowLeft: ["ArrowLeft", 37], " ": ["Space", 32], Enter: ["Enter", 13], Escape: ["Escape", 27], Tab: ["Tab", 9],
-  j: ["KeyJ", 74], k: ["KeyK", 75],
-});
 const SHIFT = 8;
 
-export async function press(session, name, modifiers = 0) {
-  const [code, keyCode] = KEYS[name];
-  const text = name === "Enter" ? "\r" : name.length === 1 ? name : undefined;
-  await session.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: keyCode, modifiers, text });
-  await session.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: keyCode, modifiers });
-}
+export const press = (session, name, modifiers) => pressKey(session.cdp, name, modifiers);
 
 /**
  * Every flow state reaches the screen with the colour of its --dot-<state> token. scope.rows selects the loaded
@@ -46,7 +38,7 @@ export async function dotColours(scope) {
 export async function rovingStop(scope, first, second) {
   const first_ = scope.row(first), second_ = scope.row(second);
   await scope.evaluate(`document.querySelector(${js(first_)}).focus({preventScroll:true})`);
-  await press(scope.session, "j");
+  await press(scope.session, "j", 0);
   await scope.wait(() => scope.evaluate(`document.activeElement===document.querySelector(${js(second_)})`), "j moves to the next row");
   const stops = () => scope.evaluate(`[...document.querySelector(${js(second_)}).closest('[role=tree]').querySelectorAll('[role=treeitem]')]
     .filter((e)=>e.getAttribute('tabindex')==='0').map((e)=>e.dataset.taskId)`);
@@ -54,9 +46,9 @@ export async function rovingStop(scope, first, second) {
   assert.equal(await scope.evaluate(`document.querySelector(${js(second_)}).getAttribute('aria-selected')`), "true", "j selects");
   await press(scope.session, "Tab", SHIFT);
   assert.equal(await scope.evaluate(`Boolean(document.activeElement.closest('[role=tree]'))`), false, "Shift+Tab leaves the tree");
-  await press(scope.session, "Tab");
+  await press(scope.session, "Tab", 0);
   assert.equal(await scope.evaluate(`document.activeElement===document.querySelector(${js(second_)})`), true, "Tab returns to the row j reached");
-  await press(scope.session, "k");
+  await press(scope.session, "k", 0);
   await scope.wait(() => scope.evaluate(`document.activeElement===document.querySelector(${js(first_)})`), "k moves to the previous row");
   assert.deepEqual(await scope.evaluate(`[...document.querySelector(${js(first_)}).closest('[role=tree]').querySelectorAll('[role=treeitem]')]
     .filter((e)=>e.getAttribute('tabindex')==='0').map((e)=>e.dataset.taskId)`), [first]);
@@ -66,9 +58,9 @@ export async function rovingStop(scope, first, second) {
 export async function returnsToRow(scope, id) {
   const row = scope.row(id);
   await scope.evaluate(`document.querySelector(${js(row)}).focus({preventScroll:true})`);
-  await press(scope.session, "Enter");
+  await press(scope.session, "Enter", 0);
   await scope.wait(() => scope.evaluate(`Boolean(document.querySelector('dialog#modal[open] [data-dialog=task]'))`), "The task dialog opens");
-  await press(scope.session, "Escape");
+  await press(scope.session, "Escape", 0);
   await scope.wait(() => scope.evaluate("!document.querySelector('dialog#modal').open"), "The task dialog closes");
   await scope.wait(() => scope.evaluate(`document.activeElement===document.querySelector(${js(row)})`), "Focus returns to the opening row");
 }
@@ -93,7 +85,7 @@ export async function queryCollapse(scope) {
   await scope.click(scope.row(branch) + " button.disc");
   await scope.wait(() => hidden(child), "A click collapses the branch under a query");
   await scope.evaluate(`document.querySelector(${js(scope.row(other))}).focus({preventScroll:true})`);
-  await press(scope.session, "ArrowLeft");
+  await press(scope.session, "ArrowLeft", 0);
   await scope.wait(() => hidden(otherChild), "ArrowLeft collapses a branch under a query");
   await refreshed(scope.write);
   assert(await hidden(child) && await hidden(otherChild), "Both collapses survive a live refresh");

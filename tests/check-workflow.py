@@ -10,9 +10,9 @@ import runpy
 import subprocess
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
-Mcp, start = support["Mcp"], support["start"]
 
 def review_passes(base, project):
     coordinator = Mcp(base)
@@ -56,7 +56,7 @@ def review_passes(base, project):
     call("flow_close",author={"kind":"owner"}, task=pr,outcome="All three contracted reviews recorded")
     destination=project.parent/"review-archive"
     destination.mkdir()
-    support["invoke"](base,destination,"project", "add")
+    invoke(base,destination,"project", "add")
     result=coordinator.call("task_move",project,author={"kind":"owner"}, task=task,to_project=str(destination),request_key="move-reviewed")
     assert coordinator.call("task_move",project,author={"kind":"owner"}, task=task,to_project=str(destination),request_key="move-reviewed")==result
     call("task_show",task=pr,error="not_found")

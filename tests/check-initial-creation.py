@@ -11,7 +11,8 @@ import sys
 import tempfile
 
 from support.daemon import start_daemon
-from support.registration import call, pause_rename, wait_until
+from support.harness import invoke
+from support.registration import pause_rename, wait_until
 
 def concurrent_first_frame(binary, root, source):
     race = root / "concurrent"
@@ -36,7 +37,7 @@ def concurrent_first_frame(binary, root, source):
                 release.touch()
                 out, err = pending.communicate(timeout=15)
                 assert pending.returncode and ("changed" in err or "version 41" in err), (out, err)
-                assert json.loads(call(client, project, "project", "list", "--json"))["projects"] == []
+                assert json.loads(invoke(client, project, "project", "list", "--json"))["projects"] == []
                 assert writer.execute("PRAGMA user_version").fetchone() == (41,)
         finally:
             release.touch()
@@ -70,7 +71,7 @@ for role, wal_header in (("home", False), ("project", False), ("home", True), ("
                 client = [binary, "--port", port]
                 args = ["project", "add"]
                 if wal_header and role == "project":
-                    call(client, project, *args)
+                    invoke(client, project, *args)
                     args = ["task", "add", "--type", "task", "--title", "First write"]
                 registering = subprocess.Popen([*client, *args],
                                                cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -87,5 +88,5 @@ for role, wal_header in (("home", False), ("project", False), ("home", True), ("
             concurrent_first_frame(binary, root, project)
         with ExitStack() as stack:
             client = start_daemon(stack, binary, home, os.environ)
-            call(client, project, "project", "add")
+            invoke(client, project, "project", "add")
 print("Home and project creation recover from termination before the first database commit and after writing a WAL header without frames.")

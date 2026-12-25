@@ -5,15 +5,15 @@ import json
 import os
 from pathlib import Path
 from support.static_snapshot import write
-import runpy
 from support.daemon import start_daemon
+from support.harness import Mcp, invoke
+from support.registration import pause_rename, wait_until
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
 tests = Path(__file__).resolve().parent
-fixture = runpy.run_path(str(tests / "support/registration.py"))
 
 
 def check(binary, directory, change):
@@ -22,7 +22,7 @@ def check(binary, directory, change):
     evidence.mkdir(parents=True)
     source = evidence / "proof.bin"
     source.write_bytes(b"original")
-    arm, entered, release, env = fixture["pause_rename"](
+    arm, entered, release, env = pause_rename(
         directory, source.name, source=tests / "support" / "pause-import.c"
     )
     env["ORI_WORKERS"] = "2"
@@ -31,18 +31,18 @@ def check(binary, directory, change):
     with ExitStack() as stack:
         client = start_daemon(stack, binary, directory / "registry", env)
         snapshot = write(evidence.parent, [], [(source, "proof.bin", None)])
-        fixture["call"](client, project, "project", "add")
+        invoke(client, project, "project", "add")
         if change in ("task", "upload"):
             peer = start_daemon(stack, binary, directory / "second", os.environ)
-            fixture["call"](peer, project, "project", "add")
-            api = runpy.run_path(str(tests / "check-decisions.py"))["Mcp"](peer)
+            invoke(peer, project, "project", "add")
+            api = Mcp(peer)
         arm.touch()
         register = subprocess.Popen(
             client + ["project", "import", snapshot], cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
         sql = project / ".ori/ledger.db"
         try:
-            fixture["wait_until"](entered.exists, "first object was not parked")
+            wait_until(entered.exists, "first object was not parked")
             with closing(sqlite3.connect(sql, timeout=0.2)) as db:
                 db.execute("BEGIN IMMEDIATE")
                 assert db.execute("SELECT count(*) FROM artifact_versions").fetchone() == (0,)
@@ -60,7 +60,7 @@ def check(binary, directory, change):
                 handle = api.call("artifact_upload_begin", project, **begin)
             elif change == "reply":
                 register.kill()
-            assert json.loads(fixture["call"](client, project, "project", "list", "--json"))["projects"] == [str(project)]
+            assert json.loads(invoke(client, project, "project", "list", "--json"))["projects"] == [str(project)]
         finally:
             release.touch()
             out, err = register.communicate(timeout=15)
@@ -73,7 +73,7 @@ def check(binary, directory, change):
             managed, = storage.glob("[0-9a-f]*/proof.bin")
             before = managed.stat().st_ino
             client = start_daemon(stack, binary, directory / "registry", os.environ)
-            fixture["call"](client, project, "project", "import", snapshot)
+            invoke(client, project, "project", "import", snapshot)
             assert managed.stat().st_ino == before and managed.read_bytes() == source.read_bytes()
             assert not list(storage.glob(".import-*/object-*"))
             return
@@ -81,10 +81,10 @@ def check(binary, directory, change):
             def committed():
                 with closing(sqlite3.connect(sql)) as db:
                     return db.execute("SELECT generation FROM project_state").fetchone() == (2,)
-            fixture["wait_until"](committed, "lost reply did not commit")
+            wait_until(committed, "lost reply did not commit")
             stack.close()
             client = start_daemon(stack, binary, directory / "registry", os.environ)
-            fixture["call"](client, project, "project", "import", snapshot)
+            invoke(client, project, "project", "import", snapshot)
             assert committed()
             return
         assert register.returncode != 0 and "conflict:" in out + err, (out, err)
@@ -92,7 +92,7 @@ def check(binary, directory, change):
             assert db.execute("SELECT count(*) FROM artifact_versions").fetchone() == (0,)
             if change == "sql":
                 assert db.execute("SELECT value FROM owner_probe").fetchall() == [(123,)]
-        assert json.loads(fixture["call"](client, project, "project", "list", "--json"))["projects"] == [str(project)]
+        assert json.loads(invoke(client, project, "project", "list", "--json"))["projects"] == [str(project)]
         if change == "task":
             assert api.call("task_show", project, task=saved)["title"] == "Intervening write"
             return
@@ -100,7 +100,7 @@ def check(binary, directory, change):
             assert api.call("artifact_upload_begin", project, **begin) == handle
             return
         write(snapshot, [], [(source, "proof.bin", None)])
-        fixture["call"](client, project, "project", "import", snapshot)
+        invoke(client, project, "project", "import", snapshot)
         if change == "sql":
             with closing(sqlite3.connect(sql)) as db:
                 assert db.execute("SELECT value FROM owner_probe").fetchall() == [(123,)]

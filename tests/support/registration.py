@@ -5,13 +5,6 @@ import sys
 import time
 
 
-def call(base, project, *args):
-    result = subprocess.run(base + list(args), cwd=project, capture_output=True,
-                            text=True, timeout=15)
-    assert result.returncode == 0, (args, result.stderr, result.stdout)
-    return result.stdout
-
-
 def wait_until(check, description):
     deadline = time.monotonic() + 15
     while not check():

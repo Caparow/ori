@@ -4,14 +4,13 @@ from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import tempfile
 import time
 
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
-Mcp, start, invoke = (support[name] for name in ("Mcp", "start", "invoke"))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def workspace(mcp, tool, *, stale=False, **args):

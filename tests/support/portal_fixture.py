@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 support = Path(__file__).resolve().parent
-Mcp = runpy.run_path(str(support.parent / "check-decisions.py"))["Mcp"]
+Mcp = runpy.run_path(str(support / "harness.py"))["Mcp"]
 start_daemon = runpy.run_path(str(support / "daemon.py"))["start_daemon"]
 snapshot = runpy.run_path(str(support / "static_snapshot.py"))
 

@@ -6,14 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def event(stream):
@@ -30,14 +30,14 @@ def event(stream):
 def verify(binary, root):
     daemon = ExitStack()
     with daemon, ExitStack() as streams, ThreadPoolExecutor(1) as pool:
-        cli = support["start"](daemon, str(binary), root / "registry", os.environ)
-        api = support["Mcp"](cli)
+        cli = start(daemon, str(binary), root / "registry", os.environ)
+        api = Mcp(cli)
         url = "http://127.0.0.1:" + cli[2] + "/admin/api/events"
         workspace = streams.enter_context(urlopen(url, timeout=4))
         assert event(workspace) == ("snapshot", {"projects":[]})
         project = root / "project"
         project.mkdir()
-        support["invoke"](cli, project, "project", "add")
+        invoke(cli, project, "project", "add")
         generation = api.call("project_status", project)["generation"]
         registered = {"project":str(project), "generation":generation}
         assert event(workspace) == ("change", registered)
@@ -77,7 +77,7 @@ def verify(binary, root):
             event(workspace)
         destination = root / "destination"
         destination.mkdir()
-        support["invoke"](cli, destination, "project", "add")
+        invoke(cli, destination, "project", "add")
         _, registered = event(workspace)
         assert registered["project"] == str(destination)
         args = dict(task=added["id"], to_project=str(destination), request_key="move-once")

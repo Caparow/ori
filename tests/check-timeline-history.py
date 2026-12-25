@@ -7,22 +7,22 @@ import json
 import os
 from pathlib import Path
 from support.static_snapshot import entry as snapshot_entry, write
-import runpy
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def check(binary):
     owner = {"kind": "owner"}
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
         root = Path(directory).resolve()
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        api = support["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        api = Mcp(cli)
         a, b = root / "alpha", root / "beta"
         for project in (a, b):
             project.mkdir()
@@ -85,8 +85,8 @@ def check(binary):
               dict(record="log",author={"kind":"owner"},owner="old",text="Observed first step\n  with a continuation.",recorded_at="2025-04-03"),
               dict(record="log",author={"kind":"owner"},owner="old",text="Undated note"),
               dict(record="log",author={"kind":"owner"},owner="old",text="Recovered",recorded_at="2025-04-04T10:15:02+03:00")])
-        support["invoke"](cli,old,"project","add")
-        support["invoke"](cli,old,"project","import","snapshot")
+        invoke(cli,old,"project","add")
+        invoke(cli,old,"project","import","snapshot")
         imported = api.call("timeline", old, event=["log"])["items"]
         assert len(imported) == 3, imported
         assert imported[0].get("recorded_at") == "2025-04-04T07:15:02.000000000Z"
@@ -148,10 +148,10 @@ def mixed_timeline_pages(binary):
         write(project/"snapshot",[snapshot_entry("old","Imported task"),
               *(dict(record="log",author={"kind":"owner"},owner="old",text=text,recorded_at=instant) for text in tied),
               dict(record="log",author={"kind":"owner"},owner="old",text=undated)])
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        api = support["Mcp"](cli)
-        support["invoke"](cli, project, "project", "add")
-        support["invoke"](cli,project,"project","import","snapshot")
+        cli = start(stack, binary, root / "home", os.environ)
+        api = Mcp(cli)
+        invoke(cli, project, "project", "add")
+        invoke(cli,project,"project","import","snapshot")
         first = api.call("task_list", project)["items"][0]["id"]
         other = api.add_task(project, "Another owner", "No imported log")
         for task in (first, other):
@@ -197,10 +197,10 @@ def repeated_logs_after_restore(binary):
               [(folder/"log.md","log.md","review")])
         multiline = "Notes from review\n- Includes a list item\n## More evidence"
         with ExitStack() as stack:
-            cli = support["start"](stack, binary, home, os.environ)
-            support["invoke"](cli, project, "project", "add")
-            api = support["Mcp"](cli)
-            support["invoke"](cli,project,"project","import",folder.parent)
+            cli = start(stack, binary, home, os.environ)
+            invoke(cli, project, "project", "add")
+            api = Mcp(cli)
+            invoke(cli,project,"project","import",folder.parent)
             owner = api.call("task_list", project)["items"][0]["id"]
             for text in (repeated, multiline, repeated):
                 api.call("task_log", project, task=owner, text=text, author={"kind":"owner"})
@@ -211,8 +211,8 @@ def repeated_logs_after_restore(binary):
             db.backup(backup)
         shutil.copytree(source / "storage", copy / "storage")
         with ExitStack() as stack:
-            cli = support["start"](stack, binary, home, os.environ)
-            support["invoke"](cli, restored, "project", "add")
+            cli = start(stack, binary, home, os.environ)
+            invoke(cli, restored, "project", "add")
         db_path = source / "ledger.db"
         with closing(sqlite3.connect(db_path)) as db:
             indexes = {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='index'")}
@@ -225,7 +225,7 @@ def repeated_logs_after_restore(binary):
         db_path.chmod(0o444)
         try:
             with ExitStack() as stack:
-                api = support["Mcp"](support["start"](stack, binary, home, os.environ))
+                api = Mcp(start(stack, binary, home, os.environ))
                 for target in (project, restored):
                     rows = api.call("timeline", target, event=["log"], task=owner)["items"]
                     assert Counter(r["text"] for r in rows) == Counter([f"- {repeated}", dated, repeated, repeated, multiline])
@@ -250,23 +250,23 @@ def full_logs(binary):
         original="- "+"x"*1021+"🧭"+"ß"*9000
         write(project/"snapshot",[snapshot_entry("old","Read history"),dict(record="log",author={"kind":"owner"},owner="old",text=original)])
         with ExitStack() as stack:
-            cli=support["start"](stack,binary,home,os.environ)
-            support["invoke"](cli,project,"project", "add")
-            api=support["Mcp"](cli)
-            support["invoke"](cli,project,"project","import","snapshot")
+            cli=start(stack,binary,home,os.environ)
+            invoke(cli,project,"project", "add")
+            api=Mcp(cli)
+            invoke(cli,project,"project","import","snapshot")
             assert api.add_task(project, "Another task", "Read history") == other
             api.call("task_log", project, task=task, text=message, author={"kind":"owner"})
         with ExitStack() as stack:
-            cli=support["start"](stack,binary,home,os.environ)
-            support["invoke"](cli,project,"project", "add")
-            api=support["Mcp"](cli)
+            cli=start(stack,binary,home,os.environ)
+            invoke(cli,project,"project", "add")
+            api=Mcp(cli)
             page=api.call("timeline",project,event=["log"])["items"]
             assert len(page)==2,page
             for item in page:
                 expected = original if item.get("recorded_at") is None else message
                 assert item["truncated"]
                 assert item["text"] == expected.encode()[:1024].decode("utf8", "ignore")
-                first = json.loads(support["invoke"](cli, project, "task", "read", task,
+                first = json.loads(invoke(cli, project, "task", "read", task,
                     "--cursor", item["cursor"], "--offset", "0", "--limit", "1024", "--json"))
                 raw = read_event(api, project, item, 8481)
                 assert raw.startswith(first["text"]) and first["next_cursor"]

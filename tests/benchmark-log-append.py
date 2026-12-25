@@ -4,13 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import runpy
 import statistics
 import sys
 import tempfile
 import time
 
-helpers = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 binary = sys.argv[1]
 samples = 200
 
@@ -22,13 +22,13 @@ def measure(values):
 
 with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     root = Path(tmp).resolve()
-    cli = helpers["start"](stack, binary, root / "home", os.environ)
+    cli = start(stack, binary, root / "home", os.environ)
     projects = []
     for name in ("left", "right"):
         p = root / name
         p.mkdir()
-        api = helpers["Mcp"](cli)
-        helpers["invoke"](cli,p,"project","add")
+        api = Mcp(cli)
+        invoke(cli,p,"project","add")
         task = api.call("task_add", p, type="task", title="Log benchmark", desc="Measure log append time",
                         author={"kind":"agent","agent":"benchmark","session":"log-append"})
         projects.append((p,api,task["id"]))

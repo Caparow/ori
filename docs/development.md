@@ -27,6 +27,8 @@ nix build .#ori
 Clippy and Rust tests. Run `mdl :baboon` before running individual Python
 service or TUI tests. `mdl :coverage` regenerates the bindings automatically.
 
+Python suites import `Mcp` and `invoke` from `support/harness.py` and `start_daemon` from `support/daemon.py`.
+
 The coverage runner builds instrumented Rust binaries, then drives private daemons, a real terminal and Chrome or Chromium. Set `CHROME_BIN` for a nonstandard browser location and `TUI_TMUX` for a specific tmux executable. The daemon lifecycle test observes open files through `/proc` or `lsof`. The release gate requires at least 90% of distinct executable production Rust and first-party JavaScript lines. LLVM maps Rust lines across the test and application binaries. Chrome captures JavaScript across navigations and Node reports V8 line coverage. The report includes source and executable hashes and missed lines under `target/coverage/`.
 
 The [admin refresh check](../tests/check-admin-refresh.mjs) uses `node:test` for unit tests and takes no binary.

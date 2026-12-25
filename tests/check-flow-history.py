@@ -11,8 +11,8 @@ import runpy
 import tempfile
 
 
-helpers = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
-start, invoke, Mcp = (helpers[k] for k in ("start", "invoke", "Mcp"))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 TRANSITIONS = ["flow_start", "flow_pause", "flow_await", "flow_resume", "flow_close"]
 
 

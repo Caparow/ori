@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import socket
 import sqlite3
 import subprocess
@@ -30,9 +29,9 @@ from ori_api.ori.api.projectservice.projectstatus.In import In as ProjectStatus
 from ori_api.ori.api.statusservice.settings.In import In as Settings
 from ori_api.ori.api.taskservice.tasklist.In import In as TaskList
 from ori_api.ori.api.taskservice.taskshow.In import In as TaskShow
+from support.daemon import start_daemon as start
 from support.rpc import client, post
 
-start = runpy.run_path(str(Path(__file__).parent / "support/daemon.py"))["start_daemon"]
 ADMIN = Path(__file__).resolve().parents[1] / "src/admin"
 # Plan 3.5: /admin/portal.css concatenates these files in this order.
 CSS_ORDER = ("tokens", "base", "shell", "tree", "project", "needs", "workspace", "decision", "timeline", "dialog",

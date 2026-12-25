@@ -4,12 +4,12 @@ import base64
 import json
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import sys
 import tempfile
 
-support=runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 binary=sys.argv[1]
 def add(client, project, kind, title, parent=None):
     args = {"parent": parent} if parent else {}
@@ -25,10 +25,10 @@ with tempfile.TemporaryDirectory() as tmp:
     src,dst=root/"source",root/"dest"
     src.mkdir();dst.mkdir()
     with ExitStack() as stack:
-        cli=support["start"](stack,binary,root/"home",os.environ)
-        m=support["Mcp"](cli)
+        cli=start(stack,binary,root/"home",os.environ)
+        m=Mcp(cli)
         for project in (src, dst):
-            support["invoke"](cli,project,"project", "add")
+            invoke(cli,project,"project", "add")
         source_root=add(m,src,"task","Source")
         target_root=add(m,dst,"task","Target")
         source=add(m,src,"pull_request","Move branch",source_root)
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
         m.call("task_move",src,**args,error="integrity_error")
         assert m.call("task_show",src,task=source)["parent"]==source_root
         original.write_text(str(src))
-        reply=json.loads(support["invoke"](cli,src,"task","move",source,"--parent",target_root,"--to-project",str(dst),"--request-key","move-one","--json"))
+        reply=json.loads(invoke(cli,src,"task","move",source,"--parent",target_root,"--to-project",str(dst),"--request-key","move-one","--json"))
         assert reply==m.call("task_move",src,**args),reply
         mapping=ids_after_move(reply,src,dst)
         assert set(mapping)=={source,kid,questions[source],questions[kid]},mapping
@@ -90,16 +90,16 @@ with tempfile.TemporaryDirectory() as tmp:
             with sqlite3.connect(p/".ori/ledger.db") as db:
                 assert db.execute("pragma foreign_key_check").fetchall()==[]
     with ExitStack() as stack:
-        cli=support["start"](stack,binary,root/"home",os.environ)
-        assert support["Mcp"](cli).call("task_move",src,**args)==reply
+        cli=start(stack,binary,root/"home",os.environ)
+        assert Mcp(cli).call("task_move",src,**args)==reply
     back={"author":{"kind":"owner"},"task":target,"parent":source_root,"to_project":str(src),"request_key":"move-back"}
     # Only the committed source-removal transaction advances this journal marker.
     with sqlite3.connect(dst/".ori/ledger.db") as db:
         db.execute("CREATE TRIGGER interrupt_move BEFORE UPDATE OF phase ON subtree_move "
                    "WHEN NEW.phase='removed' BEGIN SELECT RAISE(ABORT,'interrupted source removal'); END")
     with ExitStack() as stack:
-        cli=support["start"](stack,binary,root/"home",os.environ)
-        raw=support["Mcp"](cli).send("tools/call",{"name":"task_move","arguments":{"project":str(dst),**back}})
+        cli=start(stack,binary,root/"home",os.environ)
+        raw=Mcp(cli).send("tools/call",{"name":"task_move","arguments":{"project":str(dst),**back}})
         assert raw.get("isError") and raw["structuredContent"]["code"] == "internal",raw
         with sqlite3.connect(src/".ori/ledger.db") as db:
             assert db.execute("SELECT phase FROM subtree_move").fetchall()==[("installed",)]
@@ -110,8 +110,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with sqlite3.connect(dst/".ori/ledger.db") as db:
         db.execute("DROP TRIGGER interrupt_move")
     with ExitStack() as stack:
-        cli=support["start"](stack,binary,root/"home",os.environ)
-        m=support["Mcp"](cli)
+        cli=start(stack,binary,root/"home",os.environ)
+        m=Mcp(cli)
         returned=m.call("task_move",dst,**back)
         assert returned==m.call("task_move",dst,**back)
         restored=ids_after_move(returned,dst,src)

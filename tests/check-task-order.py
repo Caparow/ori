@@ -2,12 +2,12 @@
 from contextlib import ExitStack, closing
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import sys
 import tempfile
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def ordered(api, project, **filters):
@@ -29,9 +29,9 @@ def run(binary, root):
     labels = ("Z-01", "Y-01", "X-01", "W-01", "V-01", "U-01", "P-01", "C-01", "B-01", "A-01")
     ranks = ("in-progress",) * 5 + ("blocked", "paused", "planned", "closed", "closed")
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, home, os.environ)
-        support["invoke"](cli, project, "project", "add")
-        api = support["Mcp"](cli)
+        cli = start(stack, binary, home, os.environ)
+        invoke(cli, project, "project", "add")
+        api = Mcp(cli)
         ids = {}
         for label, status in zip(labels, ranks):
             ids[label] = api.add_task(project, label, "tree fixture")
@@ -56,8 +56,8 @@ def run(binary, root):
         db.commit()
 
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, home, os.environ)
-        api = support["Mcp"](cli)
+        cli = start(stack, binary, home, os.environ)
+        api = Mcp(cli)
         roots = ["X-01", "W-01", "V-01", "Y-01", "Z-01", "U-01", "P-01", "C-01", "B-01", "A-01"]
         result = ordered(api, project, children=True)
         assert result == roots, (result, roots)

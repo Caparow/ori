@@ -5,18 +5,18 @@ from contextlib import ExitStack
 from itertools import permutations
 import os
 from pathlib import Path
-import runpy
 import tempfile
 import time
 
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def check(binary, root):
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, root / "home", os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, binary, root / "home", os.environ)
+        mcp = Mcp(cli)
         a, b = root / "alpha", root / "beta"
         task = "CASE-T-1"
         child = "CASE-S-2"
@@ -24,7 +24,7 @@ def check(binary, root):
         fields = []
         for project, letter in [(a, "A"), (b, "B")]:
             project.mkdir()
-            support["invoke"](cli, project, "project", "add", "--key", "CASE")
+            invoke(cli, project, "project", "add", "--key", "CASE")
             for addr in (task, child, other):
                 body = letter * 9000
                 added = mcp.call("task_add", project, type="sub_task" if addr == child else "task",
@@ -53,7 +53,7 @@ def check(binary, root):
                 time.sleep(.05)
 
         def listing(*flags):
-            return json.loads(support["invoke"](cli, a, "task", "list", *flags, "--json"))
+            return json.loads(invoke(cli, a, "task", "list", *flags, "--json"))
 
         default = listing()
         assert default == listing("--exclude-decisions", "false")
@@ -134,7 +134,7 @@ def check(binary, root):
 
         filtered = root / "filtered"
         filtered.mkdir()
-        support["invoke"](cli,filtered,"project", "add")
+        invoke(cli,filtered,"project", "add")
         blocked_ids=[]
         for i in range(57):
             blocked=i>=55
@@ -150,7 +150,7 @@ def check(binary, root):
         assert {row["id"] for row in first["items"] + second["items"]} == set(blocked_ids) and second["next_cursor"] is None,second
         mcp.call("task_list",filtered,status="planned",root=True,view="current",limit=1,cursor=first["next_cursor"],error="cursor_stale")
         mcp.call("task_list",filtered,status="bogus",error="invalid_argument")
-        cli_rows=json.loads(support["invoke"](cli,filtered,"task","list","--status","blocked","--limit","5","--json"))
+        cli_rows=json.loads(invoke(cli,filtered,"task","list","--status","blocked","--limit","5","--json"))
         assert [r["id"] for r in cli_rows["items"]] == [r["id"] for r in first["items"] + second["items"]]
         assert all(r["status"] == "blocked" for r in cli_rows["items"])
 

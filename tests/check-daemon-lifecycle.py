@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import signal
 import socket
 import sqlite3
@@ -19,7 +18,7 @@ import unittest
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-Mcp = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))["Mcp"]
+from support.harness import Mcp
 binary = str(Path(sys.argv.pop(1)).resolve(strict=True))
 
 

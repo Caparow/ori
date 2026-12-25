@@ -3,14 +3,14 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 import time
 
 from support.static_snapshot import entry, write
 
-support = runpy.run_path(str(Path(__file__).with_name("check-decisions.py")))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
 
 
 def verify(binary, root):
@@ -27,13 +27,13 @@ def verify(binary, root):
     ]
     question = entry("q", "Which?", type="decision", parent="s", decision={"options":long})
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, home, os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, binary, home, os.environ)
+        mcp = Mcp(cli)
         for project in projects:
             project.mkdir()
             mcp.call("project_add", project, key="REQ")
             snapshot = write(project / "snapshot", entries + ([question] if project == projects[0] else []))
-            support["invoke"](cli, project, "project", "import", str(snapshot))
+            invoke(cli, project, "project", "import", str(snapshot))
 
         def roots(text, **args):
             rows = []
@@ -72,12 +72,12 @@ def verify(binary, root):
                 cursor = page["next_cursor"]
             assert json.loads(text) == long
         options(a, "REQ-Q-5")
-        plain = support["invoke"](cli, a, "task", "show", "REQ-T-1")
+        plain = invoke(cli, a, "task", "show", "REQ-T-1")
         assert plain.count("ShortProbe") == 2
         task = "REQ-S-2"
         detail = mcp.call("task_show", a, task=task)
         part, = [c for c in detail["continuations"] if c["field"] == "/requirements"]
-        plain = support["invoke"](cli, a, "task", "show", task)
+        plain = invoke(cli, a, "task", "show", task)
         assert "Continue /requirements" in plain and part["cursor"] in plain
         cursor, text = part["cursor"], ""
         while cursor:
@@ -132,8 +132,8 @@ def verify(binary, root):
         transferred = search(b, moved)
     (home / "search.meta").unlink()
     with ExitStack() as stack:
-        cli = support["start"](stack, binary, home, os.environ)
-        mcp = support["Mcp"](cli)
+        cli = start(stack, binary, home, os.environ)
+        mcp = Mcp(cli)
         mcp.call("search_read", b, hit=transferred, error="cursor_invalid")
         search(b, moved)
 

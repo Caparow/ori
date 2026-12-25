@@ -13,8 +13,9 @@ from ori_api.ori.api.StatusService_Client import StatusServiceClient
 from ori_api.ori.api.statusservice.settings.In import In as Settings
 from support.rpc import client, post
 
-support = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))
-start, Mcp, invoke, until = (support[name] for name in ("start", "Mcp", "invoke", "until"))
+from support.daemon import start_daemon as start
+from support.harness import Mcp, invoke
+until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
 
 
 def settings(cli):
