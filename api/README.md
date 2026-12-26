@@ -11,9 +11,9 @@ The service and method together identify a call.
 | Service | Operations |
 | --- | --- |
 | [StatusService](../models/service-status.bmo) | Model version, search settings and stream URLs |
-| [ProjectService](../models/service-project.bmo) | Register, list and summarize projects |
+| [ProjectService](../models/service-project.bmo) | Register, unregister, list and summarize projects |
 | [ActivityService](../models/service-activity.bmo) | Recap and timeline |
-| [TaskService](../models/service-task.bmo) | Tasks, history, links and reopening |
+| [TaskService](../models/service-task.bmo) | Tasks, tags, history, links and reopening |
 | [DecisionService](../models/service-decision.bmo) | `taskDecisions` and `taskAnswer` |
 | [SearchService](../models/service-search.bmo) | Queries and source reads |
 | [ArtifactService](../models/service-artifact.bmo) | Artifact metadata, bytes and uploads |

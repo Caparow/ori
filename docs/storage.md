@@ -18,10 +18,10 @@ Only one daemon may use a state directory. SIGINT and SIGTERM stop new requests,
 
 Project creation installs `project_events` for project artifact changes and `project_import` for the snapshot receipt. Registration verifies the columns of both tables and compares the stored definitions of `project_events` and `work_events`, including their author `CHECK` constraints, with the creation SQL. The timeline reads task events with their linked status transitions and project events. An imported initial status without supplied history can lack a linked event. Original log bytes stay in `task_log_messages`. Reading logs requires explicit selection, for example `ori timeline --event log`. Transfers carry task history and event identities to the destination. Restart pagination when a move or restore invalidates the cursor.
 
-Ori recognizes version 1 with the project application ID `0x4F525031` or the registry application ID `0x4F524831`. The file's role determines the expected pair. Registration reports the path and header values when a file needs separate manual conversion. The project sidecar `.ori/ledger.meta` derives from the committed database. For key `ORI` its fields look like this.
+Ori recognizes project databases at version 2 with the application ID `0x4F525031` and the registry at version 1 with `0x4F524831`. The file's role determines the expected pair. Opening a version 1 project database upgrades it in place: Ori adds `task_tags`, sets version 2 and rewrites `ledger.meta`. Earlier releases reject version 2, so back up before upgrading. Registration reports the path and header values when a file needs separate manual conversion. The project sidecar `.ori/ledger.meta` derives from the committed database. For key `ORI` its fields look like this.
 
 ```json
-{"meta_version":1,"ori_version":"0.3.0","application_id":1330794545,"database_format":1,"project_key":"ORI"}
+{"meta_version":1,"ori_version":"0.3.0","application_id":1330794545,"database_format":2,"project_key":"ORI"}
 ```
 
 Registration checks the committed header, including changes in an active WAL. It leaves unsupported database files and their sidecars intact. A WAL containing only its header has no committed pages. If SQLite needs to recover a rollback journal or rebuild missing shared memory for a WAL containing frames, Ori checks a private copy. A concurrent change to those files interrupts that check. Retry registration after the writer finishes.
@@ -55,7 +55,7 @@ List parents before children. Other references can point forward. Ori assigns
 public IDs using the registered project key and entry order.
 
 ```text
-entry     id type title status author [parent desc requirements archived
+entry     id type title status author [parent desc requirements tags archived
           disposition decision finding history]
 artifact  id name path size sha256 author [owner]
 note      owner text recorded_at author
@@ -67,7 +67,13 @@ pass      owner round key assignment [outcome]
 
 Entry types are task, milestone, pull_request, sub_task, decision, defect
 and backlog_item. Status is planned, in-progress, blocked, paused or closed.
-Requirements are strings in an array. Use {"kind":"owner"} or
+Requirements are strings in an array. Optional tags are an array of strings,
+for example "tags":["api","release-2"]. Ori trims and lowercases each tag,
+then sorts and deduplicates them. Use at most 16 distinct tags, each 1–48
+ASCII letters, digits, dots, underscores or hyphens, starting with a letter
+or digit. Omit the # prefix.
+
+Use {"kind":"owner"} or
 {"kind":"agent","agent":"name","session":"id"} for author. Agent and
 session must both be nonblank. Event times are RFC3339 instants with at most
 nine fractional digits. Log records belong to top-level tasks and can also
@@ -149,7 +155,7 @@ Ori rebuilds `$ORI_HOME/search/` from registered projects. The contentless word 
 
 ### Restart and recovery
 
-While holding `daemon.lock`, Ori compares `$ORI_HOME/search.meta` with `cache_identity` in `search/corpus.db`. The marker records metadata version 1, the Ori package version, engine, vector setting, cache format (currently 2) and a random generation. The package version is recorded for diagnosis only. An index written by another package version with the same cache format is reused. The registry and project databases both use format 1. The project `ledger.meta` stays with its ledger.
+While holding `daemon.lock`, Ori compares `$ORI_HOME/search.meta` with `cache_identity` in `search/corpus.db`. The marker records metadata version 1, the Ori package version, engine, vector setting, cache format (currently 3) and a random generation. The package version is recorded for diagnosis only. An index written by another package version with the same cache format is reused. An index in cache format 2 is discarded and rebuilt. The registry uses format 1 and project databases format 2. The project `ledger.meta` stays with its ledger.
 
 - Matching settings and identities resume checkpoints. Cursors and hits remain usable while their query and source revisions remain valid.
 - First use, a missing marker or database, changed search settings or a generation mismatch starts a fresh index. Ori syncs the new database and atomically publishes the marker before starting workers. Restart normally after an interruption. Ori rechecks both identities. Expect `partial` during indexing and repeat old queries after `cursor_stale` or `cursor_invalid`.

@@ -3454,24 +3454,25 @@ const SEARCH_CLOSED_DEFAULT = "shown";
 const SEARCH_CLOSED_WEB = { hidden: "Hide closed", shown: "Show closed", archived: "Show archived" };
 const SEARCH_CLOSED_TUI = { shown: "closed shown", hidden: "closed hidden", archived: "archived shown" };
 const SEARCH_NO_MATCH_WEB = {
-  hidden: "Try <strong>Show closed</strong> or <strong>Show archived</strong>, or clear the type, status and field filters.",
-  shown: "Try <strong>Show archived</strong> or clear the type, status and field filters.",
-  archived: "Try clearing the type, status and field filters.",
+  hidden: "Try <strong>Show closed</strong> or <strong>Show archived</strong>, or clear the type, status, field and tag filters.",
+  shown: "Try <strong>Show archived</strong> or clear the type, status, field and tag filters.",
+  archived: "Try clearing the type, status, field and tag filters.",
 };
 const SEARCH_CLOSED_NEXT = { hidden: "shown", shown: "archived", archived: "hidden" };
 const SEARCH_STATUSES = ["planned", "in-progress", "blocked", "paused", "closed"];
-const SEARCH_FILTERS = { fType: "Type", fStatus: "Status", fField: "Field" };
+const SEARCH_FILTERS = { fType: "Type", fStatus: "Status", fField: "Field", fTag: "Tag" };
 function searchFilterValues(key) {
   if (key === "fType") return VOCAB.kinds;
   if (key === "fStatus") return Object.fromEntries(SEARCH_STATUSES.map((k) => [k, VOCAB.status[k].label]));
   if (key === "fField") return VOCAB.searchFields;
+  if (key === "fTag") return {}; // the mock records carry no tags
   throw new Error(`unknown search filter ${key}`);
 }
 function searchFiltersChanged(m) {
   return (m.closed || SEARCH_CLOSED_DEFAULT) !== SEARCH_CLOSED_DEFAULT || Object.keys(SEARCH_FILTERS).some((k) => (m[k] || []).length > 0);
 }
 function searchFiltersReset(m) {
-  Object.assign(m, { closed: SEARCH_CLOSED_DEFAULT, fType: [], fStatus: [], fField: [], facet: null, facetIdx: 0 });
+  Object.assign(m, { closed: SEARCH_CLOSED_DEFAULT, fType: [], fStatus: [], fField: [], fTag: [], facet: null, facetIdx: 0 });
 }
 function searchFilterToggle(m, key, value) {
   const chosen = m[key] || [];
@@ -3958,6 +3959,7 @@ function goBack() {
   if (store.modal) { closeModal(); return; }
   if (store.inspector) { closeInspector(); return; }
   if (store.mobileMenuOpen) { setMobileMenu(false); return; }
+  if (store.mode === "web") return;
   const prev = store.historyStack.pop();
   if (prev) {
     store.view = prev.view;
@@ -3995,6 +3997,7 @@ function closeModal() {
 
 function setMode(mode) {
   store.mode = mode;
+  if (store.modal?.kind === "search") store.modal.facet = null;
   if (mode === "tui") {
     if (store.view === "project" && store.project) {
       store.tuiScopeProject = store.project;
@@ -5792,6 +5795,7 @@ function renderModal() {
             const values = searchFilterValues(key);
             if (store.mode === "tui") {
               const names = Object.keys(values);
+              if (!names.length) return `<button type="button" class="chip-toggle" aria-disabled="true">${label}: None</button>`;
               const at = names[m.facetIdx || 0];
               const text = facet === key
                 ? `${label}: ${values[at]}${chosen.includes(at) ? " ✓" : ""}${chosen.length ? ` (${chosen.length})` : ""}`
@@ -5813,8 +5817,9 @@ function renderModal() {
         </div>
         ${store.mode !== "tui" && facet ? `
           <div class="search-filter-panel" id="search-filter-panel">
-            <span class="search-filter-label">${SEARCH_FILTERS[facet]}</span>
+            ${facet === "fTag" ? `<input type="text" class="inline-input" style="max-width:300px" placeholder="Filter or add a tag" aria-label="Filter or add a tag">` : `<span class="search-filter-label">${SEARCH_FILTERS[facet]}</span>`}
             ${Object.entries(searchFilterValues(facet)).map(([k, v]) => `<button type="button" class="chip-toggle ${(m[facet] || []).includes(k) ? "active" : ""}" aria-pressed="${(m[facet] || []).includes(k)}" data-search-value="${k}">${esc(v)}</button>`).join("")}
+            ${facet === "fTag" ? `<span style="width:100%">No tags in this view.</span><span class="search-filter-label">Matches all selected tags</span>` : ""}
             ${(m[facet] || []).length ? `<button type="button" class="link-sm" id="btn-search-filter-clear">Clear</button>` : ""}
           </div>
         ` : ""}
@@ -5875,7 +5880,7 @@ function renderModal() {
           })() : `
             <div class="empty-state" style="padding:28px 20px">
               <h3 style="margin:0 0 6px">No matches for “${esc(q)}”</h3>
-              <p class="muted" style="margin:0;font-size:12.5px">${store.mode === "tui" ? "Tab to the filters to include closed or archived items or widen type, status or field; Ctrl+R resets them." : SEARCH_NO_MATCH_WEB[closedState]}${store.mode !== "tui" && Object.keys(SEARCH_FILTERS).some((k) => (m[k] || []).length) ? ` <button type="button" class="link-sm" id="btn-search-clear-filters">Clear filters</button>` : ""}</p>
+              <p class="muted" style="margin:0;font-size:12.5px">${store.mode === "tui" ? "Tab to the filters to include closed or archived items or widen type, status, field or tag; Ctrl+R resets them." : SEARCH_NO_MATCH_WEB[closedState]}${store.mode !== "tui" && Object.keys(SEARCH_FILTERS).some((k) => (m[k] || []).length) ? ` <button type="button" class="link-sm" id="btn-search-clear-filters">Clear filters</button>` : ""}</p>
             </div>
           `}
         </div>
@@ -6053,7 +6058,7 @@ function renderModal() {
               ["Browser history back", "Alt+←"],
               ["Search", "/"],
               ["Command palette", "Ctrl/⌘+K · :"],
-              ["Back or close", "Esc"],
+              ["Close the top layer", "Esc"],
               ["Key list", "?"],
             ]).map(([lbl, k]) => `<div class="row-meta" style="justify-content:space-between;margin-bottom:5px"><span>${lbl}</span><kbd>${k}</kbd></div>`).join("")}
           </div>
@@ -7149,7 +7154,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (btn.id === "btn-search-clear-filters") {
-    Object.assign(store.modal, { fType: [], fStatus: [], fField: [], facet: null });
+    Object.assign(store.modal, { fType: [], fStatus: [], fField: [], fTag: [], facet: null });
     renderModal();
     restoreFocus("inp-search-modal", (store.modal.query || "").length);
     return;
