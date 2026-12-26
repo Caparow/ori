@@ -162,7 +162,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict, retain }) 
       renderHead();
       head.querySelector(".dd").focus();
     });
-    head.replaceChildren(el("div", { class: "who-line" },
+    head.replaceChildren(...[el("div", { class: "who-line" },
       open ? el("button", { type: "button", class: "decision-open", "aria-label": "Open decision " + row.id,
         "data-focus": "decision:" + JSON.stringify([row.project, row.id]), onClick: showDialog }, id) : id,
       contextLine(ui, row, context)),
@@ -172,7 +172,7 @@ function createDecisionCard(ui, initial, { context, open, onConflict, retain }) 
     el("div", { class: "decision-asked" }, "Asked by ", actor(row.asker), " · ", relativeTime(ui.clock, row.created_at)),
     tagButtons(row.tags, tag => ui.router.go({ ...ui.router.projectPage(row.project),
       search: { sscope: "project", stag: tag, search: tag } }, { replace: false })),
-    el("h3", { id: titleId }, row.title));
+    el("h3", { id: titleId }, row.title)].filter(Boolean));
     if (desc.length || expandedDesc !== null) {
       const prose = renderMarkdown(expandedDesc ?? desc.slice(0, TEXT_LIMIT).join(""));
       if (cut) {
