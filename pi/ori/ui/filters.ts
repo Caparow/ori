@@ -20,6 +20,13 @@ function tasksSheet(filters: TaskFilters): FieldSet {
   };
 }
 
+function tasksReset(sheet: FieldSet) {
+  const [type, status, flow, root] = sheet.fields;
+  type.value = status.value = flow.value = "";
+  root.value = "false";
+  sheet.dirty = true;
+}
+
 function appliedTasks(sheet: FieldSet): TaskFilters {
   const [type, status, flow, root] = sheet.fields.map(field => field.value);
   return { type: type || undefined, status: status || undefined, flowState: flow || undefined, root: root === "true" };
@@ -56,6 +63,13 @@ function timelineSheet(route: Route): FieldSet {
     { label: "Period to (" + zone + ", exclusive) · YYYY-MM-DD or YYYY-MM-DD HH:MM", value: localStamp(route.timeline.until) },
   );
   return { action: FILTERS_ACTION, dirty: false, fields };
+}
+
+function timelineReset(sheet: FieldSet) {
+  sheet.fields.forEach((field, index) => {
+    field.value = index < TIMELINE_GROUPS.length ? (TIMELINE_GROUPS[index].default ? "on" : "off") : "";
+  });
+  sheet.dirty = true;
 }
 
 // Returns the UTC instant of a local date or date and time, or undefined for an empty value.
@@ -162,8 +176,7 @@ export interface FilterSheet {
   labels(route: Route): string[];
   resettable(route: Route): boolean;
   clear(route: Route): void;
-  // Ctrl+R in the open sheet; absent when the sheet has nothing to reset.
-  reset?(sheet: FieldSet): void;
+  reset(sheet: FieldSet): void;
 }
 
 export const FILTER_SHEETS: Partial<Record<View, FilterSheet>> = {
@@ -187,6 +200,7 @@ export const FILTER_SHEETS: Partial<Record<View, FilterSheet>> = {
       route.timeline = appliedTimeline(route, sheet);
     },
     labels: timelineLabels,
+    reset: timelineReset,
     resettable: route => timelineLabels(route).length > 0,
     clear: route => {
       route.timeline = NO_TIMELINE_FILTER;
@@ -199,6 +213,7 @@ export const FILTER_SHEETS: Partial<Record<View, FilterSheet>> = {
       route.filters = appliedTasks(sheet);
     },
     labels: route => filterLabels(route.filters),
+    reset: tasksReset,
     resettable: route => filterLabels(route.filters).length > 0,
     clear: route => {
       route.filters = NO_TASK_FILTERS;

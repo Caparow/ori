@@ -167,8 +167,15 @@ export interface Unreadable {
   message: string;
 }
 
+export interface ReaderLink {
+  project: string;
+  id: string;
+  title: string;
+  kind: "parent" | "subtask" | "link" | "decision";
+}
+
 export interface Detail {
-  sections: { label: string; body: string; markdown?: boolean; location?: boolean; chip?: Chip }[];
+  sections: { label: string; body: string; markdown?: boolean; location?: boolean; chip?: Chip; heading?: boolean; open?: ReaderLink }[];
   record?: RecordDetail;
 }
 
@@ -682,7 +689,8 @@ export async function inspect(client: Clients, item: Row, expanded: boolean): Pr
       const t = record.task;
       if (t.archived || t.ancestorHistorical) add("Read only", "Historical branch");
       if (t.archived && !t.parent) add("Archived", await archivedSentence(client, project, task), true);
-      if (t.parent) add("Parent", t.parent + "  " + (t.parentTitle ?? ""));
+      if (t.parent) sections.push({ label: "Parent", body: t.parent + "  " + (t.parentTitle ?? ""),
+        open: { kind: "parent", project, id: t.parent, title: t.parentTitle ?? t.parent } });
       add("Assignee", t.assignee);
       add("Next step", t.next, true);
       add("Description", t.desc, true);
@@ -700,8 +708,15 @@ export async function inspect(client: Clients, item: Row, expanded: boolean): Pr
           add("By", actorLabel(t.answerer));
         }
       }
+      if (record.children.length) sections.push({ label: "Subtasks", body: "[" + t.counts.childDone + "/" + t.counts.childTotal + "]", heading: true });
+      for (const child of record.children) {
+        sections.push({ label: "Subtask", body: child.id + "  " + chipText(taskRow(child).chip) + "  " + child.title,
+          open: { kind: "subtask", project, id: child.id, title: child.title } });
+      }
+      if (record.links.length) sections.push({ label: "Links", body: String(record.links.length), heading: true });
       for (const link of record.links) {
-        add(linkLabel(link, t.id), linkPeer(link, t.id));
+        const id = linkPeer(link, t.id);
+        sections.push({ label: linkLabel(link, t.id), body: id, open: { kind: "link", project, id, title: id } });
       }
       for (const note of record.notes) add("Note", note, true);
       if (t.type_ !== "decision") {
@@ -710,7 +725,9 @@ export async function inspect(client: Clients, item: Row, expanded: boolean): Pr
         const decisions = children.flatMap(page => page.items);
         if (decisions.length) add("Open decisions", t.branchCounts.openDecisions + " in this branch");
         for (const child of decisions) {
-          add("Decision", child.id + "  " + chipText(statusChip(displayStatus({ type: "decision", status: child.status, resolution: child.resolution }))) + "  " + child.title);
+          const status = displayStatus({ type: "decision", status: child.status, resolution: child.resolution });
+          sections.push({ label: "Decision", body: child.id + "  " + chipText(statusChip(status)) + "  " + child.title,
+            open: { kind: "decision", project, id: child.id, title: child.title } });
         }
       }
       const files = await pages(cursor => client.artifacts.artifactListJson(input(ArtifactService.methods.artifactlist.In,

@@ -1,9 +1,9 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Markdown, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Input } from "@earendil-works/pi-tui";
 import { projectName, scopeProject, shortViewLabel, UNAVAILABLE_PROJECTS_LABEL, UNREADABLE_TAB, viewLabel, viewTabs, type Detail, type List, type Route, type Row } from "./browse.js";
-import type { FieldSet, Submission } from "./edit.js";
+import type { Submission } from "./edit.js";
 import { FILTER_SHEETS } from "./filters.js";
-import type { Form } from "./form.js";
+import type { FilterForm, Form } from "./form.js";
 import { DECISION_SEGMENTS, FLOW_SEGMENTS, RETRY_KEY, oneLine, plain, TASK_SEGMENTS, chipText, chipWord, type Chip, displayStatus, fileSourceLine, flowMark, FLOW_MOTIONS, flowRole, SPIN_FRAMES, bracketed, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
 
 export interface Page {
@@ -13,6 +13,7 @@ export interface Page {
   expanded: boolean;
   scroll: number;
   listScroll?: number;
+  readerLink?: number;
   selectedKey?: string;
   pinned?: Row;
   newActivity?: boolean;
@@ -26,7 +27,7 @@ export interface ActionHint {
 
 export type Presentation = "inline" | "maximized";
 export type Target =
-  | { kind: "tab" | "row" | "menu" | "choice" | "hint" | "scope" | "segment"; index: number }
+  | { kind: "tab" | "row" | "menu" | "choice" | "link" | "field" | "hint" | "scope" | "segment"; index: number }
   | { kind: "maximize" | "list" | "reader" | "projects" };
 
 export interface Hit {
@@ -50,7 +51,7 @@ export interface Screen {
   online: boolean;
   detail?: Detail;
   form?: Form;
-  filters?: Form<FieldSet>;
+  filters?: FilterForm;
   choice?: number;
   search?: Input;
   review?: Submission;
@@ -466,9 +467,9 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
   const { page, detail, review, choice } = screen;
   const current = page.list.rows[page.index];
   const pinned: string[] = [];
-  const choices: { index: number; start: number; end: number }[] = [];
+  const targets: { target: Target; start: number; end: number }[] = [];
   const lines: string[] = [];
-  if (height <= 0) return { lines, choices, offset: 0, pinned: 0, total: 0 };
+  if (height <= 0) return { lines, targets, offset: 0, pinned: 0, total: 0 };
   let scroll = page.scroll;
   const wrap = (text: string) => wrapTextWithAnsi(plain(text), width);
   const wrapOne = (text: string) => wrap(oneLine(text));
@@ -501,8 +502,13 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
       else lines.push(...path);
     }
     const sections = detail?.sections ?? [];
-    const labelWidth = Math.max(0, ...sections.filter(s => !s.markdown).map(s => visibleWidth(s.label)));
+    const labelWidth = Math.max(0, ...sections.filter(s => !s.markdown && !s.heading).map(s => visibleWidth(s.label)));
+    let linkIndex = 0;
     for (const section of sections) {
+      if (section.heading) {
+        lines.push(heading(section.label + " " + section.body));
+        continue;
+      }
       const shownChip = section.chip && framed(section.chip, screen.frame);
       const text = shownChip ? chipColour(theme, shownChip, chipText(shownChip), screen.frame, undefined) : section.markdown ? plain(section.body) : oneLine(section.body);
       if (section.markdown) {
@@ -513,8 +519,21 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
         const prefix = section.label ? theme.fg("muted", section.label.padEnd(labelWidth) + "  ") : "";
         if (section.location) lines.push(...wrapStyledPath(prefix + text));
         else {
-          const hanging = " ".repeat(visibleWidth(prefix));
-          lines.push(...wrapTextWithAnsi(text, Math.max(1, width - hanging.length)).map((line, i) => (i ? hanging : prefix) + line));
+          const start = lines.length;
+          const selected = section.open && page.expanded && choice === undefined && page.readerLink === linkIndex;
+          const margin = selected ? "▌ " : "";
+          const stacked = section.open && visibleWidth(margin + prefix + section.open.id) > width;
+          const hanging = " ".repeat(margin.length + (stacked ? 0 : visibleWidth(prefix)));
+          const parts = wrapTextWithAnsi(text, Math.max(1, width - hanging.length));
+          if (stacked) parts.unshift("");
+          for (const part of parts) {
+            const line = (lines.length === start ? margin + prefix : hanging) + part;
+            lines.push(selected ? theme.bg("selectedBg", truncateToWidth(line, width, "", true)) : line);
+          }
+          if (section.open) {
+            targets.push({ target: { kind: "link", index: linkIndex++ }, start, end: lines.length });
+            if (selected && scroll < 0) scroll = Math.max(0, start - Math.floor((height - pinned.length) / 2));
+          }
         }
       }
     }
@@ -530,7 +549,7 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
         const line = (lines.length === start ? prefix : " ".repeat(prefix.length)) + part;
         lines.push(selected ? heading(line) : line);
       }
-      choices.push({ index: i, start, end: lines.length });
+      targets.push({ target: { kind: "choice", index: i }, start, end: lines.length });
       if (selected && scroll < 0) scroll = Math.max(0, start - Math.floor((height - pinned.length) / 2));
     }
     if (screen.form?.stale) lines.push(...wrap("Changed elsewhere · compare with the current record before editing"));
@@ -544,7 +563,7 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
   if (scroll + room < lines.length) {
     visible[room - 1] = truncateToWidth(visible[room - 1], width - 2, "…") + theme.fg("dim", " ↓");
   }
-  return { lines: [...pinned, ...visible], choices, offset: pinned.length - scroll, pinned: pinned.length, total: pinned.length + lines.length };
+  return { lines: [...pinned, ...visible], targets, offset: pinned.length - scroll, pinned: pinned.length, total: pinned.length + lines.length };
 }
 
 const keyLabels = new Map([
@@ -828,11 +847,12 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
   if (!fits(columns, rows)) return { lines: [cell("Ori · enlarge terminal", columns)], hits };
   const width = columns - 4;
   const muted = (text: string) => theme.fg("borderMuted", text);
-  const { page, form, review, search, menu } = screen;
+  const { page, form, filters, review, search, menu } = screen;
   const { route, list, index } = page;
   const count = (list.rows.length ? index + 1 : 0) + "/" + list.rows.length + (list.nextCursor ? "+" : "");
   const state = !screen.online ? "OFFLINE" : screen.busy ? "Loading…" : count;
   const browsing = !page.expanded && !review && !form && !screen.filters && !search && !menu && screen.choice === undefined;
+  const filtering = !!filters && !review && !form && !search && !menu;
   const { title, button } = scopeTabs(screen, width, columns, state, theme, hits);
   const header = title + " ".repeat(Math.max(0, width - visibleWidth(title) - visibleWidth(state) - 2 - visibleWidth(button)))
     + theme.fg(screen.online ? "muted" : "warning", state) + "  " + theme.fg("accent", button);
@@ -865,56 +885,73 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
     lines.push(...actions.lines);
     while (lines.length < top - 1 + height) lines.push("");
   } else {
-    const sheet = screen.filters ?? form;
     const facets = FILTER_SHEETS.Search!.labels(route);
-    const editor = search ? ["Search" + (facets.length ? "  ·  " + facets.join(" · ") : ""), ...search.render(width)] : !review && sheet ? sheet.render(width, Math.max(2, height - 1)) : [];
+    const editor = search ? ["Search" + (facets.length ? "  ·  " + facets.join(" · ") : ""), ...search.render(width)] : !review && form ? form.render(width, Math.max(2, height - 1)) : [];
     const available = height - editor.length;
     const projects = projectLabels(list.rows, screen.registered);
-    const showList = browsing && (list.rows.length > 0 || !!list.unreadable?.length);
-    const showDetails = (screen.detailsVisible ?? true) || !showList;
+    const showList = (browsing || (filtering && available >= 7)) && (list.rows.length > 0 || !!list.unreadable?.length);
+    const showDetails = filtering || (screen.detailsVisible ?? true) || !showList;
     const split = showList && showDetails && columns >= SPLIT_WIDTH && available >= 2;
     const inner = width - 3;
     const left = split ? Math.min(inner - MIN_READER_WIDTH, Math.max(Math.round(inner * LIST_WIDTH), inner - READING_WIDTH)) : width;
     const project = projects.get(list.rows[index]?.project);
-    const unreadableRoom = split || !showDetails ? available : available - 1;
+    let unreadableRoom = split || !showDetails ? available : available - 1;
     let size = showList && (split || !showDetails) ? available : 0;
-    if (showList && showDetails && !split && available >= 5) {
+    if (filtering && showList && !split) {
+      const sheetHeight = Math.min(filters.naturalHeight(width), Math.max(4, available - 4));
+      size = available - 1 - sheetHeight;
+      unreadableRoom = size;
+    } else if (showList && showDetails && !split && available >= 5) {
       const { titleShown } = listRows(page, theme, projects, left, available - 1, false, unreadableRoom, screen.frame);
       const natural = content(screen, Math.min(READING_WIDTH, width), available, theme, project, titleShown, true).total;
       const reserve = Math.min(Math.max(1, natural), Math.max(2, Math.floor(available / 3)));
       size = available - 1 - reserve;
     }
     const items = listRows(page, theme, projects, left, size, split, unreadableRoom, screen.frame);
-    for (const item of items.placed) {
-      hits.push({ x: 2, y: top + item.at, width: left, height: item.height, target: { kind: "row", index: item.index } });
+    if (browsing) {
+      for (const item of items.placed) {
+        hits.push({ x: 2, y: top + item.at, width: left, height: item.height, target: { kind: "row", index: item.index } });
+      }
+      if (split || !showDetails) hits.push({ x: 2, y: top, width: left, height: available, target: { kind: "list" } });
     }
-    if (split || !showDetails) hits.push({ x: 2, y: top, width: left, height: available, target: { kind: "list" } });
     if (!showDetails) {
       lines.push(...items.lines);
       while (lines.length < top - 1 + available) lines.push("");
     } else {
       const offset = split ? left + 3 : 0;
+      if (filtering && !split) while (items.lines.length < size) items.lines.push("");
       const before = split || !items.lines.length ? 0 : items.lines.length + 1;
       const room = available - before;
-      const readerWidth = Math.min(READING_WIDTH, width - offset);
-      const reader = content(screen, readerWidth, room, theme, project, items.titleShown, page.selectedKey !== undefined && !list.rows.length);
       const x = offset + 2;
       const y = top + before;
-      for (const choice of reader.choices) {
-        const start = Math.max(reader.pinned, reader.offset + choice.start);
-        const end = Math.min(room, reader.offset + choice.end);
-        if (start < end && !form && !screen.filters && !search) {
-          hits.push({ x, y: y + start, width: readerWidth, height: end - start, target: { kind: "choice", index: choice.index } });
+      let panel: string[];
+      if (filtering) {
+        const sheet = filters.renderPanel(width - offset, room);
+        panel = sheet.lines;
+        for (const field of sheet.fieldHits) {
+          hits.push({ x, y: y + field.y, width: width - offset, height: 1, target: { kind: "field", index: field.index } });
         }
+      } else {
+        const readerWidth = Math.min(READING_WIDTH, width - offset);
+        const pending = !screen.detail && screen.busy;
+        const reader = content(screen, readerWidth, room, theme, project, items.titleShown, pending || (page.selectedKey !== undefined && !list.rows.length));
+        panel = reader.lines;
+        for (const range of reader.targets) {
+          const { target } = range;
+          if (form || screen.filters || search || review || (target.kind === "link" && screen.choice !== undefined)) continue;
+          const start = Math.max(reader.pinned, reader.offset + range.start);
+          const end = Math.min(room, reader.offset + range.end);
+          if (start < end) hits.push({ x, y: y + start, width: target.kind === "link" ? width - offset : readerWidth, height: end - start, target });
+        }
+        if (room) hits.push({ x, y, width: width - offset, height: room, target: { kind: "reader" } });
       }
-      if (room) hits.push({ x, y, width: width - offset, height: room, target: { kind: "reader" } });
       if (split) {
         for (let i = 0; i < available; i++) {
-          lines.push(truncateToWidth(items.lines[i] ?? "", left, "", true) + muted(" │ ") + (reader.lines[i] ?? ""));
+          lines.push(truncateToWidth(items.lines[i] ?? "", left, "", true) + muted(" │ ") + (panel[i] ?? ""));
         }
       } else {
         if (items.lines.length) lines.push(...items.lines, rule);
-        lines.push(...reader.lines);
+        lines.push(...panel);
         while (lines.length < top - 1 + available) lines.push("");
         lines.push(...editor);
       }

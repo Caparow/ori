@@ -992,7 +992,7 @@ test("detail lays out next step, assignee, acceptance, links and logs", async t 
   const row = id => rows.find(item => item.id === id);
   const sections = async id => (await inspect(watched, row(id), false)).sections;
   const detail = await sections(root.id);
-  assert.deepEqual(detail.map(section => section.label), ["Assignee", "Next step", "Description", "Acceptance", "Blocks", "Log", "Timeline", "Timeline"]);
+  assert.deepEqual(detail.map(section => section.label), ["Assignee", "Next step", "Description", "Acceptance", "Subtasks", "Subtask", "Links", "Blocks", "Log", "Timeline", "Timeline"]);
   assert.equal(detail.find(section => section.label === "Blocks").body, other.id);
   assert.equal(detail.find(section => section.label === "Log").body, text);
   const blocked = (await sections(other.id)).find(section => section.label === "Blocked by");

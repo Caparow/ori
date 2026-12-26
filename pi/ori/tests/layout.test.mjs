@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { render } from "../dist/ui/render.js";
+import { FILTER_SHEETS } from "../dist/ui/filters.js";
+import { FilterForm } from "../dist/ui/form.js";
 import { fakeTheme, SELECTION } from "./ui-support.mjs";
 import { initialRoute } from "../dist/ui/browse.js";
 import { FLOW_GLYPHS, FLOW_ROLES, STATUS_GLYPHS, STATUS_ROLES, flowChip, statusChip } from "../dist/ui/vocabulary.js";
@@ -19,6 +21,10 @@ function tasks() {
     page: { route: { ...initialRoute(undefined), view: "Tasks" }, list: { rows, warnings: [] }, index: 0, scroll: 0, expanded: false },
     online: true, busy: false, frame: undefined, message: "", footer: ["↵ detail", "? actions", "⎋ close"],
   };
+}
+
+function taskFilters(screen) {
+  return new FilterForm(fakeTheme("plain"), FILTER_SHEETS.Tasks.open(screen.page.route));
 }
 
 function frame(screen, width, height) {
@@ -245,6 +251,22 @@ test("child progress stays beside a truncated title", () => {
   }
 });
 
+test("a long section label cannot hide a focused reference at 24 columns", () => {
+  const screen = tasks();
+  screen.page.expanded = true;
+  screen.page.readerLink = 0;
+  screen.page.scroll = -1;
+  const open = { kind: "subtask", id: "ORI-T-7", title: "Landing", project: screen.page.list.rows[0].project };
+  screen.detail = { sections: [
+    { label: "Working revision", body: "r2" },
+    { label: "Subtask", body: open.id + "  " + open.title, open },
+  ] };
+  const panel = frame(screen, 24, 20);
+  assert.deepEqual(panel.at("▌ Subtask"), { kind: "link", index: 0 });
+  assert.deepEqual(panel.at(open.id), { kind: "link", index: 0 });
+  assert.deepEqual(panel.at(open.title), { kind: "link", index: 0 });
+});
+
 test("a wrapped section value continues under its value", () => {
   const screen = tasks();
   screen.detail = { sections: [{ label: "Waiting for", body: "await: access-code  Need the access code from the harbour master before the crew can sail" }] };
@@ -273,7 +295,7 @@ test("scope bar pins projects, opens either group of hidden tabs and reserves it
   const folded = frame(screen, 24, 16);
   assert(!folded.hits.some(hit => hit.target.kind === "scope"));
   for (const modal of [
-    { form: { render: () => [] } }, { filters: { render: () => [] } },
+    { form: { render: () => [] } }, { filters: taskFilters(screen) },
     { menu: { items: [], index: 0 } }, { search: { render: () => [] } },
     { review: { project: screen.page.route.project, review: [] } }, { choice: 0 },
   ]) {
@@ -404,9 +426,18 @@ test("hidden details give browsing a full-width list but leave empty and modal c
     assert(!panel.hits.some(hit => ["reader", "choice"].includes(hit.target.kind)));
   }
   assert(frame({ ...screen, page: { ...screen.page, list: { rows: [], warnings: [] } } }, 80, 24).rows.some(row => row.includes("No items in this view")));
-  for (const modal of [{ form: { render: () => ["Edit task"] } }, { filters: { render: () => ["Filters"] } }]) {
-    const panel = frame({ ...screen, ...modal }, 80, 24);
-    assert.deepEqual(panel.at("Selected task details"), { kind: "reader" });
+  const edit = frame({ ...screen, form: { render: () => ["Edit task"] } }, 80, 24);
+  assert.deepEqual(edit.at("Selected task details"), { kind: "reader" });
+  for (const width of [100, 80]) {
+    const panel = frame({ ...screen, filters: taskFilters(screen) }, width, 24);
+    assert.equal(panel.at("Inspect the harbour"), undefined);
+    assert.deepEqual(panel.at("Top-level only"), { kind: "field", index: 3 });
+    assert(!panel.hits.some(hit => ["row", "list", "reader"].includes(hit.target.kind)));
+    assert(!panel.rows.some(line => line.includes("Selected task details")));
+    const fields = panel.hits.filter(hit => hit.target.kind === "field");
+    assert.equal(fields.length, 4);
+    assert(fields.every(hit => hit.width === (width === 100 ? 46 : 76)));
+    assert.equal(panel.rows[4][50] === "│", width === 100);
   }
   const review = frame({ ...screen, review: { review: ["Change due date"], project: "/workspace/harbour" } }, 80, 24);
   assert.deepEqual(review.at("Change due date"), { kind: "reader" });

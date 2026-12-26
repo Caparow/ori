@@ -1,14 +1,14 @@
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { Input, Key, matchesKey, parseKey, ScrollView, type TuiMouseEvent, type TUI } from "@earendil-works/pi-tui";
 import { input, ProjectService, READ_RETRY_MS, Refusal, transient, type Clients } from "ori-api";
-import { browse, inspect, REGISTER_ROW_TITLE, UNREADABLE_TAB, moveTargets, projectName, scopeProject, viewLabel, tabAttention, unreadableProjects, workspaceAttention, initialRoute, NO_TASK_FILTERS, viewTabs, type Detail, type Route, type Row, type View } from "./browse.js";
-import { accepts, adoptRevision, canEdit, draftKey, previousDraft, moveDraft, registerDraft, saveCopyDraft, review, stageChoice, startDraft, type Action, type Draft, type FieldSet, type Submission, type WorkbenchSession } from "./edit.js";
-import { Form } from "./form.js";
+import { browse, inspect, REGISTER_ROW_TITLE, UNREADABLE_TAB, moveTargets, projectName, scopeProject, viewLabel, tabAttention, unreadableProjects, workspaceAttention, initialRoute, NO_TASK_FILTERS, viewTabs, type Detail, type ReaderLink, type Route, type Row, type View } from "./browse.js";
+import { accepts, adoptRevision, canEdit, draftKey, previousDraft, moveDraft, registerDraft, saveCopyDraft, review, stageChoice, startDraft, type Action, type Draft, type Submission, type WorkbenchSession } from "./edit.js";
+import { FilterForm, Form } from "./form.js";
 import { FILTER_SHEETS } from "./filters.js";
 import { join } from "node:path";
 import { describe } from "./ledger.js";
 import { registrationDefault } from "./register.js";
-import { clampIndex, cycle, FLOW_MOTIONS, DECISION_SEGMENTS, FLOW_SEGMENTS, TASK_SEGMENTS, editable, nextSegment, previousSegment, revisionLabel, shortestSuffixes } from "./vocabulary.js";
+import { clampIndex, cycle, EMPTY_CHIP, FLOW_MOTIONS, DECISION_SEGMENTS, FLOW_SEGMENTS, TASK_SEGMENTS, editable, nextSegment, previousSegment, revisionLabel, shortestSuffixes } from "./vocabulary.js";
 import { fits, render, type ActionHint, type Page, type Hit, type Target, type Presentation } from "./render.js";
 
 export { createWorkbenchSession, type WorkbenchSession } from "./edit.js";
@@ -90,7 +90,7 @@ export function createWorkbench(host: WorkbenchOptions) {
   let detail: Detail | undefined;
   let form: Form | undefined;
   let choice: number | undefined;
-  let filters: Form<FieldSet> | undefined;
+  let filters: FilterForm | undefined;
   let search: Input | undefined;
   let palette: { input: Input; tasks: Command[]; index: number } | undefined;
   let staged: Submission | undefined;
@@ -98,11 +98,13 @@ export function createWorkbench(host: WorkbenchOptions) {
   let message = "";
   let stale = false;
   let menu: { index: number; items: Command[]; target?: string } | undefined;
-  let previousWidth = 0;
-  let previousHeight = 0;
+  let lastWidth = 0;
+  let lastHeight = 0;
+  let invalidated = true;
 
   const current = () => page.list.rows[page.index];
   const task = () => detail?.record?.task;
+  const readerLinks = () => detail?.sections.flatMap(section => section.open ? [section.open] : []) ?? [];
   let hits: Hit[] = [];
   let hints: Hint[] = [];
   let pressed: number | undefined;
@@ -121,6 +123,7 @@ export function createWorkbench(host: WorkbenchOptions) {
   function reconcile(next: Detail | undefined) {
     const prior = task();
     detail = next;
+    if (page.readerLink !== undefined && page.readerLink >= readerLinks().length) page.readerLink = undefined;
     const latest = task();
     if (prior && (!latest || prior.revision !== latest.revision || !(form ? accepts(form.draft.action, latest) : canEdit(latest)))) {
       if (form?.draft.task) {
@@ -202,6 +205,7 @@ export function createWorkbench(host: WorkbenchOptions) {
         page.list = result;
         if (current()?.key !== targetKey) {
           detail = undefined;
+          page.readerLink = undefined;
           page.scroll = 0;
         }
         page.selectedKey = undefined;
@@ -307,6 +311,7 @@ export function createWorkbench(host: WorkbenchOptions) {
   function back() {
     if (page.expanded && !page.pinned) {
       page.expanded = false;
+      page.readerLink = undefined;
       page.scroll = page.listScroll ?? 0;
       if (current()?.target.kind === "event") {
         message = "";
@@ -324,6 +329,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (delta === 1 && next === page.index && page.list.nextCursor) return older();
     if (next === page.index) return;
     page.index = next;
+    page.readerLink = undefined;
     page.scroll = 0;
     detail = undefined;
     message = "";
@@ -338,6 +344,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const options = detail?.record?.options;
     if (!options || index < 0 || index >= options.length) return;
     choice = index;
+    page.readerLink = undefined;
     page.scroll = -1;
     message = "";
   }
@@ -617,6 +624,11 @@ export function createWorkbench(host: WorkbenchOptions) {
     open(next);
   }
 
+  function openReaderLink({ project, id, title }: ReaderLink) {
+    inspectTask({ project, id, title, key: JSON.stringify([project, id]), target: { kind: "task" },
+      depth: 0, context: false, state: "", chip: EMPTY_CHIP, flow: undefined });
+  }
+
   function supportsWrites() {
     const { view } = page.route;
     return view === "Needs you" || view === "Tasks" || view === "Decisions";
@@ -636,9 +648,11 @@ export function createWorkbench(host: WorkbenchOptions) {
     } else if (!page.expanded) {
       page.listScroll = page.scroll;
       page.expanded = true;
+      page.readerLink = undefined;
       page.scroll = 0;
       if (item.target.kind === "event") void load("detail", 0);
-    } else if (opensTask(item)) inspectTask(item);
+    } else if (page.readerLink !== undefined) openReaderLink(readerLinks()[page.readerLink]);
+    else if (opensTask(item)) inspectTask(item);
     else back();
   }
 
@@ -710,9 +724,9 @@ export function createWorkbench(host: WorkbenchOptions) {
     const route = page.route;
     const picker = route.view === "Projects";
     if (picker && item?.target.kind !== "register") add("Project", "", "Register project…", startRegister);
-    if (item) {
+    if (item && (page.readerLink === undefined || detail)) {
       const label = picker ? (item.target.kind === "register" ? REGISTER_ROW_TITLE : "Use project") : !page.expanded ? "Open detail"
-        : opensTask(item) ? "Open task" : "Back to list";
+        : page.readerLink !== undefined ? "Open link" : opensTask(item) ? "Open task" : "Back to list";
       add("Open", "Enter", label, () => activate(item));
     }
     if (!picker) {
@@ -749,7 +763,7 @@ export function createWorkbench(host: WorkbenchOptions) {
         const sheet = FILTER_SHEETS[route.view];
         if (sheet) {
           add("Filter", "f", sheet.heading, () => {
-            filters = new Form(tui, theme, sheet.open(route));
+            filters = new FilterForm(theme, sheet.open(route));
           });
           if (sheet.resettable(route)) {
             add("Filter", "", "Clear filters", () => {
@@ -818,9 +832,18 @@ export function createWorkbench(host: WorkbenchOptions) {
       if (key === "left") key = "backspace";
       if (key === "right") key = "enter";
     } else if (page.expanded) {
+      if (key === "[" || key === "]") {
+        const count = readerLinks().length;
+        if (count) {
+          const step = key === "]" ? 1 : -1;
+          page.readerLink = cycle(page.readerLink ?? (step === 1 ? -1 : 0), step, count);
+          page.scroll = -1;
+        }
+        return;
+      }
       if (key === "left") key = "backspace";
       if (key === "right") {
-        if (!selection || !opensTask(selection)) return;
+        if (!selection || (page.readerLink === undefined && !opensTask(selection))) return;
         key = "enter";
       }
     } else if (key === "left" || key === "right") {
@@ -888,10 +911,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (palette) return [["↵ run", INPUT.enter], upHint, downHint, leave, close];
     if (menu) return [upHint, downHint, ["→/↵ run", INPUT.enter], ["← back", INPUT.f1], close];
     if (search) return [["↵ search", INPUT.enter], leave, close];
-    if (filters) {
-      const reset: Hint[] = FILTER_SHEETS[page.route.view]?.reset ? [["⌃R reset", INPUT.ctrlR]] : [];
-      return [["⌃S apply", INPUT.ctrlS], ...reset, ["⇥ field", INPUT.tab], leave, close];
-    }
+    if (filters) return [["⌃S apply", INPUT.ctrlS], ["⌃R reset", INPUT.ctrlR], ["⇥ field", INPUT.tab], leave, close];
     if (abandoning) return [["⌃S abandon", INPUT.ctrlS], cancel, close];
     if (staged === session.uncertain && staged) return [["⌃S retry", INPUT.ctrlS], ["d abandon", "d"], cancel, close];
     if (staged) return [["⌃S confirm", INPUT.ctrlS], ["←/⌫ back", INPUT.backspace], close];
@@ -910,7 +930,10 @@ export function createWorkbench(host: WorkbenchOptions) {
     else {
       if (page.expanded) {
         const item = current();
-        if (item && opensTask(item)) hints.push(["→/↵ task", INPUT.enter]);
+        if (readerLinks().length) {
+          hints.push(["] next link", "]"], ["[ prev link", "["]);
+          if (page.readerLink !== undefined) hints.push(["→/↵ open", INPUT.enter]);
+        } else if (item && opensTask(item)) hints.push(["→/↵ task", INPUT.enter]);
         hints.push(pageUpHint, pageDownHint);
       } else {
         if (current()) hints.push(["↵ detail", INPUT.enter]);
@@ -946,7 +969,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (disposed) return;
     if (matchesKey(data, Key.escape)) return host.done();
     if (matchesKey(data, Key.f4)) return host.toggleSize();
-    if (write || !fits(previousWidth, Math.min(previousHeight, tui.terminal.rows))) return;
+    if (write || invalidated || !fits(lastWidth, Math.min(lastHeight, tui.terminal.rows))) return;
     try {
       if (menu) navigate(data);
       else if (search) {
@@ -960,8 +983,10 @@ export function createWorkbench(host: WorkbenchOptions) {
       else if (filters) {
         const sheet = FILTER_SHEETS[page.route.view]!;
         if (matchesKey(data, Key.f2)) filters = undefined;
-        else if (matchesKey(data, Key.ctrl("r")) && sheet.reset) sheet.reset(filters.draft);
-        else if (matchesKey(data, Key.ctrl("s"))) {
+        else if (matchesKey(data, Key.ctrl("r"))) {
+          sheet.reset(filters.draft);
+          filters.syncEditors();
+        } else if (matchesKey(data, Key.ctrl("s"))) {
           sheet.apply(page.route, filters.draft);
           filters = undefined;
           page.index = 0;
@@ -969,7 +994,7 @@ export function createWorkbench(host: WorkbenchOptions) {
           refresh();
         } else filters.handleInput(data);
       } else if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
-        const delta = Math.max(1, Math.floor(previousHeight / PAGE_SCROLL_DIVISOR));
+        const delta = Math.max(1, Math.floor(lastHeight / PAGE_SCROLL_DIVISOR));
         const step = matchesKey(data, Key.pageUp) ? -delta : delta;
         if (!session.detailsVisible && !page.expanded && !form && !staged && choice === undefined) move(step);
         else page.scroll = Math.max(0, page.scroll + step);
@@ -1000,8 +1025,10 @@ export function createWorkbench(host: WorkbenchOptions) {
       return handleInput(INPUT.enter);
     }
     if (target.kind === "choice" && (choice !== undefined || actions().some(item => item.key === "o"))) choose(target.index);
+    if (target.kind === "link" && !staged && choice === undefined) openReaderLink(readerLinks()[target.index]);
     if (target.kind === "tab") openView(viewTabs(scopeProject(page.route))[target.index]);
-    if (target.kind === "row") {
+    if (target.kind === "field" && filters) filters.activateField(target.index);
+    if (target.kind === "row" && !filters) {
       if (target.index === page.index) return handleInput(INPUT.enter);
       move(target.index - page.index);
     }
@@ -1011,8 +1038,9 @@ export function createWorkbench(host: WorkbenchOptions) {
   function wheel(target: Target, delta: number) {
     if (write) return;
     if (menu || choice !== undefined) return handleInput(delta > 0 ? INPUT.down : INPUT.up);
-    if (target.kind === "row" || target.kind === "list") move(Math.sign(delta));
-    else if (target.kind === "reader" || target.kind === "choice") page.scroll = Math.max(0, page.scroll + delta);
+    if (filters && target.kind === "field") return handleInput(delta > 0 ? INPUT.down : INPUT.up);
+    if (!filters && (target.kind === "row" || target.kind === "list")) move(Math.sign(delta));
+    else if (target.kind === "reader" || target.kind === "choice" || target.kind === "link") page.scroll = Math.max(0, page.scroll + delta);
     redraw();
   }
 
@@ -1040,8 +1068,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     let mounted = true;
     let allocated: number | undefined;
     function invalidate() {
-      previousWidth = 0;
-      previousHeight = 0;
+      invalidated = true;
       clearHits();
     }
     invalidate();
@@ -1051,12 +1078,13 @@ export function createWorkbench(host: WorkbenchOptions) {
     };
     function paint(width: number, rows: number) {
       if (!mounted || disposed) return [];
-      if (previousWidth !== width || previousHeight !== rows) {
+      if (lastWidth !== width || lastHeight !== rows) {
         pressed = undefined;
-        if (choice !== undefined) page.scroll = -1;
+        if (choice !== undefined || page.readerLink !== undefined) page.scroll = -1;
       }
-      previousWidth = width;
-      previousHeight = rows;
+      lastWidth = width;
+      lastHeight = rows;
+      invalidated = false;
       hints = footer();
       invalidateView = invalidate;
       syncClock(true);

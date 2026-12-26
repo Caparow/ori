@@ -354,6 +354,24 @@ const CASES = [
   } },
 ];
 
+test("Tasks and Timeline filter reset hints reset only the draft", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Harbour", { status: "in-progress" });
+  const view = ui(t, fx);
+  await view.ready("Harbour");
+  for (const key of ["4", "3"]) {
+    view.send(key);
+    await view.ready("f filter");
+    view.send("f");
+    const original = view.pane.render(WIDE);
+    view.send(right);
+    assert.notDeepEqual(view.pane.render(WIDE), original);
+    click(view.pane, "⌃R reset", COLUMN_FIRST);
+    assert.deepEqual(view.pane.render(WIDE), original);
+    view.send(f2);
+  }
+});
+
 async function searchFilters(view) {
   await openTasks(view);
   view.send("/", ..."Plain", enter);
