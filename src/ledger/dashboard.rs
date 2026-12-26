@@ -37,6 +37,7 @@ struct TaskCounts {
 struct Attention {
     counts: TaskCounts,
     reviews: Vec<Value>,
+    reviews_total: u64,
     blocked: Vec<Value>,
     in_progress: Vec<Value>,
     needs_input: Vec<Value>,
@@ -49,8 +50,8 @@ impl Attention {
         let flow_join = work::CURRENT_FLOW_JOIN;
         // Carry the root through the active tree once. A closed or archived ancestor
         // removes its entire branch from the queue, including any unanswered questions.
-        let (roots, needing, open_decisions, running_flows, waiting_flows, states, rows, reviews):
-            (u64, u64, u64, u64, u64, String, String, String) = db.prepare_cached(&format!("
+        let (roots, needing, open_decisions, running_flows, waiting_flows, states, rows, reviews, reviews_total):
+            (u64, u64, u64, u64, u64, String, String, String, u64) = db.prepare_cached(&format!("
             WITH RECURSIVE active(id,parent,root,kind,status) AS MATERIALIZED (
                 SELECT n.id,n.parent,n.id,n.kind,n.current_status FROM work_nodes n
                 WHERE n.parent=0 AND NOT n.archived AND n.current_status<>'closed'
@@ -66,12 +67,18 @@ impl Attention {
                 SELECT a.status,count(*) n,sum(a.parent=0) roots,count(needs.id) needing
                 FROM active a LEFT JOIN needs ON needs.id=a.id
                 WHERE a.kind<>'decision' GROUP BY a.status
-            ), blockers(target,total) AS (
-                SELECT coalesce(f.target,a.parent), count(*) FROM active a
-                JOIN work_nodes n ON n.id=a.id LEFT JOIN task_affected f ON f.owner=a.id
+            ), gates(id) AS (
+                SELECT a.id FROM active a JOIN work_nodes n ON n.id=a.id
+                WHERE a.kind<>'decision' AND json_extract(n.data,'$.review') IS NOT NULL
+            ), blocks(finding,id) AS (
+                SELECT a.id,t.id FROM active a JOIN work_nodes n ON n.id=a.id
+                LEFT JOIN task_affected f ON f.owner=a.id
+                JOIN active t ON t.id=coalesce(f.target,a.parent)
                 WHERE a.kind IN ('defect','backlog_item') AND json_extract(n.data,'$.finding.blocking')=1
                   AND json_extract(n.data,'$.finding.status') IS NOT 'Closed'
-                GROUP BY coalesce(f.target,a.parent)
+                UNION ALL SELECT b.finding,n.parent FROM blocks b JOIN work_nodes n ON n.id=b.id WHERE n.parent<>0
+            ), blockers(target,total) AS (
+                SELECT id,count(*) FROM blocks GROUP BY id
             ), selected(section,id,root) AS (
                 SELECT 'blocked',id,root FROM (SELECT id,root FROM active WHERE kind<>'decision' AND status='blocked' ORDER BY id LIMIT ?1)
                 UNION ALL SELECT 'in_progress',id,root FROM (SELECT id,root FROM active WHERE kind<>'decision' AND status='in-progress' ORDER BY id LIMIT ?1)
@@ -89,11 +96,12 @@ impl Attention {
                     'severity',{severity},'root',json_object('id',r.public_id,'title',substr(json_extract(root.data,'$.title'),1,512))) ORDER BY s.id)
                     FROM selected s JOIN work_nodes n ON n.id=s.id {flow_join} JOIN task_ids i ON i.owner=s.id
                     JOIN work_nodes root ON root.id=s.root JOIN task_ids r ON r.owner=s.root),
-                   (SELECT json_group_array(json_object('task_id',i.public_id,'title',json_extract(n.data,'$.title'),
+                   (SELECT json_group_array(json_object('task_id',i.public_id,'title',substr(json_extract(n.data,'$.title'),1,512),
                        'review',json_extract(n.data,'$.review'),'open_blocking_findings',coalesce(b.total,0)) ORDER BY a.id)
-                    FROM active a JOIN work_nodes n ON n.id=a.id JOIN task_ids i ON i.owner=a.id
-                    LEFT JOIN blockers b ON b.target=a.id
-                    WHERE a.kind<>'decision' AND json_extract(n.data,'$.review') IS NOT NULL)", severity = work::severity("n.data")))?.query_row([limit], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
+                    FROM (SELECT id FROM gates ORDER BY id LIMIT ?1) a
+                    JOIN work_nodes n ON n.id=a.id JOIN task_ids i ON i.owner=a.id
+                    LEFT JOIN blockers b ON b.target=a.id),
+                   (SELECT count(*) FROM gates)", severity = work::severity("n.data")))?.query_row([limit], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)))?;
         let states: BTreeMap<String, u64> = serde_json::from_str(&states)?;
         let blocked = states.get("blocked").copied().unwrap_or(0);
         result.counts = TaskCounts {
@@ -107,13 +115,14 @@ impl Attention {
             attention: open_decisions + blocked + waiting_flows,
             states,
         };
+        result.reviews_total = reviews_total;
         result.reviews = serde_json::from_str(&reviews)?;
         for gate in &mut result.reviews {
             gate["project"] = project.into();
-            work::flatten_review(gate);
+            work::flatten_review_summary(gate);
         }
         for mut row in serde_json::from_str::<Vec<Value>>(&rows)? {
-            work::flatten_review(&mut row);
+            work::flatten_review_summary(&mut row);
             row["project"] = project.into();
             match row
                 .as_object_mut()
@@ -135,7 +144,7 @@ impl Attention {
     }
 
     fn combine(&mut self, other: Self, limit: usize) {
-        self.reviews.extend(other.reviews);
+        self.reviews_total += other.reviews_total;
         self.counts.open_tasks += other.counts.open_tasks;
         self.counts.blocked += other.counts.blocked;
         self.counts.in_progress += other.counts.in_progress;
@@ -148,6 +157,7 @@ impl Attention {
             *self.counts.states.entry(status).or_default() += count;
         }
         for (to, from) in [
+            (&mut self.reviews, other.reviews),
             (&mut self.blocked, other.blocked),
             (&mut self.in_progress, other.in_progress),
             (&mut self.needs_input, other.needs_input),
@@ -158,6 +168,7 @@ impl Attention {
 
     fn write(self, result: &mut Value, questions: Vec<Value>) {
         result["more"] = json!({
+            "reviews": self.reviews_total > self.reviews.len() as u64,
             "blocked": self.counts.blocked > self.blocked.len() as u64,
             "in_progress": self.counts.in_progress > self.in_progress.len() as u64,
             "needs_input": self.counts.needs_input > self.needs_input.len() as u64,

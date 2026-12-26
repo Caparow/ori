@@ -110,6 +110,7 @@ pub(crate) enum Kind {
     Text,
     Path,
     Nullable,
+    NullableEnum(&'static [&'static str]),
     Range(u64, u64),
     Bool,
     List,
@@ -133,7 +134,10 @@ impl Field {
         self
     }
     const fn change(mut self) -> Self {
-        self.kind = Kind::Nullable;
+        self.kind = match self.kind {
+            Kind::Enum(values) => Kind::NullableEnum(values),
+            _ => Kind::Nullable,
+        };
         self.optional()
     }
     const fn form(mut self, form: Form) -> Self {
@@ -183,8 +187,8 @@ impl Field {
         let mut p = match self.kind {
             String => json!({"type":"string"}),
             Text | Path => json!({"type":"string","minLength":1}),
-            Nullable if self.name == "verdict" => {
-                json!({"anyOf":[{"enum":crate::vocabulary::REVIEW_VERDICTS},{"type":"null"}]})
+            NullableEnum(values) => {
+                json!({"anyOf":[{"enum":values},{"type":"null"}]})
             }
             Nullable => json!({"type":["string","null"]}),
             Bool => json!({"type":"boolean"}),
@@ -215,15 +219,11 @@ impl Field {
             Path => v
                 .as_str()
                 .is_some_and(|p| std::path::Path::new(p).is_absolute()),
-            Nullable if self.name == "verdict" => {
-                v.is_null()
-                    || v.as_str()
-                        .is_some_and(|s| crate::vocabulary::REVIEW_VERDICTS.contains(&s))
-            }
+            NullableEnum(_) if v.is_null() => true,
             Nullable => v.is_null() || v.is_string(),
             Bool => v.is_boolean(),
             Range(lo, hi) => v.as_u64().is_some_and(|n| (lo..=hi).contains(&n)),
-            Enum(values) => v.as_str().is_some_and(|s| values.contains(&s)),
+            Enum(values) | NullableEnum(values) => v.as_str().is_some_and(|s| values.contains(&s)),
             List => v.as_array().is_some_and(|a| a.iter().all(text)),
             EnumList(values) => v.as_array().is_some_and(|a| {
                 a.iter()
@@ -234,7 +234,7 @@ impl Field {
         };
         if !correct {
             match self.kind {
-                Enum(values) | EnumList(values) => {
+                Enum(values) | NullableEnum(values) | EnumList(values) => {
                     bail!("invalid {}: expected {}", self.name, values.join(", "))
                 }
                 Author => bail!(
@@ -284,10 +284,7 @@ fn flow_schema(name: &str) -> Value {
     match name {
         "flow_pass_assert_idle" => fields["idle"] = json!({"const":true}),
         "flow_budget_adopt" | "flow_pass_reserve" | "flow_pass_finish" => {
-            if name == "flow_pass_finish" {
-                fields["task_revision"] = integer.clone();
-            }
-            fields["revision"] = integer;
+            fields["revision"] = integer.clone();
             fields["receipt"] = text.clone();
             fields["key"] = if name == "flow_budget_adopt" {
                 json!({"type":"null"})
@@ -313,7 +310,7 @@ fn flow_schema(name: &str) -> Value {
             if name == "flow_status" {
                 fields["budget_revision"] = integer.clone();
                 let mut budget = totals;
-                budget["open"] = integer;
+                budget["open"] = integer.clone();
                 fields["budget"] = json!({"type":["object","null"],"required":["adopted","used","cap","deadline","open"],"properties":budget});
                 fields["since"] = nullable.clone();
             } else {
@@ -325,6 +322,10 @@ fn flow_schema(name: &str) -> Value {
     if state {
         fields["previous_state"] = text;
         fields["continuations"] = continuations_schema();
+    }
+    // Receipts recorded before this field existed replay without it.
+    if name == "flow_pass_finish" {
+        fields["task_revision"] = integer;
     }
     json!({"type":"object","properties":fields,"required":required})
 }
@@ -428,6 +429,7 @@ impl Output {
                 "blocked",
                 "in_progress",
                 "needs_input",
+                "reviews",
                 "recent",
                 "priority_items",
                 "last_activity_at",
@@ -509,6 +511,21 @@ impl Output {
                 json!({"type":"object","properties":{"author":{"type":"object"}}});
         }
         if matches!(self, Dashboard) {
+            let flags = [
+                "reviews",
+                "blocked",
+                "in_progress",
+                "needs_input",
+                "decisions_open",
+            ];
+            let properties: Map<_, _> = flags
+                .iter()
+                .map(|k| (k.to_string(), json!({"type":"boolean"})))
+                .collect();
+            props.insert(
+                "more".into(),
+                json!({"type":"object","properties":properties,"required":flags}),
+            );
             props.insert(
                 "reviews".into(),
                 json!({"type":"array","items":{"type":"object"}}),
@@ -816,4 +833,53 @@ impl Operation {
         }
         Ok(())
     }
+}
+
+#[test]
+fn task_update_validates_nullable_verdict() -> Result<()> {
+    let op = lookup("task_update")?;
+    let mut args =
+        json!({"project":"/project","task":"A","author":{"kind":"owner"},"verdict":"bogus"});
+    let error = op.validate(args.as_object().unwrap()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid verdict: expected pass, fail, changes_requested, blocked"
+    );
+    args["verdict"] = Value::Null;
+    op.validate(args.as_object().unwrap())
+}
+
+#[test]
+fn pass_finish_receipts_without_a_task_revision_match_the_output_schema() {
+    let schema = Output::Flow.schema("flow_pass_finish");
+    assert_eq!(schema["properties"]["task_revision"]["type"], "integer");
+    assert!(
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("task_revision"))
+    );
+}
+
+#[test]
+fn project_status_output_schema_declares_the_more_flags_and_reviews() {
+    let schema = Output::Dashboard.schema("project_status");
+    for flag in [
+        "reviews",
+        "blocked",
+        "in_progress",
+        "needs_input",
+        "decisions_open",
+    ] {
+        assert_eq!(
+            schema["properties"]["more"]["properties"][flag]["type"], "boolean",
+            "{flag}"
+        );
+    }
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("reviews"))
+    );
 }

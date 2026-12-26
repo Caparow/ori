@@ -1114,3 +1114,24 @@ fn finish_handoff_is_atomic_and_keyless_replay_is_inert() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn flow_receipts_only_include_task_revision_on_finish() -> Result<()> {
+    let mut db = fixture()?;
+    let task = add(&mut db, "task", None, "Review")?;
+    let args = json!({"task":task,"author":{"kind":"owner"},"key":"review","assignment":"Inspect","used":0});
+    let adopt = invoke(&mut db, "flow_budget_adopt", args.clone())?;
+    invoke(&mut db, "flow_start", args.clone())?;
+    let reserve = invoke(&mut db, "flow_pass_reserve", args)?;
+    let finish = invoke(
+        &mut db,
+        "flow_pass_finish",
+        json!({"task":task,"author":{"kind":"owner"},"key":"review","outcome":"Reviewed"}),
+    )?;
+    assert_eq!(
+        [adopt.get("task_revision"), reserve.get("task_revision")],
+        [None, None]
+    );
+    assert!(finish.get("task_revision").is_some());
+    Ok(())
+}

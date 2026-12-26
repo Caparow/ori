@@ -8,8 +8,8 @@ pub(crate) mod tags;
 pub(in crate::ledger) mod tasks;
 pub(super) mod transfer;
 pub(super) use records::{
-    CURRENT_FLOW_JOIN, FLOW_COLUMNS, flatten_review, log_reply, read_summary_columns,
-    summary_columns, text_matches, tree_context,
+    CURRENT_FLOW_JOIN, FLOW_COLUMNS, flatten_review, flatten_review_summary, log_reply,
+    read_summary_columns, summary_columns, text_matches, tree_context,
 };
 pub(super) mod status;
 

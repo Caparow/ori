@@ -1,7 +1,7 @@
 use super::*;
 use crate::ledger::native;
 use crate::operations::TASK_LIMIT_MAX;
-use crate::vocabulary::{REVIEW_FIELDS, REVIEW_VERDICTS};
+use crate::vocabulary::{REVIEW_FIELDS, REVIEW_TEXT_CHARS, REVIEW_VERDICTS};
 
 const PAGE: usize = 64;
 const EXCERPT: usize = 4096;
@@ -51,7 +51,7 @@ pub(in crate::ledger) fn read_summary_columns(
     item["tags"] = serde_json::from_str(r.get_ref(first + 9)?.as_str()?)?;
     if let Some(raw) = r.get::<_, Option<String>>(first + 10)? {
         item["review"] = serde_json::from_str(&raw)?;
-        flatten_review(item);
+        flatten_review_summary(item);
     }
     Ok(())
 }
@@ -527,6 +527,25 @@ pub(in crate::ledger) fn flatten_review(item: &mut Value) {
     }
 }
 
+pub(in crate::ledger) fn flatten_review_summary(item: &mut Value) {
+    if let Some(review) = item["review"].as_object_mut() {
+        for value in review.values_mut() {
+            if let Value::String(text) = value
+                && let Some((end, _)) = text.char_indices().nth(REVIEW_TEXT_CHARS)
+            {
+                text.truncate(end);
+            }
+        }
+    }
+    flatten_review(item);
+}
+
+fn clears_review(key: &str, value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| text.is_empty() || key != "verdict" && text.trim().is_empty())
+}
+
 fn review_patch(data: &mut Value, args: &Value, decision: bool, clearable: bool) -> Result<()> {
     for key in REVIEW_FIELDS {
         let Some(value) = args.get(key) else { continue };
@@ -534,7 +553,7 @@ fn review_patch(data: &mut Value, args: &Value, decision: bool, clearable: bool)
             !decision,
             "invalid_argument: review fields are not available on decisions"
         );
-        if clearable && value.is_null() {
+        if clearable && (value.is_null() || clears_review(key, value)) {
             if let Some(review) = data.get_mut("review").and_then(Value::as_object_mut) {
                 review.remove(key);
                 if review.is_empty() {
@@ -547,6 +566,10 @@ fn review_patch(data: &mut Value, args: &Value, decision: bool, clearable: bool)
         ensure!(
             flow::single(text),
             "invalid_argument: expected single-line {key}"
+        );
+        ensure!(
+            key == "verdict" || text.chars().count() <= REVIEW_TEXT_CHARS,
+            "invalid_argument: {key} must be at most {REVIEW_TEXT_CHARS} characters"
         );
         ensure!(
             key != "verdict" || REVIEW_VERDICTS.contains(&text),
@@ -875,7 +898,13 @@ pub(super) fn mutate(
                     )?;
                 }
             }
-            let mut e = json!({"type":"updated","patch":args,"artifact":artifact,"timeline_fields":changed});
+            let mut stored = args.clone();
+            for key in REVIEW_FIELDS {
+                if clears_review(key, &args[key]) {
+                    stored[key] = Value::Null;
+                }
+            }
+            let mut e = json!({"type":"updated","patch":stored,"artifact":artifact,"timeline_fields":changed});
             if before["review"]["verdict"] != review["verdict"] {
                 e["previous_verdict"] = before["review"]["verdict"].clone();
                 e["new_verdict"] = review["verdict"].clone();

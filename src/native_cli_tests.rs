@@ -198,7 +198,13 @@ fn review_metadata_flags() -> Result<()> {
     assert_eq!(add.args["revision_reviewed"], "rev");
     let edit = command(&["task", "update", "A", "--verdict="])?;
     assert_eq!(edit.args.get("verdict"), Some(&Value::Null));
-    assert!(command(&["task", "update", "A", "--verdict", "ok"]).is_err());
+    let error = command(&["task", "update", "A", "--verdict", "bogus"])
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "invalid verdict: expected pass, fail, changes_requested, blocked"
+    );
     Ok(())
 }
 
@@ -218,6 +224,26 @@ fn project_remove_requires_explicit_root() -> Result<()> {
         let parsed = command(args)?;
         assert_eq!(parsed.project, Some(PathBuf::from("p")));
         assert!(matches!(parsed.action, Action::Call("project_remove")));
+    }
+    Ok(())
+}
+
+#[test]
+fn task_tags_help_describes_counts() -> Result<()> {
+    let op = operations::lookup("task_tags")?;
+    let usage = help(op);
+    let schema = op.input_schema();
+    for (name, other) in [
+        ("active_only", "search_query"),
+        ("exclude_decisions", "task_list"),
+    ] {
+        let description = schema["properties"][name]["description"]
+            .as_str()
+            .context("missing description")?;
+        let listed = operations::lookup(other)?.input_schema();
+        assert_ne!(listed["properties"][name]["description"], description);
+        assert!(description.contains("count"), "{description}");
+        assert!(usage.contains(description));
     }
     Ok(())
 }

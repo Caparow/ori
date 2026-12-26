@@ -1,7 +1,7 @@
 pub(super) mod files;
 pub(super) mod import;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod transfer;
 mod upload;
 pub(super) mod uploads;

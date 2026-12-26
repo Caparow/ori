@@ -5,7 +5,7 @@
     "version" : "1.0.0"
   },
   "paths" : {
-    
+
   },
   "components" : {
     "schemas" : {
@@ -2329,7 +2329,8 @@
           "decisionsOpen",
           "blocked",
           "inProgress",
-          "needsInput"
+          "needsInput",
+          "reviews"
         ],
         "properties" : {
           "decisionsOpen" : {
@@ -2342,6 +2343,9 @@
             "type" : "boolean"
           },
           "needsInput" : {
+            "type" : "boolean"
+          },
+          "reviews" : {
             "type" : "boolean"
           }
         }

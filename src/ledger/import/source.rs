@@ -232,7 +232,8 @@ impl Source {
 
     pub(super) fn verify_files(&self, db: &Connection) -> Result<()> {
         Self::artifacts(db, |line, a| {
-            let (size, digest) = files::scan(&mut self.file(&a.path)?, |_, _| Ok(()))?;
+            let (size, digest) =
+                files::scan_declared(&mut self.file(&a.path)?, a.size, |_, _| Ok(()))?;
             ensure!(
                 size == a.size && digest == a.sha256,
                 "line {line}: artifact size or digest mismatch"

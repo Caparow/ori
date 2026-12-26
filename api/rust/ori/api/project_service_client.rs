@@ -28,7 +28,7 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         let mut cursor = std::io::Cursor::new(resp);
         Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
     }
-    
+
     pub async fn project_add_json(&self, arg: crate::ori::api::projectservice::projectadd::input::In) -> Result<crate::ori::api::projectservice::projectadd::out::Out, Box<dyn std::error::Error>> {
         let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
         let resp = (self.transport_json)("ProjectService", "projectAdd", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
@@ -36,7 +36,7 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         let decoded: crate::ori::api::projectservice::projectadd::out::Out = <crate::ori::api::projectservice::projectadd::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
         Ok(decoded)
     }
-    
+
     pub async fn project_remove(&self, arg: crate::ori::api::projectservice::projectremove::input::In) -> Result<crate::ori::api::projectservice::projectremove::out::Out, Box<dyn std::error::Error>> {
         let mut buf = Vec::new();
         BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
@@ -60,7 +60,7 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         let mut cursor = std::io::Cursor::new(resp);
         Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
     }
-    
+
     pub async fn project_list_json(&self, arg: crate::ori::api::projectservice::projectlist::input::In) -> Result<crate::ori::api::projectservice::projectlist::out::Out, Box<dyn std::error::Error>> {
         let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
         let resp = (self.transport_json)("ProjectService", "projectList", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
@@ -68,7 +68,7 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         let decoded: crate::ori::api::projectservice::projectlist::out::Out = <crate::ori::api::projectservice::projectlist::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
         Ok(decoded)
     }
-    
+
     pub async fn project_status(&self, arg: crate::ori::api::projectservice::projectstatus::input::In) -> Result<crate::ori::api::projectservice::projectstatus::out::Out, Box<dyn std::error::Error>> {
         let mut buf = Vec::new();
         BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
@@ -76,7 +76,7 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         let mut cursor = std::io::Cursor::new(resp);
         Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
     }
-    
+
     pub async fn project_status_json(&self, arg: crate::ori::api::projectservice::projectstatus::input::In) -> Result<crate::ori::api::projectservice::projectstatus::out::Out, Box<dyn std::error::Error>> {
         let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
         let resp = (self.transport_json)("ProjectService", "projectStatus", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;

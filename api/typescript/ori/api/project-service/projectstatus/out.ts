@@ -211,7 +211,7 @@ export class Out_JsonCodec {
         if (this !== Out_JsonCodec.lazyInstance.value) {
           return Out_JsonCodec.lazyInstance.value.encode(ctx, value)
         }
-    
+
         return {
             "project": value.project === undefined ? null : value.project,
             "key": value.key === undefined ? null : value.key,
@@ -237,7 +237,7 @@ export class Out_JsonCodec {
         if (this !== Out_JsonCodec .lazyInstance.value) {
             return Out_JsonCodec.lazyInstance.value.decode(ctx, json)
         }
-    
+
         const obj = json as Record<string, unknown>;
         return new Out (
             obj["project"] === undefined || obj["project"] === null ? undefined : obj["project"] === undefined || obj["project"] === null ? undefined : obj["project"] as string,
@@ -285,7 +285,7 @@ export class Out_UEBACodec {
         if (this !== Out_UEBACodec.lazyInstance.value) {
             Out_UEBACodec.lazyInstance.value.encode(ctx, value, writer); return;
         }
-    
+
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
@@ -373,21 +373,21 @@ export class Out_UEBACodec {
             }
             {
                 const before = buffer.position();
-                
+
                 BinTools.writeBool(buffer, value.countsComplete);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                
+
             }
             {
                 const before = buffer.position();
-                
+
                 MoreAttention_UEBACodec.instance.encode(ctx, value.more, buffer);
                 const after = buffer.position();
                 const length = after - before;
-                if (!(length === 5)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                
+                if (!(length === 6)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+
             }
             {
                 const before = buffer.position();
@@ -644,12 +644,12 @@ export class Out_UEBACodec {
             }
         }
     }
-    
+
     public decode(ctx: BaboonCodecContext, reader: BaboonBinReader): Out {
         if (this !== Out_UEBACodec .lazyInstance.value) {
             return Out_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
-    
+
         const indexCount = BinTools.consumeIndex(reader, 16);
         if (ctx.useIndices && indexCount !== 16) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));

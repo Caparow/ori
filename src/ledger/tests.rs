@@ -2036,6 +2036,274 @@ fn task_tags_scope_and_workspace_counts() -> Result<()> {
 }
 
 #[test]
+fn project_status_bounds_reviews() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let first = reviewed_task(&store, &f.project, &"é".repeat(600))?;
+    let second = reviewed_task(&store, &f.project, "Second")?;
+    let third = reviewed_task(&store, &f.project, "Third")?;
+    let status = |limit| {
+        exec(
+            &store,
+            "project_status",
+            json!({"project":f.project,"limit":limit}),
+        )
+    };
+    let page = status(2)?;
+    let rows = page["reviews"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["task_id"], first);
+    assert_eq!(rows[1]["task_id"], second);
+    assert_eq!(rows[0]["title"], "é".repeat(512));
+    assert_eq!(page["more"]["reviews"], true);
+    let full = status(3)?;
+    assert_eq!(full["reviews"].as_array().unwrap().len(), 3);
+    assert_eq!(full["reviews"][2]["task_id"], third);
+    assert_eq!(full["more"]["reviews"], false);
+    Ok(())
+}
+
+fn reviewed_task(store: &Ledger, project: &str, title: &str) -> Result<serde_json::Value> {
+    Ok(exec(store,"task_add",json!({"project":project,"author":{"kind":"owner"},"type":"task","title":title,"lens":"tests"}))?["id"].clone())
+}
+
+#[test]
+fn workspace_reviews_share_one_limit() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&["other"])?;
+    let other = store.register(&format!("{}/other", f.project))?;
+    for project in [&f.project, &other] {
+        reviewed_task(&store, project, "First")?;
+        reviewed_task(&store, project, "Second")?;
+    }
+    let page = exec(&store, "project_status", json!({"all":true,"limit":3}))?;
+    let rows = page["reviews"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["project"], f.project);
+    assert_eq!(rows[1]["project"], f.project);
+    assert_eq!(rows[2]["project"], other);
+    assert_eq!(rows[2]["title"], "First");
+    assert_eq!(page["more"]["reviews"], true);
+    Ok(())
+}
+
+#[test]
+fn reviews_repeat_on_cursor_pages() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    for title in ["First", "Second", "Third"] {
+        reviewed_task(&store, &f.project, title)?;
+    }
+    let mut args = json!({"project":f.project,"limit":1});
+    let first = exec(&store, "project_status", args.clone())?;
+    assert!(first["next_cursor"].is_string());
+    args["cursor"] = first["next_cursor"].clone();
+    let second = exec(&store, "project_status", args)?;
+    assert_eq!(first["reviews"], second["reviews"]);
+    assert_eq!(first["more"]["reviews"], true);
+    assert_eq!(first["more"]["reviews"], second["more"]["reviews"]);
+    Ok(())
+}
+
+#[test]
+fn review_text_has_a_length_limit() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let task = added(&store, &f.project, "Review")?;
+    for key in ["lens", "revision_reviewed"] {
+        for (tool, mut args) in [
+            ("task_add", json!({"type":"task","title":"Another"})),
+            ("task_update", json!({"task":task["id"]})),
+            ("task_log", json!({"task":task["id"],"text":"Reviewed"})),
+        ] {
+            args["project"] = json!(f.project);
+            args["author"] = json!({"kind":"owner"});
+            args[key] = json!("é".repeat(512));
+            exec(&store, tool, args.clone())?;
+            args[key] = json!("é".repeat(513));
+            let error = exec(&store, tool, args).expect_err("accepted 513 characters");
+            assert_eq!(
+                error.to_string(),
+                format!("invalid_argument: {key} must be at most 512 characters"),
+                "{tool}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_review_text_clears_like_null() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let task = added(&store, &f.project, "Original")?["id"].clone();
+    let update = |args: serde_json::Value| {
+        let mut args = args;
+        args["project"] = json!(f.project);
+        args["task"] = task.clone();
+        args["author"] = json!({"kind":"owner"});
+        exec(&store, "task_update", args)
+    };
+    let show = || {
+        exec(
+            &store,
+            "task_show",
+            json!({"project":f.project,"task":task}),
+        )
+    };
+    update(json!({"lens":"correctness","revision_reviewed":"abc"}))?;
+    update(json!({"lens":"","revision_reviewed":""}))?;
+    let history = exec(
+        &store,
+        "task_history",
+        json!({"project":f.project,"task":task}),
+    )?;
+    let patches: Vec<_> = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["type"] == "updated")
+        .map(|event| {
+            (
+                event["patch"]["lens"].clone(),
+                event["patch"]["revision_reviewed"].clone(),
+            )
+        })
+        .collect();
+    assert!(
+        patches.contains(&(serde_json::Value::Null, serde_json::Value::Null)),
+        "{history}"
+    );
+    let detail = show()?;
+    assert!(detail["lens"].is_null());
+    assert!(detail["revision_reviewed"].is_null());
+    update(json!({"lens":""}))?;
+    assert_eq!(show()?["revision"], detail["revision"]);
+    Ok(())
+}
+
+#[test]
+fn blank_review_text_clears_like_empty_text() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let task = added(&store, &f.project, "Original")?["id"].clone();
+    let call = |tool: &str, mut args: serde_json::Value| {
+        args["project"] = json!(f.project);
+        args["author"] = json!({"kind":"owner"});
+        exec(&store, tool, args)
+    };
+    call(
+        "task_update",
+        json!({"task":task,"lens":"correctness","revision_reviewed":"abc"}),
+    )?;
+    call(
+        "task_update",
+        json!({"task":task,"lens":"  ","revision_reviewed":" \t"}),
+    )?;
+    let detail = exec(
+        &store,
+        "task_show",
+        json!({"project":f.project,"task":task}),
+    )?;
+    assert!(detail["lens"].is_null());
+    assert!(detail["revision_reviewed"].is_null());
+    let history = exec(
+        &store,
+        "task_history",
+        json!({"project":f.project,"task":task}),
+    )?;
+    assert!(
+        history["events"].as_array().unwrap().iter().any(|event| {
+            let patch = event["patch"].as_object();
+            patch.is_some_and(|patch| {
+                patch.get("lens") == Some(&serde_json::Value::Null)
+                    && patch.get("revision_reviewed") == Some(&serde_json::Value::Null)
+            })
+        }),
+        "{history}"
+    );
+    for key in ["lens", "revision_reviewed"] {
+        for blank in ["", "  "] {
+            let mut args = json!({"type":"task","title":"Another"});
+            args[key] = json!(blank);
+            assert_eq!(
+                call("task_add", args).unwrap_err().to_string(),
+                format!("invalid_argument: missing {key}")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_long_review_text_is_kept() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let task = reviewed_task(&store, &f.project, "Original")?;
+    let lens = "é".repeat(600);
+    Connection::open(f.base.join("ledger.db"))?.execute(
+        "UPDATE work_nodes SET data=json_set(data,'$.review.lens',?)",
+        [&lens],
+    )?;
+    exec(
+        &store,
+        "task_update",
+        json!({"project":f.project,"task":task,"title":"Updated","author":{"kind":"owner"}}),
+    )?;
+    let detail = exec(
+        &store,
+        "task_show",
+        json!({"project":f.project,"task":task}),
+    )?;
+    assert_eq!(detail["lens"], lens);
+    for (tool, rows) in [("project_status", "reviews"), ("task_list", "items")] {
+        let page = exec(&store, tool, json!({"project":f.project}))?;
+        assert_eq!(
+            page[rows][0]["lens"].as_str().unwrap().chars().count(),
+            512,
+            "{tool}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn review_gates_count_blocking_findings_in_the_subtree() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let add = |mut args: serde_json::Value| {
+        args["project"] = json!(f.project);
+        args["author"] = json!({"kind":"owner"});
+        exec(&store, "task_add", args)
+    };
+    let root = reviewed_task(&store, &f.project, "R")?;
+    let child = add(json!({"type":"task","title":"S","parent":root,"lens":"tests"}))?["id"].clone();
+    let other = reviewed_task(&store, &f.project, "X")?;
+    let check = |expected: serde_json::Value| -> Result<()> {
+        let page = exec(&store, "project_status", json!({"project":f.project}))?;
+        let counts: Vec<_> = page["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| json!([row["title"], row["open_blocking_findings"]]))
+            .collect();
+        assert_eq!(json!(counts), expected);
+        Ok(())
+    };
+    let defect = add(json!({"type":"defect","parent":child,"title":"D","blocking":true}))?;
+    check(json!([["R", 1], ["S", 1], ["X", 0]]))?;
+    add(json!({"type":"defect","parent":defect["id"],"title":"Nested","blocking":true}))?;
+    check(json!([["R", 2], ["S", 2], ["X", 0]]))?;
+    add(
+        json!({"type":"defect","parent":root,"title":"External","blocking":true,"affected":other}),
+    )?;
+    check(json!([["R", 2], ["S", 2], ["X", 1]]))?;
+    add(json!({"type":"defect","parent":child,"title":"Minor","blocking":false}))?;
+    add(
+        json!({"type":"defect","parent":child,"title":"Resolved","blocking":true,"finding_status":"Closed"}),
+    )?;
+    check(json!([["R", 2], ["S", 2], ["X", 1]]))?;
+    exec(
+        &store,
+        "task_update",
+        json!({"project":f.project,"author":{"kind":"owner"},"task":child,"status":"closed","disposition":"rejected"}),
+    )?;
+    check(json!([["R", 0], ["X", 1]]))
+}
+
+#[test]
 fn review_metadata_rolls_up_and_agent_verdict_changes_reach_recap() -> Result<()> {
     let (f, store) = fixture_with_dirs(&[])?;
     let call = |tool: &str, mut args: serde_json::Value| {
@@ -2057,7 +2325,7 @@ fn review_metadata_rolls_up_and_agent_verdict_changes_reach_recap() -> Result<()
     );
     for patch in [
         json!({"task":id,"verdict":"almost"}),
-        json!({"task":id,"lens":"  "}),
+        json!({"task":id,"lens":"a\nb"}),
         json!({"task":id,"revision_reviewed":"a\nb"}),
     ] {
         assert!(call("task_update", patch).is_err());
@@ -2141,7 +2409,7 @@ fn project_remove_is_exact_preserves_data_and_accepts_missing_roots() -> Result<
     );
     let change = changes.try_recv()?;
     assert_eq!(change.project, f.project);
-    assert_eq!(change.generation, 0);
+    assert_eq!(change.generation, REMOVED_GENERATION);
     assert!(store.projects()?.is_empty());
     assert!(!store.verified.lock().unwrap().contains_key(&f.base));
     assert!(f.base.join(database::NAME).is_file());

@@ -23,13 +23,13 @@ export class ProjectServiceClient {
         const resp = await this.transportUeba("ProjectService", "projectAdd", writer.toBytes());
         return projectadd_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
     }
-    
+
     public async projectAddJson(arg: projectadd_In): Promise<projectadd_Out> {
         const encoded = JSON.stringify(projectadd_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
         const resp = await this.transportJson("ProjectService", "projectAdd", encoded);
         return projectadd_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as projectadd_Out;
     }
-    
+
     public async projectRemove(arg: projectremove_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<projectremove_Out> {
         const writer = new BaboonBinWriter();
         projectremove_In_UEBACodec.instance.encode(ctx, arg, writer);;
@@ -49,20 +49,20 @@ export class ProjectServiceClient {
         const resp = await this.transportUeba("ProjectService", "projectList", writer.toBytes());
         return projectlist_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
     }
-    
+
     public async projectListJson(arg: projectlist_In): Promise<projectlist_Out> {
         const encoded = JSON.stringify(projectlist_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
         const resp = await this.transportJson("ProjectService", "projectList", encoded);
         return projectlist_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as projectlist_Out;
     }
-    
+
     public async projectStatus(arg: projectstatus_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<projectstatus_Out> {
         const writer = new BaboonBinWriter();
         projectstatus_In_UEBACodec.instance.encode(ctx, arg, writer);;
         const resp = await this.transportUeba("ProjectService", "projectStatus", writer.toBytes());
         return projectstatus_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
     }
-    
+
     public async projectStatusJson(arg: projectstatus_In): Promise<projectstatus_Out> {
         const encoded = JSON.stringify(projectstatus_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
         const resp = await this.transportJson("ProjectService", "projectStatus", encoded);

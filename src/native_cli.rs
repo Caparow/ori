@@ -114,7 +114,7 @@ fn input(f: &Field, raw: &str, positional: bool) -> Result<Value> {
         {
             json!(raw.parse::<u64>()?)
         }
-        Kind::Nullable if raw.is_empty() => Value::Null,
+        Kind::Nullable | Kind::NullableEnum(_) if raw.is_empty() => Value::Null,
         _ => json!(raw),
     })
 }

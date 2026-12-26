@@ -527,18 +527,16 @@ fn accounting(db: &Connection, tool: &str, args: &Value, owner: i64) -> Result<V
             event(db, owner, &author, &edit, None)?;
         }
     }
-    let task_revision: Option<i64> = if finishing {
-        Some(db.query_row(
+    let mut result = json!({"address":args["task"],"key":args["key"],"receipt":receipt,"used":used,"adopted":initial,"cap":cap,"deadline":deadline,"revision":rev});
+    if finishing {
+        let task_revision: i64 = db.query_row(
             "SELECT revision FROM work_nodes WHERE id=?",
             [owner],
             |row| row.get(0),
-        )?)
-    } else {
-        None
-    };
-    Ok(
-        json!({"task_revision":task_revision,"address":args["task"],"key":args["key"],"receipt":receipt,"used":used,"adopted":initial,"cap":cap,"deadline":deadline,"revision":rev}),
-    )
+        )?;
+        result["task_revision"] = json!(task_revision);
+    }
+    Ok(result)
 }
 
 pub(super) fn single(s: &str) -> bool {

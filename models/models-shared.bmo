@@ -316,6 +316,7 @@ data MoreAttention {
   blocked: bit
   inProgress: bit
   needsInput: bit
+  reviews: bit
 }
 
 data ArtifactVersion {

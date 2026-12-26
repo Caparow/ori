@@ -5,23 +5,27 @@ export declare class MoreAttention implements BaboonGeneratedLatest {
     private readonly _blocked;
     private readonly _inProgress;
     private readonly _needsInput;
-    constructor(decisionsOpen: boolean, blocked: boolean, inProgress: boolean, needsInput: boolean);
+    private readonly _reviews;
+    constructor(decisionsOpen: boolean, blocked: boolean, inProgress: boolean, needsInput: boolean, reviews: boolean);
     get decisionsOpen(): boolean;
     get blocked(): boolean;
     get inProgress(): boolean;
     get needsInput(): boolean;
+    get reviews(): boolean;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         decisionsOpen?: boolean;
         blocked?: boolean;
         inProgress?: boolean;
         needsInput?: boolean;
+        reviews?: boolean;
     }): MoreAttention;
     static fromPlain(obj: {
         decisionsOpen: boolean;
         blocked: boolean;
         inProgress: boolean;
         needsInput: boolean;
+        reviews: boolean;
     }): MoreAttention;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

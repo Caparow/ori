@@ -392,6 +392,26 @@ pub(crate) fn render_timeline(out: &mut impl Write, page: &Value, structured: bo
     Ok(())
 }
 
+#[test]
+fn reviews_report_more_available() -> Result<()> {
+    let mut out = Vec::new();
+    dashboard(
+        &mut out,
+        &serde_json::json!({
+            "counts":{"projects":1,"open_tasks":2,"open_decisions":0},"projects":[{}],
+            "decisions_open":[],"blocked":[],"in_progress":[],"needs_input":[],
+            "reviews":[{"task_id":"T1","title":"Review","lens":"tests","open_blocking_findings":0,"project":"example"}],
+            "more":{"reviews":true}
+        }),
+    )?;
+    let text = String::from_utf8(out)?;
+    assert!(
+        text.contains("open blocking findings  example\nMore available\n"),
+        "{text}"
+    );
+    Ok(())
+}
+
 fn dashboard(out: &mut impl Write, result: &Value) -> Result<()> {
     let counts = &result["counts"];
     writeln!(out, "Needs you")?;
@@ -467,6 +487,9 @@ fn dashboard(out: &mut impl Write, result: &Value) -> Result<()> {
                 row["open_blocking_findings"],
                 text(row, "project")
             )?;
+        }
+        if result["more"]["reviews"] == true {
+            writeln!(out, "More available")?;
         }
     }
     if let Some(rows) = result["recent"].as_array().filter(|r| !r.is_empty()) {

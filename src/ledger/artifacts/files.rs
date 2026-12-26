@@ -132,7 +132,7 @@ impl crate::ledger::Ledger {
             }
             Ok(())
         })?;
-        let dir = walk_directory(path.parent().context("missing file directory")?, |dir| {
+        let file = walk_directory(path.parent().context("missing file directory")?, |dir| {
             let md = dir.metadata()?;
             ensure!(
                 !excluded.contains(&(md.dev(), md.ino())),
@@ -142,17 +142,47 @@ impl crate::ledger::Ledger {
                 )
             );
             Ok(())
+        })
+        .and_then(|dir| open_file(dir, path))
+        .map_err(|error| {
+            use rustix::io::Errno;
+            match error.downcast_ref::<Errno>().copied() {
+                Some(Errno::NOENT) => error.context("not_found: regular artifact source unavailable"),
+                Some(Errno::LOOP | Errno::NOTDIR) => error.context(
+                    "invalid_argument: artifact source contains a symlink or non-directory component",
+                ),
+                Some(Errno::ACCESS | Errno::PERM) => {
+                    error.context("invalid_argument: artifact source permission denied")
+                }
+                Some(Errno::NXIO | Errno::OPNOTSUPP) => {
+                    error.context("invalid_argument: artifact source is not a regular file")
+                }
+                Some(Errno::NAMETOOLONG) => {
+                    error.context("invalid_argument: artifact source path is too long")
+                }
+                _ => error,
+            }
         })?;
-        regular_file(dir, path)
+        ensure!(
+            file.metadata()?.is_file(),
+            "invalid_argument: artifact source is not a regular file"
+        );
+        Ok(file)
     }
 }
 
 pub(crate) fn physical_file(path: &Path) -> Result<File> {
     let dir = physical_directory(path.parent().context("missing file directory")?)?;
-    regular_file(dir, path)
+    let file = open_file(dir, path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "expected regular file: {}",
+        path.display()
+    );
+    Ok(file)
 }
 
-fn regular_file(dir: File, path: &Path) -> Result<File> {
+fn open_file(dir: File, path: &Path) -> Result<File> {
     let file: File = fs::openat(
         &dir,
         path.file_name().context("missing filename")?,
@@ -166,11 +196,6 @@ fn regular_file(dir: File, path: &Path) -> Result<File> {
         )
     })?
     .into();
-    ensure!(
-        file.metadata()?.is_file(),
-        "expected regular file: {}",
-        path.display()
-    );
     Ok(file)
 }
 
@@ -395,6 +420,28 @@ impl Files {
         }
         Ok(out)
     }
+}
+
+pub(in crate::ledger) fn scan_sized(
+    f: &mut dyn Read,
+    size: u64,
+    chunk: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<(u64, String)> {
+    let scanned = scan_declared(f, size, chunk)?;
+    ensure!(
+        scanned.0 == size,
+        "conflict: artifact source changed during upload"
+    );
+    Ok(scanned)
+}
+
+/// Reads at most one byte past `size`, enough to detect a longer source.
+pub(in crate::ledger) fn scan_declared(
+    f: &mut dyn Read,
+    size: u64,
+    chunk: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<(u64, String)> {
+    scan(&mut f.take(size.saturating_add(1)), chunk)
 }
 
 pub(in crate::ledger) fn scan(

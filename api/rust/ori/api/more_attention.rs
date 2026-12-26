@@ -6,6 +6,7 @@ pub struct MoreAttention {
     pub blocked: bool,
     pub in_progress: bool,
     pub needs_input: bool,
+    pub reviews: bool,
 }
 
 
@@ -49,6 +50,7 @@ impl MoreAttention {
         obj.insert("blocked".to_string(), serde_json::to_value(&self.blocked).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("inProgress".to_string(), serde_json::to_value(&self.in_progress).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("needsInput".to_string(), serde_json::to_value(&self.needs_input).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+        obj.insert("reviews".to_string(), serde_json::to_value(&self.reviews).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -60,6 +62,7 @@ impl MoreAttention {
             blocked: serde_json::from_value::<bool>(crate::baboon_runtime::json_tools::field(obj, "blocked", "MoreAttention")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("MoreAttention: {}", e)))?,
             in_progress: serde_json::from_value::<bool>(crate::baboon_runtime::json_tools::field(obj, "inProgress", "MoreAttention")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("MoreAttention: {}", e)))?,
             needs_input: serde_json::from_value::<bool>(crate::baboon_runtime::json_tools::field(obj, "needsInput", "MoreAttention")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("MoreAttention: {}", e)))?,
+            reviews: serde_json::from_value::<bool>(crate::baboon_runtime::json_tools::field(obj, "reviews", "MoreAttention")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("MoreAttention: {}", e)))?,
         })
     }
 }
@@ -78,39 +81,48 @@ impl crate::baboon_runtime::BaboonBinEncode for MoreAttention {
             let mut buffer: Vec<u8> = Vec::new();
             {
                 let before = buffer.len();
-                
+
                 value.decisions_open.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-                
+
             }
             {
                 let before = buffer.len();
-                
+
                 value.blocked.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-                
+
             }
             {
                 let before = buffer.len();
-                
+
                 value.in_progress.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-                
+
             }
             {
                 let before = buffer.len();
-                
+
                 value.needs_input.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-                
+
+            }
+            {
+                let before = buffer.len();
+
+                value.reviews.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+
             }
             writer.write_all(&buffer)?;
         } else {
@@ -119,6 +131,7 @@ impl crate::baboon_runtime::BaboonBinEncode for MoreAttention {
             value.blocked.encode_ueba(ctx, writer)?;
             value.in_progress.encode_ueba(ctx, writer)?;
             value.needs_input.encode_ueba(ctx, writer)?;
+            value.reviews.encode_ueba(ctx, writer)?;
         }
         Ok(())
     }
@@ -134,11 +147,13 @@ impl crate::baboon_runtime::BaboonBinDecode for MoreAttention {
         let blocked = crate::baboon_runtime::bin_tools::read_bool(reader)?;
         let in_progress = crate::baboon_runtime::bin_tools::read_bool(reader)?;
         let needs_input = crate::baboon_runtime::bin_tools::read_bool(reader)?;
+        let reviews = crate::baboon_runtime::bin_tools::read_bool(reader)?;
         Ok(MoreAttention {
             decisions_open,
             blocked,
             in_progress,
             needs_input,
+            reviews,
         })
     }
 }

@@ -368,21 +368,21 @@ impl crate::baboon_runtime::BaboonBinEncode for Out {
             }
             {
                 let before = buffer.len();
-                
+
                 value.counts_complete.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-                
+
             }
             {
                 let before = buffer.len();
-                
+
                 value.more.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
-                if !(length == 5) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-                
+                if !(length == 6) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+
             }
             {
                 let before = buffer.len();

@@ -6,12 +6,14 @@ export class MoreAttention implements BaboonGeneratedLatest {
     private readonly _blocked: boolean;
     private readonly _inProgress: boolean;
     private readonly _needsInput: boolean;
+    private readonly _reviews: boolean;
 
-    constructor(decisionsOpen: boolean, blocked: boolean, inProgress: boolean, needsInput: boolean) {
+    constructor(decisionsOpen: boolean, blocked: boolean, inProgress: boolean, needsInput: boolean, reviews: boolean) {
         this._decisionsOpen = decisionsOpen
         this._blocked = blocked
         this._inProgress = inProgress
         this._needsInput = needsInput
+        this._reviews = reviews
     }
 
     public get decisionsOpen(): boolean {
@@ -26,31 +28,37 @@ export class MoreAttention implements BaboonGeneratedLatest {
     public get needsInput(): boolean {
         return this._needsInput;
     }
+    public get reviews(): boolean {
+        return this._reviews;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
             decisionsOpen: this._decisionsOpen,
             blocked: this._blocked,
             inProgress: this._inProgress,
-            needsInput: this._needsInput
+            needsInput: this._needsInput,
+            reviews: this._reviews
         };
     }
 
-    public with(overrides: {decisionsOpen?: boolean; blocked?: boolean; inProgress?: boolean; needsInput?: boolean}): MoreAttention {
+    public with(overrides: {decisionsOpen?: boolean; blocked?: boolean; inProgress?: boolean; needsInput?: boolean; reviews?: boolean}): MoreAttention {
         return new MoreAttention(
             'decisionsOpen' in overrides ? overrides.decisionsOpen! : this._decisionsOpen,
             'blocked' in overrides ? overrides.blocked! : this._blocked,
             'inProgress' in overrides ? overrides.inProgress! : this._inProgress,
-            'needsInput' in overrides ? overrides.needsInput! : this._needsInput
+            'needsInput' in overrides ? overrides.needsInput! : this._needsInput,
+            'reviews' in overrides ? overrides.reviews! : this._reviews
         );
     }
 
-    public static fromPlain(obj: {decisionsOpen: boolean; blocked: boolean; inProgress: boolean; needsInput: boolean}): MoreAttention {
+    public static fromPlain(obj: {decisionsOpen: boolean; blocked: boolean; inProgress: boolean; needsInput: boolean; reviews: boolean}): MoreAttention {
         return new MoreAttention(
             obj.decisionsOpen,
             obj.blocked,
             obj.inProgress,
-            obj.needsInput
+            obj.needsInput,
+            obj.reviews
         );
     }
 
@@ -91,25 +99,27 @@ export class MoreAttention_JsonCodec {
         if (this !== MoreAttention_JsonCodec.lazyInstance.value) {
           return MoreAttention_JsonCodec.lazyInstance.value.encode(ctx, value)
         }
-    
+
         return {
             "decisionsOpen": value.decisionsOpen,
             "blocked": value.blocked,
             "inProgress": value.inProgress,
             "needsInput": value.needsInput,
+            "reviews": value.reviews,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): MoreAttention {
         if (this !== MoreAttention_JsonCodec .lazyInstance.value) {
             return MoreAttention_JsonCodec.lazyInstance.value.decode(ctx, json)
         }
-    
+
         const obj = json as Record<string, unknown>;
         return new MoreAttention (
             obj["decisionsOpen"] as boolean,
             obj["blocked"] as boolean,
             obj["inProgress"] as boolean,
             obj["needsInput"] as boolean,
+            obj["reviews"] as boolean,
         )
     }
 
@@ -137,45 +147,54 @@ export class MoreAttention_UEBACodec {
         if (this !== MoreAttention_UEBACodec.lazyInstance.value) {
             MoreAttention_UEBACodec.lazyInstance.value.encode(ctx, value, writer); return;
         }
-    
+
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
             {
                 const before = buffer.position();
-                
+
                 BinTools.writeBool(buffer, value.decisionsOpen);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                
+
             }
             {
                 const before = buffer.position();
-                
+
                 BinTools.writeBool(buffer, value.blocked);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                
+
             }
             {
                 const before = buffer.position();
-                
+
                 BinTools.writeBool(buffer, value.inProgress);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                
+
             }
             {
                 const before = buffer.position();
-                
+
                 BinTools.writeBool(buffer, value.needsInput);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                
+
+            }
+            {
+                const before = buffer.position();
+
+                BinTools.writeBool(buffer, value.reviews);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+
             }
             writer.writeAll(buffer.toBytes());
         } else {
@@ -184,25 +203,28 @@ export class MoreAttention_UEBACodec {
             BinTools.writeBool(writer, value.blocked);
             BinTools.writeBool(writer, value.inProgress);
             BinTools.writeBool(writer, value.needsInput);
+            BinTools.writeBool(writer, value.reviews);
         }
     }
-    
+
     public decode(ctx: BaboonCodecContext, reader: BaboonBinReader): MoreAttention {
         if (this !== MoreAttention_UEBACodec .lazyInstance.value) {
             return MoreAttention_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
-    
+
         const indexCount = BinTools.consumeIndex(reader, 0);
         if (ctx.useIndices && indexCount !== 0) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const decisionsOpen = BinTools.readBool(reader);
         const blocked = BinTools.readBool(reader);
         const inProgress = BinTools.readBool(reader);
         const needsInput = BinTools.readBool(reader);
+        const reviews = BinTools.readBool(reader);
         return new MoreAttention(
             decisionsOpen,
             blocked,
             inProgress,
             needsInput,
+            reviews,
         );
     }
 

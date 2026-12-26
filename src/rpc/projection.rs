@@ -39,7 +39,7 @@ pub(super) fn arguments(op: &Operation, mut input: Value) -> Map<String, Value> 
         }
         match field.kind {
             Kind::Range(_, _) => value = number(&value),
-            Kind::Nullable => value = value["value"].take(),
+            Kind::Nullable | Kind::NullableEnum(_) => value = value["value"].take(),
             Kind::Author => value.as_object_mut().unwrap().retain(|_, v| !v.is_null()),
             Kind::Answer => {
                 value = if let Some(choice) = value.get("Choice") {

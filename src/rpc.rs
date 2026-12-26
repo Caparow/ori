@@ -189,3 +189,62 @@ macro_rules! serve {
 }
 
 crate::services::declare!(serve);
+
+#[tokio::test]
+async fn flow_pass_finish_clears_next_for_mcp_and_rpc() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().canonicalize()?.join("work");
+    std::fs::create_dir(&project)?;
+    let ledger = crate::ledger::Ledger::open(temp.path().join("registry"))?;
+    let store = Store::with_search(ledger, crate::search::SearchOptions::default().factory());
+    let project = store
+        .register(project.to_str().unwrap().to_owned(), None)
+        .await?;
+    let call =
+        |name: &'static str, args: Value| store.call(name, args.as_object().unwrap().clone());
+    let owner = json!({"kind":"owner"});
+    for rpc in [false, true] {
+        let added = call("task_add", json!({"project":project,"author":owner,"type":"task","title":"Review","next":"Inspect"})).await?;
+        let task = &added["id"];
+        let scope = json!({"project":project,"task":task});
+        let adopt = call(
+            "flow_budget_adopt",
+            json!({"project":project,"task":task,"author":owner,"used":0}),
+        )
+        .await?;
+        call(
+            "flow_start",
+            json!({"project":project,"task":task,"author":owner}),
+        )
+        .await?;
+        let reserve = call("flow_pass_reserve", json!({"project":project,"task":task,"author":owner,"key":"review","assignment":"Inspect"})).await?;
+        for (name, result) in [("flow_budget_adopt", adopt), ("flow_pass_reserve", reserve)] {
+            let mut response = projection::response(name, result);
+            let receipt = api::BudgetReceipt::from_json_value(response["receipt"].take()).unwrap();
+            assert_eq!(receipt.task_revision, None);
+        }
+        let before = call("task_show", scope.clone()).await?;
+        assert_eq!(before["next"], "Inspect");
+        let mut finish = json!({"project":project,"task":task,"author":owner,"key":"review","outcome":"Reviewed","next":null,"if_task_revision":0});
+        assert!(call("flow_pass_finish", finish.clone()).await.is_err());
+        assert_eq!(call("task_show", scope.clone()).await?["next"], "Inspect");
+        assert!(call("flow_pass_assert_idle", scope.clone()).await.is_err());
+        finish.as_object_mut().unwrap().remove("if_task_revision");
+        let revision = if rpc {
+            finish["next"] = api::TextChange { value: None }.to_json_value().unwrap();
+            let response = execute(&store, "flow_pass_finish", finish).await?;
+            api::flowservice::flowpassfinish::out::Out::from_json_value(response)
+                .unwrap()
+                .receipt
+                .task_revision
+        } else {
+            call("flow_pass_finish", finish).await?["task_revision"].as_i64()
+        };
+        call("flow_pass_assert_idle", scope.clone()).await?;
+        let after = call("task_show", scope).await?;
+        assert_eq!(after.get("next"), Some(&Value::Null));
+        assert_ne!(after["revision"], before["revision"]);
+        assert_eq!(after["revision"].as_i64(), revision);
+    }
+    Ok(())
+}

@@ -21,7 +21,7 @@ operations! {
     (project list, Projects, Read, Projects, "List registered projects.", []),
     (project status, Status, Read, Dashboard, "Read counts and work needing attention.", [
         PROJECT.form(Form::Positional).optional(), ALL.optional(), PRIORITIES.optional(),
-        DASH_LIMIT.optional(), CURSOR.optional()
+        STATUS_LIMIT.optional(), CURSOR.optional()
     ]),
     (recap, Recap, Read, Timeline, "Owner events except imports, plus key agent events, newest first. Call first when starting or resuming work or after a context compaction. Omit event for all of them; supply exact types to narrow.", [
         PROJECT.form(Form::Positional).optional(), ALL.optional(), TASK.optional(),
@@ -54,8 +54,8 @@ operations! {
         TASK_LIMIT.optional(), CURSOR.optional()
     ]),
     (task tags, TaskTags, Read, Tags, "Count task tags, most common first.", [
-        PROJECT.optional(), ALL.optional(), TAG_VIEW.optional(), ACTIVE_ONLY.optional(),
-        ARCHIVED.optional(), EXCLUDE_DECISIONS.optional()
+        PROJECT.optional(), ALL.optional(), TAG_VIEW.optional(), TAG_ACTIVE_ONLY.optional(),
+        ARCHIVED.optional(), TAG_EXCLUDE_DECISIONS.optional()
     ]),
     (task decisions, Decisions, Read, Items, "List open or answered decision previews.", [
         PROJECT.optional(), ALL.optional(), TASK.form(Form::Positional).optional(),

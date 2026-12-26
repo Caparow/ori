@@ -1,6 +1,28 @@
 use super::*;
 use crate::ledger::Ledger;
-use std::{fs, os::unix::fs::symlink};
+use std::{fs, io::Seek, os::unix::fs::symlink, sync::mpsc};
+
+#[derive(PartialEq)]
+pub(super) enum SourceStep {
+    Opened,
+    Sized,
+}
+
+pub(in crate::ledger) struct SourceChange {
+    step: SourceStep,
+    apply: Box<dyn FnOnce(&fs::File) + Send>,
+}
+
+pub(super) fn change_source(ledger: &Ledger, step: SourceStep, source: &fs::File) {
+    let change = ledger
+        .source_change
+        .lock()
+        .unwrap()
+        .take_if(|change| change.step == step);
+    if let Some(change) = change {
+        (change.apply)(source);
+    }
+}
 
 #[test]
 fn managed_keys_reject_mismatched_digests_and_links() -> Result<()> {
@@ -299,15 +321,172 @@ fn artifact_file_input_excludes_protected_directory_identities() -> Result<()> {
     }
     let relocated = root.join("relocated");
     fs::rename(other.join(".ori"), &relocated)?;
+    let error = crate::error::OriError::classify(add(relocated.join("ledger.meta")).unwrap_err());
+    assert_eq!(error.code, crate::error::ErrorCode::InvalidArgument);
+    assert_eq!(error.message, "artifact source is inside ledger data");
+    Ok(())
+}
+
+#[test]
+fn sized_scan_stops_when_the_source_grows() {
+    let mut input = std::io::Cursor::new(vec![0; 4 * CHUNK]);
+    let size = CHUNK as u64;
+    let result = files::scan_sized(&mut input, size, |_, _| Ok(()));
     assert!(
-        add(relocated.join("ledger.meta")).is_err(),
-        "renamed registered data directory was readable"
+        input.position() <= size + 1,
+        "read {} bytes",
+        input.position()
+    );
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "conflict: artifact source changed during upload"
+    );
+}
+
+#[test]
+fn sized_scan_rejects_a_shortened_source() {
+    let mut input = std::io::Cursor::new(vec![0; CHUNK - 1]);
+    let result = files::scan_sized(&mut input, CHUNK as u64, |_, _| Ok(()));
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "conflict: artifact source changed during upload"
+    );
+}
+
+struct ResizedAdd {
+    result: Result<Value>,
+    bytes_read: u64,
+    revisions: u64,
+    uploads: u64,
+    storage_created: bool,
+}
+
+fn add_resized_source(step: SourceStep, size: u64, resized: u64) -> Result<ResizedAdd> {
+    add_changed_source(step, size, move |path| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(resized)
+            .unwrap();
+    })
+}
+
+/// Adds a zero-filled file of `size` bytes, running `change` on its path at `step`.
+fn add_changed_source(
+    step: SourceStep,
+    size: u64,
+    change: impl FnOnce(&std::path::Path) + Send + 'static,
+) -> Result<ResizedAdd> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let ledger = Ledger::open(root.join("home"))?;
+    let id = ledger.register(project.to_str().unwrap())?;
+    let file = project.join("proof");
+    fs::File::create(&file)?.set_len(size)?;
+    let (opened, source) = mpsc::channel();
+    let path = file.clone();
+    *ledger.source_change.lock().unwrap() = Some(SourceChange {
+        step,
+        apply: Box::new(move |source| {
+            // The duplicate shares the file offset, which counts the bytes the operation reads.
+            opened.send(source.try_clone().unwrap()).unwrap();
+            change(&path);
+        }),
+    });
+    let args = json!({"file":file,"author":{"kind":"owner"}});
+    let result = ledger.native_call(&id, "artifact_add", &args);
+    let bytes_read = source.try_recv()?.stream_position()?;
+    let (revisions, uploads) = ledger.read_native(&id, |db| {
+        Ok(db.query_row(
+            "SELECT (SELECT count(*) FROM artifact_versions),(SELECT count(*) FROM artifact_uploads)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    })?;
+    Ok(ResizedAdd {
+        result,
+        bytes_read,
+        revisions,
+        uploads,
+        storage_created: project.join(".ori/storage").exists(),
+    })
+}
+
+#[test]
+fn artifact_file_input_scan_is_bounded_by_the_opened_size() -> Result<()> {
+    const SIZE: u64 = CHUNK as u64;
+    for (resized, expected_read) in [(4 * SIZE, SIZE + 1), (SIZE - 1, SIZE - 1)] {
+        let add = add_resized_source(SourceStep::Sized, SIZE, resized)?;
+        assert_eq!(add.bytes_read, expected_read, "resized to {resized}");
+        assert_eq!(
+            add.result.unwrap_err().to_string(),
+            "conflict: artifact source changed during upload"
+        );
+        assert_eq!((add.revisions, add.uploads), (0, 0));
+        assert!(!add.storage_created);
+    }
+    Ok(())
+}
+
+#[test]
+fn artifact_file_input_takes_the_size_from_the_opened_file() -> Result<()> {
+    const SIZE: u64 = CHUNK as u64;
+    let add = add_resized_source(SourceStep::Opened, SIZE, 2 * SIZE)?;
+    assert_eq!(add.result?["size"], 2 * SIZE);
+    assert_eq!(add.revisions, 1);
+    assert!(add.storage_created);
+    Ok(())
+}
+
+#[test]
+fn artifact_file_input_ignores_a_file_renamed_over_the_opened_one() -> Result<()> {
+    const SIZE: u64 = CHUNK as u64;
+    let add = add_changed_source(SourceStep::Opened, SIZE, |path| {
+        let other = path.with_extension("other");
+        fs::write(&other, vec![1; 2 * CHUNK]).unwrap();
+        fs::rename(other, path).unwrap();
+    })?;
+    let stored = add.result?;
+    assert_eq!(stored["size"], SIZE);
+    assert_eq!(stored["sha256"], crate::records::digest(&[0; CHUNK]));
+    assert_eq!(add.revisions, 1);
+    assert!(add.storage_created);
+    Ok(())
+}
+
+#[test]
+fn import_stage_stops_past_the_declared_size() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let objects = super::import::ImportFiles::open(&base)?;
+    let mut input = std::io::Cursor::new(vec![0; 4 * CHUNK]);
+    let size = CHUNK as u64;
+    let digest = crate::records::digest(&[0; CHUNK]);
+    let result = objects.stage("object", "proof", size, &digest, &mut input, &base);
+    assert!(
+        input.position() <= size + 1,
+        "read {} bytes",
+        input.position()
+    );
+    assert_eq!(
+        result.err().unwrap().to_string(),
+        "source size or digest mismatch: proof"
     );
     Ok(())
 }
 
 #[test]
 fn artifact_file_input_changed_chunk_does_not_poison_keyed_retry() -> Result<()> {
+    for offset in [CHUNK, CHUNK + 1] {
+        retry_changed_source(offset)?;
+    }
+    Ok(())
+}
+
+fn retry_changed_source(offset: usize) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     let project = root.join("project");
@@ -317,7 +496,7 @@ fn artifact_file_input_changed_chunk_does_not_poison_keyed_retry() -> Result<()>
     let file = project.join("proof");
     let bytes = vec![7; CHUNK + 1];
     fs::write(&file, &bytes)?;
-    // Change the last byte of the pinned file between scan and streaming.
+    // Overwrite the last byte or append one between scan and streaming.
     let base = project.join(".ori");
     let writer = ledger
         .writers
@@ -335,7 +514,7 @@ fn artifact_file_input_changed_chunk_does_not_poison_keyed_retry() -> Result<()>
                     .write(true)
                     .open(&source)
                     .unwrap()
-                    .write_all_at(&[8], CHUNK as u64)
+                    .write_all_at(&[8], offset as u64)
                     .unwrap();
                 Ok(0)
             },
@@ -351,5 +530,137 @@ fn artifact_file_input_changed_chunk_does_not_poison_keyed_retry() -> Result<()>
     fs::write(&file, &bytes)?;
     let result = ledger.native_call(&id, "artifact_add", &args)?;
     assert_eq!(result["sha256"], crate::records::digest(&bytes));
+    Ok(())
+}
+
+fn artifact_source_error(
+    source: &str,
+    prepare: impl FnOnce(&std::path::Path) -> Result<()>,
+) -> Result<crate::error::OriError> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let ledger = Ledger::open(root.join("home"))?;
+    let id = ledger.register(project.to_str().unwrap())?;
+    prepare(&project)?;
+    let args = json!({"file":project.join(source),"author":{"kind":"owner"}});
+    let error = ledger.native_call(&id, "artifact_add", &args).unwrap_err();
+    Ok(crate::error::OriError::classify(error))
+}
+
+#[test]
+fn artifact_source_missing() -> Result<()> {
+    let error = artifact_source_error("missing", |_| Ok(()))?;
+    assert_eq!(error.code, crate::error::ErrorCode::NotFound);
+    Ok(())
+}
+
+#[test]
+fn artifact_source_directory() -> Result<()> {
+    let error = artifact_source_error("dir", |project| Ok(fs::create_dir(project.join("dir"))?))?;
+    assert_eq!(
+        error.code,
+        crate::error::ErrorCode::InvalidArgument,
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("regular file"));
+    Ok(())
+}
+
+#[test]
+fn artifact_source_symlink_component() -> Result<()> {
+    let error = artifact_source_error("alias/proof", |project| {
+        fs::write(project.join("proof"), b"x")?;
+        Ok(symlink(project, project.join("alias"))?)
+    })?;
+    assert_eq!(
+        error.code,
+        crate::error::ErrorCode::InvalidArgument,
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("symlink"));
+    Ok(())
+}
+
+#[test]
+fn artifact_source_fifo() -> Result<()> {
+    use std::time::Duration;
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = artifact_source_error("pipe", |project| {
+            let path = std::ffi::CString::new(project.join("pipe").as_os_str().as_encoded_bytes())?;
+            // SAFETY: path is a live, NUL-terminated pathname.
+            if unsafe { libc::mkfifo(path.as_ptr(), libc::S_IRUSR | libc::S_IWUSR) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        });
+        send.send(result).unwrap();
+    });
+    let error = recv.recv_timeout(TIMEOUT)??;
+    assert_eq!(
+        error.code,
+        crate::error::ErrorCode::InvalidArgument,
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("regular file"));
+    Ok(())
+}
+
+#[test]
+fn artifact_source_permission_denied() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid takes no arguments. Root can read files with mode 000.
+    if unsafe { libc::geteuid() } == 0 {
+        return Ok(());
+    }
+    let error = artifact_source_error("private", |project| {
+        let path = project.join("private");
+        fs::write(&path, b"x")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+        Ok(())
+    })?;
+    assert_eq!(
+        error.code,
+        crate::error::ErrorCode::InvalidArgument,
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("permission denied"));
+    Ok(())
+}
+
+#[test]
+fn artifact_source_symlink_file() -> Result<()> {
+    let error = artifact_source_error("alias", |project| {
+        fs::write(project.join("proof"), b"x")?;
+        Ok(symlink("proof", project.join("alias"))?)
+    })?;
+    assert_eq!(
+        error.code,
+        crate::error::ErrorCode::InvalidArgument,
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("symlink"));
+    Ok(())
+}
+
+#[test]
+fn artifact_source_name_too_long() -> Result<()> {
+    const OVER_NAME_MAX: usize = 300;
+    let error = artifact_source_error(&"n".repeat(OVER_NAME_MAX), |_| Ok(()))?;
+    assert_eq!(
+        error.code,
+        crate::error::ErrorCode::InvalidArgument,
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("too long"), "{}", error.message);
     Ok(())
 }

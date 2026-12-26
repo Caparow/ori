@@ -168,10 +168,13 @@ fn add_file(ledger: &Ledger, base: &Path, project: &str, a: &Value, file: &str) 
         );
         (number(&result, "size")?, sha.to_owned())
     } else {
-        let mut input = ledger
-            .open_artifact_source(path)
-            .context("not_found: regular artifact source unavailable")?;
-        let scanned = files::scan(&mut input, |_, bytes| {
+        let mut input = ledger.open_artifact_source(path)?;
+        #[cfg(test)]
+        super::tests::change_source(ledger, super::tests::SourceStep::Opened, &input);
+        let size = input.metadata()?.len();
+        #[cfg(test)]
+        super::tests::change_source(ledger, super::tests::SourceStep::Sized, &input);
+        let scanned = files::scan_sized(&mut input, size, |_, bytes| {
             hashes.push(Sha256::digest(bytes));
             Ok(())
         })?;

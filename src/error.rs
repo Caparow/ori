@@ -146,19 +146,23 @@ impl OriError {
     }
 
     pub(crate) fn classify(error: anyhow::Error) -> Self {
-        if let Some(typed) = error.downcast_ref::<Self>() {
-            return typed.clone();
-        }
-        for cause in error.chain() {
-            if let Some(typed) = Self::parse(&cause.to_string()) {
-                return typed;
-            }
+        if let Some(typed) = Self::recognize(&error) {
+            return typed;
         }
         eprintln!("Ori internal error: {error:#}");
         Self::new(
             ErrorCode::Internal,
             "The operation failed inside the daemon.",
         )
+    }
+
+    /// The typed error or `code: message` text the error carries, if any.
+    pub(crate) fn recognize(error: &anyhow::Error) -> Option<Self> {
+        error.downcast_ref::<Self>().cloned().or_else(|| {
+            error
+                .chain()
+                .find_map(|cause| Self::parse(&cause.to_string()))
+        })
     }
 
     pub(crate) fn project_read(error: anyhow::Error) -> Self {

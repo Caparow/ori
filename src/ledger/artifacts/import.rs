@@ -1,4 +1,4 @@
-use super::files::{CHUNK, Files, directory, label, scan};
+use super::files::{CHUNK, Files, directory, label, scan, scan_declared};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
@@ -72,7 +72,7 @@ impl ImportFiles {
         .into();
         let result = (|| {
             let mut hashes = tempfile::spooled_tempfile_in(4096, private_dir);
-            let (size, digest) = scan(source, |_, chunk| {
+            let (size, digest) = scan_declared(source, expected, |_, chunk| {
                 stage.write_all(chunk)?;
                 if expected > CHUNK as u64 {
                     hashes.write_all(&Sha256::digest(chunk))?;

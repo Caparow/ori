@@ -1,5 +1,8 @@
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{
+    Parser, Subcommand,
+    builder::{PathBufValueParser, TypedValueParser},
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::{
@@ -27,8 +30,12 @@ pub enum Command {
     Serve {
         #[command(flatten)]
         search: crate::search::SearchOptions,
-        /// Extra daemon artifact input directory. Repeatable; also reads ORI_ARTIFACT_ROOTS.
-        #[arg(long = "allow-artifact-root", value_name = "PATH")]
+        /// Extra daemon artifact input directory (absolute path). Repeatable; also reads ORI_ARTIFACT_ROOTS (absolute paths).
+        #[arg(
+            long = "allow-artifact-root",
+            value_name = "PATH",
+            value_parser = PathBufValueParser::new().try_map(artifact_root)
+        )]
         artifact_roots: Vec<PathBuf>,
     },
     /// Open the interactive ledger workbench.
@@ -42,6 +49,14 @@ pub enum Command {
         #[command(subcommand)]
         command: McpCommand,
     },
+}
+fn artifact_root(path: PathBuf) -> Result<PathBuf> {
+    anyhow::ensure!(
+        path.is_absolute(),
+        "--allow-artifact-root {} must be an absolute path",
+        path.display()
+    );
+    Ok(path)
 }
 #[derive(Subcommand)]
 pub enum McpCommand {
@@ -60,4 +75,19 @@ pub fn json_input<T: DeserializeOwned>(s: &str) -> Result<T> {
     } else {
         Ok(serde_json::from_str(s).context("invalid JSON argument")?)
     }
+}
+
+#[test]
+fn serve_rejects_a_relative_artifact_root_flag() {
+    let parse = |root| Cli::try_parse_from(["ori", "serve", "--allow-artifact-root", root]);
+    assert!(parse("/absolute/dir").is_ok());
+    let error = parse("relative/dir")
+        .err()
+        .expect("accepted a relative root");
+    assert!(
+        error
+            .to_string()
+            .contains("--allow-artifact-root relative/dir must be an absolute path"),
+        "{error}"
+    );
 }

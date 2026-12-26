@@ -61,6 +61,9 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
+/// A change with this generation announces a removed project.
+pub(crate) const REMOVED_GENERATION: i64 = 0;
+
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct Change {
     pub project: String,
@@ -84,6 +87,8 @@ pub struct Ledger {
 
     writers: connections::Writers,
     pub(crate) workers: parallel::BulkWorkers,
+    #[cfg(test)]
+    source_change: std::sync::Mutex<Option<artifacts::tests::SourceChange>>,
 }
 
 pub fn state_dir() -> Result<PathBuf> {
@@ -154,6 +159,8 @@ impl Ledger {
 
             writers: Default::default(),
             workers: parallel::BulkWorkers::from_env()?,
+            #[cfg(test)]
+            source_change: Default::default(),
         };
         ledger.recover_moves()?;
         Ok(ledger)
@@ -198,7 +205,7 @@ impl Ledger {
             .as_ref()
             .and_then(std::sync::Weak::upgrade);
         if let Some(listener) = listener {
-            if generation == 0 {
+            if generation == REMOVED_GENERATION {
                 listener.registry_changed();
             } else {
                 listener.changed(project);
@@ -536,7 +543,7 @@ impl Ledger {
             .remove(&base);
         self.overview_reads.remove(&id);
         self.writers.evict(&base);
-        self.notify(&id, 0);
+        self.notify(&id, REMOVED_GENERATION);
         Ok(id)
     }
     #[cfg(test)]
