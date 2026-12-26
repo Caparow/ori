@@ -234,13 +234,15 @@ pub(super) struct Palette {
     scrim: Option<Scrim>,
 }
 
-fn no_color_enabled() -> bool {
+pub(super) fn no_color_enabled() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
 }
 
 impl Theme {
+    /// The coloured palette, independent of the environment.
+    #[cfg(test)]
     pub(super) fn palette(self) -> Palette {
-        self.palette_for(no_color_enabled())
+        self.palette_for(false)
     }
 
     pub(super) fn palette_for(self, no_color: bool) -> Palette {

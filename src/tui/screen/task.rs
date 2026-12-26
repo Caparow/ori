@@ -70,6 +70,8 @@ struct Row {
     chip: Option<(String, Role)>,
     boxed: bool,
     glow: Option<(std::ops::Range<usize>, crate::tui::animation::Glow)>,
+    /// Tag text drawn after the label; continuation lines start under it.
+    hanging: Option<String>,
 }
 
 impl Row {
@@ -83,6 +85,7 @@ impl Row {
             chip: None,
             boxed: false,
             glow: None,
+            hanging: None,
         }
     }
 
@@ -100,6 +103,35 @@ impl Row {
             part(format!("{label:<12}"), Role::Muted),
             part(value, role),
         ])
+    }
+
+    fn tags(label: &str, tags: String) -> Self {
+        let mut row = Self::parts(vec![part(format!("{label:<12} "), Role::Muted)]);
+        row.hanging = Some(tags);
+        row
+    }
+
+    fn hanging_field(&self, value: &str, width: u16, p: &DrawContext<'_>) -> Paragraph<'static> {
+        let [Part(label, label_role, _)] = self.parts.as_slice() else {
+            unreachable!("a hanging row's only part is its label")
+        };
+        let indent = label.width();
+        let value_width = usize::from(width).saturating_sub(indent).max(1);
+        let lines = super::help_label_lines(&clean(value), value_width)
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let lead = if index == 0 {
+                    label.clone()
+                } else {
+                    " ".repeat(indent)
+                };
+                let mut spans = vec![styled(lead, p.style(*label_role))];
+                spans.extend(tag_spans(&text, p));
+                Line::from(spans)
+            })
+            .collect::<Vec<_>>();
+        Paragraph::new(lines)
     }
 
     fn entry(entry: Entry, index: &mut usize) -> Self {
@@ -174,6 +206,9 @@ impl Row {
         row
     }
     fn paragraph(&self, width: u16, p: &DrawContext<'_>) -> Paragraph<'static> {
+        if let Some(value) = &self.hanging {
+            return self.hanging_field(value, width, p);
+        }
         let mut lines = vec![Line::default()];
         let limit = if self.chip.is_some() {
             width.saturating_sub(14)
@@ -216,6 +251,21 @@ impl Row {
             paragraph
         }
     }
+}
+
+/// Tag text as drawn: each `#` prefix muted, the names as identifiers. Tag names hold no `#`,
+/// so an already wrapped or truncated line splits the same way.
+pub(super) fn tag_spans(text: &str, p: &Palette) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, name) in text.split('#').enumerate() {
+        if index > 0 {
+            spans.push(styled("#", p.style(Role::Muted)));
+        }
+        if !name.is_empty() {
+            spans.push(styled(name, p.style(Role::Ident)));
+        }
+    }
+    spans
 }
 
 pub(super) fn status_chip(status: &str) -> (String, Role) {
@@ -474,7 +524,7 @@ fn work(task: &Inspector, summary: &Summary) -> Vec<Row> {
     .filter_map(|(key, label)| {
         if key == "tags" {
             let tags = crate::tui::app::tag_text(&record[key]);
-            return (!tags.is_empty()).then(|| Row::field(label, format!(" {tags}"), Role::Ident));
+            return (!tags.is_empty()).then(|| Row::tags(label, tags));
         }
         if key == "assignee" && summary.assignee {
             return None;

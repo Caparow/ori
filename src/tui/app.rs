@@ -1220,7 +1220,7 @@ impl App {
                 generation,
             } => {
                 if let Some(previous) = self.refresh.generations.get(&project)
-                    && matches!((*previous, generation), (Some(a), Some(b)) if a >= b)
+                    && matches!((*previous, generation), (Some(a), Some(b)) if a >= b && b != crate::ledger::REMOVED_GENERATION.unsigned_abs())
                 {
                     return;
                 }

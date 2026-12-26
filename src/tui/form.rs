@@ -278,6 +278,12 @@ impl Refusal {
                 fix: error.fix.clone(),
                 code: error.code,
             }
+        } else if let Some(error) = crate::error::OriError::recognize(error) {
+            Self {
+                message: error.message,
+                fix: error.fix,
+                code: Some(error.code),
+            }
         } else {
             Self {
                 message: format!("{error:#}"),

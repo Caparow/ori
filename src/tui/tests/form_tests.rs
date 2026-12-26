@@ -1703,3 +1703,37 @@ fn tags_reload_keeps_only_real_edits_and_never_writes_back_old_spelling() {
         }
     }
 }
+
+#[test]
+fn local_tag_refusals_render_like_daemon_refusals() {
+    let many = (0..17).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    for (tags, message) in [
+        (many.as_str(), "a task can have at most 16 tags"),
+        ("au#th", "Invalid task tag."),
+    ] {
+        let mut app = ready();
+        press(&mut app, KeyCode::Char('N'));
+        let Mode::Form(form) = &mut app.mode else {
+            panic!()
+        };
+        form.fields[1].input.value = "Tagged".into();
+        form.fields.last_mut().unwrap().input.value = tags.into();
+        control(&mut app, 's');
+        let Mode::Form(form) = &app.mode else {
+            panic!()
+        };
+        let refusal = form.refusal.as_ref().expect("refused draft");
+        assert_eq!(refusal.message, message);
+        assert_eq!(refusal.code, Some(crate::error::ErrorCode::InvalidArgument));
+        assert!(
+            !refusal
+                .text("create the task", false)
+                .contains("invalid_argument")
+        );
+        assert!(
+            refusal
+                .text("create the task", true)
+                .ends_with("\ninvalid_argument")
+        );
+    }
+}

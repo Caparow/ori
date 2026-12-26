@@ -167,6 +167,14 @@ fn wrapped(value: &str, style: Style) -> Paragraph<'static> {
         .wrap(Wrap { trim: true })
 }
 
+const TAGS_LABEL: &str = "Tags        ";
+
+fn tags_line(tags: &str, p: &Palette) -> Line<'static> {
+    let mut spans = vec![styled(TAGS_LABEL, p.style(Role::Muted))];
+    spans.extend(super::task::tag_spans(&clean(tags), p));
+    Line::from(spans)
+}
+
 fn height(widget: &Paragraph<'_>, width: u16) -> u16 {
     widget.line_count(width).min(usize::from(u16::MAX)) as u16
 }
@@ -335,8 +343,11 @@ pub(super) fn render(
             (choice, wrapped(&message, text))
         });
     let tags = crate::tui::app::tag_text(&decision["tags"]);
-    let tag_rows = (!expanded && !tags.is_empty())
-        .then(|| wrapped(&format!("Tags        {tags}"), p.style(Role::Ident)));
+    let tag_rows = (!expanded && !tags.is_empty()).then(|| {
+        Paragraph::new(tags_line(&tags, p))
+            .style(p.style(Role::Ident))
+            .wrap(Wrap { trim: true })
+    });
     let tag_height = tag_rows
         .as_ref()
         .map_or(0, |widget| height(widget, area.width));
@@ -447,7 +458,11 @@ pub(super) fn render(
             .unwrap_or(desc);
         let mut content = clean(expanded);
         if !tags.is_empty() {
-            content.push_str(&format!("\n\nTags        {}", clean(&tags)));
+            content.push_str("\n\n");
+        }
+        let mut content = ratatui::text::Text::from(content);
+        if !tags.is_empty() {
+            content.lines.push(tags_line(&tags, p));
         }
         let widget = Paragraph::new(content)
             .wrap(Wrap { trim: true })

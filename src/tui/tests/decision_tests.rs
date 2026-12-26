@@ -2029,3 +2029,23 @@ fn tags_on_short_decision_cards_leave_context_and_scroll_every_label() {
         assert!(seen.contains(&tag), "missing {tag}");
     }
 }
+
+#[test]
+fn decision_reader_tags_have_a_muted_label_and_prefix() {
+    use super::task_tests::{assert_tag_roles, cell_colors};
+    let mut app = answered_options();
+    app.loc.owner["tags"] = json!(["api", "auth"]);
+    app.loc.owner["desc"] = json!("Line\n".repeat(40));
+    let check = |app: &mut App| {
+        assert_tag_roles(app, 120, 36, &["#api", "#auth"]);
+        let theme = theme::Theme::Light;
+        let buffer = render_buffer_with_theme(app, 120, 36, jiff::Timestamp::UNIX_EPOCH, theme).0;
+        let muted = theme.palette().style(theme::Role::Muted).fg.unwrap();
+        assert_eq!(cell_colors(&buffer, "Tags"), vec![muted; 4]);
+    };
+    check(&mut app);
+    press(&mut app, KeyCode::Char('+'));
+    assert!(app.decision_expanded);
+    respond(&mut app, json!("Read this context"));
+    check(&mut app);
+}

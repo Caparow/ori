@@ -686,6 +686,7 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
     app.theme = theme;
+    let no_color = theme::no_color_enabled();
     let mut events = EventStream::new();
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
@@ -708,7 +709,7 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
         dispatch(&mut app, &requests)?;
         let mut hits = vec![];
         draw_frame(&mut terminal, |f| {
-            let palette = app.theme.palette();
+            let palette = app.theme.palette_for(no_color);
             hits = screen::draw(f, &mut app, &palette, now, std::time::Instant::now());
         })?;
         let next_frame = app

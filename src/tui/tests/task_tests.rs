@@ -2415,3 +2415,140 @@ fn tags_create_inspector_details_before_acceptance() {
         }
     }
 }
+
+#[test]
+fn inspector_tags_wrap_between_tags_under_the_value_column() {
+    let mut app = ready();
+    app.open().unwrap();
+    let tags = (1..=16)
+        .map(|n| format!("berth-{n:02}"))
+        .collect::<Vec<_>>();
+    let record = json!({"id":"T1","title":"Details test","project":PROJECT,
+        "status":"planned","type":"task","tags":tags});
+    respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+    let screen = render(&mut app, 80, 24).0;
+    let lines = screen.lines().collect::<Vec<_>>();
+    let first = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("Tags "))
+        .expect("Tags row");
+    let column = lines[first].find('#').expect("first tag");
+    let mut shown = Vec::new();
+    for (index, line) in lines[first..]
+        .iter()
+        .take_while(|line| line.contains('#'))
+        .enumerate()
+    {
+        if index > 0 {
+            assert_eq!(line.find('#'), Some(column), "{screen}");
+            assert!(line[..column].trim().is_empty(), "{screen}");
+        }
+        shown.extend(line[column..].split_whitespace().map(str::to_owned));
+    }
+    let expected = tags.iter().map(|tag| format!("#{tag}")).collect::<Vec<_>>();
+    assert_eq!(shown, expected, "{screen}");
+}
+
+/// The colours of the cells that spell `needle`, on the first drawn row containing it.
+pub(super) fn cell_colors(
+    buffer: &ratatui::buffer::Buffer,
+    needle: &str,
+) -> Vec<ratatui::style::Color> {
+    let symbols = |y| {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+    };
+    let (x, y) = (0..buffer.area.height)
+        .find_map(|y| {
+            let line = symbols(y);
+            line.find(needle)
+                .map(|at| (line[..at].chars().count() as u16, y))
+        })
+        .unwrap_or_else(|| {
+            let screen = (0..buffer.area.height).map(symbols).collect::<Vec<_>>();
+            panic!("{needle} not in\n{}", screen.join("\n"))
+        });
+    (x..x + needle.chars().count() as u16)
+        .map(|x| buffer[(x, y)].fg)
+        .collect()
+}
+
+/// Each needle is one `#name` tag as drawn: a muted prefix and an identifier name.
+pub(super) fn assert_tag_roles(app: &mut App, width: u16, height: u16, needles: &[&str]) {
+    let theme = theme::Theme::Light;
+    let buffer = render_buffer_with_theme(app, width, height, jiff::Timestamp::UNIX_EPOCH, theme).0;
+    let palette = theme.palette();
+    let fg = |role| palette.style(role).fg.unwrap();
+    for needle in needles {
+        let mut expected = vec![fg(theme::Role::Ident); needle.chars().count()];
+        if needle.starts_with('#') {
+            expected[0] = fg(theme::Role::Muted);
+        }
+        assert_eq!(
+            cell_colors(&buffer, needle),
+            expected,
+            "{needle} at {width}x{height}"
+        );
+    }
+}
+
+#[test]
+fn preview_tags_have_a_muted_prefix_beside_and_below_the_list() {
+    let mut app = ready();
+    app.rows[0]["tags"] = json!(["api", "auth"]);
+    assert_tag_roles(&mut app, 160, 40, &["#api", "#auth"]);
+    assert_tag_roles(&mut app, 80, 24, &["#api", "#auth"]);
+}
+
+#[test]
+fn inspector_tags_have_a_muted_prefix_on_every_wrapped_line() {
+    let mut app = ready();
+    app.open().unwrap();
+    let long = "a".repeat(48);
+    let tags = [
+        "api", "auth", "berth-01", "berth-02", "berth-03", "berth-04", &long,
+    ];
+    let record = json!({"id":"T1","title":"Details test","project":PROJECT,
+        "status":"planned","type":"task","tags":tags});
+    respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+    assert_tag_roles(&mut app, 80, 24, &["#api", "#auth", "#berth-04", "#aaaa"]);
+    // At 40 columns the 48-character tag continues without a prefix.
+    assert_tag_roles(&mut app, 40, 30, &["#api", "#aaaa"]);
+    let screen = render(&mut app, 40, 30).0;
+    let continuation = screen
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && line.chars().all(|c| c == 'a'))
+        .unwrap_or_else(|| panic!("{screen}"))
+        .to_owned();
+    assert_tag_roles(&mut app, 40, 30, &[&continuation]);
+}
+
+#[test]
+fn tag_filter_label_and_search_facet_keep_one_colour() {
+    let theme = theme::Theme::Light;
+    let uniform = |app: &mut App, needle: &str| {
+        let buffer = render_buffer_with_theme(app, 160, 36, jiff::Timestamp::UNIX_EPOCH, theme).0;
+        let colors = cell_colors(&buffer, needle);
+        assert!(
+            colors.iter().all(|c| *c == colors[0]),
+            "{needle}: {colors:?}"
+        );
+    };
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "api");
+    control(&mut app, 's');
+    uniform(&mut app, "tag:api");
+
+    let mut app = ready();
+    app.open_search();
+    settings(&mut app, true, None);
+    press(&mut app, KeyCode::BackTab);
+    respond(&mut app, json!({"items":[{"tag":"api","count":2}]}));
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Char(' '));
+    uniform(&mut app, "Tag: #api");
+}

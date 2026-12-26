@@ -1993,17 +1993,20 @@ fn previews(
                 wrapped[1] = tree::summary_line(&wrapped[1], value_width as u16);
             }
             for (index, text) in wrapped.into_iter().enumerate() {
-                lines.push(Line::from(vec![
-                    styled(
-                        if index == 0 {
-                            label.clone()
-                        } else {
-                            indent.clone()
-                        },
-                        p.style(Role::Muted),
-                    ),
-                    styled(text, span.style),
-                ]));
+                let mut spans = vec![styled(
+                    if index == 0 {
+                        label.clone()
+                    } else {
+                        indent.clone()
+                    },
+                    p.style(Role::Muted),
+                )];
+                if fact.label == "tags" {
+                    spans.extend(task::tag_spans(&text, p));
+                } else {
+                    spans.push(styled(text, span.style));
+                }
+                lines.push(Line::from(spans));
             }
         } else {
             let mut spans = vec![styled(label, p.style(Role::Muted))];
@@ -2154,7 +2157,14 @@ pub(super) fn below_preview(
             }
         }
     }
-    for (offset, (label, spans)) in facts.into_iter().take(usize::from(height - 2)).enumerate() {
+    for (offset, (label, mut spans)) in facts.into_iter().take(usize::from(height - 2)).enumerate()
+    {
+        if label == "tags" {
+            spans = spans
+                .iter()
+                .flat_map(|span| task::tag_spans(&span.content, p))
+                .collect();
+        }
         let mut line = vec![styled(
             format!(
                 " {:<width$}",

@@ -434,6 +434,27 @@ fn overview_lists_refresh_second_page_selection() {
 }
 
 #[test]
+fn project_removal_refreshes_after_later_generations() {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    let status =
+        json!({"projects": [], "counts": {"attention":0,"open_decisions": 0, "blocked": 0}});
+    overview_reply(&mut app, status.clone(), vec![]);
+    for generation in [5, crate::ledger::REMOVED_GENERATION.unsigned_abs()] {
+        assert!(app.requests.is_empty());
+        app.changed(changes::Update::Changed {
+            project: "/one".into(),
+            generation: Some(generation),
+        });
+        app.refresh_if_changed();
+        assert!(
+            matches!(app.requests.as_slice(), [(_, Query::Overview { .. })]),
+            "generation {generation}"
+        );
+        overview_reply(&mut app, status.clone(), vec![]);
+    }
+}
+
+#[test]
 fn three_changes_coalesce_into_one_follow_up_overview() {
     let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
     assert!(matches!(
