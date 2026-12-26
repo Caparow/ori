@@ -35,6 +35,9 @@ BELOW_PREVIEW_MIN_ROWS = 3
 PREVIEW_LABEL_COLUMNS = 12
 RECENT_CLOCK = re.compile(r"^ (\d\d:\d\d) (\S+)")
 HINT_ROW = re.compile(r"^(enter|R) \S")
+LONGEST_TAG = "lantern-" * 6
+THREE_TAGS = ("api", "auth", "v2")
+SIXTEEN_TAGS = ("api", "auth", LONGEST_TAG, *(f"berth-{number:02}" for number in range(1, 14)))
 
 
 def check_browse_layout(view, screen, width, fixture):
@@ -353,6 +356,103 @@ def record_loading(binary, directory, stack, theme, width, height, record):
     terminal.finish()
 
 
+def record_tags(binary, directory, stack, session, record, theme, width):
+    """Task tags on their own daemon, so the shared fixture's counts and rows stay as they are."""
+    cli = tui["start_daemon"](stack, str(binary), directory / "tags-registry", os.environ)
+    admin = tui["portal"]["Admin"](cli)
+    folder = directory / "Tagged"
+    folder.mkdir()
+    project = str(folder)
+    admin.call("project_add", project=project, key="TAG")
+    add = lambda title, **fields: admin.add(project, "task", title, tui["OWNER"], **fields)
+    untagged = add("Sweep the pier")
+    single = add("Label one buoy", tags=["api"])
+    three = add("Label three buoys", tags=list(THREE_TAGS))
+    sixteen = add("Label sixteen buoys", tags=list(SIXTEEN_TAGS))
+
+    def launch():
+        session.launch(project=project, theme=theme, port=cli[2])
+        session.wait("Sweep the pier")
+
+    def select(task):
+        session.keys("Home")
+        screen = session.wait("▌")
+        for _ in range(4):
+            if any("▌" in line and task in line for line in screen.splitlines()):
+                break
+            session.keys("Down")
+            screen = session.frame(lambda s: s != screen and "▌" in s, f"Selection stopped before {task}")
+        session.wait(f"PREVIEW · {task}")
+
+    for view, task, tags in (("tags-preview-none", untagged, ()), ("tags-preview", three, THREE_TAGS),
+                             ("tags-preview-sixteen", sixteen, SIXTEEN_TAGS)):
+        launch()
+        select(task)
+        screen = record(view, f"PREVIEW · {task}")
+        context = [line[-RAIL_COLUMNS:] if width >= RAIL_MIN_WIDTH else line for line in screen.splitlines()]
+        rows = [index for index, line in enumerate(context) if line.strip(" │").startswith("tags ")]
+        if not tags:
+            assert not rows and "#" not in screen, screen
+            continue
+        assert len(rows) == 1, screen
+        assert "#api #auth" in context[rows[0]], screen
+        if tags == THREE_TAGS:
+            assert "#v2" in context[rows[0]], screen
+        else:
+            # The rail shows two lines of tags and the below-list preview one; the Inspector has the rest.
+            cut = rows[0] + (1 if width >= RAIL_MIN_WIDTH else 0)
+            assert context[cut].rstrip(" │").endswith("…"), screen
+
+    launch()
+    select(sixteen)
+    session.keys("Enter")
+    screen = record("tags-inspector", "History")
+    shown = screen.split()
+    assert "Tags" in shown and all(f"#{tag}" in shown for tag in SIXTEEN_TAGS), screen
+
+    launch()
+    session.keys("f")
+    session.wait("apply filters")
+    session.keys("Tab")
+    session.type("auth, api")
+    session.keys("C-s")
+    screen = record("tags-filter", "· tags:api,auth")
+    assert "· tags:api,auth  x clear" in screen.splitlines()[1], screen
+    listed = [match[1] for line in screen.splitlines() if (match := re.match(r"^  [ ▌] · (TAG-T-\d+) ", line))]
+    assert sorted(listed) == sorted((three, sixteen)), screen
+
+    launch()
+    session.keys("/")
+    session.wait("Best match")
+    session.type("auth")
+    session.wait_row("Tags", "#auth")
+    session.keys("BTab", "Space")
+    session.wait("esc leave filter")
+    session.keys("Space")
+    session.wait("#api ✓ (1)")
+    session.keys("Right", "Space")
+    session.wait("#auth ✓ (2)")
+    session.keys("Escape")
+    session.wait("Tag: #api, #auth")
+    screen = record("tags-search", "Tag: #api, #auth")
+    x, top, right, bottom = session.modal_bounds(screen, "Search")
+    body = [line[x + 1:right].lstrip() for line in screen.splitlines()[top + 1:bottom]]
+    hits = [match[1] for line in body if (match := re.match(r"▌?(TAG-T-\d+) ", line))]
+    assert sorted(hits) == sorted((three, sixteen)), screen
+    assert any(re.search(r"Tags +#api #auth", line) for line in screen.splitlines()), screen
+
+    launch()
+    select(three)
+    session.keys("Enter")
+    session.wait("History")
+    session.keys("e")
+    session.wait(f"Edit {three}")
+    session.keys("Tab", "Tab", "Tab", "Tab")
+    session.wait_row("api, auth, v2", "▌")
+    screen = record("tags-edit", "api, auth, v2", "ctrl-s save")
+    assert "optional, comma-separated" in screen, screen
+
+
 def render_size(binary, output, directory, stack, theme, width, height, observed):
     empty_cli = tui["start_daemon"](stack, str(binary), directory / "empty-registry", os.environ)
     daemon = stack.enter_context(ExitStack())
@@ -496,7 +596,8 @@ def render_size(binary, output, directory, stack, theme, width, height, observed
     assert no_results in screen and "Tab to the filters and choose" in screen, screen
     session.keys("Right", "Right")
     screen = record("search-archived-shown", "archived shown")
-    assert no_results in screen and "Clear the type, status and field filters" in " ".join(screen.replace("│", " ").split()), screen
+    # The hint wraps inside the overlay at some widths, so its two parts are matched separately.
+    assert no_results in screen and "Clear the type, status, field and tag" in screen and "filters; ctrl-r resets them." in screen, screen
     session.keys("C-r")
     session.keys("Tab", "Tab", "Tab", "Tab", "Space", "Space", "Right", "Space", "Tab")
     record("search-two-types", "Type: Task, Milestone")
@@ -573,7 +674,7 @@ def render_size(binary, output, directory, stack, theme, width, height, observed
     session.ready("Open  All  Archived", " shown")
     session.keys("f")
     session.wait("apply filters")
-    session.keys("Right", "Right", "Right", "Tab", "Right", "Right", "Right", "C-s")
+    session.keys("Right", "Right", "Right", "Tab", "Tab", "Right", "Right", "Right", "C-s")
     record("all-tasks", "ancestors dimmed", "")
     session.keys("5")
     record("all-flows", "4/8r")
@@ -858,6 +959,7 @@ def render_size(binary, output, directory, stack, theme, width, height, observed
     session.frame(work_history, "Missing Work history transition or pass rows")
     work = record("task-history-status", "History")
     assert work_history(work), work
+    record_tags(binary, directory, stack, session, record, theme, width)
     session.finish()
     return captured
 

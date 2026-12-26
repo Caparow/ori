@@ -35,7 +35,7 @@ const KEY_LIST = Object.freeze([
   ["Navigation", [["Needs you / Decisions / Timeline / All tasks / All flows / All projects", "1 – 6"], ["Projects", "p"], ["Register project", "R"], ["Move the selection", "↑ ↓ · k j"],
     ["Open the selected row", "Enter"], ["Tree: collapse or go to the parent / expand or enter", "← / →"],
     ["Tab bar: previous / next tab", "← / →"], ["Browser history back", "Alt+←"], ["Search", "/"],
-    ["Command palette", "Ctrl/⌘+K · :"], ["Back or close", "Esc"], ["Key list", "?"]]],
+    ["Command palette", "Ctrl/⌘+K · :"], ["Close the top layer", "Esc"], ["Key list", "?"]]],
   ["Task keys", [["Actions", "a"], ["Edit fields / Change status", "e / s"], ["Add note / Append log", "c / L"],
     ["Add a subtask", "n"], ["Link to another task / Remove a link…", "l / u"],
     ["Move to another parent or project / Archive branch", "m / x"],
@@ -58,8 +58,8 @@ async function checkListedKeys(sections) {
   const menuWords = sections.find(([title]) => title === "Task keys")[1].flatMap(([label]) => label.split(" / "))
     .filter((word) => !["Actions", "New task"].includes(word));
   for (const word of menuWords) assert(task.includes('"' + word + '"'), "The key list says '" + word + "' as the actions menu does");
-  // Native navigation and the tree and tab handlers are outside the global dispatcher.
-  const local = new Set(["↑", "↓", "←", "→", "Enter", "Alt+←"]);
+  // Native navigation, the tree and tab handlers and the closing of layers are outside the global dispatcher.
+  const local = new Set(["↑", "↓", "←", "→", "Enter", "Alt+←", "Escape"]);
   const listed = sections.flatMap(([, rows]) => rows.flatMap(([, label]) =>
     label.replace("1 – 6", "1 2 3 4 5 6").replace("Esc", "Escape").split(/ · | \/ | /)));
   assert.deepEqual(new Set(listed.filter(key => !local.has(key))), handled);
@@ -405,7 +405,13 @@ async function commands(base, fixture) {
     await send(String(index + 1));
     await viewIs(view);
   }
+  // Nothing is open and an earlier entry exists: Esc leaves history alone.
+  assert(await evaluate("history.state.index > 0 && !document.activeElement.closest('input,textarea,select,dialog')"));
+  const here = await evaluate("location.href");
   await escape();
+  await pause(300);
+  assert.equal(await evaluate("location.href"), here, "Esc with nothing open does not navigate");
+  await evaluate("history.back()");
   await viewIs("flows");
   await send("p");
   await viewIs("projects");

@@ -58,10 +58,13 @@ def schema(binary, tools):
     search_hit_flow_fields = 78  # Nullable flow_state and wait_key on search_query hit items.
     task_tags = 2_400  # Tag counts, edits, filters and task/decision tag arrays.
     ergonomics = 2_500  # File sources, batched pass finish, review fields and project removal.
+    # project_status more flags, required reviews and per-list limit; artifact file constraints.
+    status_and_file_contract = 320
     assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
                             + flow_outputs + artifact_outputs + navigation_and_detail
                             + portal_read_fields + recap_tool + branch_counts
-                            + search_hit_flow_fields + task_tags + ergonomics), len(encoded)
+                            + search_hit_flow_fields + task_tags + ergonomics
+                            + status_and_file_contract), len(encoded)
     hit = tools["search_query"]["outputSchema"]["properties"]["items"]["items"]["properties"]
     assert hit["task_archived"] == {"type": ["boolean", "null"]}, hit.keys()
     for field in ("flow_state", "wait_key"):

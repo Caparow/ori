@@ -10,9 +10,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PHONE_VIEWPORT_WIDTH, RAIL_GAP, RAIL_NARROW_COLUMN, RAIL_NARROW_GAP, RAIL_NARROW_WIDTH, RAIL_STACK_WIDTH, STAGE_MAX_WIDTH,
   STAGE_WIDE_VIEWPORT, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { mouseClick, pressKey } from "./support/input.mjs";
+import { mouseClick, mousePress, pressKey } from "./support/input.mjs";
 import { OWNER } from "./support/page.mjs";
-import { adminApi, finishSuite, readRequest, clippedByAncestor, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
+import { adminApi, finishSuite, readRequest, clippedByAncestor, PHONE, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const STEP = 16;
@@ -24,6 +24,10 @@ const POLL_MS = 50;
 const SCROLL_Y = 600;
 const LOAD_TASKS = 300;
 const HOLD_MS = 700;
+const ROW_HEIGHT = 36;
+const MIN_TITLE = 120;
+const TAG_LENGTH = 48;
+const SHORT_HEIGHT = 420;
 const MODIFIERS = Object.freeze(["altKey", "metaKey", "ctrlKey"]);
 const IMPORT_COMMAND = "ori project import SNAPSHOT";
 const LAYOUT_AGENT = Object.freeze({ kind: "agent", agent: "Layout surveyor", session: "layout-suite" });
@@ -58,16 +62,7 @@ async function selectRow(id) {
     id + " selected");
 }
 
-/** Press and release the mouse at the centre of the one visible element that matches selector. */
-async function press(selector) {
-  // Measure after a rendering update: ResizeObserver callbacks (the rail's data-tall) can still move the element.
-  const point = await wait(() => evaluate(`(async()=>{const e=[...document.querySelectorAll(${js(selector)})].filter((x)=>x.checkVisibility());
-    if(e.length!==1)return null;e[0].scrollIntoView({block:'center',inline:'nearest'});
-    await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-    const r=e[0].getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-    return e[0].contains(document.elementFromPoint(x,y))?{x,y}:null})()`), "One uncovered " + selector);
-  await mouseClick(cdp, point);
-}
+const press = (selector) => mousePress(cdp, evaluate, wait, selector);
 
 async function closeModal() {
   await key("Escape");
@@ -1252,6 +1247,135 @@ async function browseRegressions(base, api, fixture) {
   await browseDeepBranchAndLongNames(helpers, api, fixture, project);
 }
 
+/**
+ * Two 48-character tags: a tree row keeps one line and the title floor, and a chip too long for its box shortens
+ * the name while the remove mark and the count stay inside it.
+ */
+async function longTags(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const long = ["0", "1"].map((head) => head + "-long-tag".repeat(6).slice(0, TAG_LENGTH - 1));
+  const tags = [...long, "a", ...Array.from({ length: 13 }, (_, i) => "t" + String(i).padStart(2, "0"))];
+  const { id } = await api("task_add", { project, type: "task", author: OWNER, tags,
+    title: "Tagged task whose title has to share its line with the trailing badges" });
+  const chip = (scope) => scope + ` [data-task-tag=${js(long[0])}]`;
+  /** The mark after the tag name, measured on its text, so that a clipped mark reads as outside the chip. */
+  const suffixShown = async (selector, mark, shortened, where) => {
+    const m = await wait(() => evaluate(`(()=>{const e=document.querySelector(${js(selector)});if(!e||!e.checkVisibility())return null;
+      const walk=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let node,last;while((node=walk.nextNode()))last=node;
+      const range=document.createRange();range.selectNodeContents(last);
+      const name=e.querySelector('.task-tag-name')??e;
+      const font=(n)=>{const s=getComputedStyle(n);return [s.fontWeight,s.fontSize,s.fontFamily].join();};
+      return {inherits:[...e.querySelectorAll('span')].every((n)=>font(n)===font(e)),text:last.textContent,mark:range.getBoundingClientRect().right,right:e.getBoundingClientRect().right,
+        height:e.getBoundingClientRect().height,cut:name.scrollWidth>name.clientWidth};})()`), selector);
+    assert(m.text.includes(mark), where + " mark: " + js(m));
+    assert(m.inherits, where + " chip parts keep the chip font: " + js(m));
+    assert(m.mark <= m.right, where + " mark inside the chip: " + js(m));
+    if (shortened) assert(m.cut, where + " name is shortened: " + js(m));
+    return m;
+  };
+  for (const [width, height] of [[1280, 800], PHONE]) {
+    await viewport(width, height);
+    for (const params of [{ project, tab: "tasks" }, { view: "tasks", wq: "Tagged task whose title" }]) {
+      await navigate(base + "?" + new URLSearchParams(params));
+      const selector = row(id);
+      await wait(() => exists(selector), "Long-tag row");
+      const m = await evaluate(`(()=>{const r=document.querySelector(${js(selector)});const more=r.querySelector('.task-tag-more');
+        return {height:r.getBoundingClientRect().height,overflow:r.scrollWidth-r.clientWidth,
+          page:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+          title:r.querySelector('.title').getBoundingClientRect().width,more:more.innerText,shown:more.checkVisibility()};})()`);
+      const where = width + " " + js(params) + " " + js(m);
+      assert.deepEqual([m.more, m.shown], ["+14", true], "Remaining tag count " + where);
+      assert(m.title >= MIN_TITLE - TOLERANCE, "Title floor " + where);
+      assert(m.overflow <= 0 && m.page <= 0, "No horizontal overflow " + where);
+      if (width !== PHONE[0]) near(m.height, ROW_HEIGHT, "One-line row " + where);
+    }
+    await navigate(base + "?" + new URLSearchParams({ project, tab: "tasks" }));
+    await press("#view .tag-filter");
+    await suffixShown(chip(".tag-popover"), "(1)", true, width + " popover");
+    await navigate(base + "?" + new URLSearchParams({ project, search: "" }));
+    await press('dialog#modal [data-focus="search-stag"]');
+    await suffixShown(chip("dialog#modal .search-facet"), "(1)", width === PHONE[0], width + " search facet");
+    await navigate(base + "?" + new URLSearchParams({ project, tab: "tasks", tproject: project, task: id, dtab: "work" }));
+    await press('dialog#modal [data-action="e"]');
+    const editor = "dialog#modal [data-form=edit] .tag-input";
+    const m = await suffixShown(chip(editor), "×", width === PHONE[0], width + " edit form");
+    if (width === PHONE[0]) {
+      const fit = await evaluate(`(()=>{const box=document.querySelector(${js(editor)});
+        const size=(tag)=>{const r=box.querySelector('[data-task-tag='+JSON.stringify(tag)+']').getBoundingClientRect();return [r.width,r.height,r.right];};
+        return {short:size("a"),long:size(${js(long[0])}),right:box.getBoundingClientRect().right};})()`);
+      assert(m.height >= TOUCH_HEIGHT && fit.short[0] >= TOUCH_HEIGHT && fit.short[1] >= TOUCH_HEIGHT, "Remove targets " + js(fit));
+      assert(fit.long[2] <= fit.right, "Long chip inside the tag input " + js(fit));
+    }
+  }
+}
+
+/**
+ * With more tags than fit, the Tag popover stays beside its chip, inside the viewport, and scrolls its list; the chip
+ * still closes it (W19), and on a phone its controls keep the touch height (W13).
+ */
+async function tagPopoverPlacement(base, api, fixture) {
+  const project = fixture.projects.BCN;
+  const two = (i) => String(i).padStart(2, "0");
+  const longName = (i) => ("p" + two(i) + "-long-tag".repeat(6)).slice(0, TAG_LENGTH);
+  const tags = Array.from({ length: 20 }, (_, i) => longName(i)).concat(Array.from({ length: 12 }, (_, i) => "q" + two(i)));
+  for (const half of [tags.slice(0, 16), tags.slice(16)]) {
+    await api("task_add", { project, type: "task", author: OWNER, tags: half, title: "Carries many tags" });
+  }
+  const POPOVER = "#view .tag-popover";
+  const CHIP = "#view .tag-filter";
+  const open = () => evaluate(`document.querySelector(${js(POPOVER)}).matches(":popover-open")`);
+  // The selection reloads the page behind the popover, which can move the chip.
+  const measure = () => evaluate(`(async()=>{await new Promise((r)=>setTimeout(r,500));
+    const box=(e)=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height};};
+    const p=document.querySelector(${js(POPOVER)});
+    return {popover:box(p),chip:box(document.querySelector(${js(CHIP)})),width:document.documentElement.clientWidth,
+      height:innerHeight,scroll:p.scrollHeight,client:p.clientHeight,overflow:getComputedStyle(p).overflowY,
+      sideways:p.scrollWidth-p.clientWidth,
+      controls:[...p.querySelectorAll("button,input")].filter((e)=>e.checkVisibility()).map((e)=>[e.textContent||e.type,box(e).height])};})()`);
+  for (const [width, height] of [PHONE, [1280, 800]]) {
+    await viewport(width, height);
+    for (const params of [{ project, tab: "tasks" }, { view: "tasks" }]) {
+      await navigate(base + "?" + new URLSearchParams(params));
+      await wait(() => exists(CHIP), "Tag chip");
+      await press(CHIP);
+      await wait(() => exists(POPOVER + " .task-tag"), "Tag list");
+      const placed = async (what) => {
+        const m = await measure();
+        const where = width + " " + what + " " + js(params) + " " + js({ ...m, controls: m.controls.length });
+        assert(m.popover.top >= m.chip.bottom || m.popover.bottom <= m.chip.top, "Popover clear of the Tag chip " + where);
+        assert(m.popover.left >= 0 && m.popover.right <= m.width, "Popover inside the viewport " + where);
+        assert(m.popover.top >= 0 && m.popover.bottom <= m.height, "Popover inside the viewport height " + where);
+        assert(m.scroll > m.client && m.overflow === "auto" && m.sideways <= 0, "Popover scrolls its list " + where);
+        if (width === PHONE[0]) {
+          assert(m.controls.every(([, h]) => h >= TOUCH_HEIGHT - TOLERANCE), "Popover touch targets " + js(m.controls));
+        }
+        return where;
+      };
+      await placed("opened");
+      // Choosing a tag shows Clear.
+      await press(POPOVER + " [data-task-tag=q00]");
+      await wait(() => evaluate(`!document.querySelector(${js(POPOVER + " .link-btn")}).hidden`), "Clear");
+      const where = await placed("after a selection");
+      assert(await evaluate(`(()=>{const p=document.querySelector(${js(POPOVER)});p.scrollTop=p.scrollHeight;
+        const last=[...p.querySelectorAll(".task-tag")].at(-1).getBoundingClientRect(),r=p.getBoundingClientRect();
+        return last.top>=r.top&&last.bottom<=r.bottom})()`), "The last tag scrolls into the popover " + where);
+      assert(await open(), "Popover open before the chip click " + where);
+      await press(CHIP);
+      await wait(async () => !await open(), "The Tag chip closes the popover " + where);
+    }
+  }
+  // A chip with little room below it: the popover takes the taller side. A click from script leaves the page unscrolled.
+  await viewport(PHONE[0], SHORT_HEIGHT);
+  await navigate(base + "?" + new URLSearchParams({ project, tab: "tasks" }));
+  await wait(() => exists(CHIP), "Tag chip");
+  await evaluate(`document.querySelector(${js(CHIP)}).click()`);
+  await wait(() => exists(POPOVER + " .task-tag"), "Tag list");
+  const low = await measure();
+  assert(SHORT_HEIGHT - low.chip.bottom < low.chip.top, "The chip sits low " + js(low.chip));
+  assert(low.popover.bottom <= low.chip.top && low.popover.top >= 0, "Popover above a low chip " + js(low.popover));
+  assert(low.client >= 3 * TOUCH_HEIGHT, "Popover tall enough to use " + js(low.popover));
+}
+
 const PANEL_TARGETS = Object.freeze([479, 480, 481, 759, 760, 761]);
 const SCAN_FROM = 300;
 const SCAN_TO = 1500;
@@ -1776,6 +1900,8 @@ try {
   await decisionProjectionAndTopLevel(base, api);
   await standaloneDecisionProject(base, api, fixture);
   await browseRegressions(base, api, fixture);
+  await longTags(base, api, fixture);
+  await tagPopoverPlacement(base, api, fixture);
   assert.deepEqual(errors, []);
   console.log("Verified the project page and task tree: geometry, row selection, live markers, roles, keyboard, filter, Open/All/Archived, Load more, stored and remembered state, Back/Forward, header, tab counts, rail, tags, Files tab and the empty project.");
 } catch (error) {

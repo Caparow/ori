@@ -84,6 +84,7 @@ def check_status_errors(binary, origin):
                       headers={"Content-Type": "application/json"})
     with urlopen(request, timeout=15) as reply:
         page = json.load(reply)
+    assert page["more"]["reviews"] is False
 
     class Stub(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -262,16 +263,17 @@ def check(binary, root):
         assert "More available" not in output("project","status","--limit","1")
         for index in range(51):
             created = mcp.call("task_add",project,type="task",title=f"PageWitness {index}",
-                               status="blocked",author=author)
+                               status="blocked",lens="tests",author=author)
             mcp.call("flow_start",project,task=created["id"],author=author)
         for limit, more in [(50, True), (51, False)]:
             args = ("project", "status", "--limit", str(limit))
             summary = json.loads(output(*args, "--json"))
-            assert summary["more"]["blocked"] == more
+            assert summary["more"]["blocked"] == summary["more"]["reviews"] == more
             assert ("More available" in output(*args).splitlines()) == more
             reply = mcp.send("tools/call", {"name":"project_status",
                              "arguments":{"project":str(project), "limit":limit}})
-            assert reply["structuredContent"]["more"]["blocked"] == more
+            flags = reply["structuredContent"]["more"]
+            assert flags["blocked"] == flags["reviews"] == more
             assert ("More available" in reply["content"][0]["text"].splitlines()) == more
         for flag, arg in (("--limit","1"), ("--cursor","opaque")):
             failure = run("flow", "status", task, flag, arg)

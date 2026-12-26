@@ -680,7 +680,7 @@ def check(binary, root):
             return tasks.taskList_json(TaskList(
                 all=True if project is None else None, project=project, attention=attention, flowState=flowState,
                 text=text, limit=limit, cursor=cursor, active=None, blocking=None, children=None, desc=None,
-                excludeDecisions=None, parent=None, root=None, status=None, task=None, title=None,
+                excludeDecisions=None, parent=None, root=None, status=None, tag=None, task=None, title=None,
                 treeContext=None, type=None, unassigned=None, view=None))
 
         assert status().counts.projects == 0

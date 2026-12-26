@@ -70,7 +70,7 @@ if (failures.length) { console.error(JSON.stringify(failures)); process.exit(1);
         for project in projects:
             project.mkdir()
             invoke(cli, project, "project", "add", "--key", "REL")
-            root = add(project, "Release", "Coordinate work")
+            root = add(project, "Release", "Coordinate work", lens="tests")
             child = add(project, "Check build", "Await user", parent=root, status="blocked")
             active = add(project, "Check build", "Compare versions", parent=child, status="in-progress")
             decision = add(project, "Which build?", parent=active, kind="decision", options=["same", "same"])
@@ -139,6 +139,7 @@ if (failures.length) { console.error(JSON.stringify(failures)); process.exit(1);
             assert set(result) == {v for v in wanted if v[0]==str(expected[0][0])}
         current = mcp.send("tools/call",{"name":"project_status","arguments":{"all":True,"limit":1}})["structuredContent"]
         assert current["more"]["needs_input"] and current["more"]["blocked"] and current["more"]["in_progress"]
+        assert current["more"]["reviews"] and len(current["reviews"]) == 1
         assert current["counts"]["active_projects"]==2
         scoped = mcp.call("project_status", expected[0][0])["counts"]
         assert (scoped["all_tasks"],scoped["archived_tasks"]) == (1,0),scoped

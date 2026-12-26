@@ -29,3 +29,14 @@ export async function mouseClick(cdp, point) {
     await cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
   }
 }
+
+/** Press and release the mouse at the centre of the one visible element that matches selector. */
+export async function mousePress(cdp, evaluate, wait, selector) {
+  // Measure after a rendering update: ResizeObserver callbacks (the rail's data-tall) can still move the element.
+  const point = await wait(() => evaluate(`(async()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter((x)=>x.checkVisibility());
+    if(e.length!==1)return null;e[0].scrollIntoView({block:'center',inline:'nearest'});
+    await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const r=e[0].getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    return e[0].contains(document.elementFromPoint(x,y))?{x,y}:null})()`), "One uncovered " + selector);
+  await mouseClick(cdp, point);
+}

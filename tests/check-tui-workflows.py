@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 from hashlib import sha256
+import json
 import re
 import runpy
 import sys
@@ -12,6 +13,7 @@ from support.rpc import post
 
 tests = Path(__file__).resolve().parent
 tui = runpy.run_path(str(tests / "check-tui.py"))
+colors = runpy.run_path(str(tests / "check-tui-colors.py"))
 
 
 def inspect(terminal, project, title, task=None):
@@ -553,6 +555,216 @@ def move(terminal, admin, fixture):
     terminal.wait("Milestone")
 
 
+def tags(terminal, admin, cli, directory):
+    project = directory / "Tagging"
+    project.mkdir()
+    invoke(cli, project, "project", "add")
+    project = str(project)
+    owner = tui["OWNER"]
+    root = admin.add(project, "task", "Beacon tagging", owner)
+    wire = admin.add(project, "sub_task", "Wire the sensor", owner, parent=root, tags=["api", "auth"])
+    paint = admin.add(project, "sub_task", "Paint the sensor", owner, parent=root, tags=["api"])
+    crate = admin.add(project, "task", "Store the sensor crate", owner, tags=["docs"])
+    rail = tui["RAIL_DIVIDER_FROM_RIGHT"] - 1
+
+    def shown(task):
+        return json.loads(invoke(cli, project, "task", "show", task, "--json"))
+
+    def task_count():
+        return len(admin.call("task_list", project=project, view="all")["items"])
+
+    def select(title):
+        terminal.keys("Home")
+        screen = terminal.wait("▌")
+        for _ in range(task_count()):
+            if any("▌" in line and title in line for line in screen.splitlines()):
+                return
+            terminal.keys("Down")
+            screen = terminal.frame(lambda s: s != screen and "▌" in s, f"Selection stopped before {title!r}")
+        raise AssertionError(screen)
+
+    def preview(title, value):
+        terminal.launch(project=project)
+        terminal.wait(title)
+        select(title)
+
+        def matches(screen):
+            context = [line[-rail:] for line in screen.splitlines()]
+            if not any(title in line for line in context):
+                return False
+            facts = [line.strip(" │") for line in context if line.strip(" │").startswith("tags ")]
+            return facts == ([] if value is None else [f"tags        {value}"])
+
+        screen = terminal.frame(matches, f"Preview of {title!r} does not show tags {value!r}")
+        assert not any("#" in line[:-rail] for line in screen.splitlines()[2:-1]), screen
+
+    def inspected(value):
+        def matches(screen):
+            if "Edit " in screen or "History" not in screen:
+                return False
+            rows = [line.split() for line in screen.splitlines() if line.lstrip().startswith("Tags ")]
+            return rows == ([] if value is None else [["Tags", *value.split()]])
+
+        terminal.frame(matches, f"Inspector does not show tags {value!r}")
+
+    def new_task(title, value):
+        terminal.launch(project=project)
+        terminal.wait("Beacon tagging")
+        terminal.keys("N")
+        terminal.wait("‹ Task ›")
+        terminal.keys("Tab")
+        terminal.type(title)
+        terminal.keys("Tab", "Tab", "Tab")
+        terminal.type(value)
+        terminal.wait_row(value.strip(), "▌")
+        terminal.keys("C-s")
+
+    def edit(task, value):
+        terminal.keys("e")
+        terminal.wait(f"Edit {task}")
+        terminal.keys("Tab", "Tab", "Tab", "Tab", "C-u")
+        if value:
+            terminal.type(value)
+            terminal.wait_row(value, "▌")
+        terminal.keys("C-s")
+
+    def discard():
+        terminal.keys("Escape")
+        terminal.wait("Discard changes?")
+        terminal.keys("Enter")
+        terminal.gone("Discard changes?")
+
+    # Refused drafts stay in the form and write nothing.
+    many = ",".join(f"t{number:02}" for number in range(17))
+    for value, error in (("au#th", "Invalid task tag."), ("a" * 49, "Invalid task tag."),
+                         (many, "a task can have at most 16 tags")):
+        before = task_count()
+        new_task("Refused draft", value)
+        screen = terminal.wait(error)
+        assert "New task in" in screen and "Refused draft" in screen, screen
+        assert "invalid_argument" not in screen, screen
+        assert any("▌" in line and value[:40] in line for line in screen.splitlines()), screen
+        assert task_count() == before
+        discard()
+
+    new_task("Label the housing", "  V2 ,  Auth,API , api ")
+    created = terminal.wait("Created ")
+    label = re.search(r"Created (\S+-T-\d+)\.", created).group(1)
+    assert shown(label)["tags"] == ["api", "auth", "v2"]
+    inspected("#api #auth #v2")
+    preview("Label the housing", "#api #auth #v2")
+
+    inspect(terminal, project, "Label the housing", label)
+    inspected("#api #auth #v2")
+    revision = shown(label)["revision"]
+    edit(label, "api, b@d")
+    screen = terminal.wait("Invalid task tag.")
+    assert f"Edit {label}" in screen, screen
+    terminal.wait_row("api, b@d", "▌")
+    assert shown(label)["revision"] == revision and shown(label)["tags"] == ["api", "auth", "v2"]
+    discard()
+
+    edit(label, "api, v2, Web")
+    inspected("#api #v2 #web")
+    assert shown(label)["tags"] == ["api", "v2", "web"]
+    edit(label, "")
+    inspected(None)
+    assert shown(label)["tags"] == []
+    preview("Label the housing", None)
+    preview("Wire the sensor", "#api #auth")
+
+    terminal.launch(project=project)
+    terminal.wait("Label the housing")
+    terminal.keys("3")
+    removed = f"You removed tags #api, #v2, #web from {label}"
+    updated = f"You updated tags (+#web, -#auth) on {label}"
+    terminal.wait_row("▌", removed)
+    terminal.wait(updated)
+    terminal.keys("i")
+    screen = terminal.wait_row("Tags removed", "#api #v2 #web", full_screen=True)
+    assert "Tags added" not in screen, screen
+    terminal.keys("i")
+    terminal.gone("Tags removed")
+    terminal.keys("Down")
+    terminal.wait_row("▌", updated)
+    terminal.keys("i")
+    screen = terminal.wait_row("Tags added", "#web", full_screen=True)
+    assert any(line.split()[:3] == ["Tags", "removed", "#auth"] for line in screen.splitlines()), screen
+    terminal.keys("i")
+
+    def title_styles(ansi, title):
+        for row in colors["cells"](ansi):
+            line = "".join(glyph for glyph, _ in row)
+            if title in line[:-rail]:
+                start = line.index(title)
+                return [style["dim"] for _, style in row[start:start + len(title)]]
+        raise AssertionError(title)
+
+    def filtered(value, label_text, matches, hidden):
+        terminal.keys("f")
+        terminal.wait("apply filters")
+        terminal.keys("Tab", "C-u")
+        terminal.type(value)
+        terminal.keys("C-s")
+        summary = f"{len(matches)} match, ancestors dimmed"
+        screen = terminal.ready(summary, loaded=lambda s: label_text in s.splitlines()[1] and "apply filters" not in s)
+        listed = [line[:-rail] for line in screen.splitlines()[2:-1]]
+        for title in ("Beacon tagging", *matches):
+            assert any(title in line for line in listed), (title, screen)
+        for title in hidden:
+            assert not any(title in line for line in listed), (title, screen)
+
+    terminal.launch(project=project)
+    terminal.wait("Label the housing")
+    filtered("#API", "· tag:api  x clear", ("Wire the sensor", "Paint the sensor"),
+             ("Store the sensor crate", "Label the housing"))
+    filtered("auth, api", "· tags:api,auth  x clear", ("Wire the sensor",),
+             ("Paint the sensor", "Store the sensor crate", "Label the housing"))
+    terminal.keys("Home", "Down")
+    terminal.wait_row("▌", "Wire the sensor")
+    ansi = terminal.ready("ancestors dimmed", plain=False)
+    assert all(title_styles(ansi, "Beacon tagging")), "Ancestor is not dimmed"
+    assert not any(title_styles(ansi, "Wire the sensor")), "Match is dimmed"
+    terminal.keys("x")
+    for title in ("Paint the sensor", "Store the sensor crate", "Label the housing"):
+        terminal.wait(title)
+    assert "tag" not in terminal.screen().splitlines()[1]
+
+    def results(facet, hits, query="sensor"):
+        def matches(screen):
+            bounds = terminal.modal_bounds(screen, "Search")
+            if bounds is None:
+                return False
+            x, top, right, bottom = bounds
+            body = [line[x + 1:right] for line in screen.splitlines()[top + 1:bottom]]
+            found = {task for task in (root, wire, paint, crate, label)
+                     if any(re.search(rf"(?<!\S)▌?{task} ", line.lstrip()) for line in body)}
+            return (any(f"/ {query}" in line for line in body) and any(line.rstrip().endswith(facet) for line in body)
+                    and found == set(hits) and any(f"({len(hits)})" in line for line in body))
+
+        return terminal.frame(matches, f"Search does not show {facet!r} with {hits}")
+
+    terminal.keys("/")
+    terminal.wait("Best match")
+    terminal.type("sensor")
+    results("Tag: Any", (wire, paint, crate))
+    terminal.keys("BTab", "Space")
+    terminal.wait("esc leave filter")
+    terminal.keys("Space")
+    results("Tag: #api ✓ (1)", (wire, paint))
+    terminal.keys("Right", "Space")
+    results("Tag: #auth ✓ (2)", (wire,))
+    terminal.keys("Escape")
+    results("Tag: #api, #auth", (wire,))
+    terminal.keys("C-r")
+    results("Tag: Any", (wire, paint, crate))
+    terminal.keys("C-u")
+    terminal.type("auth")
+    terminal.wait_row("Tags", "#api #auth")
+    terminal.keys("Escape")
+    terminal.gone("┌ Search")
+
+
 def verify(binary, directory, stack):
     cli, admin, fixture = tui["seed"](binary, directory, stack)
     terminal = tui["Terminal"](stack, directory, binary, cli[2])
@@ -575,9 +787,10 @@ def verify(binary, directory, stack):
                text="Transport transcript begins. " + "Observation. " * 1200, author=tui["OWNER"])
     inspector(terminal, admin, project, first, peer)
     archive(terminal, admin, project, task, first)
+    tags(terminal, admin, cli, directory)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ori-workflows-") as temp, ExitStack() as stack:
         verify(str(Path(sys.argv[1]).resolve(strict=True)), Path(temp).resolve(), stack)
-    print("Terminal task writes, read-only flows and file copies passed.")
+    print("Terminal task writes, tags, read-only flows and file copies passed.")

@@ -5,9 +5,10 @@ import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startDaemon, stopProcess } from "./support/daemon.mjs";
+import { mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
 import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, STAGE_MAX_WIDTH, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { adminApi, finishSuite, readRequest, methodPath, clippedByAncestor, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
+import { adminApi, finishSuite, readRequest, methodPath, clippedByAncestor, ownerWrites, PHONE, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-workspace-")));
@@ -1225,6 +1226,149 @@ async function treeBehaviour(base, fixture) {
   await returnsToRow(scope(ATL2), "ATL-T-1");
 }
 
+/** The Tag popover stays open across selections, Enter and Clear; Esc closes it without navigating (W19). */
+async function tagPopover(base, api, project, task) {
+  // More than eight tags, so the popover offers its input.
+  const tags = ["api", "auth", ...Array.from({ length: 9 }, (_, i) => "zone" + i)];
+  await api("task_update", { project, task, tags, author: OWNER });
+  const POPOVER = "#view .tag-popover";
+  const pill = (tag) => POPOVER + ' [data-task-tag=' + js(tag) + ']';
+  const open = () => evaluate("Boolean(document.querySelector(" + js(POPOVER + ":popover-open") + "))");
+  const active = (selector) => evaluate("document.activeElement.matches(" + js(selector) + ")");
+  const mouse = (selector) => mousePress(session.cdp, evaluate, wait, selector);
+  const settled = () => evaluate("new Promise(r=>setTimeout(()=>r(location.href),300))");
+  const rows = () => evaluate("document.querySelectorAll('#view [role=treeitem]').length");
+  for (const [width, height] of [[1280, 800], PHONE]) {
+    await session.viewport(width, height);
+    for (const [params, chip, key] of [
+      [{ project, tab: "tasks" }, '#view [data-focus="tree-subfilter:ptag"]', "ptag"],
+      [{ view: "tasks" }, "#view " + focus("wtag"), "wtag"],
+    ]) {
+      const where = width + " " + key;
+      await navigate(base + "?" + new URLSearchParams(params));
+      await ready("#view [role=treeitem]");
+      // The project page replaces its tab bar with the counted one after the rows appear.
+      if (params.project !== undefined) await ready("#view .project-tabs .tabcount");
+      const unfiltered = await rows();
+      const chosen = (value, label) => wait(async () => await query(key) === value && await text(chip) === label,
+        where + " " + label);
+      const stays = async (what) => assert(await open(), where + ": popover stays open after " + what);
+      await mouse(chip);
+      assert(await open(), where + ": the Tag chip click opens the popover");
+      await ready(pill("api"));
+      await mouse(pill("api"));
+      await chosen("api", "Tag: #api");
+      await stays("the first tag");
+      // The row's flow hint is an auto popover too, and showing it would close this one.
+      const dot = await wait(() => evaluate(`(()=>{for(const e of document.querySelectorAll('#view [role=treeitem] .flow-info')){
+        const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+        if(e.contains(document.elementFromPoint(x,y)))return{x,y}}return null})()`), where + " an uncovered flow dot");
+      await session.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...dot });
+      await evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
+      await stays("hovering a flow dot");
+      await mouse(pill("auth"));
+      await chosen("api,auth", "Tag: 2");
+      await wait(async () => await attr(pill("auth"), "aria-pressed") === "true", where + " pressed");
+      await wait(async () => await rows() < unfiltered, where + " rows follow the selection");
+      await stays("the second tag");
+      assert(await active(pill("auth")), where + ": focus stays on the chosen tag");
+      // With focus on a button and an earlier history entry, Esc closes the popover and nothing else.
+      assert(await evaluate("history.state.index > 0"), where + ": the selections pushed entries");
+      const chosenHref = await settled();
+      await pressKey(session.cdp, "Escape", 0);
+      assert.equal(await settled(), chosenHref, where + ": Esc on a tag does not navigate");
+      await wait(async () => !await open(), where + " Esc on a tag closes");
+      assert(await active(chip), where + ": Esc on a tag returns focus to the Tag chip");
+      await mouse(chip);
+      await ready(pill("zone3"));
+      await fill(POPOVER + " input", "zone3", "input");
+      await pressKey(session.cdp, "Enter", 0);
+      await chosen("api,auth,zone3", "Tag: 3");
+      assert.deepEqual(await evaluate("[document.querySelector(" + js(POPOVER + " input") + ").value,document.querySelectorAll(" +
+        js(POPOVER + " .task-tag[hidden]") + ").length]"), ["", 0], where + ": Enter clears the input and the list filter");
+      await stays("Enter");
+      const href = await settled();
+      await pressKey(session.cdp, "Escape", 0);
+      await wait(async () => !await open(), where + " Esc closes");
+      assert.equal(await settled(), href, where + ": Esc does not navigate");
+      assert(await active(chip), where + ": Esc returns focus to the Tag chip");
+      await mouse(chip);
+      await ready(pill("zone3"));
+      await mouse(POPOVER + " .tag-picker>.link-btn");
+      await chosen(null, "Tag");
+      await stays("Clear");
+      assert(await evaluate("Boolean(document.activeElement.closest('.tag-popover'))"), where + ": Clear keeps focus in the popover");
+      await pressKey(session.cdp, "Escape", 0);
+      await wait(async () => !await open(), where + " Esc after Clear");
+      assert(await active(chip), where + ": focus on the Tag chip after Clear");
+      await mouse(chip);
+      await wait(open, where + " reopen");
+      await mouse(chip);
+      await wait(async () => !await open(), where + " the Tag chip closes");
+      await mouse(chip);
+      await wait(open, where + " reopen");
+      await mouse("#view h1");
+      await wait(async () => !await open(), where + " outside click closes");
+    }
+  }
+  await session.viewport(DESKTOP_VIEWPORT_WIDTH, 900);
+  await api("task_update", { project, task, tags: [], author: OWNER });
+}
+
+/** A tag-only change keeps the tree's selection: the stored one after Clear, the landed entry's on Back. */
+async function tagSelection(base, api, project, task) {
+  await api("task_update", { project, task, tags: ["api"], author: OWNER });
+  const mouse = (selector) => mousePress(session.cdp, evaluate, wait, selector);
+  const chip = '#view [data-focus="tree-subfilter:ptag"]';
+  const row = (id) => "#view [role=treeitem][data-task-id=" + js(id) + "]";
+  const shownIds = () => evaluate("[...document.querySelectorAll('#view [role=treeitem]')].filter(e=>!e.hidden).map(e=>e.dataset.taskId)");
+  const selected = (id) => wait(async () => await attr(row(id), "aria-selected") === "true", id + " is selected");
+  async function select(id) {
+    await evaluate("document.querySelector(" + js(row(id)) + ").focus()");
+    await pressKey(session.cdp, " ", 0);
+    await selected(id);
+  }
+  /** Choose in the Tag popover, wait for the rows of the new selection and close the popover. */
+  async function choose(target, done) {
+    await mouse(chip);
+    await ready("#view .tag-popover [data-task-tag=api]");
+    await mouse(target);
+    await wait(done, "Rows follow the tag selection");
+    await pressKey(session.cdp, "Escape", 0);
+    await wait(async () => !await exists("#view .tag-popover:popover-open"), "Tag popover closed");
+  }
+  await navigate(base + "?" + new URLSearchParams({ project, tab: "tasks" }));
+  await ready("#view .project-tabs .tabcount");
+  await ready(row(task));
+  const all = await shownIds();
+  const filter = (done) => choose("#view .tag-popover [data-task-tag=api]", done);
+  const clear = (done) => choose("#view .tag-popover .tag-picker>.link-btn", done);
+  await filter(async () => (await shownIds()).length < all.length);
+  const filtered = await shownIds();
+  const [first, second] = all.filter((id) => !filtered.includes(id));
+  const unfiltered = async () => (await shownIds()).length === all.length;
+  await clear(unfiltered);
+
+  await select(first);
+  await filter(async () => !await exists(row(first)));
+  await clear(unfiltered);
+  await selected(first);
+  assert.equal(await attr(row(first), "tabindex"), "0", "The selected row keeps the tab stop");
+
+  // Selecting the selected row remembers nothing, so record the first row in this entry by leaving it and returning.
+  await select(second);
+  await select(first);
+  await filter(async () => !await exists(row(first)));
+  await clear(unfiltered);
+  await select(second);
+  await evaluate("history.back()");
+  await wait(async () => await query("ptag") === "api" && !await exists(row(second)), "Back to the filtered entry");
+  await evaluate("history.back()");
+  await wait(async () => await query("ptag") === null && await unfiltered(), "Back to the unfiltered entry");
+  await selected(first);
+  await api("task_update", { project, task, tags: [], author: OWNER });
+}
+
 let failure;
 try {
   seeded = await startFixture(binary, await realpath(await mkdtemp(join(directory, "fixture-"))), []);
@@ -1252,13 +1396,15 @@ try {
   assert(!await exists(MODAL));
   await click(focus("wtag"));
   await contains(TASKS, "Matches all selected tags");
-  await contains(TASKS, "#auth (1)");
+  await ready(TASKS + ' .tag-popover [data-task-tag=auth]');
+  await wait(async () => await prop(TASKS + ' .tag-popover [data-task-tag=auth]', "textContent") === "#auth (1)", "Tag count");
   await session.viewport(520, 800);
   await ready(tagged + " span.task-tag");
   assert(!await exists(tagged + " button.task-tag"));
   await session.viewport(DESKTOP_VIEWPORT_WIDTH, 900);
   await ready(tagged + " button.task-tag");
-  await api("task_update", { project, task, tags: [], author: OWNER });
+  await tagPopover(base, api, project, task);
+  await tagSelection(base, api, project, task);
   const status = await api.wire("project_status", { all: true, limit: 100 });
   status.counts.attention = String(Number(status.counts.attention) + 1);
   const projectRow = status.projects.find(row => !row.error);

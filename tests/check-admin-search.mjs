@@ -1005,6 +1005,47 @@ try {
     await Promise.resolve();
     return picker.el.textContent;
   })()`);
+  // Clear hides itself; before the tags load, or when loading failed, the input takes its focus.
+  assert.deepEqual(await evaluate(`(async () => {
+    const {tagPicker} = await import("/admin/dom.js");
+    const focused = [];
+    for (const call of [() => new Promise(() => {}), () => Promise.reject(new Error("offline"))]) {
+      const picker = tagPicker({api: {call, isError: () => true}}, {all:true}, ["api"], tags => picker.update(tags), true);
+      // Inside the open dialog: the rest of the document is inert.
+      (document.querySelector("dialog[open]") ?? document.body).append(picker.el);
+      await new Promise(r => setTimeout(r));
+      const clear = picker.el.querySelector(".link-btn");
+      clear.focus();
+      clear.click();
+      focused.push(document.activeElement === picker.el.querySelector("input"));
+      picker.el.remove();
+    }
+    return focused;
+  })()`), [true, true], "Clear keeps focus in a picker without tags");
+  // A list short enough to need no input arrives while the input has focus, after Clear or Enter.
+  assert.deepEqual(await evaluate(`(async () => {
+    const {tagPicker} = await import("/admin/dom.js");
+    const focused = [];
+    for (const act of [
+      picker => { const clear = picker.el.querySelector(".link-btn"); clear.focus(); clear.click(); },
+      picker => {
+        const input = picker.el.querySelector("input");
+        input.focus();
+        input.value = "fresh";
+        input.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+      },
+    ]) {
+      let respond;
+      const picker = tagPicker({api: {call: () => new Promise(r => respond = r)}}, {all:true}, ["api"], tags => picker.update(tags));
+      (document.querySelector("dialog[open]") ?? document.body).append(picker.el);
+      act(picker);
+      respond({items: [{tag: "api", count: 1}]});
+      await new Promise(r => setTimeout(r));
+      focused.push(picker.el.contains(document.activeElement) && document.activeElement.checkVisibility());
+      picker.el.remove();
+    }
+    return focused;
+  })()`), [true, true], "A late short tag list keeps focus in the picker");
   assert.match(partial, /Unavailable projects: 1/);
   assert.doesNotMatch(partial, /#api \(0\)|No tags in this view/);
   assert.equal(await text(control("stag")), "Tag: 2");

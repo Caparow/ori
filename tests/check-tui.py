@@ -1616,7 +1616,7 @@ def check_project_and_workspace_pages(terminal, fixture, admin):
     terminal.wait_row(selected.strip())
     terminal.keys("f")
     terminal.wait("apply filters")
-    terminal.keys("Tab", "Right", "Right", "Right", "Tab", "Right", "Right", "Right", "C-s")
+    terminal.keys("Tab", "Tab", "Right", "Right", "Right", "Tab", "Right", "Right", "Right", "C-s")
     terminal.ready("Defect, Blocked", "ancestors dimmed")
     terminal.keys("x")
     terminal.ready("4 All tasks", " shown · open")
