@@ -103,3 +103,41 @@ test("a session shares its subscription, reconnects and ignores duplicate genera
   await until(() => streams.length === 3, "fresh subscription");
   assert.equal(signals.filter(signal => !signal.aborted).length, 1);
 });
+
+test("a change with generation 0 removes the project until it is registered again", async t => {
+  const f = await fixture(t);
+  const streams = [];
+  const server = new Daemon(f.port, async (url, options) => {
+    if (options.method === "POST") return fetch(url, options);
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          streams.push(controller);
+          options.signal.addEventListener("abort", () => controller.error(options.signal.reason), { once: true });
+        },
+      }),
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
+  });
+  let refreshed = 0;
+  const changes = new Changes(server, {
+    invalidate() {},
+    online() {},
+    changed() {
+      refreshed++;
+    },
+  });
+  t.after(() => changes.setActive(false));
+  const emit = text => streams.at(-1).enqueue(Buffer.from(text));
+  changes.setActive(true);
+  await until(() => streams.length === 1, "subscription");
+  emit('event: snapshot\ndata: {"projects":[{"project":"/p","generation":5}]}\n\n');
+  await until(() => changes.online, "online");
+  assert.deepEqual(changes.projects, ["/p"]);
+  emit('event: change\ndata: {"project":"/p","generation":0}\n\n');
+  await until(() => refreshed === 1, "refresh after removal");
+  assert.deepEqual(changes.projects, []);
+  emit('event: change\ndata: {"project":"/p","generation":3}\n\n');
+  await until(() => refreshed === 2, "refresh after registration");
+  assert.deepEqual(changes.projects, ["/p"]);
+});

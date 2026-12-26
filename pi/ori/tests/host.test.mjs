@@ -458,6 +458,26 @@ test("renaming the working directory keeps the pane open and warns once while us
   await restored.close();
 });
 
+test("removing the working project moves the badge to workspace counts without warnings", async t => {
+  const f = await setup(t, { border: true, mcp: false });
+  const other = join(f.dir, "second");
+  await mkdir(other);
+  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SECOND", other));
+  const ask = (project, title) => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project, author: owner, type: "decision", title }));
+  const badge = () => f.badge.renderCompact(8);
+  await ask(other, "Other question");
+  await ask(other, "Second question");
+  await ask(f.project, "Local question");
+  await until(() => badge() === "🧙 1", "project count");
+  await f.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(f.project));
+  await until(() => badge() === "🧙 2" || f.warnings.length > 0, "refresh after removal");
+  assert.deepEqual(f.warnings, []);
+  await ask(other, "Third question");
+  await until(() => badge() === "🧙 3", "later workspace change");
+  assert.deepEqual(f.warnings, []);
+});
+
 test("the live badge shares project reads, toggles inline and preserves editing across resizing", async t => {
   const request = fetch;
   let reads = 0;

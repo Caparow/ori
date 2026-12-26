@@ -237,6 +237,7 @@ class Session {
             theme,
             keybindings,
             currentProject: () => this.project,
+            registeredProjects: () => this.changes.projects,
             workingDirectory: () => this.ctx.cwd,
             session: this.drafts,
             done: close,

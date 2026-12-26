@@ -176,6 +176,7 @@ export function ui(t, fx, overrides) {
   };
   const controller = createWorkbench({
     workspaceAttention: () => workspaceAttention(host.client(new AbortController().signal), host.currentProject()),
+    registeredProjects: () => [fx.project, ...host.session.projects],
     ...host,
   });
   let view = controller.view(size);

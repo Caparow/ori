@@ -10,6 +10,13 @@ import { MENU_ENTRIES_LIMIT, add, unwrapped } from "./ui-support.mjs";
 const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 const extension = process.env.ORI_PI_EXTENSION ?? fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
+// Runs the Ori CLI against the fixture's daemon.
+function ori(fx, ...args) {
+  return execFileSync(process.env.ORI_BIN, ["--port", fx.port, ...args], {
+    encoding: "utf8", env: { HOME: fx.dir, ORI_HOME: join(fx.dir, "home") },
+  });
+}
+
 async function terminal(fx, mode, mcp, scenario) {
   const agent = join(fx.dir, "agent");
   await mkdir(agent);
@@ -82,24 +89,33 @@ async function terminal(fx, mode, mcp, scenario) {
       key("C-u");
       await wait(s => !s.includes("after " + from), "Prompt was cleared");
     }
-    if (scenario !== "archive") await see("🧙 1 /ori");
-    await see("Ready for commands");
-    await capture("status");
-    if (scenario === "archive") {
+    async function choose(label) {
+      key("F1");
+      await see("Actions  ·  1/");
+      for (let i = 0; i < MENU_ENTRIES_LIMIT && !screen().split("\n").some(line => line.includes("▌") && line.includes(label)); i++) key("Down");
+      assert(screen().split("\n").some(line => line.includes("▌") && line.includes(label)), label + "\n" + screen());
+      key("Enter");
+    }
+    async function start(text) {
       type("/ori");
       await wait(s => s.split("\n").some(line => line.trim() === "/ori"), "Typed /ori in the editor");
       key("Enter");
-      await see("Harbour");
+      await see(text);
+    }
+    async function quit(shown) {
+      key("Escape");
+      await wait(s => !s.includes(shown), "Esc dismisses the workbench");
+      key("C-d");
+      await until(() => tm("display-message", "-p", "#{pane_dead}").trim() === "1", "Pi shutdown");
+    }
+    if (scenario === "crossing") await see("🧙 1 /ori");
+    await see("Ready for commands");
+    await capture("status");
+    if (scenario === "archive") {
+      await start("Harbour");
       type("4");
       await see("[4 Tasks]");
       await see("e edit");
-      const choose = async label => {
-        key("F1");
-        await see("Actions  ·  1/");
-        for (let i = 0; i < MENU_ENTRIES_LIMIT && !screen().split("\n").some(line => line.includes("▌") && line.includes(label)); i++) key("Down");
-        assert(screen().split("\n").some(line => line.includes("▌") && line.includes(label)), label + "\n" + screen());
-        key("Enter");
-      };
       await choose("Archive branch");
       await see("Archive branch");
       key("Right");
@@ -120,10 +136,91 @@ async function terminal(fx, mode, mcp, scenario) {
       key("C-s");
       await see("Saved ");
       await capture("restored");
-      key("Escape");
-      await wait(s => !s.includes("Harbour"), "Esc dismisses the workbench");
-      key("C-d");
-      await until(() => tm("display-message", "-p", "#{pane_dead}").trim() === "1", "Pi shutdown");
+      await quit("Harbour");
+      return;
+    }
+    if (scenario === "tags") {
+      const shows = (...names) => wait(s => ["harbour", "lantern", "buoy", "anchor"]
+        .every(name => s.includes("Quay " + name) === names.includes(name)), "only " + names.join(", "));
+      const tags = () => JSON.parse(ori(fx, "task", "show", "--project", fx.project, "ORI-T-1", "--json")).tags;
+      const tab = async (count, label) => {
+        for (let i = 0; i < count; i++) key("Tab");
+        await see(label);
+      };
+      await start("Needs you");
+      type("4");
+      await see("[4 Tasks]");
+      await shows("harbour", "lantern", "buoy", "anchor");
+      type("G");
+      await wait(s => /Tags\s+#api #auth/.test(s), "reader tags");
+      await see("e edit");
+      await capture("tags-reader");
+
+      type("e");
+      await see("Edit task  ·  1/");
+      await tab(4, "  Tags");
+      await see("api, auth");
+      for (let i = 0; i < "auth".length; i++) key("BSpace");
+      type("ux");
+      await see("api, ux");
+      key("C-s");
+      await see("Tags: #api #ux");
+      await see("⌃S confirm");
+      key("C-s");
+      await see("Saved ORI-T-1");
+      await wait(s => /Tags\s+#api #ux/.test(s), "edited reader tags");
+      assert.deepEqual(tags(), ["api", "ux"]);
+      await capture("tags-edited");
+
+      await see("f filter");
+      type("f");
+      await see("Filters  ·  1/");
+      await tab(3, "Tags · comma-separated (AND)");
+      type("api, ux");
+      await see("api, ux");
+      key("C-s");
+      await see("tags:api,ux");
+      await shows("harbour");
+      const listed = ori(fx, "task", "list", "--project", fx.project, "--tag", "api", "--tag", "ux", "--json");
+      assert.deepEqual(JSON.parse(listed).items.map(item => item.id), ["ORI-T-1"]);
+      await capture("tags-filtered");
+      await choose("Clear filters");
+      await shows("harbour", "lantern", "buoy", "anchor");
+      await wait(s => !s.includes("tags:"), "filter label cleared");
+
+      type("/");
+      type("Quay");
+      key("Enter");
+      await see("Search · Quay");
+      await shows("harbour", "lantern", "buoy", "anchor");
+      await see("f filter");
+      type("f");
+      await see("Filters  ·  1/");
+      await tab(5, "Tags · comma-separated (AND)");
+      type("api");
+      await see("api");
+      key("C-s");
+      await see("tag:api");
+      await shows("harbour", "lantern");
+      await capture("tags-search");
+      await quit("Quay");
+      return;
+    }
+    if (scenario === "removal") {
+      const header = () => screen().split("\n").find(line => line.includes("Ori   "));
+      await start("Needs you");
+      type("4");
+      await see("[4 Tasks]");
+      await see("Removed work");
+      assert(header().includes("[project]"), screen());
+      ori(fx, "project", "remove", fx.project);
+      await wait(s => s.includes("[All Projects]") && s.includes("Kept work") && !s.includes("Removed work"), "removed project left");
+      assert(!/\bproject\b/.test(header().replace(/All Projects|⇥ project/g, "")), screen());
+      ori(fx, "task", "add", "--owner", "--project", join(fx.dir, "second"), "--type", "task", "--title", "Later work", "--status", "in-progress");
+      await see("Later work");
+      assert(!/unregistered|Register it with|could not/i.test(screen()), screen());
+      await capture("project-removed");
+      await quit("Later work");
       return;
     }
     await launch();
@@ -254,4 +351,23 @@ test("stock Pi archives and restores through the actions menu", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Harbour", { status: "in-progress" });
   await terminal(fx, "fullscreen", false, "archive");
+});
+
+test("stock Pi shows, edits and filters task tags", async t => {
+  const fx = await fixture(t);
+  for (const [name, ...tags] of [["harbour", "api", "auth"], ["lantern", "api"], ["buoy", "ux"], ["anchor"]]) {
+    ori(fx, "task", "add", "--owner", "--project", fx.project, "--type", "task", "--title", "Quay " + name,
+      ...tags.flatMap(tag => ["--tag", tag]));
+  }
+  await terminal(fx, "fullscreen", false, "tags");
+});
+
+test("stock Pi leaves a project removed while the workbench shows it", async t => {
+  const fx = await fixture(t);
+  const other = join(fx.dir, "second");
+  await mkdir(other);
+  ori(fx, "project", "add", "--project", other, "--key", "SECOND");
+  await add(fx.client, fx.project, "Removed work", { status: "in-progress" });
+  await add(fx.client, other, "Kept work", { status: "in-progress" });
+  await terminal(fx, "fullscreen", false, "removal");
 });

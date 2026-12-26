@@ -16,6 +16,8 @@ export { createWorkbenchSession, type WorkbenchSession } from "./edit.js";
 export interface WorkbenchOptions {
   client(signal: AbortSignal): Clients;
   currentProject(): string | undefined;
+  // The change stream's latest project paths, read without a request.
+  registeredProjects(): readonly string[];
   workingDirectory(): string;
   tui: TUI;
   theme: Theme;
@@ -59,6 +61,12 @@ function placeRoute({ tasks, decisions, flows, filters, timeline, search, query 
     search: { ...search, type: search.type.slice(), status: search.status.slice(), field: search.field.slice(), tags: search.tags.slice() }, query };
 }
 
+const unlisted = (project: string | undefined, listed: readonly string[]) => !!project && !listed.includes(project);
+
+function onUnlisted({ route, pinned }: Page, listed: readonly string[]) {
+  return unlisted(route.project, listed) || unlisted(route.fileProject, listed) || unlisted(pinned?.project, listed);
+}
+
 function samePlace(a: Page, b: Page) {
   return JSON.stringify(a.route) === JSON.stringify(b.route) && a.expanded === b.expanded && !!a.pinned === !!b.pinned;
 }
@@ -68,6 +76,8 @@ const PAGE_SCROLL_DIVISOR = 3;
 const UNREADABLE_CODES = ["unregistered_project", "project_unavailable"];
 const DRAFT_RESTORED = "Draft restored";
 const CHANGED_ELSEWHERE = "Changed elsewhere · draft kept";
+const PROJECT_REMOVED = "Project removed from Ori";
+const DELIVERY_UNCERTAIN = "Delivery uncertain · check before retrying";
 
 // The bytes a terminal sends for the keys a footer hint or a mouse action stands for.
 const INPUT = {
@@ -173,14 +183,16 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (timeline && (kind === "list" || kind === "follow")) page.newActivity = false;
     redraw();
     try {
+      if (kind !== "detail") {
+        const projects = await client.projects.projectListJson(input(ProjectService.methods.projectlist.In, {}));
+        if (signal.aborted || leaveRemoved(projects.projects)) return;
+        registered = projects.projects;
+      }
       if (kind !== "detail" && !page.pinned) {
         const cursor = kind === "older" ? page.list.nextCursor : undefined;
         const shared = page.route.project === host.currentProject() ? host.workspaceAttention : undefined;
-        const [result, projects, tabs] = await Promise.all([browse(client, page.route, cursor, shared),
-          client.projects.projectListJson(input(ProjectService.methods.projectlist.In, {})),
-          attentionCounts(client)]);
+        const [result, tabs] = await Promise.all([browse(client, page.route, cursor, shared), attentionCounts(client)]);
         if (signal.aborted) return;
-        registered = projects.projects;
         attention = tabs.marks;
         unreadable = tabs.unreadable;
         if (kind === "follow" && !following()) {
@@ -261,7 +273,8 @@ export function createWorkbench(host: WorkbenchOptions) {
 
   function changed() {
     for (const prior of history) if (prior.route.view === "Timeline") prior.newActivity = true;
-    if (page.route.view !== "Timeline") return refresh();
+    // The stream can lag a registration made here, so it only prompts the read that decides what was removed.
+    if (page.route.view !== "Timeline" || onUnlisted(page, host.registeredProjects())) return refresh();
     if (read || page.newActivity || !following()) {
       page.newActivity = true;
       redraw();
@@ -322,6 +335,50 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (!history.length) return;
     savePlace(page);
     show(history.pop()!);
+  }
+
+  function collapseHistory() {
+    for (let i = history.length - 1; i > 0; i--) {
+      if (samePlace(history[i - 1], history[i])) history.splice(i - 1, 1);
+    }
+    const previous = history.at(-1);
+    if (previous && samePlace(previous, page)) history.pop();
+  }
+
+  // Drops everything held for projects the ledger no longer lists. A page on such a project moves to All Projects.
+  function leaveRemoved(listed: readonly string[]) {
+    const removed = (project: string | undefined) => unlisted(project, listed);
+    if (removed(pinned)) pinned = undefined;
+    session.projects = session.projects.filter(path => !removed(path));
+    for (const key of places.keys()) if (removed(JSON.parse(key)[0])) places.delete(key);
+    const visited = history.length;
+    for (let i = history.length - 1; i >= 0; i--) if (onUnlisted(history[i], listed)) history.splice(i, 1);
+    let closed = false;
+    let kept = false;
+    if (removed(form?.draft.project)) {
+      closed = true;
+      kept = form!.draft.dirty;
+      saveDraft();
+      form = undefined;
+      staged = undefined;
+    }
+    if (choice !== undefined && removed(current()?.project)) {
+      closed = true;
+      choice = undefined;
+      staged = undefined;
+    }
+    // An uncertain delivery stays reported; show() below clears the message.
+    const reported = message;
+    const moved = onUnlisted(page, listed);
+    if (moved) {
+      menu = palette = filters = search = undefined;
+      const { view, query } = page.route;
+      registered = [...listed];
+      show(restorePage(undefined, view === "Files" ? "Projects" : view, view === "Search" ? query : undefined));
+    }
+    if (moved || closed) message = session.uncertain && (staged || reported === DELIVERY_UNCERTAIN) ? reported : kept ? PROJECT_REMOVED + " · draft kept" : PROJECT_REMOVED;
+    if (moved || history.length < visited) collapseHistory();
+    return moved;
   }
 
   function move(delta: number) {
@@ -540,7 +597,7 @@ export function createWorkbench(host: WorkbenchOptions) {
         }
       } else {
         saveDraft();
-        message = "Delivery uncertain · check before retrying";
+        message = DELIVERY_UNCERTAIN;
         form = undefined;
         choice = undefined;
       }
@@ -783,11 +840,7 @@ export function createWorkbench(host: WorkbenchOptions) {
             for (const key of places.keys()) if (JSON.parse(key)[0] === closed) places.delete(key);
             for (let i = history.length - 1; i >= 0; i--) if (history[i].route.project === closed) history.splice(i, 1);
             switchProject(tabs[tabs.indexOf(closed) - 1], { recordHistory: false });
-            for (let i = history.length - 1; i > 0; i--) {
-              if (samePlace(history[i - 1], history[i])) history.splice(i - 1, 1);
-            }
-            const previous = history.at(-1);
-            if (previous && samePlace(previous, page)) history.pop();
+            collapseHistory();
           });
         }
         if (page.list.nextCursor) add("Timeline", "]", "Older events", older);

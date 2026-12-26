@@ -4,12 +4,12 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { join } from "node:path";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
-import { Answer_Choice, Daemon, input, ActivityService, ArtifactService, DecisionService, FlowService, ProjectService, SearchService, StatusService, TaskService, TextChange } from "ori-api";
+import { Answer_Choice, Changes, Daemon, input, ActivityService, ArtifactService, DecisionService, FlowService, ProjectService, SearchService, StatusService, TaskService, TextChange } from "ori-api";
 import { browse, inspect, initialRoute, DEFAULT_SEARCH, NO_TASK_FILTERS, NO_TIMELINE_FILTER } from "../dist/ui/browse.js";
 import { FILTER_SHEETS } from "../dist/ui/filters.js";
 import { createWorkbenchSession } from "../dist/ui/index.js";
 import { describe, readTask } from "../dist/ui/ledger.js";
-import { add, back, counted, ctrlR, down, enter, esc, f1, f2, isSelected, left, listing as start, owner, pageDown, registerProject, right, save, search, shiftTab, ui, unwrapped, up } from "./ui-support.mjs";
+import { add, back, counted, ctrlR, down, enter, esc, f1, f2, isSelected, left, listing as start, owner, pageDown, registerProject, right, save, search, shiftTab, tab, ui, unwrapped, up } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 test("attention preview and detail show the complete question", async t => {
@@ -1759,3 +1759,179 @@ for (const [kind, location] of [["path", "/" + "x".repeat(60) + "/" + "y".repeat
     assert.equal(lines.map(line => line.trim()).join("").replace(/^Location/, ""), location);
   });
 }
+
+for (const open of ["its own tab", "another tab"]) test("removing a project while " + open + " is open drops its tab and stops reading it", async t => {
+  const fx = await fixture(t);
+  const other = await registerProject(fx, join(fx.dir, "second"), "SECOND");
+  await add(fx.client, fx.project, "Removed work", { status: "in-progress" });
+  await add(fx.client, other, "Kept work", { status: "in-progress" });
+  const requests = [];
+  const daemon = new Daemon(fx.port, async (url, init) => {
+    requests.push(String(init.body));
+    return fetch(url, init);
+  });
+  let working = fx.project;
+  const session = createWorkbenchSession();
+  session.projects.push(other);
+  const { pane, ready, send, screen } = ui(t, fx, { session, currentProject: () => working, client: signal => daemon.client(signal) });
+  await ready("Removed work");
+  const header = () => screen().split("\n")[1];
+  send("4");
+  await ready("[4 Tasks]");
+  if (open === "another tab") {
+    send(tab);
+    await ready("[second]");
+  }
+  assert(requests.some(body => body.includes(JSON.stringify(fx.project))), "the removed project was read before");
+  await fx.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(fx.project));
+  working = undefined;
+  pane.refresh();
+  const scope = open === "its own tab" ? "[All Projects]" : "[second]";
+  await until(() => !screen().includes("Loading…") && header().includes(scope) && !/\bproject\b.*second/.test(header()), "removed tab gone")
+    .catch(error => assert.fail(error.message + "\n" + screen()));
+  await ready("Kept work");
+  assert.equal(screen().includes("Project removed from Ori"), open === "its own tab", screen());
+  assert(screen().includes("[4 Tasks]") && !screen().includes("Removed work") && !/unregistered|could not/i.test(screen()), screen());
+  requests.length = 0;
+  await add(fx.client, other, "Later work", { status: "in-progress" });
+  pane.refresh();
+  await ready("Later work");
+  send(back, back, back);
+  await ready("Later work");
+  assert(!screen().includes("Removed work") && !/unregistered|could not/i.test(screen()), screen());
+  assert.deepEqual(requests.filter(body => body.includes(JSON.stringify(fx.project))), []);
+});
+
+for (const state of ["an editor", "a staged choice", "a submission"]) test("removing a project closes " + state + " opened on it", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Which pier?", { type: "decision", options: ["North", "South"] });
+  let working = fx.project;
+  const { pane, session, ready, send, screen } = ui(t, fx, { currentProject: () => working });
+  await ready("Which pier?");
+  if (state !== "a staged choice") {
+    send("4");
+    await ready("N new");
+    send("N", ..."Dredge");
+    await ready("Dredge");
+    if (state === "a submission") {
+      send(save);
+      await ready("⌃S confirm");
+    }
+  } else {
+    send(enter);
+    await ready("1–9 choose");
+    send("2");
+    await ready("⌃S review");
+    send(save);
+    await ready("⌃S confirm");
+  }
+  await fx.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(fx.project));
+  working = undefined;
+  if (state === "a submission") send(save);
+  else pane.refresh();
+  await until(() => !screen().includes("Loading…") && !/⌃S (review|confirm)/.test(screen()), "closed").catch(error => assert.fail(error.message + "\n" + screen()));
+  await ready("[All Projects]");
+  assert(!screen().includes("Which pier?") && !/unregistered|could not/i.test(screen()), screen());
+  const kept = state !== "a staged choice";
+  assert(screen().includes("Project removed from Ori"), screen());
+  assert.equal(screen().includes("draft kept"), kept, screen());
+  assert.equal([...session.drafts.values()].some(draft => draft.fields.some(field => field.value === "Dredge")), kept);
+});
+
+for (const reading of ["a row below the first", "an expanded row"]) test("a removed project is left while the Timeline has " + reading, async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Removed work");
+  await add(fx.client, fx.project, "Removed too");
+  let working = fx.project;
+  let changes;
+  const { pane, ready, send, screen } = ui(t, fx, { currentProject: () => working, registeredProjects: () => changes.projects });
+  changes = new Changes(fx.daemon, { online() {}, invalidate() {}, changed: () => pane.refresh() });
+  t.after(() => changes.setActive(false));
+  changes.setActive(true);
+  await until(() => changes.online, "online");
+  await ready("Nothing needs you right now");
+  send("3");
+  await ready("[3 Timeline]");
+  await ready("Removed too");
+  send(reading === "an expanded row" ? enter : down);
+  await ready(reading === "an expanded row" ? "⌫ back" : "Removed work");
+  await fx.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(fx.project));
+  working = undefined;
+  await ready("[All Projects]");
+  assert(screen().includes("Project removed from Ori") && !screen().includes("Removed work") && !/unregistered|could not/i.test(screen()), screen());
+});
+
+for (const answer of ["retrying", "abandoning"]) test(answer + " a lost request after its project was removed", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Which way?", { type: "decision" });
+  const attempts = [];
+  const daemon = new Daemon(fx.port, async (url, init) => {
+    if (url.endsWith("/taskAnswer")) {
+      attempts.push(init.body);
+      if (attempts.length === 1) throw new Error("Network unavailable");
+    }
+    return fetch(url, init);
+  });
+  let working = fx.project;
+  const { pane, session, ready, send, screen } = ui(t, fx, { currentProject: () => working, client: signal => daemon.client(signal) });
+  await ready("w answer");
+  send("w", ..."West", save, save);
+  await ready("Delivery uncertain");
+  await ready("! retry");
+  send("!");
+  await ready("⌃S retry");
+  await fx.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(fx.project));
+  working = undefined;
+  pane.refresh();
+  await ready("[All Projects]");
+  assert(screen().includes("⌃S retry"), screen());
+  assert(screen().includes("Uncertain result · retry identical request?"), screen());
+  if (answer === "retrying") send(save);
+  else send("d", save);
+  await ready(answer === "retrying" ? "Register it with" : "Retry abandoned");
+  assert(!/⌃S (retry|abandon)|Delivery uncertain/.test(screen()), screen());
+  assert.equal(session.uncertain, undefined);
+  assert.equal(attempts.length, answer === "retrying" ? 2 : 1);
+  assert([...session.drafts.values()].some(draft => draft.fields.some(field => field.value === "West")));
+});
+
+test("a lost reply stays reported when its project was removed meanwhile", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Which way?", { type: "decision" });
+  let working = fx.project;
+  const daemon = new Daemon(fx.port, async (url, init) => {
+    if (url.endsWith("/taskAnswer")) {
+      await fx.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(fx.project));
+      working = undefined;
+      throw new Error("Network unavailable");
+    }
+    return fetch(url, init);
+  });
+  const { session, ready, send, screen } = ui(t, fx, { currentProject: () => working, client: signal => daemon.client(signal) });
+  await ready("w answer");
+  send("w", ..."West", save, save);
+  await ready("[All Projects]");
+  await until(() => !screen().includes("Loading…"), "read finished");
+  assert(screen().includes("Delivery uncertain · check before retrying"), screen());
+  assert(!screen().includes("Project removed from Ori"), screen());
+  assert.notEqual(session.uncertain, undefined);
+});
+
+test("an editor closed from All Projects says its project was removed", async t => {
+  const fx = await fixture(t);
+  await add(fx.client, fx.project, "Dredge the basin");
+  let working = fx.project;
+  const { pane, ready, send, screen } = ui(t, fx, { currentProject: () => working });
+  await ready("Nothing needs you right now");
+  send(tab);
+  await ready("[All Projects]");
+  send("4");
+  await ready("e edit");
+  send("e", ..."Now ");
+  await ready("⌃S review");
+  await fx.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(fx.project));
+  working = undefined;
+  pane.refresh();
+  await ready("Project removed from Ori · draft kept");
+  assert(!screen().includes("Dredge the basin") && !screen().includes("⌃S review"), screen());
+});

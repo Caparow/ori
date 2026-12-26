@@ -5,6 +5,7 @@ import type { Daemon } from "./client.js";
 const RETRY_MS = [1000, 2000, 5000, 10000];
 const INACTIVITY_MS = 45_000; // Ori sends a keepalive every 15 seconds.
 const REFRESH_MS = 50;
+const REMOVED_GENERATION = 0;
 
 interface Stamp {
   project: string;
@@ -106,7 +107,8 @@ export class Changes {
               throw new Error("Invalid Ori project generation");
             }
             refresh ||= !known.has(project) || known.get(project) !== generation;
-            known.set(project, generation);
+            if (generation === REMOVED_GENERATION) known.delete(project);
+            else known.set(project, generation);
           }
           if (!this.connected) {
             failures = 0;
