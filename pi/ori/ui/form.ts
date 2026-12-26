@@ -137,7 +137,8 @@ export class FilterForm {
 
   private fieldLine(field: Field, width: number, focused: boolean) {
     if (!field.choices) {
-      const label = truncateToWidth(field.label.split(" (")[0], width - 5, "…") + ": ";
+      // The period fields keep their time zone and date format in the header only.
+      const label = truncateToWidth(field.label.split(/ \(.+\) · /)[0], width - 5, "…") + ": ";
       if (!focused) return label + oneLine(field.value);
       const editor = this.editors[this.position]!;
       editor.focused = true;

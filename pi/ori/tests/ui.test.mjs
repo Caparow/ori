@@ -506,6 +506,29 @@ test("the offline picker returns to the working project after first connection",
   assert.match(screen().split("\n")[1], /All Projects  \[project\]/);
 });
 
+test("task tags are reviewed in canonical order, prefilled and explicitly cleared", async t => {
+  const fx = await fixture(t);
+  const { ready, screen, send } = ui(t, fx);
+  await ready("Nothing needs you right now");
+  send("4");
+  await ready("[4 Tasks]");
+  send("N", ..."Harbour", shiftTab);
+  assert.match(screen(), /Tags · comma-separated, optional/);
+  send(..."#UX, API, ux", save);
+  assert.match(screen(), /Tags: #api #ux/);
+  send(save);
+  await ready("Saved ORI-T-1");
+  const tags = async () => (await readTask(fx.client, fx.project, "ORI-T-1")).task.tags;
+  assert.deepEqual(await tags(), ["api", "ux"]);
+  await ready("e edit");
+  send("e", ...Array(4).fill("\t"));
+  assert.match(screen(), /api, ux/);
+  send(...Array(7).fill(back), save);
+  assert.match(screen(), /Tags: \(cleared\)/);
+  send(save);
+  await until(async () => !(await tags()).length, "tags cleared");
+});
+
 test("project-specific creation, task editing and status review are distinct writes", async t => {
   const fx = await fixture(t);
   const { send, ready, screen, choose } = ui(t, fx);
@@ -531,13 +554,15 @@ test("project-specific creation, task editing and status review are distinct wri
   await ready("Saved ORI-T-1");
   await ready("Blocked");
   assert.equal((await lastEvent(fx.client, fx.project, "ORI-T-1")).payload.patch.reason, undefined);
-  send("n", ..."Survey", save, save);
+  send("n", ..."Survey", shiftTab, ..."#UX", save, save);
   await ready("Saved ORI-S-2");
   choose("New decision");
-  send(..."Proceed?", "\t", ..."Yes", enter, ..."No", save, save);
+  send(..."Proceed?", "\t", ..."Yes", enter, ..."No", "\t", "\t", ..."Api", save, save);
   await ready("Saved ORI-Q-3");
   const { client, project } = fx;
   const decision = await readTask(client, project, "ORI-Q-3");
+  assert.deepEqual((await readTask(client, project, "ORI-S-2")).task.tags, ["ux"]);
+  assert.deepEqual(decision.task.tags, ["api"]);
   assert.equal(decision.task.parent, "ORI-T-1");
   assert.deepEqual(decision.options, ["Yes", "No"]);
   const parent = await readTask(client, project, "ORI-T-1");
@@ -856,7 +881,7 @@ test("edit writes next step, assignee and acceptance and clears next step", asyn
   send("4");
   await ready("[4 Tasks]");
   await ready("e edit");
-  send("e", "\t", "\t", ..."Dredge", "\t", ..."Ada", "\t", ..."Depth 5 m", save, save);
+  send("e", "\t", "\t", ..."Dredge", "\t", ..."Ada", "\t", "\t", ..."Depth 5 m", save, save);
   await ready("Saved " + root.id);
   const saved = (await readTask(client, project, root.id)).task;
   assert.equal(saved.next, "Dredge");
@@ -885,8 +910,8 @@ test("finding fields appear only for findings", async t => {
     await ready("e edit");
   };
   await pick("Crack");
-  send("e", "\t", "\t", "\t", "\t", "\t");
-  assert.match(screen(), /6\/\d+ {2}Severity/);
+  send("e", ...Array(6).fill("\t"));
+  assert.match(screen(), /7\/\d+ {2}Severity/);
   send(right);
   assert(screen().includes("←  Low  →"), screen());
   send(save, save);
@@ -910,8 +935,8 @@ test("the Blocking field offers Yes and No", async t => {
   send("4");
   await ready("[4 Tasks]");
   await ready("e edit");
-  send("e", "\t", "\t", "\t", "\t", "\t", "\t", "\t");
-  assert.match(screen(), /8\/\d+ {2}Blocking/);
+  send("e", ...Array(8).fill("\t"));
+  assert.match(screen(), /9\/\d+ {2}Blocking/);
   send(right);
   assert(screen().includes("←  Yes  →"), screen());
   send(save, save);
@@ -931,16 +956,17 @@ test("adoption keeps external values of untouched new fields", async t => {
   await ready("[4 Tasks]");
   await ready("e edit");
   send("e", "\t", "\t", ..."Haul out");
-  await external(item.revision, { acceptance: "Depth 5 m" });
+  await external(item.revision, { acceptance: "Depth 5 m", tags: ["api"] });
   pane.refresh();
   await ready("Changed elsewhere");
   send(ctrlR, save, save);
   await ready("Saved " + item.id);
   const adopted = (await readTask(client, project, item.id)).task;
   assert.equal(adopted.acceptance, "Depth 5 m");
+  assert.deepEqual(adopted.tags, ["api"]);
   assert.equal(adopted.next, "Haul out");
   await ready("e edit");
-  send("e", "\t", "\t", "\t", "\t", ..." mine");
+  send("e", "\t", "\t", "\t", "\t", "\t", ..." mine");
   await external(adopted.revision, { acceptance: "Theirs" });
   pane.refresh();
   await ready("Changed elsewhere");
@@ -948,6 +974,34 @@ test("adoption keeps external values of untouched new fields", async t => {
   await ready("Saved " + item.id);
   assert.equal((await readTask(client, project, item.id)).task.acceptance, "Depth 5 m mine");
 });
+
+for (const [draft, expected] of [["#API", ["api", "ux"]], ["#UI", ["ui"]], ["##API", undefined]]) {
+  test("adoption replaces only canonically unchanged tags: " + draft, async t => {
+    const fx = await fixture(t);
+    const { project, client } = fx;
+    const item = await add(client, project, "Slip", { status: "in-progress", tags: ["api"] });
+    const { ready, send, screen, pane } = ui(t, fx);
+    await ready("Slip");
+    await ready("e edit");
+    send("e", "\t", ..."Haul out", "\t", "\t", "\t", back, back, back, ...draft);
+    await client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In,
+      { project, task: item.id, author: owner, ifRevision: item.revision, addTags: ["ux"] }));
+    pane.refresh();
+    await ready("Changed elsewhere");
+    send(ctrlR, save);
+    if (!expected) {
+      assert(screen().includes("Use lowercase letters"), screen());
+      send(...Array(4).fill("\t"));
+      assert(screen().includes(draft), screen());
+      return;
+    }
+    send(save);
+    await ready("Saved " + item.id);
+    const saved = (await readTask(client, project, item.id)).task;
+    assert.equal(saved.desc, "Haul out");
+    assert.deepEqual(saved.tags, expected);
+  });
+}
 
 test("create sets type and status", async t => {
   const fx = await fixture(t);
@@ -1011,7 +1065,7 @@ test("two menu-only actions run the selected entry", async t => {
   await ready("[4 Tasks]");
   await ready("e edit");
   choose("Filters");
-  assert.match(screen(), /Filters {2}· {2}1\/4 {2}Type/);
+  assert.match(screen(), /Filters {2}· {2}1\/5 {2}Type/);
   assert(!screen().includes("Archive branch"), screen());
 });
 
@@ -1091,6 +1145,29 @@ test("flow segments", async t => {
   await ready("[All 4]");
   await ready("Retired run");
   assert(screen().includes("Dredging run") && screen().includes("Crew wait"), screen());
+});
+
+test("task tag filters keep ancestors, require every tag and reset the text editor", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const root = await add(client, project, "Pier");
+  await add(client, project, "Ramp", { parent: root.id, tags: ["api", "ux"] });
+  await add(client, project, "Dock", { tags: ["api"] });
+  const { ready, send, screen } = ui(t, fx);
+  await ready("Nothing needs you right now");
+  send("4");
+  await ready("Dock");
+  send("f", "\t", "\t", "\t");
+  assert.match(screen(), /Tags · comma-separated \(AND\)/);
+  send(..."#UX, api, ux", save);
+  await ready("tags:api,ux");
+  assert(screen().includes("Ramp") && screen().includes("Pier") && !screen().includes("Dock"), screen());
+  send("f", "\t", "\t", "\t", ctrlR, ..."#API", save);
+  await ready("tag:api");
+  assert(screen().includes("Dock"), screen());
+  send("f", ctrlR, save);
+  await ready("Ramp");
+  assert(!screen().includes("tag:"), screen());
 });
 
 test("task filters narrow rows with tree context and clear", async t => {

@@ -4,7 +4,7 @@ import { Answer_Choice, input, ArtifactService, DecisionService, TaskService } f
 import { browse, hitStatus, initialRoute, DEFAULT_SEARCH } from "../dist/ui/browse.js";
 import { FILTER_SHEETS } from "../dist/ui/filters.js";
 import { KIND_LABELS } from "../dist/ui/vocabulary.js";
-import { add, counted, ctrlR, enter, listing as start, owner, right, save, search, ui } from "./ui-support.mjs";
+import { add, counted, ctrlR, enter, listing as start, owner, right, save, search, shiftTab, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 async function indexed(client, route, count) {
@@ -118,6 +118,38 @@ test("Ctrl+R resets closed state, type, status and field but keeps the mode", as
   await view.ready("closed shown");
   assert(view.screen().includes("Exact text"), view.screen());
   assert(!view.screen().includes("closed hidden"), view.screen());
+});
+
+test("search separates the Tags field from AND tag filters and resets both", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  await add(client, project, "Dock", { tags: ["quartz", "api"] });
+  await add(client, project, "Pier", { tags: ["quartz"] });
+  await add(client, project, "Quartz", { tags: ["api"] });
+  const route = { ...start, project, view: "Search", query: "quartz" };
+  await indexed(client, route, 3);
+  const sheet = FILTER_SHEETS.Search;
+  const draft = sheet.open(route);
+  assert(field(draft, "Field").choices.some(choice => choice.value === "Tags"));
+  field(draft, "Field").value = "Tags";
+  sheet.apply(route, draft);
+  assert.deepEqual((await browse(client, route)).rows.map(row => row.title).sort(), ["Dock", "Pier"]);
+  field(draft, "Tags · comma-separated (AND)").value = "#Quartz, api";
+  sheet.apply(route, draft);
+  assert.deepEqual((await browse(client, route)).rows.map(row => row.title), ["Dock"]);
+  assert(sheet.labels(route).includes("tags:api,quartz"));
+  const view = ui(t, fx);
+  await view.ready("Nothing needs you right now");
+  await search(view, "quartz");
+  await view.ready("3 matches");
+  view.send("f");
+  assert(view.screen().includes("Tags · comma-separated (AND)"));
+  view.send(shiftTab, ..."#API", save);
+  await view.ready("2 matches");
+  assert(view.screen().includes("tag:api"), view.screen());
+  view.send("f", ctrlR, save);
+  await view.ready("3 matches");
+  assert(!view.screen().includes("tag:api"));
 });
 
 test("search filters take several values", async t => {

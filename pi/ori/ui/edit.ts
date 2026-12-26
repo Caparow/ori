@@ -19,7 +19,7 @@ import {
   type TaskReceipt,
 } from "ori-api";
 import {
-  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, KIND_LABELS, capitalised, LINK_TYPES, STATUS_LABELS, yesNoLabel, linkLabel, linkPeer, editable,
+  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, KIND_LABELS, capitalised, LINK_TYPES, STATUS_LABELS, yesNoLabel, linkLabel, linkPeer, editable, formatTagList, parseTags,
 } from "./vocabulary.js";
 
 export type Action = "New task" | "New child" | "New decision" | "Edit task" | "Change status"
@@ -31,7 +31,7 @@ export interface Choice {
   label: string;
 }
 
-export type EditKey = "title" | "desc" | "next" | "assignee" | "acceptance" | "severity" | "evidence" | "blocking"
+export type EditKey = "title" | "desc" | "next" | "assignee" | "tags" | "acceptance" | "severity" | "evidence" | "blocking"
   | "prUrl" | "position" | "workingRevision";
 
 export interface Field {
@@ -53,6 +53,7 @@ interface EditArguments {
   desc?: string;
   next?: TextChange;
   assignee?: TextChange;
+  tags?: string[];
   acceptance?: string;
   severity?: string;
   evidence?: string;
@@ -79,6 +80,7 @@ const EDIT_SPECS: readonly EditSpec[] = [
   { key: "desc", label: "Description", emptyAllowed: true, argument: desc => ({ desc }) },
   { key: "next", label: "Next step", emptyAllowed: true, argument: value => ({ next: change(value) }) },
   { key: "assignee", label: "Assignee", emptyAllowed: true, argument: value => ({ assignee: change(value) }) },
+  { key: "tags", label: "Tags", emptyAllowed: true, argument: value => ({ tags: parseTags(value) }) },
   { key: "acceptance", label: "Acceptance", emptyAllowed: true, argument: acceptance => ({ acceptance }) },
   { key: "severity", label: "Severity", finding: true, choices: choices(FINDING_SEVERITIES, capitalised),
     argument: severity => ({ severity }) },
@@ -95,7 +97,7 @@ const EDIT_SPECS: readonly EditSpec[] = [
 function recordValue(task: TaskDetail, key: EditKey): string {
   const value = task[key];
   if (value === undefined) return "";
-  return editable(String(value));
+  return editable(Array.isArray(value) ? value.join(", ") : String(value));
 }
 
 function isFinding(task: TaskDetail): boolean {
@@ -184,6 +186,7 @@ export function startDraft(action: Action, project: string, task: TaskDetail | u
   const reason = { label: "Reason (optional)", value: "" };
   const title = { label: "Title", value: "" };
   const desc = { label: "Description", value: "" };
+  const tags: Field = { key: "tags", label: "Tags · comma-separated, optional", value: "" };
   const fields: Field[] = [];
   switch (action) {
     case "New task":
@@ -191,10 +194,10 @@ export function startDraft(action: Action, project: string, task: TaskDetail | u
       fields.push(title, desc,
         { label: "Type", value: action === "New child" ? "sub_task" : "task",
           choices: choices(Object.keys(KIND_LABELS).filter(kind => kind !== "decision"), kind => KIND_LABELS[kind]) },
-        { label: "Status", value: "planned", choices: choices(Object.keys(STATUS_LABELS), key => STATUS_LABELS[key]) });
+        { label: "Status", value: "planned", choices: choices(Object.keys(STATUS_LABELS), key => STATUS_LABELS[key]) }, tags);
       break;
     case "New decision":
-      fields.push({ label: "Question", value: "" }, { label: "Options · one per line, blank for free text", value: "" }, desc);
+      fields.push({ label: "Question", value: "" }, { label: "Options · one per line, blank for free text", value: "" }, desc, tags);
       break;
     case "Edit task":
       for (const spec of EDIT_SPECS) {
@@ -337,7 +340,6 @@ interface Reviewing {
   project: string;
   fields: Field[];
   values: string[];
-  edited: Field[];
   base: { project: string; author: Author; requestKey: string };
   result: { project: string; id: string | undefined; draft: Draft; review: string[] };
 }
@@ -361,11 +363,13 @@ function reviewRegistration({ draft, action, values: [first, second] }: Reviewin
     send: client => client.projects.projectAddJson(request).then(added => ({ id: added.project, revision: undefined, opens: added.project })) };
 }
 
-function reviewCreation({ draft, action, base, result, values: [first, second, third, fourth] }: Reviewing): Submission {
+function reviewCreation({ draft, action, base, result, values: [first, second, third, fourth, fifth] }: Reviewing): Submission {
   const question = action === "New decision";
   const options = question && second.trim() ? second.split("\n").map(line => line.trim()) : undefined;
   if (options?.some(option => !option)) throw new Error("Each option needs text");
-  const request = input(TaskService.methods.taskadd.In, { ...base, title: first, desc: question ? third : second,
+  const tags = parseTags(question ? fourth : fifth);
+  if (tags.length) result.review.push("Tags: " + formatTagList(tags));
+  const request = input(TaskService.methods.taskadd.In, { ...base, title: first, desc: question ? third : second, tags: tags.length ? tags : undefined,
     type: question ? "decision" : third, status: question ? undefined : fourth, parent: draft.task?.id, options });
   return { ...result, send: client => client.tasks.taskAddJson(request).then(receipt) };
 }
@@ -393,14 +397,21 @@ function reviewUnlink({ draft, base, result, values: [first] }: Reviewing, task:
   return { ...result, send: client => client.tasks.taskUnlinkJson(request).then(() => ({ id: task.id, revision: undefined })) };
 }
 
-function reviewEdit({ edited, result }: Reviewing, guarded: Guarded): Submission {
-  if (!edited.length) throw new Error("No edits to review");
-  let update: EditArguments = {};
-  for (const field of edited) {
+function reviewEdit({ fields, result }: Reviewing, task: TaskDetail, guarded: Guarded): Submission {
+  const update: EditArguments = {};
+  for (const field of fields) {
+    const stored = recordValue(task, field.key!);
+    if (field.value === stored) continue;
     const spec = EDIT_SPECS.find(item => item.key === field.key)!;
     if (!field.value && !spec.emptyAllowed) throw new Error(field.label + " cannot be empty");
-    update = { ...update, ...spec.argument(field.value) };
+    const argument = spec.argument(field.value);
+    if (argument.tags) {
+      if (argument.tags.join(", ") === stored) continue;
+      result.review.push("Tags: " + (formatTagList(argument.tags) || "(cleared)"));
+    } else result.review.push(reviewField(field));
+    Object.assign(update, argument);
   }
+  if (!Object.keys(update).length) throw new Error("No edits to review");
   return { ...result, send: client => client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, { ...guarded, ...update })).then(receipt) };
 }
 
@@ -433,7 +444,7 @@ function reviewOnTask(reviewing: Reviewing, task: TaskDetail, action: TaskAction
       return { ...result, send: client => client.decisions.taskAnswerJson(input(DecisionService.methods.taskanswer.In,
         { ...guarded, answer: new Answer_Literal(first), reason: second || undefined })).then(receipt) };
     case "Edit task":
-      return reviewEdit(reviewing, guarded);
+      return reviewEdit(reviewing, task, guarded);
     case "Change status":
       if (first === task.status) throw new Error("Choose a different status");
       return { ...result, send: client => client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In,
@@ -441,16 +452,17 @@ function reviewOnTask(reviewing: Reviewing, task: TaskDetail, action: TaskAction
   }
 }
 
+const reviewField = (field: Field) => field.label + "  " + (choiceLabel(field) || "—");
+
 export function review(draft: Draft): Submission {
   const { project, task, action } = draft;
   const fields = activeFields(draft);
   const values = fields.map(field => field.value);
   if (action !== "Reopen" && action !== "Restore branch" && action !== "Move task" && !values[0].trim()) throw new Error(fields[0].label + " is required");
-  const edited = action === "Edit task" ? fields.filter(field => field.value !== recordValue(task!, field.key!)) : fields;
   const summary = action === "Remove a link…" ? [action, "Remove link  " + values[0]]
-    : [action, ...edited.map(field => field.label + "  " + (choiceLabel(field) || "—"))];
+    : action === "Edit task" ? [action] : [action, ...fields.filter(field => field.key !== "tags").map(reviewField)];
   const base = { project, author: new Author("owner", undefined, undefined), requestKey: randomUUID() };
-  const reviewing: Reviewing = { draft, action, project, fields, values, edited, base, result: { project, id: task?.id, draft, review: summary } };
+  const reviewing: Reviewing = { draft, action, project, fields, values, base, result: { project, id: task?.id, draft, review: summary } };
   if (action === "Save copy") return reviewSaveCopy(reviewing);
   if (action === "Register project") return reviewRegistration(reviewing);
   if (action === "New task" || action === "New child" || action === "New decision") return reviewCreation(reviewing);
@@ -473,7 +485,16 @@ export function adoptRevision(session: WorkbenchSession, draft: Draft, latest: T
   session.drafts.delete(draftKey(draft));
   if (draft.action === "Edit task") {
     for (const field of draft.fields) {
-      if (field.value === recordValue(previous, field.key!)) field.value = recordValue(latest, field.key!);
+      let value = field.value;
+      if (field.key === "tags") {
+        try {
+          value = parseTags(value).join(", ");
+        } catch {
+          // Keep invalid input for the user to correct before review.
+          continue;
+        }
+      }
+      if (value === recordValue(previous, field.key!)) field.value = recordValue(latest, field.key!);
     }
   }
   draft.task = latest;

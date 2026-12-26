@@ -135,7 +135,7 @@ test("a single choice field with no value steps from before its first choice", a
   await view.ready("Crack");
   view.send("4");
   await view.ready("e edit");
-  view.send("e", tab, tab, tab, tab, tab);
+  view.send("e", ...Array(6).fill(tab));
   await view.ready("Severity");
   view.send(left);
   await view.ready("←  High  →");

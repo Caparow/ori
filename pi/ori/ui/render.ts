@@ -191,7 +191,7 @@ function wrapAtSeparators(text: string, width: number): string[] {
 const MAX_LABEL_WIDTH = 14;
 const MIN_HEAD_WIDTH = 2;
 const NOTHING_NEEDS_YOU = "Nothing needs you right now";
-const NO_MATCH = "No match · f widens it: closed state, type, status or field filters, or the search mode";
+const NO_MATCH = "No match · f widens it: closed state, type, status, field or tag filters, or the search mode";
 
 // A label too long for its cell shortens its leading path so the project key stays whole.
 function labelCell(label: string, room: number) {

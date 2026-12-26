@@ -8,6 +8,29 @@ import { add, listPane, listing, owner, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 
+test("task and decision tags belong after Assignee in both readers, never in list rows", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  const tagged = { tags: ["v2", "api"], assignee: new TextChange("Ada"), desc: "Details" };
+  await add(client, project, "Harbour", { ...tagged, status: "in-progress" });
+  await add(client, project, "Ready?", { ...tagged, type: "decision" });
+  const plain = await add(client, project, "Plain");
+  const tasks = (await browse(client, { ...listing, project })).rows;
+  const untagged = await inspect(client, tasks.find(row => row.id === plain.id), true);
+  assert(!untagged.sections.some(section => section.label === "Tags"));
+  const view = ui(t, fx);
+  await view.ready("Ready?");
+  assert(!listPane(view, 106).join("\n").includes("#api"));
+  for (const row of (await browse(client, initialRoute(project))).rows) {
+    for (const expanded of [false, true]) {
+      const { sections } = await inspect(client, row, expanded);
+      const index = sections.findIndex(section => section.label === "Assignee");
+      assert.deepEqual(sections.slice(index, index + 3).map(s => [s.label, s.body]),
+        [["Assignee", "Ada"], ["Tags", "#api #v2"], ["Description", "Details"]]);
+    }
+  }
+});
+
 test("needs you in progress rows name the assignee", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Berth", { status: "in-progress", assignee: new TextChange("Ada") });

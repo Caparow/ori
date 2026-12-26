@@ -19,8 +19,8 @@ test("task filter fields stay beside the original list until applied, cancelled 
   send("4");
   await ready("Breakwater");
   send("f");
-  for (const name of ["Type", "Status", "Flow", "Top-level only", "Breakwater", "⌃R reset"]) assert(screen().includes(name), screen());
-  send(down, down, tab, " ");
+  for (const name of ["Type", "Status", "Flow", "Tags · comma-separated (AND)", "Top-level only", "Breakwater", "⌃R reset"]) assert(screen().includes(name), screen());
+  send(down, down, tab, tab, " ");
   assert.match(screen(), /▌ Top-level only.*Yes/);
   assert(screen().includes("Breakwater"));
   send(save);
@@ -106,7 +106,7 @@ test("a 24×8 search sheet shows the check mark when toggling Descriptions", asy
   await view.ready("");
   view.send("/", ..."Harbour", "\r");
   await view.ready("Search ·");
-  view.send("f", shiftTab, right);
+  view.send("f", shiftTab, shiftTab, right);
   const panel = () => view.pane.render(24).map(stripTerminalSequences);
   const before = panel();
   assert.equal(before.length, 8);

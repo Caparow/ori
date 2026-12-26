@@ -13,7 +13,7 @@ const CONTROL = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
 // Pi's editor emits its cursor and focus markers as APC sequences, and the frame resets styles when it cuts a line.
 const EDITOR_MARKER = /\x1b_pi:[^\x07]*\x07|\x1b\[[0-9;]*m/g;
 // A line the editor shows for the field.
-const FIELDS = [["Title", "Edit me"], ["Description"], ["Next step"], ["Assignee"], ["Acceptance"]];
+const FIELDS = [["Title", "Edit me"], ["Description"], ["Next step"], ["Assignee"], ["Tags"], ["Acceptance"]];
 
 function assertPlain(view, context) {
   for (const width of [60, 106]) {

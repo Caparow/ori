@@ -431,11 +431,12 @@ test("hidden details give browsing a full-width list but leave empty and modal c
   for (const width of [100, 80]) {
     const panel = frame({ ...screen, filters: taskFilters(screen) }, width, 24);
     assert.equal(panel.at("Inspect the harbour"), undefined);
-    assert.deepEqual(panel.at("Top-level only"), { kind: "field", index: 3 });
+    assert.deepEqual(panel.at("Tags"), { kind: "field", index: 3 });
+    assert.deepEqual(panel.at("Top-level only"), { kind: "field", index: 4 });
     assert(!panel.hits.some(hit => ["row", "list", "reader"].includes(hit.target.kind)));
     assert(!panel.rows.some(line => line.includes("Selected task details")));
     const fields = panel.hits.filter(hit => hit.target.kind === "field");
-    assert.equal(fields.length, 4);
+    assert.equal(fields.length, 5);
     assert(fields.every(hit => hit.width === (width === 100 ? 46 : 76)));
     assert.equal(panel.rows[4][50] === "│", width === 100);
   }

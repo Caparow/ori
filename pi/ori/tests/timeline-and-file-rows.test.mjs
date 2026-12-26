@@ -10,6 +10,27 @@ import { fileSourceLine } from "../dist/ui/vocabulary.js";
 import { add, enter, fakeTheme, listPane, listing as start, owner, right, ui } from "./ui-support.mjs";
 import { fixture } from "../../tests/fixture.mjs";
 
+test("timeline caps tag edits inline and expands all tags, including pinned combined updates", async t => {
+  const { client, project } = await fixture(t);
+  const { id } = await add(client, project, "Dock");
+  const update = patch => client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, { project, task: id, author: owner, ...patch }));
+  await update({ tags: ["a", "b", "c", "d", "e"] });
+  await update({ tags: ["f", "g", "h"] });
+  await update({ removeTags: ["h"] });
+  await update({ addTags: ["i"], desc: "work".repeat(500) });
+  const { rows } = await browse(client, { ...start, project, view: "Timeline" });
+  const [combined, removed, both, added] = rows;
+  assert(added.title.includes("You added tags #a, #b, #c +2 more on " + id), added.title);
+  assert(both.title.includes("You updated tags (+#f, +#g +1 more, -#a, -#b +3 more) on " + id), both.title);
+  assert(removed.title.includes("You removed tag #h from " + id), removed.title);
+  assert(combined.title.includes("You edited " + id), combined.title);
+  const details = async row => (await inspect(client, row, true)).sections.filter(s => s.label.startsWith("Tags")).map(s => [s.label, s.body]);
+  assert.deepEqual(await details(both), [["Tags added", "#f #g #h"], ["Tags removed", "#a #b #c #d #e"]]);
+  assert(!(await inspect(client, both, true)).sections.some(s => s.label === "Patch" && s.body === "{}"));
+  assert(combined.target.event.cursor);
+  assert.deepEqual(await details(combined), [["Tags added", "#i"]]);
+});
+
 test("the timeline lists day headings", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Work", { status: "in-progress" });

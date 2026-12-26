@@ -145,11 +145,30 @@ export const SEARCH_FIELD_GROUPS: readonly { label: string; fields: readonly str
   { label: "Titles", fields: ["title"] },
   { label: "Descriptions", fields: ["description"] },
   { label: "Requirements", fields: ["requirements"] },
+  { label: "Tags", fields: ["tag"] },
   { label: "Notes", fields: ["note"] },
   { label: "Logs", fields: ["log"] },
   { label: "Decisions", fields: ["question", "option", "answer", "reason"] },
   { label: "Files", fields: ["name", "filename", "file"] },
 ];
+
+const MAX_TASK_TAGS = 16;
+
+export function parseTags(text: string, scope: "task" | "filter" = "task"): string[] {
+  if (!text.trim()) return [];
+  const tags = new Set<string>();
+  for (const part of text.split(",")) {
+    const tag = part.trim().replace(/^#/, "").replace(/[A-Z]/g, letter => letter.toLowerCase());
+    if (!/^[a-z0-9][a-z0-9._-]{0,47}$/.test(tag)) {
+      throw new Error("Use lowercase letters, digits, '.', '_' or '-' (1–48 chars), starting with a letter or digit.");
+    }
+    tags.add(tag);
+  }
+  if (scope === "task" && tags.size > MAX_TASK_TAGS) throw new Error("Use at most " + MAX_TASK_TAGS + " tags per task.");
+  return [...tags].sort();
+}
+
+export const formatTagList = (tags: readonly string[]) => tags.map(tag => "#" + tag).join(" ");
 
 // Wraps `index + step` into [0, count). Precondition: index + step + count >= 0, so -1 (a value not found) steps from before the first.
 export const cycle = (index: number, step: number, count: number) => (index + step + count) % count;

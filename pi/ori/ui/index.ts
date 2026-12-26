@@ -55,8 +55,8 @@ const MAX_HISTORY = 50;
 const placeKey = (project: string | undefined, view: View) => JSON.stringify([project ?? "", view]);
 
 function placeRoute({ tasks, decisions, flows, filters, timeline, search, query }: PlaceRoute): PlaceRoute {
-  return { tasks, decisions, flows, filters: { ...filters }, timeline: { ...timeline, groups: timeline.groups?.slice() },
-    search: { ...search, type: search.type.slice(), status: search.status.slice(), field: search.field.slice() }, query };
+  return { tasks, decisions, flows, filters: { ...filters, tags: filters.tags.slice() }, timeline: { ...timeline, groups: timeline.groups?.slice() },
+    search: { ...search, type: search.type.slice(), status: search.status.slice(), field: search.field.slice(), tags: search.tags.slice() }, query };
 }
 
 function samePlace(a: Page, b: Page) {
@@ -750,6 +750,7 @@ export function createWorkbench(host: WorkbenchOptions) {
             else {
               if (page.expanded && detail?.record?.options.length) add("Decision", "o", "Choose option (1–9)", () => choose(0));
               add("Decision", "w", "Write answer", () => start("Write answer"));
+              add("Decision", "e", "Edit task", () => start("Edit task"));
             }
           } else if (record && accepts("Restore branch", record)) add("Task", "R", "Restore branch", () => start("Restore branch"));
           if (!route.project || !unreadable.has(route.project)) add("Task", "N", "New task", () => start("New task"));

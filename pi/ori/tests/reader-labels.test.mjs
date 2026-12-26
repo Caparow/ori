@@ -11,6 +11,20 @@ import { add, enter, listing, listPane, owner, registerProject, startFlow, ui } 
 import { fixture } from "../../tests/fixture.mjs";
 
 
+test("tag inputs normalize ASCII, reject invalid labels and limit distinct tags after deduplication", () => {
+  const { parseTags, formatTagList } = vocabulary;
+  assert.deepEqual(parseTags("  "), []);
+  assert.deepEqual(parseTags(" #V2 , Api.1, #a_B-c, API.1 "), ["a_b-c", "api.1", "v2"]);
+  assert.equal(formatTagList(["api", "v2"]), "#api #v2");
+  assert.equal(formatTagList([]), "");
+  for (const text of ["#", "##api", "_a", "a b", "a,,b", "K", "a".repeat(49)]) {
+    assert.throws(() => parseTags(text), /Use lowercase letters, digits/, text);
+  }
+  const tags = Array.from({ length: 16 }, (_, i) => "tag" + i);
+  assert.equal(parseTags([...tags, "#Tag0"].join(",")).length, 16);
+  assert.throws(() => parseTags([...tags, "extra"].join(",")), /16/);
+});
+
 // A rejected task reads as Rejected, not Closed.
 test("a rejection reads as Rejected in the timeline", async t => {
   const fx = await fixture(t);

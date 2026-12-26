@@ -337,6 +337,21 @@ test("event details show the revision and the UTC time", async t => {
   assert(/Time \(UTC\)\s+\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(screen), screen);
 });
 
+test("open decisions support editing tags without entering an answer", async t => {
+  const fx = await fixture(t);
+  const task = await add(fx.client, fx.project, "Proceed?", { type: "decision", tags: ["api"] });
+  const view = ui(t, fx);
+  await view.ready("w answer");
+  view.send("e", ...Array(4).fill("\t"));
+  assert.match(view.screen(), /Edit task.*Tags/);
+  view.send(...", #UX", save);
+  assert.match(view.screen(), /Tags: #api #ux/);
+  view.send(save);
+  await view.ready("Saved " + task.id);
+  await view.ready("#api #ux");
+  assert(view.screen().includes("w answer"));
+});
+
 test("the search sheet shows the closed state when the Closed status is chosen", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
@@ -364,7 +379,7 @@ test("a search without a match names the filters that widen it", async t => {
   const screen = view.screen();
   const message = screen.split("\n").find(line => line.includes("No match"));
   assert(message, screen);
-  for (const control of ["closed state", "type", "status", "field", "mode"]) assert(message.includes(control), control + "\n" + message);
+  for (const control of ["closed state", "type", "status", "field", "tag", "mode"]) assert(message.includes(control), control + "\n" + message);
   assert(!screen.includes("No items in this view"), screen);
 });
 

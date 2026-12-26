@@ -16,6 +16,7 @@ import {
   EventData_Log,
   EventData_Pass,
   EventData_Transition,
+  EventData_Update,
   type Artifact,
   type AttentionItem,
   type Coverage,
@@ -28,7 +29,7 @@ import {
 } from "ori-api";
 import { readTask, type RecordDetail } from "./ledger.js";
 import { TOP_LEVEL, type Choice } from "./edit.js";
-import { ARCHIVED_STATUS, EMPTY_CHIP, NO_FLOW, RETRY_KEY, chipText, type Chip, DECISION_EVENT_VERBS, EVENT_VERBS, OWNER_EVENT_VERBS, SEARCH_FIELD_GROUPS, TIMELINE_GROUPS, eventGroup, SEMANTIC_MODE, STATUS_LABELS, actorLabel, ageLabel, budgetDetail, clockLabel, displayStatus, budgetList, dayHeading, dateTimeLabel, fileEventLabel, flowChip, hashLabel, revisionLabel, capitalised, sizeLabel, statusChip, waitLabel, linkLabel, linkPeer, yesNoLabel, DECISION_SEGMENTS, FLOW_SEGMENTS, type DecisionSegment, type FlowSegment, type TaskSegment } from "./vocabulary.js";
+import { ARCHIVED_STATUS, EMPTY_CHIP, NO_FLOW, RETRY_KEY, chipText, type Chip, DECISION_EVENT_VERBS, EVENT_VERBS, OWNER_EVENT_VERBS, SEARCH_FIELD_GROUPS, TIMELINE_GROUPS, eventGroup, SEMANTIC_MODE, STATUS_LABELS, actorLabel, ageLabel, budgetDetail, clockLabel, displayStatus, budgetList, dayHeading, dateTimeLabel, fileEventLabel, flowChip, formatTagList, hashLabel, revisionLabel, capitalised, sizeLabel, statusChip, waitLabel, linkLabel, linkPeer, yesNoLabel, DECISION_SEGMENTS, FLOW_SEGMENTS, type DecisionSegment, type FlowSegment, type TaskSegment } from "./vocabulary.js";
 
 export const views = ["Needs you", "Decisions", "Timeline", "Tasks", "Flows"] as const;
 export type View = typeof views[number] | "Search" | "Files" | "Projects";
@@ -66,6 +67,7 @@ export interface TaskFilters {
   type: string | undefined;
   status: string | undefined;
   flowState: string | undefined;
+  tags: string[];
   root: boolean;
 }
 
@@ -89,9 +91,10 @@ export interface SearchFacets {
   type: string[];
   status: string[];
   field: string[];
+  tags: string[];
 }
 
-export const DEFAULT_SEARCH: SearchFacets = { mode: "ranked", visibility: "shown", type: [], status: [], field: [] };
+export const DEFAULT_SEARCH: SearchFacets = { mode: "ranked", visibility: "shown", type: [], status: [], field: [], tags: [] };
 
 const TASK_HITS_HEADING = "Tasks & decisions";
 const FILE_HITS_HEADING = "Stored & linked files";
@@ -103,7 +106,7 @@ export function hitStatus(hit: Pick<SearchHit, "taskId" | "taskArchived" | "task
   return displayStatus({ type: hit.taskType, status: hit.taskStatus });
 }
 
-export const NO_TASK_FILTERS: TaskFilters = { type: undefined, status: undefined, flowState: undefined, root: false };
+export const NO_TASK_FILTERS: TaskFilters = { type: undefined, status: undefined, flowState: undefined, tags: [], root: false };
 
 // The project a page reads: Files keeps the project it was opened from when the route has none.
 export function scopeProject(route: Route): string | undefined {
@@ -443,8 +446,8 @@ async function tasksView(reading: Reading): Promise<ViewList> {
   const { filters } = route;
   const parts = await pages(cursor => client.tasks.taskListJson(input(TaskService.methods.tasklist.In,
     { ...scope, cursor, excludeDecisions: true, view: route.tasks, type: filters.type, status: filters.status,
-      flowState: filters.flowState, root: filters.root || undefined,
-      treeContext: !filters.root && (filters.type || filters.status || filters.flowState) ? true : undefined })));
+      flowState: filters.flowState, tag: filters.tags.length ? filters.tags : undefined, root: filters.root || undefined,
+      treeContext: !filters.root && (filters.type || filters.status || filters.flowState || filters.tags.length) ? true : undefined })));
   return { rows: tree(collect(reading, parts)) };
 }
 
@@ -538,7 +541,7 @@ async function searchView(reading: Reading): Promise<ViewList> {
       activeOnly: facets.visibility === "hidden" && !closedShown,
       archived: facets.visibility !== "archived" && closedShown ? false : undefined,
       type: facets.type.length ? facets.type : undefined, status: facets.status.length ? facets.status : undefined,
-      field: fields.length ? fields : undefined })));
+      field: fields.length ? fields : undefined, tag: facets.tags.length ? facets.tags : undefined })));
   const taskRows = new Map<string, Row>();
   const fileRows = new Map<string, Row>();
   for (const part of parts) {
@@ -610,6 +613,19 @@ const LINK_EVENT_TYPES: Readonly<Record<string, string>> = { link: "task_link", 
 // The event names no other end of the link, so the sentence says only which side it was.
 const LINK_TARGETS: Readonly<Record<string, string>> = { task_link: " to another task", task_unlink: " from another task" };
 
+function tagEdit({ patch, tagsAdded = [], tagsRemoved = [] }: EventData_Update, id: string): string | undefined {
+  if (Object.values(patch.toJSON()).some(value => value !== undefined)) return;
+  const preview = (tags: string[], sign = "", limit = 3) => tags.slice(0, limit).map(tag => sign + "#" + tag).join(", ")
+    + (tags.length > limit ? " +" + (tags.length - limit) + " more" : "");
+  if (tagsAdded.length && tagsRemoved.length) {
+    return "updated tags (" + preview(tagsAdded, "+", 2) + ", " + preview(tagsRemoved, "-", 2) + ") on " + id;
+  }
+  const tags = tagsAdded.length ? tagsAdded : tagsRemoved;
+  if (!tags.length) return;
+  return (tagsAdded.length ? "added " : "removed ") + (tags.length === 1 ? "tag " : "tags ") + preview(tags)
+    + (tagsAdded.length ? " on " : " from ") + id;
+}
+
 // An event reads as actor, action, record (S30).
 export function eventSentence(event: Event): string {
   const id = event.taskId ?? PROJECT_OWNER;
@@ -625,6 +641,8 @@ export function eventSentence(event: Event): string {
   if (type === "status") {
     phrase = event.previousStatus && event.newStatus ? "changed status from " + left(event.previousStatus) + " to " + reached(event.newStatus) + " on " + id
       : event.newStatus ? "changed status to " + reached(event.newStatus) + " on " + id : verb + " " + id;
+  } else if (type === "updated" && event.payload instanceof EventData_Update) {
+    phrase = tagEdit(event.payload, id) ?? verb + " " + id;
   } else if (verb === undefined) {
     phrase = eventLabel(type).toLowerCase() + " " + id;
   } else if (type.startsWith("artifact_")) {
@@ -692,6 +710,7 @@ export async function inspect(client: Clients, item: Row, expanded: boolean): Pr
       if (t.parent) sections.push({ label: "Parent", body: t.parent + "  " + (t.parentTitle ?? ""),
         open: { kind: "parent", project, id: t.parent, title: t.parentTitle ?? t.parent } });
       add("Assignee", t.assignee);
+      if (t.tags?.length) add("Tags", formatTagList(t.tags));
       add("Next step", t.next, true);
       add("Description", t.desc, true);
       add("Acceptance", t.acceptance, true);
@@ -811,7 +830,8 @@ export async function inspect(client: Clients, item: Row, expanded: boolean): Pr
         } else if (value && typeof value === "object") {
           const record = "toJSON" in value && typeof value.toJSON === "function" ? value.toJSON() : value;
           const entries = Object.entries(record).filter(([, v]) => v !== undefined);
-          if (!entries.length) add(label, "{}");
+          // Tag-only edits carry the changes beside an empty patch.
+          if (!entries.length && key !== "patch") add(label, "{}");
           for (const [name, entry] of entries) field(name, label + " · " + eventLabel(name), entry);
         } else {
           const prose = ["text", "description", "desc", "reason", "answer", "question", "options", "checkpoint", "outcome", "assignment", "result"].includes(key);
@@ -821,7 +841,9 @@ export async function inspect(client: Clients, item: Row, expanded: boolean): Pr
       for (const [key, value] of Object.entries(fields)) {
         if (value === undefined || ["project", "type", "task_id", "recorded_at", "new_status"].includes(key)) continue;
         if ((key === "description" || key === "title" || key === "question") && value === item.title) continue;
-        if (expanded || typeof value !== "object") field(key, eventLabel(key), value);
+        const label = eventLabel(key);
+        if (Array.isArray(value) && ["Tags", "Tags added", "Tags removed"].includes(label)) add(label, formatTagList(value));
+        else if (expanded || typeof value !== "object") field(key, label, value);
       }
       break;
     }
