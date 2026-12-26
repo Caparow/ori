@@ -82,6 +82,31 @@ pub(crate) fn display_status(row: &Value) -> Option<&str> {
     }
 }
 
+pub(crate) fn normalize_tags(values: &[String]) -> Result<Vec<String>> {
+    let mut tags = Vec::with_capacity(values.len());
+    for value in values {
+        let tag = value.trim().to_ascii_lowercase();
+        ensure!(
+            tag.len() <= 48
+                && tag
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+            crate::error::OriError::invalid_input(
+                "Invalid task tag.",
+                "Use lowercase letters, digits, '.', '_' or '-' (1–48 chars), starting with a letter or digit."
+            )
+        );
+        tags.push(tag);
+    }
+    tags.sort_unstable();
+    tags.dedup();
+    Ok(tags)
+}
+
 pub(crate) const SEARCH_FIELDS: &[&str] = &[
     "id",
     "title",
@@ -93,6 +118,7 @@ pub(crate) const SEARCH_FIELDS: &[&str] = &[
     "acceptance",
     "position",
     "assignee",
+    "tag",
     "working_revision",
     "pr_url",
     "reference",

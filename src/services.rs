@@ -7,7 +7,7 @@ macro_rules! declare {
             ProjectService { projectAdd, projectList, projectStatus }
             ActivityService { recap, timeline }
             TaskService {
-                taskAdd, taskShow, taskList, taskUpdate, taskNote, taskLog, taskHistory,
+                taskAdd, taskShow, taskList, taskTags, taskUpdate, taskNote, taskLog, taskHistory,
                 taskMove, taskArchive, taskReopen, taskLink, taskUnlink, taskLinks, taskRead
             }
             DecisionService { taskAnswer, taskDecisions }

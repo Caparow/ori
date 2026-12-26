@@ -25,12 +25,13 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _sourceKind;
     private readonly _status;
     private readonly _storage;
+    private readonly _tag;
     private readonly _task;
     private readonly _text;
     private readonly _type;
     private readonly _until;
     private readonly _verbose;
-    constructor(activeOnly: boolean | undefined, agent: Array<string> | undefined, all: boolean | undefined, archived: boolean | undefined, artifact: Array<string> | undefined, assignee: Array<string> | undefined, blocking: boolean | undefined, context: bigint | undefined, cursor: string | undefined, decisionState: Array<string> | undefined, field: Array<string> | undefined, findingStatus: Array<string> | undefined, flowState: Array<string> | undefined, history: boolean | undefined, limit: bigint | undefined, mode: string | undefined, ownerOnly: boolean | undefined, project: string | undefined, session: Array<string> | undefined, severity: Array<string> | undefined, since: string | undefined, sourceKind: Array<string> | undefined, status: Array<string> | undefined, storage: Array<string> | undefined, task: string | undefined, text: string, type_: Array<string> | undefined, until: string | undefined, verbose: boolean | undefined);
+    constructor(activeOnly: boolean | undefined, agent: Array<string> | undefined, all: boolean | undefined, archived: boolean | undefined, artifact: Array<string> | undefined, assignee: Array<string> | undefined, blocking: boolean | undefined, context: bigint | undefined, cursor: string | undefined, decisionState: Array<string> | undefined, field: Array<string> | undefined, findingStatus: Array<string> | undefined, flowState: Array<string> | undefined, history: boolean | undefined, limit: bigint | undefined, mode: string | undefined, ownerOnly: boolean | undefined, project: string | undefined, session: Array<string> | undefined, severity: Array<string> | undefined, since: string | undefined, sourceKind: Array<string> | undefined, status: Array<string> | undefined, storage: Array<string> | undefined, tag: Array<string> | undefined, task: string | undefined, text: string, type_: Array<string> | undefined, until: string | undefined, verbose: boolean | undefined);
     get activeOnly(): boolean | undefined;
     get agent(): Array<string> | undefined;
     get all(): boolean | undefined;
@@ -55,6 +56,7 @@ export declare class In implements BaboonGeneratedLatest {
     get sourceKind(): Array<string> | undefined;
     get status(): Array<string> | undefined;
     get storage(): Array<string> | undefined;
+    get tag(): Array<string> | undefined;
     get task(): string | undefined;
     get text(): string;
     get type_(): Array<string> | undefined;
@@ -86,6 +88,7 @@ export declare class In implements BaboonGeneratedLatest {
         sourceKind?: Array<string> | undefined;
         status?: Array<string> | undefined;
         storage?: Array<string> | undefined;
+        tag?: Array<string> | undefined;
         task?: string | undefined;
         text?: string;
         type?: Array<string> | undefined;
@@ -117,6 +120,7 @@ export declare class In implements BaboonGeneratedLatest {
         sourceKind: Array<string> | undefined;
         status: Array<string> | undefined;
         storage: Array<string> | undefined;
+        tag: Array<string> | undefined;
         task: string | undefined;
         text: string;
         type: Array<string> | undefined;

@@ -228,7 +228,8 @@ fn local(
             json_extract(e.event,'$.author.kind')
         FROM work_events e LEFT JOIN entry_status_history h ON h.source_event=e.id
         WHERE e.id<=?1 AND (?2 IS NULL OR e.owner=?2 OR (?13 AND e.owner IN ({DESCENDANTS})))
-            AND json_array_length(e.event,'$.timeline_fields') IS NOT 0
+            AND (json_array_length(e.event,'$.timeline_fields') IS NOT 0
+                OR json_extract(e.event,'$.tags_added') IS NOT NULL OR json_extract(e.event,'$.tags_removed') IS NOT NULL)
         {project_events}),
         actions AS (
         SELECT CASE WHEN length(at)=10 THEN at||'T00:00:00.000000000Z'

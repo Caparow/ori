@@ -121,13 +121,7 @@ pub(super) fn check_edit(db: &Connection, owner: i64, tool: &str, args: &Value) 
             "UPDATE task_questions SET options=?2 WHERE owner=?1 AND options<>?2",
             params![owner, options],
         )?;
-        if changed > 0 {
-            db.execute(
-                "UPDATE work_nodes SET revision=? WHERE id=?",
-                params![revision(db)?, owner],
-            )?;
-            return Ok(true);
-        }
+        return Ok(changed > 0);
     }
     Ok(false)
 }
@@ -220,7 +214,8 @@ const COLUMNS: &str = "q.owner,i.public_id,p.public_id,substr(json_extract(n.dat
         'answered_at',json_extract(event,'$.recorded_at')) FROM work_events WHERE owner=q.owner
         AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) END,
     substr(json_extract(n.data,'$.desc'),1,512),
-    q.options,substr(q.answer,1,512)";
+    q.options,substr(q.answer,1,512),
+    (SELECT json_group_array(tag ORDER BY tag) FROM task_tags WHERE owner=q.owner)";
 /// Answered decisions list newest answer first; open ones keep creation order.
 const ANSWERED_ORDER: &str = "(SELECT id FROM work_events WHERE owner=q.owner
     AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) DESC";
@@ -281,7 +276,7 @@ fn preview(
         "parent_title":row.get::<_,Option<String>>(9)?,"asker":creator,"created_at":row.get::<_,Option<String>>(11)?,
         "root":root,"chosen_option":response["option"],"answerer":response["author"],
         "reason":response["reason"],"answered_at":response["answered_at"],"answer":row.get::<_,Option<String>>(16)?,
-        "desc":row.get::<_,Option<String>>(14)?,"options":listed,
+        "desc":row.get::<_,Option<String>>(14)?,"options":listed,"tags":serde_json::from_str::<Value>(row.get_ref(17)?.as_str()?)?,
         "options_total":options_total,"free_response":options_total==0,
         "title":row.get::<_,String>(3)?,"type":"decision","status":row.get::<_,String>(4)?,
         "resolution":if row.get::<_,bool>(5)?{"answered"}else{"open"},"revision":row.get::<_,i64>(6)?,

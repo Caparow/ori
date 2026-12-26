@@ -97,6 +97,8 @@ pub use status_service::*;
 pub mod status_service_client;
 pub mod status_service_wiring;
 pub mod statusservice;
+pub mod tag_count;
+pub use tag_count::*;
 pub mod task_counts;
 pub use task_counts::*;
 pub mod task_detail;

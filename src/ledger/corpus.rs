@@ -17,7 +17,7 @@ const BYTE_BATCH: usize = 2 * 1024 * 1024;
 pub(super) fn origin(db: &Connection, project: &str) -> Result<String> {
     let md = fs::metadata(super::project_data(std::path::Path::new(project)).join(database::NAME))?;
     let epoch: String = db.query_row("SELECT epoch FROM corpus_origin", [], |r| r.get(0))?;
-    Ok(format!("search-parts-v1:{epoch}:{}:{}", md.dev(), md.ino()))
+    Ok(format!("search-parts-v2:{epoch}:{}:{}", md.dev(), md.ino()))
 }
 
 fn regular(project: &str, path: &str, hash: &str) -> Result<File> {

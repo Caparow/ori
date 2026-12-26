@@ -22,6 +22,8 @@ import { In as taskreopen_In } from './taskreopen/in';
 import { Out as taskreopen_Out } from './taskreopen/out';
 import { In as taskshow_In } from './taskshow/in';
 import { Out as taskshow_Out } from './taskshow/out';
+import { In as tasktags_In } from './tasktags/in';
+import { Out as tasktags_Out } from './tasktags/out';
 import { In as taskunlink_In } from './taskunlink/in';
 import { Out as taskunlink_Out } from './taskunlink/out';
 import { In as taskupdate_In } from './taskupdate/in';
@@ -30,6 +32,7 @@ export interface TaskService {
     taskAdd(arg: taskadd_In): Promise<taskadd_Out>;
     taskShow(arg: taskshow_In): Promise<taskshow_Out>;
     taskList(arg: tasklist_In): Promise<tasklist_Out>;
+    taskTags(arg: tasktags_In): Promise<tasktags_Out>;
     taskUpdate(arg: taskupdate_In): Promise<taskupdate_Out>;
     taskNote(arg: tasknote_In): Promise<tasknote_Out>;
     taskLog(arg: tasklog_In): Promise<tasklog_Out>;

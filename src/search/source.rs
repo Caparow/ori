@@ -113,6 +113,7 @@ impl Record {
 }
 
 pub struct Entry {
+    pub tags: Vec<String>,
     pub title: String,
     pub status: String,
     pub parent: i64,

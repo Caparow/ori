@@ -281,6 +281,12 @@ fn apply(db: &Connection, project: &str, c: Prepared, vectors: bool) -> Result<(
                 ON CONFLICT(project,owner) DO UPDATE SET archived=?3,assignee=?4,blocking=?5,severity=?6,finding_status=?7,decision_state=?8,flow_state=?9
                 WHERE (archived,assignee,blocking,severity,finding_status,decision_state,flow_state) IS NOT (?3,?4,?5,?6,?7,?8,?9)")?
                 .execute(params![project,c.key,e.archived,e.assignee,e.blocking,e.severity,e.finding_status,e.decision_state,e.flow_state.as_deref().unwrap_or("absent")])?;
+            let tags = serde_json::to_string(&e.tags)?;
+            db.prepare_cached("DELETE FROM search_owner_tags WHERE project=? AND owner=? AND tag NOT IN (SELECT value FROM json_each(?))")?.execute(params![project,c.key,tags])?;
+            db.prepare_cached(
+                "INSERT OR IGNORE INTO search_owner_tags SELECT ?,?,value FROM json_each(?)",
+            )?
+            .execute(params![project, c.key, tags])?;
         } else {
             db.execute(
                 "DELETE FROM entries WHERE project=? AND owner=?",

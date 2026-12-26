@@ -494,3 +494,33 @@ fn descendant_pages_stay_consistent_when_tasks_move_across_the_subtree() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn task_tags_edits_are_complete_in_all_timelines() -> Result<()> {
+    let (_tmp, ledger, project) = subtree_ledger()?;
+    let task = add_task(&ledger, &project, "Root", None)?;
+    let tags = json!(["a", "b", "c", "d", "e"]);
+    for mut edit in [
+        json!({"title":"Legacy"}),
+        json!({"tags":tags}),
+        json!({"add_tags":["new"],"remove_tags":["c"]}),
+    ] {
+        edit["author"] = json!({"kind":"owner"});
+        edit["task"] = task.clone();
+        ledger.native_call(&project, "task_update", &edit)?;
+    }
+    let args = into_arguments(json!({"project":project}));
+    let all = ledger.timeline(args.clone())?;
+    let items = &all["items"];
+    assert_eq!(items[0]["tags_removed"], json!(["c"]));
+    assert_eq!(items[0]["patch"], json!({}));
+    assert_eq!(items[1]["tags_added"], tags);
+    assert_eq!(items[1]["patch"], json!({}));
+    assert_eq!(items[2]["patch"]["title"], "Legacy");
+    assert_eq!(ledger.recap(args)?["items"], *items);
+    assert_eq!(
+        ledger.read_native(&project, |db| recent(db, &project))?[0].1,
+        items[0]
+    );
+    Ok(())
+}

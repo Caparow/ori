@@ -57,6 +57,7 @@ pub struct SearchQuery {
     pub source_kind: Option<Vec<String>>,
     pub storage: Option<Vec<String>>,
     pub field: Option<Vec<String>>,
+    pub tag: Option<Vec<String>>,
     pub assignee: Option<Vec<String>>,
     pub agent: Option<Vec<String>>,
     pub session: Option<Vec<String>>,

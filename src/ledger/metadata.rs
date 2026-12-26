@@ -1,4 +1,4 @@
-use super::database::{PROJECT_FORMAT, PROJECT_ID};
+use super::database::{MIN_PROJECT_FORMAT, PROJECT_FORMAT, PROJECT_ID};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -84,6 +84,10 @@ struct Metadata {
 
 impl Metadata {
     fn committed(db: &Connection) -> Result<(Self, String)> {
+        Self::for_format(db, PROJECT_FORMAT)
+    }
+
+    fn for_format(db: &Connection, expected_format: i64) -> Result<(Self, String)> {
         let (application_id, database_format, project_key, token): (i64, i64, String, String) = db.query_row(
             "SELECT application_id,user_version,key,token FROM pragma_application_id,pragma_user_version,task_project,project_state WHERE slot=1",
             [],
@@ -91,8 +95,8 @@ impl Metadata {
         )?;
         check_key_size(&project_key)?;
         ensure!(
-            application_id == PROJECT_ID && database_format == PROJECT_FORMAT,
-            "expected a current Ori project database"
+            application_id == PROJECT_ID && database_format == expected_format,
+            "expected an Ori project database in format {expected_format}"
         );
         ensure!(valid_token(&token), "invalid metadata token");
         Ok((
@@ -165,7 +169,7 @@ impl Observed {
         ensure!(
             metadata.meta_version == 1
                 && metadata.application_id == PROJECT_ID
-                && metadata.database_format == PROJECT_FORMAT
+                && (MIN_PROJECT_FORMAT..=PROJECT_FORMAT).contains(&metadata.database_format)
                 && release_version(&metadata.ori_version)
                 && !metadata.project_key.is_empty()
                 && metadata.project_key.len() <= MAX_KEY_BYTES
@@ -242,6 +246,63 @@ impl Location {
         self.path.with_file_name(format!("{STAGING_PREFIX}{token}"))
     }
 
+    fn pending_file(dir: &Path) -> Result<Option<PathBuf>> {
+        // The committed token identifies this directory. Its one filename identifies the
+        // exact previous target, even if a process dies just after exchanging the files.
+        let mut entries = fs::read_dir(dir)?;
+        let previous = entries.next().transpose()?.map(|entry| entry.path());
+        ensure!(
+            entries.next().is_none(),
+            "unexpected metadata working files in {}",
+            dir.display()
+        );
+        Ok(previous)
+    }
+
+    // A v1 publisher may have stopped just before or after exchanging ledger.meta.
+    // Discard only its verified staging file; leave the observed destination pinned
+    // for the v2 publication, and never commit the upgrade on an ambiguous stage.
+    fn reconcile_v1(&self, expected: &Metadata, token: &str) -> Result<()> {
+        let dir = self.stage(token);
+        match fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(stat) => ensure!(
+                stat.is_dir(),
+                "occupied metadata working directory {}",
+                dir.display()
+            ),
+        }
+        self.check(&self.path)?;
+        if let Some(path) = Self::pending_file(&dir)? {
+            let file = Observed::read(&path)?.context("metadata working file disappeared")?;
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // The v1 daemon can be a different release. Observed::metadata validates
+            // the application, release and key syntax before this identity check.
+            let matches = |m: &Metadata| {
+                m.database_format == expected.database_format
+                    && m.project_key == expected.project_key
+            };
+            let staged = file.metadata();
+            let prepared = name == tag(self.observed.as_ref())?
+                && (staged.as_ref().is_ok_and(matches)
+                    || serde_json::to_vec(expected)?.starts_with(&file.bytes));
+            let displaced = self.metadata.as_ref().is_some_and(matches)
+                && file.fingerprint()? == name
+                && staged.is_ok();
+            ensure!(
+                prepared || displaced,
+                "preserved changed metadata working file {}",
+                path.display()
+            );
+            fs::remove_file(path)?;
+        }
+        File::open(&dir)?.sync_all()?;
+        fs::remove_dir(&dir)?;
+        File::open(self.path.parent().unwrap())?.sync_all()?;
+        Ok(())
+    }
+
     fn install(&self, desired: Option<&Metadata>, token: &str) -> Result<()> {
         self.check(&self.path)?;
         let dir = self.stage(token);
@@ -260,15 +321,7 @@ impl Location {
             }
             Err(e) => return Err(e.into()),
         }
-        // The committed token identifies this directory. Its one filename identifies the
-        // exact previous target, even if a process dies just after exchanging the files.
-        let mut entries = fs::read_dir(&dir)?;
-        let previous = entries.next().transpose()?.map(|entry| entry.path());
-        ensure!(
-            entries.next().is_none(),
-            "unexpected metadata working files in {}",
-            dir.display()
-        );
+        let previous = Self::pending_file(&dir)?;
         let stage = dir.join(tag(self.observed.as_ref())?);
         let data = desired
             .map(serde_json::to_vec)
@@ -340,6 +393,13 @@ impl Preflight {
         Ok(Self {
             destination: Location::inspect(base)?,
         })
+    }
+
+    pub(super) fn reconcile_v1(&self, db: &Connection) -> Result<()> {
+        let (expected, token) = Metadata::for_format(db, 1)?;
+        self.destination
+            .reconcile_v1(&expected, &token)
+            .context("conflict: resolve pending v1 metadata before upgrading the project")
     }
 
     pub(super) fn current(&self, db: &Connection) -> Result<bool> {

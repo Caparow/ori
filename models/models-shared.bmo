@@ -124,12 +124,18 @@ data TaskReceipt {
   answerer: opt[Author]
 }
 
+data TagCount {
+  tag: str
+  count: i64
+}
+
 data TaskSummary {
   project: str
   id: str
   parent: opt[str]
   type: str
   title: str
+  tags: lst[str]
   status: str
   revision: i64
   archived: bit
@@ -159,6 +165,7 @@ data DecisionSummary {
   parent: opt[str]
   type: str
   title: str
+  tags: lst[str]
   status: str
   revision: i64
   archived: bit
@@ -185,6 +192,7 @@ data TaskDetail {
   parent: opt[str]
   type: str
   title: str
+  tags: lst[str]
   status: str
   revision: i64
   archived: bit
@@ -411,6 +419,9 @@ data ArtifactChange {
 }
 
 data TaskPatch {
+  tags: opt[lst[str]]
+  addTags: opt[lst[str]]
+  removeTags: opt[lst[str]]
   task: opt[str]
   title: opt[str]
   desc: opt[str]
@@ -439,14 +450,23 @@ data TaskPatch {
 
 adt EventData {
   data Creation {
+    tags: opt[lst[str]]
     question: opt[str]
     desc: opt[str]
     parent: opt[str]
     options: opt[lst[str]]
     patch: opt[TaskPatch]
   }
-  data Update { patch: TaskPatch }
-  data Transition { patch: opt[TaskPatch] }
+  data Update {
+    patch: TaskPatch
+    tagsAdded: opt[lst[str]]
+    tagsRemoved: opt[lst[str]]
+  }
+  data Transition {
+    patch: opt[TaskPatch]
+    tagsAdded: opt[lst[str]]
+    tagsRemoved: opt[lst[str]]
+  }
   data Note { text: str }
   data Log { text: str }
   data Decision { question: str answer: opt[str] option: opt[i64] }

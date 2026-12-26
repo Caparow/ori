@@ -15,6 +15,7 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
     private readonly _parent;
     private readonly _type;
     private readonly _title;
+    private readonly _tags;
     private readonly _status;
     private readonly _revision;
     private readonly _archived;
@@ -61,12 +62,13 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
     private readonly _ancestors;
     private readonly _ancestorsOmitted;
     private readonly _continuations;
-    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, asker: Author | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined);
+    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, asker: Author | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined);
     get project(): string;
     get id(): string;
     get parent(): string | undefined;
     get type_(): string;
     get title(): string;
+    get tags(): Array<string>;
     get status(): string;
     get revision(): bigint;
     get archived(): boolean;
@@ -120,6 +122,7 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
         parent?: string | undefined;
         type?: string;
         title?: string;
+        tags?: Array<string>;
         status?: string;
         revision?: bigint;
         archived?: boolean;
@@ -173,6 +176,7 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
         parent: string | undefined;
         type: string;
         title: string;
+        tags: Array<string>;
         status: string;
         revision: bigint;
         archived: boolean;

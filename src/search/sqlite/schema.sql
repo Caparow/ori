@@ -51,6 +51,17 @@ CREATE TABLE search_owners(
  blocking INTEGER, severity TEXT, finding_status TEXT,
  decision_state TEXT, flow_state TEXT NOT NULL, PRIMARY KEY(project,owner),
  FOREIGN KEY(project,owner) REFERENCES entries(project,owner) ON DELETE CASCADE);
+CREATE TABLE search_owner_tags(
+ project TEXT NOT NULL, owner INTEGER NOT NULL, tag TEXT NOT NULL,
+ PRIMARY KEY(project,owner,tag),
+ FOREIGN KEY(project,owner) REFERENCES entries(project,owner) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE INDEX search_owner_tags_tag ON search_owner_tags(project,tag,owner);
+CREATE TRIGGER query_owner_tag_added AFTER INSERT ON search_owner_tags BEGIN
+ INSERT INTO query_versions(project,exact) VALUES(NEW.project,1) ON CONFLICT(project) DO UPDATE SET exact=exact+1;
+END;
+CREATE TRIGGER query_owner_tag_removed AFTER DELETE ON search_owner_tags BEGIN
+ INSERT INTO query_versions(project,exact) VALUES(OLD.project,1) ON CONFLICT(project) DO UPDATE SET exact=exact+1;
+END;
 CREATE TABLE search_parts(
  source_id INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
  field TEXT NOT NULL, agent TEXT, session TEXT, history INTEGER NOT NULL,

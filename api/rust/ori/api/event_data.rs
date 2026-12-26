@@ -5,6 +5,7 @@ use crate::ori::api::task_patch::TaskPatch;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Creation {
+    pub tags: Option<Vec<String>>,
     pub question: Option<String>,
     pub desc: Option<String>,
     pub parent: Option<String>,
@@ -23,6 +24,8 @@ pub struct Creation {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Update {
     pub patch: TaskPatch,
+    pub tags_added: Option<Vec<String>>,
+    pub tags_removed: Option<Vec<String>>,
 }
 
 
@@ -36,6 +39,8 @@ pub struct Update {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Transition {
     pub patch: Option<TaskPatch>,
+    pub tags_added: Option<Vec<String>>,
+    pub tags_removed: Option<Vec<String>>,
 }
 
 
@@ -266,6 +271,16 @@ impl Creation {
     /// fields that hold a UEBA payload, provided `ctx` carries a facade.
     pub fn encode_json(&self, ctx: &crate::baboon_runtime::BaboonCodecContext) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
         let mut obj = serde_json::Map::new();
+        obj.insert("tags".to_string(), match &self.tags {
+            None => serde_json::Value::Null,
+            Some(v) => {
+            let mut items = Vec::new();
+            for item in ((*v)).iter() {
+                items.push(serde_json::to_value(&(*item)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+            }
+            serde_json::Value::Array(items)
+        },
+        });
         obj.insert("question".to_string(), match &self.question {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
@@ -299,6 +314,16 @@ impl Creation {
     pub fn decode_json(ctx: &crate::baboon_runtime::BaboonCodecContext, wire: &serde_json::Value) -> Result<Self, crate::any_opaque::BaboonCodecError> {
         let obj = crate::baboon_runtime::json_tools::expect_object(wire, "Creation")?;
         Ok(Self {
+            tags: match obj.get("tags") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
+                let mut items = Vec::new();
+                for item in crate::baboon_runtime::json_tools::expect_array(v, "Creation")?.iter() {
+                    items.push(serde_json::from_value::<String>(item.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Creation: {}", e)))?);
+                }
+                items
+            }),
+            },
             question: match obj.get("question") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Creation: {}", e)))?),
@@ -331,7 +356,7 @@ impl Creation {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for Creation {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        5
+        6
     }
 }
 
@@ -341,6 +366,25 @@ impl crate::baboon_runtime::BaboonBinEncode for Creation {
         if ctx.use_indices() {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x01)?;
             let mut buffer: Vec<u8> = Vec::new();
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.tags {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
@@ -427,6 +471,16 @@ impl crate::baboon_runtime::BaboonBinEncode for Creation {
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
+            match &value.tags {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, writer)?;
+                    }
+                }
+            }
             match &value.question {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
                 Some(v) => {
@@ -476,6 +530,13 @@ impl crate::baboon_runtime::BaboonBinDecode for Creation {
         if ctx.use_indices() {
             if index.len() != <Self as crate::baboon_runtime::BaboonBinCodecIndexed>::index_elements_count(ctx) as usize { return Err("Unexpected UEBA index count".into()); }
         }
+        let tags = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| Ok(crate::baboon_runtime::bin_tools::read_string(reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        }) }
+        };
         let question = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
@@ -500,6 +561,7 @@ impl crate::baboon_runtime::BaboonBinDecode for Creation {
             if tag == 0 { None } else { Some(TaskPatch::decode_ueba(ctx, reader)?) }
         };
         Ok(Creation {
+            tags,
             question,
             desc,
             parent,
@@ -539,6 +601,26 @@ impl Update {
     pub fn encode_json(&self, ctx: &crate::baboon_runtime::BaboonCodecContext) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
         let mut obj = serde_json::Map::new();
         obj.insert("patch".to_string(), self.patch.encode_json(ctx)?);
+        obj.insert("tagsAdded".to_string(), match &self.tags_added {
+            None => serde_json::Value::Null,
+            Some(v) => {
+            let mut items = Vec::new();
+            for item in ((*v)).iter() {
+                items.push(serde_json::to_value(&(*item)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+            }
+            serde_json::Value::Array(items)
+        },
+        });
+        obj.insert("tagsRemoved".to_string(), match &self.tags_removed {
+            None => serde_json::Value::Null,
+            Some(v) => {
+            let mut items = Vec::new();
+            for item in ((*v)).iter() {
+                items.push(serde_json::to_value(&(*item)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+            }
+            serde_json::Value::Array(items)
+        },
+        });
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -547,13 +629,33 @@ impl Update {
         let obj = crate::baboon_runtime::json_tools::expect_object(wire, "Update")?;
         Ok(Self {
             patch: TaskPatch::decode_json(ctx, crate::baboon_runtime::json_tools::field(obj, "patch", "Update")?)?,
+            tags_added: match obj.get("tagsAdded") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
+                let mut items = Vec::new();
+                for item in crate::baboon_runtime::json_tools::expect_array(v, "Update")?.iter() {
+                    items.push(serde_json::from_value::<String>(item.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Update: {}", e)))?);
+                }
+                items
+            }),
+            },
+            tags_removed: match obj.get("tagsRemoved") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
+                let mut items = Vec::new();
+                for item in crate::baboon_runtime::json_tools::expect_array(v, "Update")?.iter() {
+                    items.push(serde_json::from_value::<String>(item.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Update: {}", e)))?);
+                }
+                items
+            }),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for Update {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        1
+        3
     }
 }
 
@@ -573,10 +675,68 @@ impl crate::baboon_runtime::BaboonBinEncode for Update {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.tags_added {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.tags_removed {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
             value.patch.encode_ueba(ctx, writer)?;
+            match &value.tags_added {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, writer)?;
+                    }
+                }
+            }
+            match &value.tags_removed {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, writer)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -589,8 +749,24 @@ impl crate::baboon_runtime::BaboonBinDecode for Update {
             if index.len() != <Self as crate::baboon_runtime::BaboonBinCodecIndexed>::index_elements_count(ctx) as usize { return Err("Unexpected UEBA index count".into()); }
         }
         let patch = TaskPatch::decode_ueba(ctx, reader)?;
+        let tags_added = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| Ok(crate::baboon_runtime::bin_tools::read_string(reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        }) }
+        };
+        let tags_removed = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| Ok(crate::baboon_runtime::bin_tools::read_string(reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        }) }
+        };
         Ok(Update {
             patch,
+            tags_added,
+            tags_removed,
         })
     }
 }
@@ -628,6 +804,26 @@ impl Transition {
             None => serde_json::Value::Null,
             Some(v) => (*v).encode_json(ctx)?,
         });
+        obj.insert("tagsAdded".to_string(), match &self.tags_added {
+            None => serde_json::Value::Null,
+            Some(v) => {
+            let mut items = Vec::new();
+            for item in ((*v)).iter() {
+                items.push(serde_json::to_value(&(*item)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+            }
+            serde_json::Value::Array(items)
+        },
+        });
+        obj.insert("tagsRemoved".to_string(), match &self.tags_removed {
+            None => serde_json::Value::Null,
+            Some(v) => {
+            let mut items = Vec::new();
+            for item in ((*v)).iter() {
+                items.push(serde_json::to_value(&(*item)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+            }
+            serde_json::Value::Array(items)
+        },
+        });
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -639,13 +835,33 @@ impl Transition {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(TaskPatch::decode_json(ctx, v)?),
             },
+            tags_added: match obj.get("tagsAdded") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
+                let mut items = Vec::new();
+                for item in crate::baboon_runtime::json_tools::expect_array(v, "Transition")?.iter() {
+                    items.push(serde_json::from_value::<String>(item.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Transition: {}", e)))?);
+                }
+                items
+            }),
+            },
+            tags_removed: match obj.get("tagsRemoved") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
+                let mut items = Vec::new();
+                for item in crate::baboon_runtime::json_tools::expect_array(v, "Transition")?.iter() {
+                    items.push(serde_json::from_value::<String>(item.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Transition: {}", e)))?);
+                }
+                items
+            }),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for Transition {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        1
+        3
     }
 }
 
@@ -671,6 +887,44 @@ impl crate::baboon_runtime::BaboonBinEncode for Transition {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.tags_added {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.tags_removed {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
@@ -679,6 +933,26 @@ impl crate::baboon_runtime::BaboonBinEncode for Transition {
                 Some(v) => {
                     crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
                     v.encode_ueba(ctx, writer)?;
+                }
+            }
+            match &value.tags_added {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, writer)?;
+                    }
+                }
+            }
+            match &value.tags_removed {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, writer)?;
+                    }
                 }
             }
         }
@@ -696,8 +970,24 @@ impl crate::baboon_runtime::BaboonBinDecode for Transition {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(TaskPatch::decode_ueba(ctx, reader)?) }
         };
+        let tags_added = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| Ok(crate::baboon_runtime::bin_tools::read_string(reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        }) }
+        };
+        let tags_removed = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| Ok(crate::baboon_runtime::bin_tools::read_string(reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        }) }
+        };
         Ok(Transition {
             patch,
+            tags_added,
+            tags_removed,
         })
     }
 }

@@ -41,31 +41,49 @@ pub(in crate::ledger) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE corpus_origin(epoch TEXT NOT NULL); INSERT INTO corpus_origin VALUES(hex(randomblob(16)));
         CREATE TABLE corpus_changes(seq INTEGER PRIMARY KEY, family TEXT NOT NULL, source_key TEXT NOT NULL, UNIQUE(family,source_key));")?;
     for family in FAMILIES {
-        for (op, refs) in [
-            ("INSERT", &["NEW"][..]),
-            ("UPDATE", &["OLD", "NEW"][..]),
-            ("DELETE", &["OLD"][..]),
-        ] {
-            let mut body = String::new();
-            for reference in refs {
-                let key = family.key.replace('@', &format!("{reference}."));
-                let changed = if op == "UPDATE" && *reference == "OLD" {
-                    format!(" WHERE {key} IS NOT {}", family.key.replace('@', "NEW."))
-                } else {
-                    String::new()
-                };
-                body.push_str(&format!("INSERT INTO corpus_changes(family,source_key) SELECT '{}',{key}{changed}
-                 ON CONFLICT(family,source_key) DO UPDATE SET seq=(SELECT coalesce(max(seq),0)+1 FROM corpus_changes);",family.name));
-            }
-            db.execute_batch(&format!(
-                "CREATE TRIGGER corpus_{}_{} AFTER {} ON {} BEGIN {} END;",
-                family.name, op, op, family.table, body
-            ))?;
-        }
+        install_triggers(db, family.name, family)?;
     }
+    install_tag_triggers(db)?;
     db.execute_batch("CREATE TRIGGER corpus_question_title AFTER UPDATE OF data ON work_nodes WHEN NEW.kind='decision' BEGIN
       INSERT INTO corpus_changes(family,source_key) VALUES('decision',CAST(NEW.id AS TEXT))
       ON CONFLICT(family,source_key) DO UPDATE SET seq=(SELECT coalesce(max(seq),0)+1 FROM corpus_changes); END;")?;
+    Ok(())
+}
+
+pub(in crate::ledger) fn install_tag_triggers(db: &Connection) -> Result<()> {
+    install_triggers(
+        db,
+        "tag",
+        &Family {
+            name: "entry",
+            table: "task_tags",
+            key: "CAST(@owner AS TEXT)",
+        },
+    )
+}
+
+fn install_triggers(db: &Connection, trigger: &str, family: &Family) -> Result<()> {
+    for (op, refs) in [
+        ("INSERT", &["NEW"][..]),
+        ("UPDATE", &["OLD", "NEW"][..]),
+        ("DELETE", &["OLD"][..]),
+    ] {
+        let mut body = String::new();
+        for reference in refs {
+            let key = family.key.replace('@', &format!("{reference}."));
+            let changed = if op == "UPDATE" && *reference == "OLD" {
+                format!(" WHERE {key} IS NOT {}", family.key.replace('@', "NEW."))
+            } else {
+                String::new()
+            };
+            body.push_str(&format!("INSERT INTO corpus_changes(family,source_key) SELECT '{}',{key}{changed}
+                 ON CONFLICT(family,source_key) DO UPDATE SET seq=(SELECT coalesce(max(seq),0)+1 FROM corpus_changes);",family.name));
+        }
+        db.execute_batch(&format!(
+            "CREATE TRIGGER corpus_{}_{} AFTER {} ON {} BEGIN {} END;",
+            trigger, op, op, family.table, body
+        ))?;
+    }
     Ok(())
 }
 
@@ -375,6 +393,21 @@ fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Ent
     .attributed(&data["author"]);
     base.push(out, "id", &label);
     base.push(out, "type", &kind);
+    let tags = work::tags::for_owner(db, owner)?;
+    if !tags.is_empty() {
+        let mut current = base.clone();
+        if let Some(event) = events.iter().rev().find(|event| match event.kind() {
+            "updated" => {
+                event.data["tags_added"].is_array() || event.data["tags_removed"].is_array()
+            }
+            "created" | "import" => true,
+            _ => false,
+        }) {
+            current.recorded_at = event.recorded_at;
+            current = current.attributed(&event.data["author"]);
+        }
+        current.push(out, "tag", &format!("#{}", tags.join(" #")));
+    }
     base.value(out, "requirements", &data["requirements"]);
     base.author(out, &data["author"]);
     let decision = options.is_some();
@@ -410,6 +443,7 @@ fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Ent
     statuses(db, &base, out)?;
     flows(db, &base, &events, out)?;
     Ok(Some(Entry {
+        tags,
         parent: row.get(1)?,
         kind,
         label,

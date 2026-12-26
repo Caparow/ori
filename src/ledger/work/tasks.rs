@@ -279,6 +279,7 @@ fn add(db: &Connection, project: &str, args: &Value) -> Result<Value> {
 
 fn detail_fields(db: &Connection, owner: i64, identity: Identity) -> Result<Value> {
     let mut item = row_data(db, owner)?;
+    item["tags"] = tags::for_owner(db, owner)?.into();
     if identity.kind == "decision" {
         decisions::fields(db, owner, &mut item)?;
     }

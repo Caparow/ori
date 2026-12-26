@@ -4,6 +4,9 @@ import {Author, Author_JsonCodec, Author_UEBACodec} from './Author'
 import {TextChange, TextChange_JsonCodec, TextChange_UEBACodec} from './TextChange'
 
 export class TaskPatch implements BaboonGeneratedLatest {
+    private readonly _tags: Array<string> | undefined;
+    private readonly _addTags: Array<string> | undefined;
+    private readonly _removeTags: Array<string> | undefined;
     private readonly _task: string | undefined;
     private readonly _title: string | undefined;
     private readonly _desc: string | undefined;
@@ -29,7 +32,10 @@ export class TaskPatch implements BaboonGeneratedLatest {
     private readonly _ifRevision: bigint | undefined;
     private readonly _requestKey: string | undefined;
 
-    constructor(task: string | undefined, title: string | undefined, desc: string | undefined, status: string | undefined, reason: string | undefined, options: Array<string> | undefined, assignee: TextChange | undefined, next: TextChange | undefined, position: TextChange | undefined, acceptance: string | undefined, workingRevision: string | undefined, prUrl: TextChange | undefined, severity: string | undefined, findingStatus: string | undefined, evidence: string | undefined, affected: string | undefined, blocking: boolean | undefined, disposition: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author | undefined, ifRevision: bigint | undefined, requestKey: string | undefined) {
+    constructor(tags: Array<string> | undefined, addTags: Array<string> | undefined, removeTags: Array<string> | undefined, task: string | undefined, title: string | undefined, desc: string | undefined, status: string | undefined, reason: string | undefined, options: Array<string> | undefined, assignee: TextChange | undefined, next: TextChange | undefined, position: TextChange | undefined, acceptance: string | undefined, workingRevision: string | undefined, prUrl: TextChange | undefined, severity: string | undefined, findingStatus: string | undefined, evidence: string | undefined, affected: string | undefined, blocking: boolean | undefined, disposition: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author | undefined, ifRevision: bigint | undefined, requestKey: string | undefined) {
+        this._tags = tags
+        this._addTags = addTags
+        this._removeTags = removeTags
         this._task = task
         this._title = title
         this._desc = desc
@@ -56,6 +62,15 @@ export class TaskPatch implements BaboonGeneratedLatest {
         this._requestKey = requestKey
     }
 
+    public get tags(): Array<string> | undefined {
+        return this._tags;
+    }
+    public get addTags(): Array<string> | undefined {
+        return this._addTags;
+    }
+    public get removeTags(): Array<string> | undefined {
+        return this._removeTags;
+    }
     public get task(): string | undefined {
         return this._task;
     }
@@ -131,6 +146,9 @@ export class TaskPatch implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            tags: this._tags !== undefined ? this._tags : undefined,
+            addTags: this._addTags !== undefined ? this._addTags : undefined,
+            removeTags: this._removeTags !== undefined ? this._removeTags : undefined,
             task: this._task !== undefined ? this._task : undefined,
             title: this._title !== undefined ? this._title : undefined,
             desc: this._desc !== undefined ? this._desc : undefined,
@@ -158,8 +176,11 @@ export class TaskPatch implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {task?: string | undefined; title?: string | undefined; desc?: string | undefined; status?: string | undefined; reason?: string | undefined; options?: Array<string> | undefined; assignee?: TextChange | undefined; next?: TextChange | undefined; position?: TextChange | undefined; acceptance?: string | undefined; workingRevision?: string | undefined; prUrl?: TextChange | undefined; severity?: string | undefined; findingStatus?: string | undefined; evidence?: string | undefined; affected?: string | undefined; blocking?: boolean | undefined; disposition?: string | undefined; artifact?: string | undefined; artifactOwner?: string | undefined; artifactRevision?: bigint | undefined; author?: Author | undefined; ifRevision?: bigint | undefined; requestKey?: string | undefined}): TaskPatch {
+    public with(overrides: {tags?: Array<string> | undefined; addTags?: Array<string> | undefined; removeTags?: Array<string> | undefined; task?: string | undefined; title?: string | undefined; desc?: string | undefined; status?: string | undefined; reason?: string | undefined; options?: Array<string> | undefined; assignee?: TextChange | undefined; next?: TextChange | undefined; position?: TextChange | undefined; acceptance?: string | undefined; workingRevision?: string | undefined; prUrl?: TextChange | undefined; severity?: string | undefined; findingStatus?: string | undefined; evidence?: string | undefined; affected?: string | undefined; blocking?: boolean | undefined; disposition?: string | undefined; artifact?: string | undefined; artifactOwner?: string | undefined; artifactRevision?: bigint | undefined; author?: Author | undefined; ifRevision?: bigint | undefined; requestKey?: string | undefined}): TaskPatch {
         return new TaskPatch(
+            'tags' in overrides ? overrides.tags! : this._tags,
+            'addTags' in overrides ? overrides.addTags! : this._addTags,
+            'removeTags' in overrides ? overrides.removeTags! : this._removeTags,
             'task' in overrides ? overrides.task! : this._task,
             'title' in overrides ? overrides.title! : this._title,
             'desc' in overrides ? overrides.desc! : this._desc,
@@ -187,8 +208,11 @@ export class TaskPatch implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {task: string | undefined; title: string | undefined; desc: string | undefined; status: string | undefined; reason: string | undefined; options: Array<string> | undefined; assignee: TextChange | undefined; next: TextChange | undefined; position: TextChange | undefined; acceptance: string | undefined; workingRevision: string | undefined; prUrl: TextChange | undefined; severity: string | undefined; findingStatus: string | undefined; evidence: string | undefined; affected: string | undefined; blocking: boolean | undefined; disposition: string | undefined; artifact: string | undefined; artifactOwner: string | undefined; artifactRevision: bigint | undefined; author: Author | undefined; ifRevision: bigint | undefined; requestKey: string | undefined}): TaskPatch {
+    public static fromPlain(obj: {tags: Array<string> | undefined; addTags: Array<string> | undefined; removeTags: Array<string> | undefined; task: string | undefined; title: string | undefined; desc: string | undefined; status: string | undefined; reason: string | undefined; options: Array<string> | undefined; assignee: TextChange | undefined; next: TextChange | undefined; position: TextChange | undefined; acceptance: string | undefined; workingRevision: string | undefined; prUrl: TextChange | undefined; severity: string | undefined; findingStatus: string | undefined; evidence: string | undefined; affected: string | undefined; blocking: boolean | undefined; disposition: string | undefined; artifact: string | undefined; artifactOwner: string | undefined; artifactRevision: bigint | undefined; author: Author | undefined; ifRevision: bigint | undefined; requestKey: string | undefined}): TaskPatch {
         return new TaskPatch(
+            obj.tags,
+            obj.addTags,
+            obj.removeTags,
             obj.task,
             obj.title,
             obj.desc,
@@ -255,6 +279,9 @@ export class TaskPatch_JsonCodec {
         }
     
         return {
+            "tags": value.tags === undefined ? null : Array.from(value.tags),
+            "addTags": value.addTags === undefined ? null : Array.from(value.addTags),
+            "removeTags": value.removeTags === undefined ? null : Array.from(value.removeTags),
             "task": value.task === undefined ? null : value.task,
             "title": value.title === undefined ? null : value.title,
             "desc": value.desc === undefined ? null : value.desc,
@@ -288,6 +315,9 @@ export class TaskPatch_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new TaskPatch (
+            obj["tags"] === undefined || obj["tags"] === null ? undefined : obj["tags"] === undefined || obj["tags"] === null ? undefined : (obj["tags"] as unknown[]).map(item => item as string),
+            obj["addTags"] === undefined || obj["addTags"] === null ? undefined : obj["addTags"] === undefined || obj["addTags"] === null ? undefined : (obj["addTags"] as unknown[]).map(item => item as string),
+            obj["removeTags"] === undefined || obj["removeTags"] === null ? undefined : obj["removeTags"] === undefined || obj["removeTags"] === null ? undefined : (obj["removeTags"] as unknown[]).map(item => item as string),
             obj["task"] === undefined || obj["task"] === null ? undefined : obj["task"] === undefined || obj["task"] === null ? undefined : obj["task"] as string,
             obj["title"] === undefined || obj["title"] === null ? undefined : obj["title"] === undefined || obj["title"] === null ? undefined : obj["title"] as string,
             obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] as string,
@@ -343,6 +373,63 @@ export class TaskPatch_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.tags === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.tags).length);
+                for (const item of value.tags) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.addTags === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.addTags).length);
+                for (const item of value.addTags) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.removeTags === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.removeTags).length);
+                for (const item of value.removeTags) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -733,6 +820,33 @@ export class TaskPatch_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.tags === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.tags).length);
+                for (const item of value.tags) {
+                    BinTools.writeString(writer, item);
+                }
+            }
+            if (value.addTags === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.addTags).length);
+                for (const item of value.addTags) {
+                    BinTools.writeString(writer, item);
+                }
+            }
+            if (value.removeTags === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.removeTags).length);
+                for (const item of value.removeTags) {
+                    BinTools.writeString(writer, item);
+                }
+            }
             if (value.task === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -888,8 +1002,11 @@ export class TaskPatch_UEBACodec {
             return TaskPatch_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 24);
-        if (ctx.useIndices && indexCount !== 24) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 27);
+        if (ctx.useIndices && indexCount !== 27) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const tags = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
+        const addTags = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
+        const removeTags = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const task = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const title = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const desc = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -915,6 +1032,9 @@ export class TaskPatch_UEBACodec {
         const ifRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const requestKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new TaskPatch(
+            tags,
+            addTags,
+            removeTags,
             task,
             title,
             desc,

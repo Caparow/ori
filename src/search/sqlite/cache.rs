@@ -15,7 +15,8 @@ use std::{
 #[path = "cache_tests.rs"]
 mod tests;
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+const MIN_RETIRED_FORMAT: u32 = 2;
 const APPLICATION: u32 = 0x4f525331;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MARKER: &str = "search.meta";
@@ -71,7 +72,9 @@ impl Metadata {
 
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.meta_version == 1 && self.format == FORMAT && token(&self.generation),
+            self.meta_version == 1
+                && (MIN_RETIRED_FORMAT..=FORMAT).contains(&self.format)
+                && token(&self.generation),
             "unsupported search metadata"
         );
         Ok(())
@@ -189,7 +192,7 @@ fn inspect(dir: &Path, active: bool) -> Result<Option<Metadata>> {
         return Ok(None);
     }
     ensure!(
-        app == APPLICATION && format == FORMAT,
+        app == APPLICATION && (MIN_RETIRED_FORMAT..=FORMAT).contains(&format),
         "unsupported search database role or format"
     );
     let (generation, encoded): (String, String) = db.query_row(
@@ -199,8 +202,20 @@ fn inspect(dir: &Path, active: bool) -> Result<Option<Metadata>> {
     )?;
     let meta: Metadata = serde_json::from_str(&encoded)?;
     meta.validate()?;
+    ensure!(
+        meta.format == format,
+        "search database format does not match its identity"
+    );
     let expected = Connection::open_in_memory()?;
     create_schema(&expected, meta.vectors)?;
+    if format == 2 {
+        // Only retire verified v2 databases. Its schema is v3 without the tag index.
+        ensure!(
+            meta.generation == generation,
+            "search database generation does not match its identity"
+        );
+        expected.execute_batch("DROP TABLE search_owner_tags")?;
+    }
     ensure!(
         schema(&db)? == schema(&expected)?,
         "unsupported search schema"
@@ -281,7 +296,8 @@ pub(super) fn prepare(dir: &Path, options: SearchOptions) -> Result<(Connection,
         None
     };
     let reuse = existing.as_ref().filter(|meta| {
-        previous.as_ref() == Some(*meta)
+        meta.format == FORMAT
+            && previous.as_ref() == Some(*meta)
             && meta.engine == options.engine
             && meta.vectors == options.vectors
     });

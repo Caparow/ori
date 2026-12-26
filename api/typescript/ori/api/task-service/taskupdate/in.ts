@@ -4,6 +4,7 @@ import {Author, Author_JsonCodec, Author_UEBACodec} from '../../Author'
 import {TextChange, TextChange_JsonCodec, TextChange_UEBACodec} from '../../TextChange'
 
 export class In implements BaboonGeneratedLatest {
+    private readonly _addTags: Array<string> | undefined;
     private readonly _acceptance: string | undefined;
     private readonly _affected: string | undefined;
     private readonly _artifact: string | undefined;
@@ -23,14 +24,17 @@ export class In implements BaboonGeneratedLatest {
     private readonly _prUrl: TextChange | undefined;
     private readonly _project: string;
     private readonly _reason: string | undefined;
+    private readonly _removeTags: Array<string> | undefined;
     private readonly _requestKey: string | undefined;
     private readonly _severity: string | undefined;
     private readonly _status: string | undefined;
+    private readonly _tags: Array<string> | undefined;
     private readonly _task: string;
     private readonly _title: string | undefined;
     private readonly _workingRevision: string | undefined;
 
-    constructor(acceptance: string | undefined, affected: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, assignee: TextChange | undefined, author: Author, blocking: boolean | undefined, desc: string | undefined, disposition: string | undefined, evidence: string | undefined, findingStatus: string | undefined, ifRevision: bigint | undefined, next: TextChange | undefined, options: Array<string> | undefined, position: TextChange | undefined, prUrl: TextChange | undefined, project: string, reason: string | undefined, requestKey: string | undefined, severity: string | undefined, status: string | undefined, task: string, title: string | undefined, workingRevision: string | undefined) {
+    constructor(addTags: Array<string> | undefined, acceptance: string | undefined, affected: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, assignee: TextChange | undefined, author: Author, blocking: boolean | undefined, desc: string | undefined, disposition: string | undefined, evidence: string | undefined, findingStatus: string | undefined, ifRevision: bigint | undefined, next: TextChange | undefined, options: Array<string> | undefined, position: TextChange | undefined, prUrl: TextChange | undefined, project: string, reason: string | undefined, removeTags: Array<string> | undefined, requestKey: string | undefined, severity: string | undefined, status: string | undefined, tags: Array<string> | undefined, task: string, title: string | undefined, workingRevision: string | undefined) {
+        this._addTags = addTags
         this._acceptance = acceptance
         this._affected = affected
         this._artifact = artifact
@@ -50,14 +54,19 @@ export class In implements BaboonGeneratedLatest {
         this._prUrl = prUrl
         this._project = project
         this._reason = reason
+        this._removeTags = removeTags
         this._requestKey = requestKey
         this._severity = severity
         this._status = status
+        this._tags = tags
         this._task = task
         this._title = title
         this._workingRevision = workingRevision
     }
 
+    public get addTags(): Array<string> | undefined {
+        return this._addTags;
+    }
     public get acceptance(): string | undefined {
         return this._acceptance;
     }
@@ -115,6 +124,9 @@ export class In implements BaboonGeneratedLatest {
     public get reason(): string | undefined {
         return this._reason;
     }
+    public get removeTags(): Array<string> | undefined {
+        return this._removeTags;
+    }
     public get requestKey(): string | undefined {
         return this._requestKey;
     }
@@ -123,6 +135,9 @@ export class In implements BaboonGeneratedLatest {
     }
     public get status(): string | undefined {
         return this._status;
+    }
+    public get tags(): Array<string> | undefined {
+        return this._tags;
     }
     public get task(): string {
         return this._task;
@@ -136,6 +151,7 @@ export class In implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            addTags: this._addTags !== undefined ? this._addTags : undefined,
             acceptance: this._acceptance !== undefined ? this._acceptance : undefined,
             affected: this._affected !== undefined ? this._affected : undefined,
             artifact: this._artifact !== undefined ? this._artifact : undefined,
@@ -155,17 +171,20 @@ export class In implements BaboonGeneratedLatest {
             prUrl: this._prUrl !== undefined ? this._prUrl : undefined,
             project: this._project,
             reason: this._reason !== undefined ? this._reason : undefined,
+            removeTags: this._removeTags !== undefined ? this._removeTags : undefined,
             requestKey: this._requestKey !== undefined ? this._requestKey : undefined,
             severity: this._severity !== undefined ? this._severity : undefined,
             status: this._status !== undefined ? this._status : undefined,
+            tags: this._tags !== undefined ? this._tags : undefined,
             task: this._task,
             title: this._title !== undefined ? this._title : undefined,
             workingRevision: this._workingRevision !== undefined ? this._workingRevision : undefined
         };
     }
 
-    public with(overrides: {acceptance?: string | undefined; affected?: string | undefined; artifact?: string | undefined; artifactOwner?: string | undefined; artifactRevision?: bigint | undefined; assignee?: TextChange | undefined; author?: Author; blocking?: boolean | undefined; desc?: string | undefined; disposition?: string | undefined; evidence?: string | undefined; findingStatus?: string | undefined; ifRevision?: bigint | undefined; next?: TextChange | undefined; options?: Array<string> | undefined; position?: TextChange | undefined; prUrl?: TextChange | undefined; project?: string; reason?: string | undefined; requestKey?: string | undefined; severity?: string | undefined; status?: string | undefined; task?: string; title?: string | undefined; workingRevision?: string | undefined}): In {
+    public with(overrides: {addTags?: Array<string> | undefined; acceptance?: string | undefined; affected?: string | undefined; artifact?: string | undefined; artifactOwner?: string | undefined; artifactRevision?: bigint | undefined; assignee?: TextChange | undefined; author?: Author; blocking?: boolean | undefined; desc?: string | undefined; disposition?: string | undefined; evidence?: string | undefined; findingStatus?: string | undefined; ifRevision?: bigint | undefined; next?: TextChange | undefined; options?: Array<string> | undefined; position?: TextChange | undefined; prUrl?: TextChange | undefined; project?: string; reason?: string | undefined; removeTags?: Array<string> | undefined; requestKey?: string | undefined; severity?: string | undefined; status?: string | undefined; tags?: Array<string> | undefined; task?: string; title?: string | undefined; workingRevision?: string | undefined}): In {
         return new In(
+            'addTags' in overrides ? overrides.addTags! : this._addTags,
             'acceptance' in overrides ? overrides.acceptance! : this._acceptance,
             'affected' in overrides ? overrides.affected! : this._affected,
             'artifact' in overrides ? overrides.artifact! : this._artifact,
@@ -185,17 +204,20 @@ export class In implements BaboonGeneratedLatest {
             'prUrl' in overrides ? overrides.prUrl! : this._prUrl,
             'project' in overrides ? overrides.project! : this._project,
             'reason' in overrides ? overrides.reason! : this._reason,
+            'removeTags' in overrides ? overrides.removeTags! : this._removeTags,
             'requestKey' in overrides ? overrides.requestKey! : this._requestKey,
             'severity' in overrides ? overrides.severity! : this._severity,
             'status' in overrides ? overrides.status! : this._status,
+            'tags' in overrides ? overrides.tags! : this._tags,
             'task' in overrides ? overrides.task! : this._task,
             'title' in overrides ? overrides.title! : this._title,
             'workingRevision' in overrides ? overrides.workingRevision! : this._workingRevision
         );
     }
 
-    public static fromPlain(obj: {acceptance: string | undefined; affected: string | undefined; artifact: string | undefined; artifactOwner: string | undefined; artifactRevision: bigint | undefined; assignee: TextChange | undefined; author: Author; blocking: boolean | undefined; desc: string | undefined; disposition: string | undefined; evidence: string | undefined; findingStatus: string | undefined; ifRevision: bigint | undefined; next: TextChange | undefined; options: Array<string> | undefined; position: TextChange | undefined; prUrl: TextChange | undefined; project: string; reason: string | undefined; requestKey: string | undefined; severity: string | undefined; status: string | undefined; task: string; title: string | undefined; workingRevision: string | undefined}): In {
+    public static fromPlain(obj: {addTags: Array<string> | undefined; acceptance: string | undefined; affected: string | undefined; artifact: string | undefined; artifactOwner: string | undefined; artifactRevision: bigint | undefined; assignee: TextChange | undefined; author: Author; blocking: boolean | undefined; desc: string | undefined; disposition: string | undefined; evidence: string | undefined; findingStatus: string | undefined; ifRevision: bigint | undefined; next: TextChange | undefined; options: Array<string> | undefined; position: TextChange | undefined; prUrl: TextChange | undefined; project: string; reason: string | undefined; removeTags: Array<string> | undefined; requestKey: string | undefined; severity: string | undefined; status: string | undefined; tags: Array<string> | undefined; task: string; title: string | undefined; workingRevision: string | undefined}): In {
         return new In(
+            obj.addTags,
             obj.acceptance,
             obj.affected,
             obj.artifact,
@@ -215,9 +237,11 @@ export class In implements BaboonGeneratedLatest {
             obj.prUrl,
             obj.project,
             obj.reason,
+            obj.removeTags,
             obj.requestKey,
             obj.severity,
             obj.status,
+            obj.tags,
             obj.task,
             obj.title,
             obj.workingRevision
@@ -263,6 +287,7 @@ export class In_JsonCodec {
         }
     
         return {
+            "addTags": value.addTags === undefined ? null : Array.from(value.addTags),
             "acceptance": value.acceptance === undefined ? null : value.acceptance,
             "affected": value.affected === undefined ? null : value.affected,
             "artifact": value.artifact === undefined ? null : value.artifact,
@@ -282,9 +307,11 @@ export class In_JsonCodec {
             "prUrl": value.prUrl === undefined ? null : TextChange_JsonCodec.instance.encode(BaboonCodecContext.Default, value.prUrl),
             "project": value.project,
             "reason": value.reason === undefined ? null : value.reason,
+            "removeTags": value.removeTags === undefined ? null : Array.from(value.removeTags),
             "requestKey": value.requestKey === undefined ? null : value.requestKey,
             "severity": value.severity === undefined ? null : value.severity,
             "status": value.status === undefined ? null : value.status,
+            "tags": value.tags === undefined ? null : Array.from(value.tags),
             "task": value.task,
             "title": value.title === undefined ? null : value.title,
             "workingRevision": value.workingRevision === undefined ? null : value.workingRevision,
@@ -297,6 +324,7 @@ export class In_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new In (
+            obj["addTags"] === undefined || obj["addTags"] === null ? undefined : obj["addTags"] === undefined || obj["addTags"] === null ? undefined : (obj["addTags"] as unknown[]).map(item => item as string),
             obj["acceptance"] === undefined || obj["acceptance"] === null ? undefined : obj["acceptance"] === undefined || obj["acceptance"] === null ? undefined : obj["acceptance"] as string,
             obj["affected"] === undefined || obj["affected"] === null ? undefined : obj["affected"] === undefined || obj["affected"] === null ? undefined : obj["affected"] as string,
             obj["artifact"] === undefined || obj["artifact"] === null ? undefined : obj["artifact"] === undefined || obj["artifact"] === null ? undefined : obj["artifact"] as string,
@@ -316,9 +344,11 @@ export class In_JsonCodec {
             obj["prUrl"] === undefined || obj["prUrl"] === null ? undefined : obj["prUrl"] === undefined || obj["prUrl"] === null ? undefined : TextChange_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["prUrl"]),
             obj["project"] as string,
             obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] as string,
+            obj["removeTags"] === undefined || obj["removeTags"] === null ? undefined : obj["removeTags"] === undefined || obj["removeTags"] === null ? undefined : (obj["removeTags"] as unknown[]).map(item => item as string),
             obj["requestKey"] === undefined || obj["requestKey"] === null ? undefined : obj["requestKey"] === undefined || obj["requestKey"] === null ? undefined : obj["requestKey"] as string,
             obj["severity"] === undefined || obj["severity"] === null ? undefined : obj["severity"] === undefined || obj["severity"] === null ? undefined : obj["severity"] as string,
             obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] as string,
+            obj["tags"] === undefined || obj["tags"] === null ? undefined : obj["tags"] === undefined || obj["tags"] === null ? undefined : (obj["tags"] as unknown[]).map(item => item as string),
             obj["task"] as string,
             obj["title"] === undefined || obj["title"] === null ? undefined : obj["title"] === undefined || obj["title"] === null ? undefined : obj["title"] as string,
             obj["workingRevision"] === undefined || obj["workingRevision"] === null ? undefined : obj["workingRevision"] === undefined || obj["workingRevision"] === null ? undefined : obj["workingRevision"] as string,
@@ -353,6 +383,25 @@ export class In_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.addTags === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.addTags).length);
+                for (const item of value.addTags) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -654,6 +703,25 @@ export class In_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.removeTags === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.removeTags).length);
+                for (const item of value.removeTags) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 if (value.requestKey === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
@@ -691,6 +759,25 @@ export class In_UEBACodec {
             } else {
                 BinTools.writeByte(buffer, 1);
                 BinTools.writeString(buffer, value.status);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.tags === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.tags).length);
+                for (const item of value.tags) {
+                    BinTools.writeString(buffer, item);
+                }
             }
                 const after = buffer.position();
                 const length = after - before;
@@ -744,6 +831,15 @@ export class In_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.addTags === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.addTags).length);
+                for (const item of value.addTags) {
+                    BinTools.writeString(writer, item);
+                }
+            }
             if (value.acceptance === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -851,6 +947,15 @@ export class In_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.reason);
             }
+            if (value.removeTags === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.removeTags).length);
+                for (const item of value.removeTags) {
+                    BinTools.writeString(writer, item);
+                }
+            }
             if (value.requestKey === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -868,6 +973,15 @@ export class In_UEBACodec {
             } else {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.status);
+            }
+            if (value.tags === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.tags).length);
+                for (const item of value.tags) {
+                    BinTools.writeString(writer, item);
+                }
             }
             BinTools.writeString(writer, value.task);
             if (value.title === undefined) {
@@ -890,8 +1004,9 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 25);
-        if (ctx.useIndices && indexCount !== 25) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 28);
+        if (ctx.useIndices && indexCount !== 28) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const addTags = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const acceptance = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const affected = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const artifact = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -911,13 +1026,16 @@ export class In_UEBACodec {
         const prUrl = (BinTools.readByte(reader) === 0 ? undefined : TextChange_UEBACodec.instance.decode(ctx, reader));
         const project = BinTools.readString(reader);
         const reason = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const removeTags = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const requestKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const severity = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const status = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const tags = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const task = BinTools.readString(reader);
         const title = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const workingRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new In(
+            addTags,
             acceptance,
             affected,
             artifact,
@@ -937,9 +1055,11 @@ export class In_UEBACodec {
             prUrl,
             project,
             reason,
+            removeTags,
             requestKey,
             severity,
             status,
+            tags,
             task,
             title,
             workingRevision,

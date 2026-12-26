@@ -8,6 +8,7 @@ export class TaskSummary implements BaboonGeneratedLatest {
     private readonly _parent: string | undefined;
     private readonly _type: string;
     private readonly _title: string;
+    private readonly _tags: Array<string>;
     private readonly _status: string;
     private readonly _revision: bigint;
     private readonly _archived: boolean;
@@ -30,12 +31,13 @@ export class TaskSummary implements BaboonGeneratedLatest {
     private readonly _flowState: string | undefined;
     private readonly _waitKey: string | undefined;
 
-    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined) {
+    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined) {
         this._project = project
         this._id = id
         this._parent = parent
         this._type = type_
         this._title = title
+        this._tags = tags
         this._status = status
         this._revision = revision
         this._archived = archived
@@ -73,6 +75,9 @@ export class TaskSummary implements BaboonGeneratedLatest {
     }
     public get title(): string {
         return this._title;
+    }
+    public get tags(): Array<string> {
+        return this._tags;
     }
     public get status(): string {
         return this._status;
@@ -145,6 +150,7 @@ export class TaskSummary implements BaboonGeneratedLatest {
             parent: this._parent !== undefined ? this._parent : undefined,
             type: this._type,
             title: this._title,
+            tags: this._tags,
             status: this._status,
             revision: this._revision,
             archived: this._archived,
@@ -169,13 +175,14 @@ export class TaskSummary implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; status?: string; revision?: bigint; archived?: boolean; hasChildren?: boolean; childDone?: bigint; childTotal?: bigint; desc?: string | undefined; needsInput?: boolean; next?: string | undefined; findingKind?: string | undefined; blocking?: boolean | undefined; affected?: string | undefined; severity?: string | undefined; assignee?: string | undefined; blocks?: Array<string> | undefined; blocksCount?: bigint | undefined; disposition?: string | undefined; context?: boolean | undefined; continuations?: Array<Continuation> | undefined; flowState?: string | undefined; waitKey?: string | undefined}): TaskSummary {
+    public with(overrides: {project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; hasChildren?: boolean; childDone?: bigint; childTotal?: bigint; desc?: string | undefined; needsInput?: boolean; next?: string | undefined; findingKind?: string | undefined; blocking?: boolean | undefined; affected?: string | undefined; severity?: string | undefined; assignee?: string | undefined; blocks?: Array<string> | undefined; blocksCount?: bigint | undefined; disposition?: string | undefined; context?: boolean | undefined; continuations?: Array<Continuation> | undefined; flowState?: string | undefined; waitKey?: string | undefined}): TaskSummary {
         return new TaskSummary(
             'project' in overrides ? overrides.project! : this._project,
             'id' in overrides ? overrides.id! : this._id,
             'parent' in overrides ? overrides.parent! : this._parent,
             'type' in overrides ? overrides.type! : this._type,
             'title' in overrides ? overrides.title! : this._title,
+            'tags' in overrides ? overrides.tags! : this._tags,
             'status' in overrides ? overrides.status! : this._status,
             'revision' in overrides ? overrides.revision! : this._revision,
             'archived' in overrides ? overrides.archived! : this._archived,
@@ -200,13 +207,14 @@ export class TaskSummary implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {project: string; id: string; parent: string | undefined; type: string; title: string; status: string; revision: bigint; archived: boolean; hasChildren: boolean; childDone: bigint; childTotal: bigint; desc: string | undefined; needsInput: boolean; next: string | undefined; findingKind: string | undefined; blocking: boolean | undefined; affected: string | undefined; severity: string | undefined; assignee: string | undefined; blocks: Array<string> | undefined; blocksCount: bigint | undefined; disposition: string | undefined; context: boolean | undefined; continuations: Array<Continuation> | undefined; flowState: string | undefined; waitKey: string | undefined}): TaskSummary {
+    public static fromPlain(obj: {project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; hasChildren: boolean; childDone: bigint; childTotal: bigint; desc: string | undefined; needsInput: boolean; next: string | undefined; findingKind: string | undefined; blocking: boolean | undefined; affected: string | undefined; severity: string | undefined; assignee: string | undefined; blocks: Array<string> | undefined; blocksCount: bigint | undefined; disposition: string | undefined; context: boolean | undefined; continuations: Array<Continuation> | undefined; flowState: string | undefined; waitKey: string | undefined}): TaskSummary {
         return new TaskSummary(
             obj.project,
             obj.id,
             obj.parent,
             obj.type,
             obj.title,
+            obj.tags,
             obj.status,
             obj.revision,
             obj.archived,
@@ -275,6 +283,7 @@ export class TaskSummary_JsonCodec {
             "parent": value.parent === undefined ? null : value.parent,
             "type": value.type_,
             "title": value.title,
+            "tags": Array.from(value.tags),
             "status": value.status,
             "revision": value.revision.toString(),
             "archived": value.archived,
@@ -310,6 +319,7 @@ export class TaskSummary_JsonCodec {
             obj["parent"] === undefined || obj["parent"] === null ? undefined : obj["parent"] === undefined || obj["parent"] === null ? undefined : obj["parent"] as string,
             obj["type"] as string,
             obj["title"] as string,
+            (obj["tags"] as unknown[]).map(item => item as string),
             obj["status"] as string,
             BaboonInt64.read(obj["revision"], "i64/u64"),
             obj["archived"] as boolean,
@@ -416,6 +426,20 @@ export class TaskSummary_UEBACodec {
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
                 BinTools.writeString(buffer, value.title);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                BinTools.writeI32(buffer, Array.from(value.tags).length);
+            for (const item of value.tags) {
+                BinTools.writeString(buffer, item);
+            }
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
@@ -730,6 +754,10 @@ export class TaskSummary_UEBACodec {
             }
             BinTools.writeString(writer, value.type_);
             BinTools.writeString(writer, value.title);
+            BinTools.writeI32(writer, Array.from(value.tags).length);
+            for (const item of value.tags) {
+                BinTools.writeString(writer, item);
+            }
             BinTools.writeString(writer, value.status);
             BinTools.writeI64(writer, value.revision);
             BinTools.writeBool(writer, value.archived);
@@ -835,13 +863,14 @@ export class TaskSummary_UEBACodec {
             return TaskSummary_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 20);
-        if (ctx.useIndices && indexCount !== 20) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 21);
+        if (ctx.useIndices && indexCount !== 21) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = BinTools.readString(reader);
         const id = BinTools.readString(reader);
         const parent = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const type_ = BinTools.readString(reader);
         const title = BinTools.readString(reader);
+        const tags = Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader));
         const status = BinTools.readString(reader);
         const revision = BinTools.readI64(reader);
         const archived = BinTools.readBool(reader);
@@ -869,6 +898,7 @@ export class TaskSummary_UEBACodec {
             parent,
             type_,
             title,
+            tags,
             status,
             revision,
             archived,

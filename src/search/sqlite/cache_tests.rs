@@ -154,3 +154,52 @@ fn incompatible_active_schemas_are_preserved() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn tags_retire_only_matching_format_two_caches() -> Result<()> {
+    for (version, format, tampered) in [
+        (2, 2, false),
+        (2, 2, true),
+        (2, 3, false),
+        (3, 2, false),
+        (4, 4, false),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().canonicalize()?;
+        let dir = home.join("search");
+        let options = SearchOptions::default();
+        let (db, old) = prepare(&dir, options)?;
+        let previous = Metadata::read(&home.join(MARKER))?;
+        let marker = Metadata {
+            format,
+            ..Metadata::current(options, old.clone())
+        };
+        marker.publish(&home, &previous)?;
+        db.execute(
+            "UPDATE cache_identity SET metadata=?",
+            [serde_json::to_string(&marker)?],
+        )?;
+        db.pragma_update(None, "user_version", version)?;
+        if version == 2 {
+            db.execute_batch("DROP TABLE IF EXISTS search_owner_tags")?;
+        }
+        if tampered {
+            db.execute_batch("DROP INDEX files_pending")?;
+        }
+        drop(db);
+        if version == 2 && format == 2 && !tampered {
+            let (db, new) = prepare(&dir, options)?;
+            assert_ne!(old, new);
+            assert!(!home.join(format!("{INACTIVE}{old}")).exists());
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                3
+            );
+        } else {
+            let before = fs::read(dir.join(DATABASE))?;
+            assert!(prepare(&dir, options).is_err());
+            assert_eq!(fs::read(dir.join(DATABASE))?, before);
+        }
+    }
+    Ok(())
+}

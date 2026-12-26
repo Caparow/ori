@@ -16,7 +16,7 @@ Fields in brackets are optional. Every local id is a unique nonblank string.
 List parents before children. Other references can point forward. Ori assigns
 public IDs using the registered project key and entry order.
 
-entry     id type title status author [parent desc requirements archived
+entry     id type title status author [parent desc requirements tags archived
           disposition decision finding history]
 artifact  id name path size sha256 author [owner]
 note      owner text recorded_at author
@@ -27,7 +27,13 @@ pass      owner round key assignment [outcome]
 
 Entry types are task, milestone, pull_request, sub_task, decision, defect
 and backlog_item. Status is planned, in-progress, blocked, paused or closed.
-Requirements are strings in an array. Use {"kind":"owner"} or
+Requirements are strings in an array. Optional tags are an array of strings,
+for example "tags":["api","release-2"]. Ori trims and lowercases each tag,
+then sorts and deduplicates them. Use at most 16 distinct tags, each 1–48
+ASCII letters, digits, dots, underscores or hyphens, starting with a letter
+or digit. Omit the # prefix.
+
+Use {"kind":"owner"} or
 {"kind":"agent","agent":"name","session":"id"} for author. Agent and
 session must both be nonblank. Event times are RFC3339 instants with at most
 nine fractional digits. Log records belong to top-level tasks and can also

@@ -15,6 +15,7 @@ mod search;
 mod task_order;
 mod timeline;
 pub(super) mod work;
+pub(crate) use work::tags::normalize;
 pub(crate) const ARTIFACT_CHUNK: usize = artifacts::files::CHUNK;
 /// Fix for a registration path that is not an existing directory.
 const REGISTRATION_FIX: &str = "Give the absolute path of an existing directory.";
@@ -440,7 +441,11 @@ impl Ledger {
                 }.into());
             }
             directory(base, false)?;
-            database::validate_path(&base.join(database::NAME), Role::Project)?;
+            if database::validate_path_migratable(&base.join(database::NAME), Role::Project)?
+                < database::PROJECT_FORMAT
+            {
+                return Ok(None);
+            }
             let db = database::open(base, Role::Project, false, false)?;
             let state = database::state(&db, id)?
                 .context("registered project database unexpectedly empty")?;
@@ -485,9 +490,9 @@ impl Ledger {
         directory(&base, true)?;
         database::check_paths(&base)?;
         let existing = base.join(database::NAME).try_exists()?;
-        if existing {
-            database::validate_path(&base.join(database::NAME), Role::Project)?;
-        }
+        let migrate = existing
+            && database::validate_path_migratable(&base.join(database::NAME), Role::Project)?
+                < database::PROJECT_FORMAT;
         let meta = metadata::Preflight::inspect(&base)?;
         if let Some(db) = self.registered_db(&id, &base, key)? {
             check_root()?;
@@ -528,7 +533,11 @@ impl Ledger {
             check_root()?;
             metadata::install_ignore(&base)?;
         }
-        let mut db = database::open(&base, Role::Project, true, false)?;
+        let mut db = if migrate {
+            database::open_for_migration(&base)?
+        } else {
+            database::open(&base, Role::Project, true, false)?
+        };
         let (owner, generation): (String, i64) = db
             .query_row("SELECT project,generation FROM project_state", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -539,8 +548,21 @@ impl Ledger {
             "registered project database is older than its registration"
         );
         work::tasks::check_key(&db, key)?;
+        ensure!(
+            owner == id || minimum == 0,
+            "cannot rebind a registered project"
+        );
+        if migrate {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1 {
+                check_root()?;
+                meta.reconcile_v1(&tx)?;
+                database::migrate_v1_to_v2(&tx)?;
+            }
+            database::validate(&tx, Role::Project)?;
+            tx.commit()?;
+        }
         if owner != id {
-            ensure!(minimum == 0, "cannot rebind a registered project");
             artifacts::verify_objects(&db, &base)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             artifacts::uploads::invalidate_relocated(&tx)?;

@@ -3,6 +3,7 @@ import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../.
 import { Author } from '../../Author';
 import { TextChange } from '../../TextChange';
 export declare class In implements BaboonGeneratedLatest {
+    private readonly _addTags;
     private readonly _acceptance;
     private readonly _affected;
     private readonly _artifact;
@@ -22,13 +23,16 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _prUrl;
     private readonly _project;
     private readonly _reason;
+    private readonly _removeTags;
     private readonly _requestKey;
     private readonly _severity;
     private readonly _status;
+    private readonly _tags;
     private readonly _task;
     private readonly _title;
     private readonly _workingRevision;
-    constructor(acceptance: string | undefined, affected: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, assignee: TextChange | undefined, author: Author, blocking: boolean | undefined, desc: string | undefined, disposition: string | undefined, evidence: string | undefined, findingStatus: string | undefined, ifRevision: bigint | undefined, next: TextChange | undefined, options: Array<string> | undefined, position: TextChange | undefined, prUrl: TextChange | undefined, project: string, reason: string | undefined, requestKey: string | undefined, severity: string | undefined, status: string | undefined, task: string, title: string | undefined, workingRevision: string | undefined);
+    constructor(addTags: Array<string> | undefined, acceptance: string | undefined, affected: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, assignee: TextChange | undefined, author: Author, blocking: boolean | undefined, desc: string | undefined, disposition: string | undefined, evidence: string | undefined, findingStatus: string | undefined, ifRevision: bigint | undefined, next: TextChange | undefined, options: Array<string> | undefined, position: TextChange | undefined, prUrl: TextChange | undefined, project: string, reason: string | undefined, removeTags: Array<string> | undefined, requestKey: string | undefined, severity: string | undefined, status: string | undefined, tags: Array<string> | undefined, task: string, title: string | undefined, workingRevision: string | undefined);
+    get addTags(): Array<string> | undefined;
     get acceptance(): string | undefined;
     get affected(): string | undefined;
     get artifact(): string | undefined;
@@ -48,14 +52,17 @@ export declare class In implements BaboonGeneratedLatest {
     get prUrl(): TextChange | undefined;
     get project(): string;
     get reason(): string | undefined;
+    get removeTags(): Array<string> | undefined;
     get requestKey(): string | undefined;
     get severity(): string | undefined;
     get status(): string | undefined;
+    get tags(): Array<string> | undefined;
     get task(): string;
     get title(): string | undefined;
     get workingRevision(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        addTags?: Array<string> | undefined;
         acceptance?: string | undefined;
         affected?: string | undefined;
         artifact?: string | undefined;
@@ -75,14 +82,17 @@ export declare class In implements BaboonGeneratedLatest {
         prUrl?: TextChange | undefined;
         project?: string;
         reason?: string | undefined;
+        removeTags?: Array<string> | undefined;
         requestKey?: string | undefined;
         severity?: string | undefined;
         status?: string | undefined;
+        tags?: Array<string> | undefined;
         task?: string;
         title?: string | undefined;
         workingRevision?: string | undefined;
     }): In;
     static fromPlain(obj: {
+        addTags: Array<string> | undefined;
         acceptance: string | undefined;
         affected: string | undefined;
         artifact: string | undefined;
@@ -102,9 +112,11 @@ export declare class In implements BaboonGeneratedLatest {
         prUrl: TextChange | undefined;
         project: string;
         reason: string | undefined;
+        removeTags: Array<string> | undefined;
         requestKey: string | undefined;
         severity: string | undefined;
         status: string | undefined;
+        tags: Array<string> | undefined;
         task: string;
         title: string | undefined;
         workingRevision: string | undefined;

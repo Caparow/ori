@@ -7,6 +7,7 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     private readonly _parent;
     private readonly _type;
     private readonly _title;
+    private readonly _tags;
     private readonly _status;
     private readonly _revision;
     private readonly _archived;
@@ -28,12 +29,13 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     private readonly _continuations;
     private readonly _flowState;
     private readonly _waitKey;
-    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined);
+    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined);
     get project(): string;
     get id(): string;
     get parent(): string | undefined;
     get type_(): string;
     get title(): string;
+    get tags(): Array<string>;
     get status(): string;
     get revision(): bigint;
     get archived(): boolean;
@@ -62,6 +64,7 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         parent?: string | undefined;
         type?: string;
         title?: string;
+        tags?: Array<string>;
         status?: string;
         revision?: bigint;
         archived?: boolean;
@@ -90,6 +93,7 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         parent: string | undefined;
         type: string;
         title: string;
+        tags: Array<string>;
         status: string;
         revision: bigint;
         archived: boolean;

@@ -27,6 +27,16 @@ impl SearchQuery {
             CREATE TEMP TABLE filters(name TEXT,value TEXT,PRIMARY KEY(name,value)) WITHOUT ROWID;",
         )?;
         let mut clauses = Vec::new();
+        if let Some(tags) = &mut self.tag {
+            ensure!(!tags.is_empty(), "invalid_argument: tag must not be empty");
+            *tags = crate::vocabulary::normalize_tags(tags)?;
+            db.execute(
+                "INSERT INTO filters SELECT 'tag',value FROM json_each(?)",
+                [serde_json::to_string(tags)?],
+            )?;
+            clauses.push(format!("(SELECT count(*) FROM search_owner_tags t WHERE t.project=s.project AND t.owner=s.owner
+                AND t.tag IN (SELECT value FROM filters WHERE name='tag'))={}",tags.len()));
+        }
         let mut owner = false;
         let mut part = false;
         for (column, list) in [

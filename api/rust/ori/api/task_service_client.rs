@@ -69,6 +69,22 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         Ok(decoded)
     }
     
+    pub async fn task_tags(&self, arg: crate::ori::api::taskservice::tasktags::input::In) -> Result<crate::ori::api::taskservice::tasktags::out::Out, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
+        let resp = (self.transport_ueba)("TaskService", "taskTags", &buf).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut cursor = std::io::Cursor::new(resp);
+        Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
+    }
+
+    pub async fn task_tags_json(&self, arg: crate::ori::api::taskservice::tasktags::input::In) -> Result<crate::ori::api::taskservice::tasktags::out::Out, Box<dyn std::error::Error>> {
+        let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
+        let resp = (self.transport_json)("TaskService", "taskTags", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp)?;
+        let decoded: crate::ori::api::taskservice::tasktags::out::Out = <crate::ori::api::taskservice::tasktags::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
+        Ok(decoded)
+    }
+
     pub async fn task_update(&self, arg: crate::ori::api::taskservice::taskupdate::input::In) -> Result<crate::ori::api::taskservice::taskupdate::out::Out, Box<dyn std::error::Error>> {
         let mut buf = Vec::new();
         BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;

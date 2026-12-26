@@ -40,7 +40,7 @@ def check_source_contract():
 
 def schema(binary, tools):
     assert "task_reconcile" not in tools
-    assert len(tools) == 44
+    assert len(tools) == 45
     for name in ("task_list", "search_query"):
         assert "conflicted" not in tools[name]["inputSchema"]["properties"]
     assert subprocess.run([binary, "task", "reconcile", "--help"], capture_output=True).returncode
@@ -56,10 +56,11 @@ def schema(binary, tools):
     recap_tool = 1_800  # Recap (1,759 bytes), separator and timeline description (+31).
     branch_counts = 300  # task_show totals for all decisions, open decisions and current files.
     search_hit_flow_fields = 78  # Nullable flow_state and wait_key on search_query hit items.
+    task_tags = 2_400  # Tag counts, edits, filters and task/decision tag arrays.
     assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
                             + flow_outputs + artifact_outputs + navigation_and_detail
                             + portal_read_fields + recap_tool + branch_counts
-                            + search_hit_flow_fields), len(encoded)
+                            + search_hit_flow_fields + task_tags), len(encoded)
     hit = tools["search_query"]["outputSchema"]["properties"]["items"]["items"]["properties"]
     assert hit["task_archived"] == {"type": ["boolean", "null"]}, hit.keys()
     for field in ("flow_state", "wait_key"):
@@ -100,8 +101,12 @@ def schema(binary, tools):
     assert tools["timeline"]["inputSchema"]["properties"]["descendants"]["type"] == "boolean"
     task_list = tools["task_list"]["inputSchema"]
     assert task_list["properties"]["exclude_decisions"]["type"] == "boolean"
+    for name in ("task_list", "search_query"):
+        assert tools[name]["inputSchema"]["properties"]["tag"]["minItems"] == 1
+    assert set(tools["task_tags"]["outputSchema"]["required"]) == {"items", "unavailable"}
+    assert detail["tags"]["maxItems"] == 16
     assert "exclude_decisions" not in task_list.get("required", [])
-    assert [name for name, tool in tools.items() if "exclude_decisions" in tool["inputSchema"]["properties"]] == ["task_list"]
+    assert [name for name, tool in tools.items() if "exclude_decisions" in tool["inputSchema"]["properties"]] == ["task_list", "task_tags"]
     assert tools["task_list"]["inputSchema"]["properties"]["tree_context"]["type"] == "boolean"
     assert tools["artifact_show"]["inputSchema"]["properties"]["versions"]["type"] == "boolean"
     assert {"versions","more"} <= tools["artifact_show"]["outputSchema"]["properties"].keys()
@@ -134,7 +139,7 @@ def schema(binary, tools):
         assert path.replace(" ","_").replace("-","_") == name, (name,path)
         assert path not in paths; paths.add(path)
         assert t["annotations"]["readOnlyHint"] == (name in {
-            "project_list","project_status","timeline","recap","task_show","task_list","task_decisions",
+            "project_list","project_status","timeline","recap","task_show","task_list","task_tags","task_decisions",
             "task_history","task_links","task_read","search_query","search_read","flow_list","flow_status",
             "flow_pass_assert_idle","artifact_upload_status","artifact_list","artifact_show","artifact_read",
         }), name
@@ -153,7 +158,7 @@ def schema(binary, tools):
             if k=="author": expected=["--author","--session"]
             elif k=="relation": expected=["--blocks","--duplicates","--relates"]
             elif k=="state" and name=="task_decisions": expected=["--open","--answered","--any"]
-            elif k in ("options","targets"): expected=[flag[:-1]]
+            elif k in ("options","targets","tags","add_tags","remove_tags"): expected=[flag[:-1]]
             else: expected=[flag]
             assert all(f in help_text for f in expected),(name,k,expected,help_text)
             if k=="cursor":assert v.get("type")=="string",(name,k,v)

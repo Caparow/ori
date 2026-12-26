@@ -37,7 +37,7 @@ def check(binary, directory):
         root = call("task_add", type="task", title="Shared TitleProbe", desc="DescProbe Shared",
                     acceptance="AcceptProbe", position="PositionProbe", assignee="AssigneeProbe",
                     next="NextProbe", working_revision="RevisionProbe", author=author,
-                    request_key="ReceiptProbe")["id"]
+                    tags=["TagProbe", "Blue"], request_key="ReceiptProbe")["id"]
         call("task_update", author={"kind":"owner"}, task=root, status="blocked", reason="StatusProbe")
         child = api.add_task(project, "Shared ChildProbe", "Child body", kind="pull_request",
                              parent=root, pr_url="https://example.org/PrProbe", assignee="Other")
@@ -77,7 +77,7 @@ def check(binary, directory):
         ready("FileProbe")
 
         inventory = {
-            root: dict(id=root, title="TitleProbe", description="DescProbe", note="NoteProbe",
+            root: dict(id=root, tag="#tagprobe", title="TitleProbe", description="DescProbe", note="NoteProbe",
                        next="NextProbe", acceptance="AcceptProbe", position="PositionProbe",
                        assignee="AssigneeProbe", working_revision="RevisionProbe", author="agent",
                        agent="AgentProbe", session="SessionProbe", type="task", status="blocked",
@@ -109,6 +109,9 @@ def check(binary, directory):
                 assert not exact(text, task=decoy, owner_only=True, field=[field]), (task, field)
                 wrong = "log" if field == "title" else "title"
                 assert not exact(text, task=task, owner_only=True, field=[wrong]), (field, text)
+        assert [h["task"] for h in exact("FileProbe", tag=["blue", "TagProbe"])] == [root]
+        assert not exact("FileProbe", tag=["blue", "missing"])
+        assert not exact("LocationProbe", tag=["blue"])
         assert not exact("ReceiptProbe") and not exact("working_revision")
         for text in ("OptionProbe", "NoteProbe"):
             pair = exact(text, verbose=True)

@@ -147,6 +147,7 @@ pub(in crate::ledger) fn install(
     db.execute_batch("INSERT INTO task_affected SELECT n.new,t.new FROM prior.task_affected f JOIN nodes n ON n.old=f.owner JOIN nodes t ON t.old=f.target;
         UPDATE work_nodes SET data=json_set(data,'$.finding.affected',(SELECT ti.public_id FROM task_affected f JOIN task_ids ti ON ti.owner=f.target WHERE f.owner=work_nodes.id)) WHERE id IN (SELECT new FROM nodes) AND id IN (SELECT owner FROM task_affected);
         DELETE FROM entry_status_history WHERE entry_id IN (SELECT new FROM nodes);
+       INSERT INTO task_tags(owner,tag) SELECT n.new,t.tag FROM nodes n JOIN prior.task_tags t ON t.owner=n.old;
        INSERT INTO task_questions(owner,options,answer)
           SELECT n.new,q.options,q.answer FROM nodes n JOIN prior.task_questions q ON q.owner=n.old;
        INSERT INTO work_flows SELECT i.new,n.new,d.current,d.state,d.rev,d.data FROM prior.work_flows d JOIN flows i ON i.old=d.id JOIN nodes n ON n.old=d.owner;
@@ -326,6 +327,7 @@ pub(in crate::ledger) fn remove(db: &Connection) -> Result<()> {
       DELETE FROM artifact_pending_hash WHERE upload IN (SELECT upload FROM artifact_uploads WHERE owner IN moving_nodes);
       DELETE FROM artifact_uploads WHERE owner IN moving_nodes;
       DELETE FROM artifact_versions WHERE owner IN moving_nodes;
+      DELETE FROM task_tags WHERE owner IN moving_nodes;
       DELETE FROM work_nodes WHERE id IN moving_nodes;")?;
     Ok(())
 }

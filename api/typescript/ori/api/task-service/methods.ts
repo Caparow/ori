@@ -12,5 +12,6 @@ export * as tasknote from './tasknote/index';
 export * as taskread from './taskread/index';
 export * as taskreopen from './taskreopen/index';
 export * as taskshow from './taskshow/index';
+export * as tasktags from './tasktags/index';
 export * as taskunlink from './taskunlink/index';
 export * as taskupdate from './taskupdate/index';

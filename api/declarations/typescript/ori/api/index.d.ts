@@ -29,6 +29,7 @@ export * from './PendingDecision';
 export * from './PreviousFlow';
 export * from './ProjectSummary';
 export * from './SearchHit';
+export * from './TagCount';
 export * from './TaskCounts';
 export * from './TaskDetail';
 export * from './TaskLink';

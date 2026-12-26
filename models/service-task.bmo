@@ -22,6 +22,7 @@ root service TaskService {
       requestKey: opt[str]
       severity: opt[str]
       status: opt[str]
+      tags: opt[lst[str]]
       title: str
       type: str
       workingRevision: opt[str]
@@ -59,6 +60,7 @@ root service TaskService {
       project: opt[str]
       root: opt[bit]
       status: opt[str]
+      tag: opt[lst[str]]
       task: opt[str]
       text: opt[str]
       title: opt[str]
@@ -77,8 +79,25 @@ root service TaskService {
     data err { error: Failure }
   )
 
+  def taskTags (
+    data in {
+      activeOnly: opt[bit]
+      all: opt[bit]
+      archived: opt[bit]
+      excludeDecisions: opt[bit]
+      project: opt[str]
+      view: opt[str]
+    }
+    data out {
+      items: lst[TagCount]
+      unavailable: lst[UnavailableProject]
+    }
+    data err { error: Failure }
+  )
+
   def taskUpdate (
     data in {
+      addTags: opt[lst[str]]
       acceptance: opt[str]
       affected: opt[str]
       artifact: opt[str]
@@ -98,9 +117,11 @@ root service TaskService {
       prUrl: opt[TextChange]
       project: str
       reason: opt[str]
+      removeTags: opt[lst[str]]
       requestKey: opt[str]
       severity: opt[str]
       status: opt[str]
+      tags: opt[lst[str]]
       task: str
       title: opt[str]
       workingRevision: opt[str]

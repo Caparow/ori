@@ -8,7 +8,7 @@ fn admission_requires_author_checks() -> Result<()> {
     let mut db = Connection::open(f.base.join("ledger.db"))?;
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        1
+        2
     );
     database::validate(&db, Role::Project)?;
     for table in ["work_events", "project_events"] {
@@ -77,7 +77,7 @@ fn event_tables_require_an_author() -> Result<()> {
 
 #[test]
 fn registration_rejects_unsupported_project_formats() -> Result<()> {
-    for version in [2, 5, 6] {
+    for version in [3, 5, 6] {
         let f = Fixture::new()?;
         let store = f.start()?;
         f.add(&store)?;
@@ -271,6 +271,10 @@ fn task_identity_and_authorship_survive_reparenting_and_project_transfer() -> Re
     let children = call("task_list", json!({"parent":"ORI-M-1"}))?;
     assert_eq!(children["items"][0]["id"], "ORI-T-2");
     assert_eq!(children["items"].as_array().unwrap().len(), 1);
+    call(
+        "task_update",
+        json!({"author":{"kind":"owner"},"task":"ORI-D-3","tags":["move"]}),
+    )?;
     let moved = call(
         "task_move",
         json!({"author":{"kind":"owner"},"task":"ORI-D-3","parent":"ORI-M-1"}),
@@ -296,6 +300,8 @@ fn task_identity_and_authorship_survive_reparenting_and_project_transfer() -> Re
     assert_eq!(transfer["mapping"].as_array().unwrap().len(), 4);
     let child = ledger.native_call(dest, "task_show", &json!({"task":"ORI-D-4"}))?;
     assert_eq!(child["notes"], moved["notes"]);
+    assert_eq!(moved["tags"], json!(["move"]));
+    assert_eq!(child["tags"], moved["tags"]);
     assert_eq!(child["parent"], "ORI-M-2");
     assert_eq!(
         ledger.native_call(
@@ -1826,5 +1832,205 @@ fn workspace_cursor_errors() -> Result<()> {
     let e = error(&operation::token(json!({"scope":"other","after":false})));
     assert_eq!(e.code, ErrorCode::CursorStale);
     assert_eq!(e.message, "registry or search changed");
+    Ok(())
+}
+
+#[test]
+fn upgrade_recovers_only_recognized_v1_metadata_publications() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    for phase in ["before", "after", "missing", "foreign", "unknown"] {
+        let f = Fixture::new()?;
+        let store = f.start()?;
+        f.add(&store)?;
+        added(&store, &f.project, "Keep")?;
+        drop(store);
+        let path = f.base.join("ledger.db");
+        let meta = f.base.join("ledger.meta");
+        let db = Connection::open(&path)?;
+        db.execute_batch("DROP TABLE task_tags; PRAGMA user_version=1")?;
+        let token: String = db.query_row("SELECT token FROM project_state", [], |r| r.get(0))?;
+        drop(db);
+        let dir = f.base.join(format!(".ori-ledger-meta-{token}"));
+        fs::create_dir(&dir)?;
+        let document = fs::read_to_string(&meta)?
+            .replace("\"database_format\":2", "\"database_format\":1")
+            .replace(env!("CARGO_PKG_VERSION"), "0.2.0");
+        let prior = document.replace("0.2.0", "0.1.0");
+        fs::write(&meta, &prior)?;
+        let stat = meta.metadata()?;
+        let stage = dir.join(format!(
+            "{}-{}-{}",
+            stat.dev(),
+            stat.ino(),
+            crate::records::digest(&prior)
+        ));
+        match phase {
+            "before" => fs::write(&stage, &document)?,
+            "missing" => {
+                fs::remove_file(&meta)?;
+                fs::write(dir.join("missing"), &document)?;
+            }
+            "after" => {
+                fs::rename(&meta, &stage)?;
+                fs::write(&meta, &document)?;
+            }
+            "foreign" => fs::write(&stage, document.replace("PROJECT", "FOREIGN"))?,
+            "unknown" => fs::write(&stage, "not metadata")?,
+            _ => unreachable!(),
+        }
+        let store = f.start()?;
+        if matches!(phase, "foreign" | "unknown") {
+            let before = fs::read(&stage)?;
+            assert!(f.add(&store).is_err());
+            assert_eq!(fs::read(&stage)?, before);
+            assert_eq!(fs::read_to_string(&meta)?, prior);
+            assert_eq!(
+                Connection::open(&path)?
+                    .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                1
+            );
+        } else {
+            assert_eq!(task_count(&store, &f.project)?, 1);
+            assert!(!dir.exists());
+            let healed: serde_json::Value = serde_json::from_slice(&fs::read(&meta)?)?;
+            assert_eq!(healed["database_format"], 2);
+            assert_eq!(healed["ori_version"], env!("CARGO_PKG_VERSION"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn task_tags_migrate_on_open_and_heal_metadata() -> Result<()> {
+    for populated in [true, false] {
+        let f = Fixture::new()?;
+        let store = f.start()?;
+        f.add(&store)?;
+        if populated {
+            added(&store, &f.project, "Keep")?;
+        }
+        drop(store);
+        let path = f.base.join("ledger.db");
+        let meta = f.base.join("ledger.meta");
+        let db = Connection::open(&path)?;
+        let generation = database::project_generation(&db)?;
+        db.pragma_update(None, "user_version", 1)?;
+        assert!(database::validate_path_migratable(&path, Role::Project).is_err());
+        db.execute_batch("DROP TABLE task_tags")?;
+        assert!(database::validate(&db, Role::Project).is_err());
+        drop(db);
+        let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&meta)?)?;
+        old["database_format"] = 1.into();
+        for _ in 0..2 {
+            fs::write(&meta, old.to_string())?;
+            let store = f.start()?;
+            assert_eq!(task_count(&store, &f.project)?, usize::from(populated));
+            let db = Connection::open(&path)?;
+            assert_eq!(database::project_generation(&db)?, generation);
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                2
+            );
+            assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'corpus_tag_%'",[],|r|r.get::<_,i64>(0))?,3);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&fs::read(&meta)?)?["database_format"],
+                2
+            );
+        }
+        if !populated {
+            assert_eq!(generation, 1);
+            let input = f.cache.parent().unwrap().join("input");
+            fs::create_dir(&input)?;
+            fs::write(
+                input.join("snapshot.jsonl"),
+                r#"{"version":1}
+{"author":{"kind":"owner"},"record":"entry","id":"a","type":"task","title":"Imported","status":"planned","tags":["Foo","bar"]}
+{"author":{"kind":"owner"},"record":"entry","id":"b","type":"task","title":"Legacy","status":"planned"}
+"#,
+            )?;
+            let store = f.start()?;
+            store.import_project(&f.project, &input, 1)?;
+            let list = store.native_call(&f.project, "task_list", &json!({}))?;
+            let tags = |title: &str| {
+                &list["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["title"] == title)
+                    .unwrap()["tags"]
+            };
+            assert_eq!(tags("Imported"), &json!(["bar", "foo"]));
+            assert_eq!(tags("Legacy"), &json!([]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn task_tags_scope_and_workspace_counts() -> Result<()> {
+    let f = Fixture::new()?;
+    let store = f.start()?;
+    f.add(&store)?;
+    let other = f.cache.parent().unwrap().join("other");
+    fs::create_dir(&other)?;
+    let other = store.register(other.to_str().unwrap())?;
+    for (project, kind, tag) in [
+        (&other, "task", "extra"),
+        (&f.project, "task", "old"),
+        (&f.project, "decision", "choice"),
+        (&f.project, "task", "live"),
+    ] {
+        let added = store.native_call(
+            project,
+            "task_add",
+            &json!({"author":{"kind":"owner"},"type":kind,"title":"Work","tags":["shared",tag]}),
+        )?;
+        if tag == "old" {
+            store.native_call(project,"task_archive",&json!({"author":{"kind":"owner"},"task":added["id"],"archive_disposition":"cancelled"}))?;
+        }
+    }
+    let counts = |mut args: serde_json::Value| {
+        args["project"] = json!(f.project);
+        store.task_tags(&args)
+    };
+    assert_eq!(
+        counts(json!({}))?["items"][0],
+        json!({"tag":"shared","count":2})
+    );
+    assert_eq!(counts(json!({"view":"all"}))?["items"][0]["count"], 3);
+    assert_eq!(counts(json!({"archived":false}))?["items"][0]["count"], 2);
+    assert_eq!(
+        counts(json!({"active_only":false}))?["items"][0]["count"],
+        3
+    );
+    assert_eq!(
+        counts(json!({"view":"archived"}))?["items"][0]["tag"],
+        "old"
+    );
+    assert_eq!(
+        counts(json!({"active_only":true,"archived":true}))?["items"],
+        json!([])
+    );
+    assert_eq!(
+        counts(json!({"exclude_decisions":true}))?["items"][0]["tag"],
+        "live"
+    );
+    assert!(counts(json!({"view":"current","archived":false})).is_err());
+    assert_eq!(
+        store.task_tags(&json!({"all":true}))?["items"][0]["count"],
+        3
+    );
+    let list = exec(
+        &store,
+        "task_list",
+        json!({"all":true,"root":true,"tag":["LIVE","shared"]}),
+    )?;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert!(exec(&store, "task_list", json!({"all":true,"tag":[]})).is_err());
+    fs::rename(&other, f.cache.parent().unwrap().join("gone"))?;
+    assert_eq!(
+        store.task_tags(&json!({"all":true}))?["unavailable"][0]["project"],
+        other
+    );
     Ok(())
 }

@@ -12,5 +12,6 @@ pub mod tasknote;
 pub mod taskread;
 pub mod taskreopen;
 pub mod taskshow;
+pub mod tasktags;
 pub mod taskunlink;
 pub mod taskupdate;

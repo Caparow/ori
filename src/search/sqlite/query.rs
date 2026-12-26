@@ -173,7 +173,11 @@ impl Source {
         let page = (!self.pages.is_empty()).then(|| self.pages.partition_point(|p| *p <= start));
         let semantic_only = via == ["semantic"];
         let details = q.verbose.then(|| {
-            let mut label = self.field.replace('_', " ");
+            let mut label = if self.field == "tag" {
+                "Tags".to_owned()
+            } else {
+                self.field.replace('_', " ")
+            };
             label[..1].make_ascii_uppercase();
             let highlights = if start < end && !semantic_only {
                 vec![Highlight {

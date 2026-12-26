@@ -96,6 +96,7 @@ impl Ledger {
                         .unwrap_or(true),
                 )?
             }
+            Handler::TaskTags => self.task_tags(&Value::Object(args))?,
             Handler::Recap => self.recap(args)?,
             Handler::Timeline => self.timeline(args)?,
             Handler::Search => {
@@ -196,6 +197,41 @@ impl Ledger {
             _ => bail!("cursor_invalid: expected a task field or timeline detail continuation"),
         }
     }
+    pub(super) fn task_tags(&self, args: &Value) -> Result<Value> {
+        use super::work::tags;
+        tags::validate_scope(args)?;
+        let mut unavailable = Vec::new();
+        let counts = if let Some(project) = args["project"].as_str() {
+            self.read_native(project, |db| tags::counts(db, args))?
+        } else {
+            ensure!(
+                args["all"] == true,
+                "invalid_argument: specify project or all"
+            );
+            let mut totals = std::collections::BTreeMap::<String, i64>::new();
+            for project in self.projects()? {
+                match self.read_native(&project, |db| tags::counts(db, args)) {
+                    Ok(rows) => {
+                        for (tag, count) in rows {
+                            *totals.entry(tag).or_default() += count;
+                        }
+                    }
+                    Err(error) => {
+                        let error = crate::error::OriError::project_read(error);
+                        unavailable.push(json!({"project":project,"error":error}));
+                    }
+                }
+            }
+            let mut rows: Vec<_> = totals.into_iter().collect();
+            rows.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            rows
+        };
+        let items: Vec<_> = counts
+            .into_iter()
+            .map(|(tag, count)| json!({"tag":tag,"count":count}))
+            .collect();
+        Ok(json!({"items":items,"unavailable":unavailable}))
+    }
     fn workspace_page(&self, op: &Operation, mut args: Map<String, Value>) -> Result<Value> {
         let projects = self.projects()?;
         let cursor = args.remove("cursor");
@@ -205,6 +241,17 @@ impl Ledger {
             && args.get("exclude_decisions") == Some(&Value::Bool(false))
         {
             args.remove("exclude_decisions");
+        }
+        if op.handler == Handler::Tasks
+            && let Some(tag) = args.get_mut("tag")
+        {
+            let values: Vec<String> = serde_json::from_value(tag.take())
+                .context("invalid_argument: expected tag to be a list of strings")?;
+            ensure!(
+                !values.is_empty(),
+                "invalid_argument: tag must not be empty"
+            );
+            *tag = super::normalize(&values, false)?.into();
         }
         let scope = digest(&json!([op.name, projects, args]).to_string());
         // Validated here so an invalid request fails instead of marking every project unavailable.
@@ -221,6 +268,7 @@ impl Ledger {
                         | "status"
                         | "text"
                         | "flow_state"
+                        | "tag"
                         | "type"
                         | "exclude_decisions"
                 )

@@ -62,6 +62,8 @@ pub(in crate::ledger) struct Entry {
     pub parent: Option<String>,
     pub desc: Option<String>,
     pub author: Author,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
     pub requirements: Option<Vec<String>>,
     pub archived: Option<bool>,
     pub disposition: Option<String>,

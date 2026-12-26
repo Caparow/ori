@@ -31,7 +31,7 @@ operations! {
         DASH_LIMIT.optional(), CURSOR.optional()
     ]),
     (task add, Work, Mutation, Item, "Create a task or decision.", [
-        PROJECT, TYPE, TITLE, DESC.optional(), PARENT.optional(),
+        PROJECT, TYPE, TITLE, DESC.optional(), PARENT.optional(), TAGS.filter(),
         OPTIONS.form(Form::Repeat).optional(), STATUS.optional(), NEXT.optional(),
         ASSIGNEE.optional(), ACCEPTANCE.optional(), POSITION.optional(), WORKING.optional(),
         PR.optional(), SEVERITY.optional(), FINDING.optional(), EVIDENCE.optional(),
@@ -45,9 +45,13 @@ operations! {
     (task list, Tasks, Read, Items, "List matching tasks in tree order.", [
         PROJECT.optional(), ALL.optional(), PARENT.optional(), ROOT.optional(), TASK.optional(),
         TYPE.optional(), STATUS.optional(), LIST_TEXT.optional(), LIST_TITLE.optional(), LIST_DESC.optional(),
-        VIEW.optional(), ATTENTION.optional(), FLOW_STATE.optional(), CHILDREN.optional(),
+        VIEW.optional(), TAG_FILTER.filter(), ATTENTION.optional(), FLOW_STATE.optional(), CHILDREN.optional(),
         ACTIVE.optional(), UNASSIGNED.optional(), BLOCKING.optional(), TREE_CONTEXT.optional(), EXCLUDE_DECISIONS.optional(),
         TASK_LIMIT.optional(), CURSOR.optional()
+    ]),
+    (task tags, TaskTags, Read, Tags, "Count task tags, most common first.", [
+        PROJECT.optional(), ALL.optional(), TAG_VIEW.optional(), ACTIVE_ONLY.optional(),
+        ARCHIVED.optional(), EXCLUDE_DECISIONS.optional()
     ]),
     (task decisions, Decisions, Read, Items, "List open or answered decision previews.", [
         PROJECT.optional(), ALL.optional(), TASK.form(Form::Positional).optional(),
@@ -57,6 +61,7 @@ operations! {
     (task update, Work, Mutation, Item, "Change the supplied task fields.", [
         PROJECT, TASK.form(Form::Positional), STATUS.optional(), REASON.optional(),
         TITLE.optional(), DESC.optional(), OPTIONS.form(Form::Repeat).optional(),
+        TAGS.filter(), ADD_TAGS.filter(), REMOVE_TAGS.filter(),
         ASSIGNEE.optional(), NEXT.optional(), ACCEPTANCE.optional(), POSITION.optional(),
         WORKING.optional(), PR.optional(), SEVERITY.optional(), FINDING.optional(),
         EVIDENCE.optional(), AFFECTED.optional(), BLOCKING.optional(), DISPOSITION.optional(),
@@ -110,7 +115,7 @@ operations! {
         PROJECT.optional(), ALL.optional(), TEXT.form(Form::Positional), TASK.optional(),
         MODE.optional(), ACTIVE_ONLY.optional(), OWNER_ONLY.optional(), TYPE.filter(), STATUS.filter(),
         SEVERITY.filter(), FINDING.filter(), FLOW_STATE.filter(), DECISION_STATES.filter(),
-        SOURCE_KINDS.filter(), STORAGE.filter(), SEARCH_FIELD.filter(), ARCHIVED.filter(),
+        SOURCE_KINDS.filter(), STORAGE.filter(), SEARCH_FIELD.filter(), TAG_FILTER.filter(), ARCHIVED.filter(),
         BLOCKING.filter(), HISTORY.optional(), ASSIGNEE.filter(), AGENTS.filter(),
         SESSIONS.filter(), ARTIFACT.filter(), SINCE.optional(), UNTIL.optional(), CONTEXT.optional(),
         VERBOSE.optional(), DASH_LIMIT.optional(), CURSOR.optional()

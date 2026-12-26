@@ -4,6 +4,7 @@ pub(super) mod flow;
 mod links;
 mod records;
 pub(super) mod snapshot;
+pub(crate) mod tags;
 pub(in crate::ledger) mod tasks;
 pub(super) mod transfer;
 pub(super) use records::{
@@ -70,6 +71,7 @@ pub(super) fn init(db: &Connection) -> Result<()> {
     "))?;
     flow_periods(db)?;
     decisions::init(db)?;
+    tags::init(db)?;
     db.execute_batch("CREATE TABLE task_log_messages(event INTEGER PRIMARY KEY REFERENCES work_events(id) ON DELETE CASCADE,text BLOB NOT NULL);
         CREATE VIEW work_event_content AS SELECT e.id,e.owner,e.address,e.source,
         CASE WHEN m.event IS NULL THEN e.event ELSE json_set(e.event,'$.text',CAST(m.text AS TEXT)) END event
@@ -216,7 +218,12 @@ fn check_task_rev(db: &Connection, owner: i64, args: &Value, current: i64) -> Re
         let event: Value = serde_json::from_str(&row?)?;
         let known: &[&str] = match event["type"].as_str() {
             Some("updated") => {
-                if let Some(patch) = event["patch"].as_object() {
+                if event.get("tags_added").is_some() || event.get("tags_removed").is_some() {
+                    fields.insert("tags".to_owned());
+                }
+                if let Some(changed) = event["timeline_fields"].as_array() {
+                    fields.extend(changed.iter().filter_map(Value::as_str).map(str::to_owned));
+                } else if let Some(patch) = event["patch"].as_object() {
                     fields.extend(
                         patch
                             .keys()
@@ -226,7 +233,10 @@ fn check_task_rev(db: &Connection, owner: i64, args: &Value, current: i64) -> Re
                                     "id" | "task" | "request_key" | "if_revision" | "author"
                                 )
                             })
-                            .cloned(),
+                            .map(|k| match k.as_str() {
+                                "tags" | "add_tags" | "remove_tags" => "tags".to_owned(),
+                                _ => k.clone(),
+                            }),
                     );
                 }
                 &[]

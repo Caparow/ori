@@ -1,4 +1,4 @@
-"""Check the single-format reader, native headers and repeat registration on disposable projects."""
+"""Check the project reader, native headers and repeat registration on disposable projects."""
 import argparse
 from contextlib import closing, ExitStack
 from hashlib import sha256
@@ -15,7 +15,7 @@ from support.daemon import start_daemon
 PROJECT_ID = 0x4F525031
 HOME_ID = 0x4F524831
 HOME_VERSION = 1
-PROJECT_VERSION = 1
+PROJECT_VERSION = 2
 
 
 PROJECT_TABLES = set("""
@@ -23,7 +23,7 @@ artifact_bindings artifact_hashes artifact_move_ids artifact_names artifact_pend
 artifact_uploads artifact_versions corpus_changes corpus_origin entry_status_history entry_text event_artifacts
 finding_artifacts moved_event_pins moved_pass_keys native_clock native_receipts pass_budget_origin
 project_state search_commits subtree_move subtree_move_receipts task_affected task_ids
-task_links task_log_messages task_project task_questions task_types work_budgets work_events project_events project_import
+task_links task_log_messages task_project task_questions task_tags task_types work_budgets work_events project_events project_import
 work_flow_periods work_flows work_nodes work_passes work_wait_keys
 """.split())
 HOME_TABLES = {"projects", "project_files", "subtree_moves"}
@@ -147,6 +147,7 @@ def rejected_project_schema(binary, root):
     for index, sql in enumerate(("DROP TABLE IF EXISTS project_events", "DROP TABLE IF EXISTS project_import",
                                  "ALTER TABLE project_import ADD COLUMN unexpected TEXT",
                                  "ALTER TABLE task_questions ADD COLUMN unexpected INTEGER NOT NULL",
+                                 "DROP TABLE task_tags", "ALTER TABLE task_tags ADD COLUMN unexpected TEXT",
                                  "DROP TABLE work_events", "DROP TABLE entry_status_history",
                                  "DROP TABLE task_log_messages", "DROP TABLE moved_event_pins",
                                  "ALTER TABLE project_events RENAME COLUMN event TO payload")):

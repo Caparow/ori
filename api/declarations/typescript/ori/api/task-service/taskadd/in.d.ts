@@ -24,10 +24,11 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _requestKey;
     private readonly _severity;
     private readonly _status;
+    private readonly _tags;
     private readonly _title;
     private readonly _type;
     private readonly _workingRevision;
-    constructor(acceptance: string | undefined, affected: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, assignee: TextChange | undefined, author: Author, blocking: boolean | undefined, desc: string | undefined, disposition: string | undefined, evidence: string | undefined, findingStatus: string | undefined, next: TextChange | undefined, options: Array<string> | undefined, parent: string | undefined, position: TextChange | undefined, prUrl: TextChange | undefined, project: string, requestKey: string | undefined, severity: string | undefined, status: string | undefined, title: string, type_: string, workingRevision: string | undefined);
+    constructor(acceptance: string | undefined, affected: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, assignee: TextChange | undefined, author: Author, blocking: boolean | undefined, desc: string | undefined, disposition: string | undefined, evidence: string | undefined, findingStatus: string | undefined, next: TextChange | undefined, options: Array<string> | undefined, parent: string | undefined, position: TextChange | undefined, prUrl: TextChange | undefined, project: string, requestKey: string | undefined, severity: string | undefined, status: string | undefined, tags: Array<string> | undefined, title: string, type_: string, workingRevision: string | undefined);
     get acceptance(): string | undefined;
     get affected(): string | undefined;
     get artifact(): string | undefined;
@@ -49,6 +50,7 @@ export declare class In implements BaboonGeneratedLatest {
     get requestKey(): string | undefined;
     get severity(): string | undefined;
     get status(): string | undefined;
+    get tags(): Array<string> | undefined;
     get title(): string;
     get type_(): string;
     get workingRevision(): string | undefined;
@@ -75,6 +77,7 @@ export declare class In implements BaboonGeneratedLatest {
         requestKey?: string | undefined;
         severity?: string | undefined;
         status?: string | undefined;
+        tags?: Array<string> | undefined;
         title?: string;
         type?: string;
         workingRevision?: string | undefined;
@@ -101,6 +104,7 @@ export declare class In implements BaboonGeneratedLatest {
         requestKey: string | undefined;
         severity: string | undefined;
         status: string | undefined;
+        tags: Array<string> | undefined;
         title: string;
         type: string;
         workingRevision: string | undefined;

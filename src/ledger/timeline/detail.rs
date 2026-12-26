@@ -90,7 +90,15 @@ fn event(
             .retain(|key, _| fields.iter().any(|name| name == key));
     }
     if let Some(patch) = value.get_mut("patch").and_then(Value::as_object_mut) {
-        for k in ["author", "task", "if_revision", "request_key"] {
+        for k in [
+            "author",
+            "task",
+            "if_revision",
+            "request_key",
+            "tags",
+            "add_tags",
+            "remove_tags",
+        ] {
             patch.remove(k);
         }
     }
@@ -142,7 +150,10 @@ pub(super) fn preview(
     let raw = item.to_string();
     let mut truncated = false;
     for (key, field) in item.as_object_mut().unwrap() {
-        if key != "project" && key != "task_id" {
+        if !matches!(
+            key.as_str(),
+            "project" | "task_id" | "tags" | "tags_added" | "tags_removed"
+        ) {
             truncated |= shorten(field);
         }
     }

@@ -64,7 +64,78 @@ fn event(out: &mut impl Write, row: &Value) -> Result<()> {
             .find_map(|k| event[*k].as_str())
             .unwrap_or("")
     )?;
+    tag_details(out, event)
+}
+
+fn tag_list(row: &Value, key: &str) -> Vec<String> {
+    row[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|tag| format!("#{tag}"))
+        .collect()
+}
+
+fn tag_details(out: &mut impl Write, row: &Value) -> Result<()> {
+    for (key, label) in [
+        ("tags", "Tags"),
+        ("tags_added", "Tags added"),
+        ("tags_removed", "Tags removed"),
+    ] {
+        let tags = tag_list(row, key);
+        if !tags.is_empty() {
+            writeln!(out, "  {label}  {}", tags.join(" "))?;
+        }
+    }
     Ok(())
+}
+
+pub(crate) fn tag_edit(row: &Value, task: &str) -> Option<String> {
+    if row["type"] != "updated"
+        || (row.get("tags_added").is_none() && row.get("tags_removed").is_none())
+    {
+        return None;
+    }
+    if row["patch"]
+        .as_object()
+        .is_some_and(|patch| !patch.is_empty())
+    {
+        return Some(format!("edited {task}"));
+    }
+    let added = tag_list(row, "tags_added");
+    let removed = tag_list(row, "tags_removed");
+    let preview = |tags: &[String], prefix: &str, limit: usize| {
+        let mut shown = tags
+            .iter()
+            .take(limit)
+            .map(|t| format!("{prefix}{t}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if tags.len() > limit {
+            shown.push_str(&format!(" +{} more", tags.len() - limit));
+        }
+        shown
+    };
+    let noun = |tags: &[String]| if tags.len() == 1 { "tag" } else { "tags" };
+    match (added.is_empty(), removed.is_empty()) {
+        (false, true) => Some(format!(
+            "added {} {} on {task}",
+            noun(&added),
+            preview(&added, "", 3)
+        )),
+        (true, false) => Some(format!(
+            "removed {} {} from {task}",
+            noun(&removed),
+            preview(&removed, "", 3)
+        )),
+        (false, false) => Some(format!(
+            "updated tags ({}, {}) on {task}",
+            preview(&added, "+", 2),
+            preview(&removed, "-", 2)
+        )),
+        (true, true) => None,
+    }
 }
 
 pub(crate) fn timeline_edits(row: &Value) -> impl Iterator<Item = String> + '_ {
@@ -139,15 +210,23 @@ pub(crate) fn render_timeline(out: &mut impl Write, page: &Value, structured: bo
         } else {
             vocabulary::author_label(&row["author"])
         };
-        let action = timeline_verb(text(row, "type"));
+        let edit = tag_edit(row, text(row, "task_id"));
+        let action = edit
+            .as_deref()
+            .map(std::borrow::Cow::Borrowed)
+            .unwrap_or_else(|| timeline_verb(text(row, "type")));
         if structured {
             let (day, time) = at.split_once('T').unwrap_or((at, ""));
-            let heading = format!(
-                "{}  {} {}  {day} UTC  {actor}  {action}",
-                project_name(text(row, "project")),
-                text(row, "task_type"),
-                text(row, "task_id"),
-            );
+            let project = project_name(text(row, "project"));
+            let kind = text(row, "task_type");
+            let heading = if edit.is_some() {
+                format!("{project}  {kind}  {day} UTC  {actor}  {action}")
+            } else {
+                format!(
+                    "{project}  {kind} {}  {day} UTC  {actor}  {action}",
+                    text(row, "task_id")
+                )
+            };
             if previous != heading {
                 writeln!(out, "{heading}")?;
                 previous = heading;
@@ -176,6 +255,9 @@ pub(crate) fn render_timeline(out: &mut impl Write, page: &Value, structured: bo
         } else {
             write!(out, "{at}  {actor}  {action}")?;
             for field in ["project", "task_type", "task_id", "title", "event_id"] {
+                if field == "task_id" && edit.is_some() {
+                    continue;
+                }
                 if let Some(value) = row[field].as_str().filter(|s| !s.trim().is_empty()) {
                     write!(out, "  {value}")?;
                 }
@@ -209,6 +291,7 @@ pub(crate) fn render_timeline(out: &mut impl Write, page: &Value, structured: bo
                 writeln!(out, "  {after}")?;
             }
         }
+        tag_details(out, row)?;
         for edit in timeline_edits(row) {
             writeln!(out, "  {edit}")?;
         }
@@ -373,6 +456,10 @@ fn unavailable_project(out: &mut impl Write, row: &Value) -> Result<()> {
 
 fn details(out: &mut impl Write, row: &Value) -> Result<()> {
     task(out, row)?;
+    let tags = tag_list(row, "tags");
+    if !tags.is_empty() {
+        writeln!(out, "Tags: {}", tags.join(" "))?;
+    }
     for (key, label) in [
         ("desc", "Description"),
         ("assignee", "Assignee"),
@@ -596,6 +683,21 @@ pub(crate) fn render(
         Output::Item => task(out, value)?,
         Output::Detail => details(out, value)?,
         Output::Items => list(out, value, tool)?,
+        Output::Tags => {
+            let items = value["items"].as_array().context("missing tag counts")?;
+            if items.is_empty() {
+                writeln!(out, "No matching tags.")?;
+            }
+            for row in items {
+                writeln!(out, "#{}  {}", text(row, "tag"), row["count"])?;
+            }
+            for row in value["unavailable"]
+                .as_array()
+                .context("missing project coverage")?
+            {
+                unavailable_project(out, row)?;
+            }
+        }
         Output::Timeline => timeline(out, value)?,
         Output::Events => {
             let rows = value["events"]
@@ -876,4 +978,37 @@ mod tests {
             assert_eq!(String::from_utf8(out).unwrap(), expected);
         }
     }
+}
+
+#[test]
+fn tag_changes_use_short_sentences_and_full_details() -> Result<()> {
+    let mut out = Vec::new();
+    let page = serde_json::json!({"items":[
+        {"type":"updated","task_id":"T1","tags_added":["a","b","c","d"],"patch":{}},
+        {"type":"updated","task_id":"T2","tags_added":["a","b","c"],"tags_removed":["z"],"patch":{}},
+        {"type":"updated","task_id":"T3","tags_removed":["x"],"patch":{"title":"Edited"}}
+    ],"unavailable":[]});
+    timeline(&mut out, &page)?;
+    let rendered = String::from_utf8(out)?;
+    for expected in [
+        "added tags #a, #b, #c +1 more on T1",
+        "Tags added  #a #b #c #d",
+        "updated tags (+#a, +#b +1 more, -#z) on T2",
+        "edited T3",
+        "Tags removed  #x",
+    ] {
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+    Ok(())
+}
+
+#[test]
+fn structured_tag_edit_heading_names_task_once() -> Result<()> {
+    let page = serde_json::json!({"items":[{"type":"updated","task_type":"task","task_id":"T-42","tags_added":["api"],"patch":{}}],"unavailable":[]});
+    let mut out = Vec::new();
+    render_timeline(&mut out, &page, true)?;
+    let rendered = String::from_utf8(out)?;
+    assert!(rendered.contains("added tag #api on T-42"));
+    assert_eq!(rendered.matches("T-42").count(), 1, "{rendered}");
+    Ok(())
 }

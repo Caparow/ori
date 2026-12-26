@@ -22,12 +22,14 @@ export declare const EventData: {
 };
 export declare class EventData_Creation implements BaboonAdtMemberMeta, BaboonGeneratedLatest {
     readonly $type: 'ori.api/[ori.api/:#EventData]#Creation';
+    private readonly _tags;
     private readonly _question;
     private readonly _desc;
     private readonly _parent;
     private readonly _options;
     private readonly _patch;
-    constructor(question: string | undefined, desc: string | undefined, parent: string | undefined, options: Array<string> | undefined, patch: TaskPatch | undefined);
+    constructor(tags: Array<string> | undefined, question: string | undefined, desc: string | undefined, parent: string | undefined, options: Array<string> | undefined, patch: TaskPatch | undefined);
+    get tags(): Array<string> | undefined;
     get question(): string | undefined;
     get desc(): string | undefined;
     get parent(): string | undefined;
@@ -35,6 +37,7 @@ export declare class EventData_Creation implements BaboonAdtMemberMeta, BaboonGe
     get patch(): TaskPatch | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        tags?: Array<string> | undefined;
         question?: string | undefined;
         desc?: string | undefined;
         parent?: string | undefined;
@@ -42,6 +45,7 @@ export declare class EventData_Creation implements BaboonAdtMemberMeta, BaboonGe
         patch?: TaskPatch | undefined;
     }): EventData_Creation;
     static fromPlain(obj: {
+        tags: Array<string> | undefined;
         question: string | undefined;
         desc: string | undefined;
         parent: string | undefined;
@@ -104,14 +108,22 @@ export declare class EventData_Creation_UEBACodec {
 export declare class EventData_Update implements BaboonAdtMemberMeta, BaboonGeneratedLatest {
     readonly $type: 'ori.api/[ori.api/:#EventData]#Update';
     private readonly _patch;
-    constructor(patch: TaskPatch);
+    private readonly _tagsAdded;
+    private readonly _tagsRemoved;
+    constructor(patch: TaskPatch, tagsAdded: Array<string> | undefined, tagsRemoved: Array<string> | undefined);
     get patch(): TaskPatch;
+    get tagsAdded(): Array<string> | undefined;
+    get tagsRemoved(): Array<string> | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         patch?: TaskPatch;
+        tagsAdded?: Array<string> | undefined;
+        tagsRemoved?: Array<string> | undefined;
     }): EventData_Update;
     static fromPlain(obj: {
         patch: TaskPatch;
+        tagsAdded: Array<string> | undefined;
+        tagsRemoved: Array<string> | undefined;
     }): EventData_Update;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;
@@ -169,14 +181,22 @@ export declare class EventData_Update_UEBACodec {
 export declare class EventData_Transition implements BaboonAdtMemberMeta, BaboonGeneratedLatest {
     readonly $type: 'ori.api/[ori.api/:#EventData]#Transition';
     private readonly _patch;
-    constructor(patch: TaskPatch | undefined);
+    private readonly _tagsAdded;
+    private readonly _tagsRemoved;
+    constructor(patch: TaskPatch | undefined, tagsAdded: Array<string> | undefined, tagsRemoved: Array<string> | undefined);
     get patch(): TaskPatch | undefined;
+    get tagsAdded(): Array<string> | undefined;
+    get tagsRemoved(): Array<string> | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         patch?: TaskPatch | undefined;
+        tagsAdded?: Array<string> | undefined;
+        tagsRemoved?: Array<string> | undefined;
     }): EventData_Transition;
     static fromPlain(obj: {
         patch: TaskPatch | undefined;
+        tagsAdded: Array<string> | undefined;
+        tagsRemoved: Array<string> | undefined;
     }): EventData_Transition;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

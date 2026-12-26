@@ -294,7 +294,7 @@ pub(super) fn ranked(
     if q.mode == SearchMode::Ranked {
         db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS whole_fields(id INTEGER PRIMARY KEY); DELETE FROM whole_fields;")?;
         let mut stmt = db.prepare("SELECT s.id FROM eligible s JOIN search_parts m ON m.source_id=s.id
-            WHERE s.disk_path='' AND s.byte_len=? AND s.digest=? AND m.field IN ('id','title','question','name')")?;
+            WHERE s.disk_path='' AND s.byte_len=? AND s.digest=? AND m.field IN ('id','title','question','name','tag')")?;
         let mut matches = stmt.query(params![q.text.len(), crate::records::digest(&q.text)])?;
         while let Some(r) = matches.next()? {
             let row = Indexed::load(db, r.get(0)?)?;

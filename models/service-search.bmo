@@ -25,6 +25,7 @@ root service SearchService {
       sourceKind: opt[lst[str]]
       status: opt[lst[str]]
       storage: opt[lst[str]]
+      tag: opt[lst[str]]
       task: opt[str]
       text: str
       type: opt[lst[str]]

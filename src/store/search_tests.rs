@@ -278,3 +278,148 @@ fn search_start_failure_reaches_store() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn tags_search_fields_and_attached_files() -> Result<()> {
+    use serde_json::json;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let store = Store::with_search(
+        Ledger::open(root.join("home"))?,
+        SearchOptions::default().factory(),
+    );
+    let ledger = &store.0.ledger;
+    let path = root.join("project");
+    fs::create_dir(&path)?;
+    let project = ledger.register(path.to_str().unwrap())?;
+    let author = json!({"kind":"owner"});
+    let mut ids = vec![];
+    for tags in [json!(["ocean", "blue"]), json!(["ocean"])] {
+        ids.push(
+            ledger.native_call(
+                &project,
+                "task_add",
+                &json!({"title":"Tagged","type":"task","author":author,"tags":tags}),
+            )?["id"]
+                .clone(),
+        );
+    }
+    for task in [json!([]), ids[0].clone(), ids[1].clone()] {
+        ledger.native_call(&project,"artifact_link",&json!({"task":task,"author":author,"name":"sample","location":"https://example.invalid/sample"}))?;
+    }
+    store.start_search()?;
+    let query =
+        |args: serde_json::Value| store.0.engine.query(serde_json::from_value(args).unwrap());
+    let ready = |args: serde_json::Value| -> Result<_> {
+        let start = std::time::Instant::now();
+        loop {
+            let result = query(args.clone())?;
+            if !result.partial {
+                return Ok(result);
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for mode in ["ranked", "words", "exact", "regex"] {
+        let page = ready(
+            json!({"project":project,"mode":mode,"field":["tag"],"text":"blue","verbose":true}),
+        )?;
+        assert_eq!(page.items.len(), 1, "{mode}");
+        let hit = &page.items[0];
+        assert_eq!(hit.field, "tag");
+        assert_eq!(hit.text, "#blue #ocean");
+        assert_eq!(hit.details.as_ref().unwrap().source_label, "Tags");
+    }
+    let mut args = json!({"project":project,"mode":"exact","field":["name"],"text":"sample","tag":["BLUE","blue","ocean"]});
+    let files = ready(args.clone())?;
+    assert_eq!(files.items.len(), 1);
+    assert_eq!(files.items[0].task.as_deref(), ids[0].as_str());
+    args["tag"] = json!(["ocean"]);
+    args["limit"] = json!(1);
+    let first = ready(args.clone())?;
+    let cursor = first.next_cursor.unwrap();
+    ledger.native_call(
+        &project,
+        "task_update",
+        &json!({"author":author,"task":ids[0],"tags":[]}),
+    )?;
+    assert!(ready(args.clone())?.next_cursor.is_none());
+    args["cursor"] = json!(cursor);
+    assert_eq!(query(args).err().unwrap().code, ErrorCode::CursorStale);
+    Ok(())
+}
+
+#[test]
+fn tag_search_uses_last_actual_editor_and_time() -> Result<()> {
+    use serde_json::json;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let store = Store::with_search(
+        Ledger::open(root.join("home"))?,
+        SearchOptions::default().factory(),
+    );
+    let ledger = &store.0.ledger;
+    let path = root.join("project");
+    fs::create_dir(&path)?;
+    let project = ledger.register(path.to_str().unwrap())?;
+    let owner = json!({"kind":"owner"});
+    let task = ledger.native_call(
+        &project,
+        "task_add",
+        &json!({"type":"task","title":"Example","author":owner,"tags":["blue"]}),
+    )?["id"]
+        .clone();
+    let editor = json!({"kind":"agent","agent":"editor","session":"session-two"});
+    ledger.native_call(
+        &project,
+        "task_update",
+        &json!({"task":task,"author":editor,"add_tags":["ocean"]}),
+    )?;
+    ledger.native_call(
+        &project,
+        "task_update",
+        &json!({"task":task,"author":owner,"title":"Revised","tags":["blue","ocean"]}),
+    )?;
+    let db = rusqlite::Connection::open(path.join(".ori/ledger.db"))?;
+    db.execute_batch(
+        "UPDATE work_events SET event=json_set(event,'$.recorded_at',CASE
+        WHEN json_extract(event,'$.type')='created' THEN '2026-01-01T00:00:00Z'
+        WHEN json_extract(event,'$.tags_added') IS NOT NULL THEN '2026-02-01T00:00:00Z'
+        ELSE '2026-03-01T00:00:00Z' END)",
+    )?;
+    drop(db);
+    store.start_search()?;
+    let query = |filters: Value| -> Result<_> {
+        let mut args = json!({"project":project,"mode":"exact","field":["tag"],"text":"ocean"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(filters.as_object().unwrap().clone());
+        let start = std::time::Instant::now();
+        loop {
+            let page = store
+                .0
+                .engine
+                .query(serde_json::from_value(args.clone())?)?;
+            if !page.partial {
+                return Ok(page.items.len());
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(
+        query(
+            json!({"agent":["editor"],"session":["session-two"],"since":"2026-02-01T00:00:00Z"})
+        )?,
+        1
+    );
+    for filter in [
+        json!({"session":["wrong"]}),
+        json!({"agent":["another"]}),
+        json!({"since":"2026-02-02T00:00:00Z"}),
+    ] {
+        assert_eq!(query(filter)?, 0);
+    }
+    Ok(())
+}

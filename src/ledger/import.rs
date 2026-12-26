@@ -157,8 +157,14 @@ fn apply_records(db: &Connection) -> Result<()> {
 }
 
 // Only fixed, application-owned tables cross the boundary. Target triggers generate IDs and index changes.
-fn copy(stage: &Connection, db: &Connection, table: &str, columns: &str) -> Result<()> {
-    let mut read = stage.prepare(&format!("SELECT {columns} FROM {table} ORDER BY rowid"))?;
+fn copy(
+    stage: &Connection,
+    db: &Connection,
+    table: &str,
+    columns: &str,
+    order: &str,
+) -> Result<()> {
+    let mut read = stage.prepare(&format!("SELECT {columns} FROM {table} ORDER BY {order}"))?;
     let count = read.column_count();
     let bind = vec!["?"; count].join(",");
     let mut write = db.prepare(&format!("INSERT INTO {table}({columns}) VALUES({bind})"))?;
@@ -177,8 +183,10 @@ fn publish(stage: &Connection, db: &Connection) -> Result<()> {
         db,
         "work_nodes",
         "id,parent,kind,label,ordinal,origin,revision,archived,data",
+        "rowid",
     )?;
     db.execute_batch("DELETE FROM entry_status_history; DELETE FROM work_flow_periods;")?;
+    copy(stage, db, "task_tags", "owner,tag", "owner,tag")?;
     for (table, columns) in [
         ("task_affected", "owner,target"),
         ("task_questions", "owner,options,answer"),
@@ -206,9 +214,9 @@ fn publish(stage: &Connection, db: &Connection) -> Result<()> {
         ("event_artifacts", "event,version"),
         ("finding_artifacts", "owner,version"),
     ] {
-        copy(stage, db, table, columns)?;
+        copy(stage, db, table, columns, "rowid")?;
     }
-    copy(stage, db, "project_events", "id,event")?;
+    copy(stage, db, "project_events", "id,event", "rowid")?;
     let clock: i64 = stage.query_row("SELECT counter FROM native_clock", [], |r| r.get(0))?;
     db.execute("UPDATE native_clock SET counter=?", [clock])?;
     Ok(())

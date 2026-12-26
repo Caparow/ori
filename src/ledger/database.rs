@@ -6,7 +6,8 @@ pub(super) const NAME: &str = "ledger.db";
 const WAL_HEADER_BYTES: u64 = 32;
 const HOME_ID: i64 = 0x4f524831;
 const HOME_FORMAT: i64 = 1;
-pub(super) const PROJECT_FORMAT: i64 = 1;
+pub(super) const MIN_PROJECT_FORMAT: i64 = 1;
+pub(super) const PROJECT_FORMAT: i64 = 2;
 pub(super) const PROJECT_ID: i64 = 0x4f525031;
 const REGISTRY: &str = "CREATE TABLE projects(project TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT 0); CREATE TABLE project_files(project TEXT PRIMARY KEY REFERENCES projects(project), identity TEXT NOT NULL)";
 pub(super) const PROJECT: &str = "CREATE TABLE project_state(project TEXT PRIMARY KEY,generation INTEGER NOT NULL CHECK(generation>=1),token TEXT NOT NULL)";
@@ -86,10 +87,10 @@ fn application(role: Role) -> i64 {
 }
 
 pub(super) fn validate(db: &Connection, role: Role) -> Result<()> {
-    validate_admission(db, role, db.path().unwrap_or(""))
+    validate_admission(db, role, db.path().unwrap_or(""), false).map(|_| ())
 }
 
-fn validate_header(db: &Connection, role: Role, path: &str) -> Result<()> {
+fn validate_header(db: &Connection, role: Role, path: &str, migratable: bool) -> Result<i64> {
     let (id, version): (i64, i64) = db.query_row(
         "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
         [],
@@ -97,7 +98,12 @@ fn validate_header(db: &Connection, role: Role, path: &str) -> Result<()> {
     )?;
     let expected = application(role);
     let expected_version = format(role);
-    if id != expected || version != expected_version {
+    let minimum = if migratable && role == Role::Project {
+        MIN_PROJECT_FORMAT
+    } else {
+        expected_version
+    };
+    if id != expected || !(minimum..=expected_version).contains(&version) {
         let mut error = crate::error::OriError::invalid_input(
             format!(
                 "unsupported {role:?} database at {path}: found application {id:#010x} version {version}, expected application {expected:#010x} version {expected_version}"
@@ -109,24 +115,38 @@ fn validate_header(db: &Connection, role: Role, path: &str) -> Result<()> {
             "expected":{"application_id":expected,"version":expected_version}}));
         return Err(error.into());
     }
-    Ok(())
+    Ok(version)
 }
 
-fn validate_admission(db: &Connection, role: Role, path: &str) -> Result<()> {
-    validate_header(db, role, path)?;
+fn validate_admission(db: &Connection, role: Role, path: &str, migratable: bool) -> Result<i64> {
+    let version = validate_header(db, role, path, migratable)?;
     if role == Role::Project {
-        let tables: i64 = db.query_row(
-            "SELECT count(*) FROM main.sqlite_schema WHERE type='table' AND name IN (
+        let (tables, has_tags): (i64, bool) = db.query_row(
+            "SELECT count(*),coalesce(max(name='task_tags'),0) FROM main.sqlite_schema WHERE type='table' AND name IN (
                 'project_events','project_import','work_events','entry_status_history',
                 'task_ids','work_nodes','task_log_messages','moved_event_pins',
-                'corpus_origin','corpus_changes')",
+                'corpus_origin','corpus_changes','task_tags')",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         ensure!(
-            tables == 10,
+            tables == 10 + i64::from(has_tags) && has_tags == (version >= 2),
             "invalid_argument: unsupported project schema at {path}"
         );
+        if has_tags {
+            let tags: bool = db.query_row(
+                r#"SELECT count(*)=2 AND min("notnull"=1 AND (
+                (cid=0 AND name='owner' AND type='INTEGER' AND pk=1) OR
+                (cid=1 AND name='tag' AND type='TEXT' AND pk=2)))
+                FROM pragma_table_xinfo('task_tags','main')"#,
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                tags,
+                "invalid_argument: unsupported project schema at {path}: task_tags"
+            );
+        }
         let questions: bool = db.query_row(
             r#"SELECT count(*)=3 AND min(
                 (cid=0 AND name='owner' AND type='INTEGER' AND pk=1) OR
@@ -171,7 +191,7 @@ fn validate_admission(db: &Connection, role: Role, path: &str) -> Result<()> {
             );
         }
     }
-    Ok(())
+    Ok(version)
 }
 
 struct HeaderFile {
@@ -282,7 +302,7 @@ fn verify_open_path(db: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_wal_header(db: &Connection, role: Role, path: &str) -> Result<()> {
+fn validate_wal_header(db: &Connection, role: Role, path: &str, migratable: bool) -> Result<i64> {
     use rusqlite::ffi;
     use std::ffi::{c_int, c_void};
     #[repr(C)]
@@ -347,16 +367,16 @@ fn validate_wal_header(db: &Connection, role: Role, path: &str) -> Result<()> {
         file,
         original: view.original,
     };
-    validate_admission(db, role, path)
+    validate_admission(db, role, path, migratable)
 }
 
-pub(super) fn validate_path(path: &Path, role: Role) -> Result<()> {
+pub(super) fn validate_path_migratable(path: &Path, role: Role) -> Result<i64> {
     let directory = fs::File::open(path.parent().context("missing database directory")?)?;
     directory.lock()?;
-    validate_guarded_path(path, role)
+    validate_guarded_path(path, role, true)
 }
 
-pub(super) fn validate_guarded_path(path: &Path, role: Role) -> Result<()> {
+fn validate_guarded_path(path: &Path, role: Role, migratable: bool) -> Result<i64> {
     let main = HeaderFile::inspect(path)?.context("database disappeared before validation")?;
     let wal = HeaderFile::inspect(&path.with_file_name("ledger.db-wal"))?;
     let shm = HeaderFile::inspect(&path.with_file_name("ledger.db-shm"))?;
@@ -400,9 +420,9 @@ pub(super) fn validate_guarded_path(path: &Path, role: Role) -> Result<()> {
     };
     let label = path.display().to_string();
     let result = if has_wal && !private {
-        validate_wal_header(&db, role, &label)
+        validate_wal_header(&db, role, &label, migratable)
     } else {
-        validate_admission(&db, role, &label)
+        validate_admission(&db, role, &label, migratable)
     };
     if !private {
         verify_open_path(&db, path)?;
@@ -496,6 +516,27 @@ pub(super) fn require_wal(db: &Connection, write: bool) -> Result<()> {
 }
 
 pub(super) fn open(base: &Path, role: Role, write: bool, create: bool) -> Result<Connection> {
+    open_database(base, role, write, create, false)
+}
+
+pub(super) fn open_for_migration(base: &Path) -> Result<Connection> {
+    open_database(base, Role::Project, true, false, true)
+}
+
+pub(super) fn migrate_v1_to_v2(tx: &Connection) -> Result<()> {
+    super::work::tags::init(tx)?;
+    super::corpus::collect::install_tag_triggers(tx)?;
+    tx.pragma_update(None, "user_version", 2)?;
+    Ok(())
+}
+
+fn open_database(
+    base: &Path,
+    role: Role,
+    write: bool,
+    create: bool,
+    migratable: bool,
+) -> Result<Connection> {
     // The Unix VFS shares a SHM mapping across connections to the same inode.
     // Finish read-only admission before another connection can inherit its mapping.
     let directory = fs::File::open(base)?;
@@ -506,7 +547,7 @@ pub(super) fn open(base: &Path, role: Role, write: bool, create: bool) -> Result
     if fresh {
         Template::new(role)?.publish(base)?;
     } else if create {
-        validate_guarded_path(&path, role)?;
+        validate_guarded_path(&path, role, false)?;
     }
     let flags = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -519,7 +560,7 @@ pub(super) fn open(base: &Path, role: Role, write: bool, create: bool) -> Result
         project_functions(&db)?;
     }
     db.busy_timeout(Duration::from_secs(5))?;
-    validate(&db, role)?;
+    validate_admission(&db, role, db.path().unwrap_or(""), migratable)?;
     require_wal(&db, write)?;
     if write {
         // A fresh database may have entered WAL mode in require_wal above.
@@ -565,7 +606,7 @@ pub(super) fn home_generation(db: &Connection, id: &str) -> Result<Option<i64>> 
         .optional()?)
 }
 pub(super) fn registered_generation(db: &Connection, id: &str, minimum: i64) -> Result<i64> {
-    validate_header(db, Role::Project, db.path().unwrap_or(""))?;
+    validate_header(db, Role::Project, db.path().unwrap_or(""), false)?;
     super::moves::available(db)?;
     let generation = state(db, id)?.context("registered project database identity missing")?;
     ensure!(

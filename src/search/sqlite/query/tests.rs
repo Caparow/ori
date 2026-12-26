@@ -471,3 +471,33 @@ fn search_page_limits() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn tags_filter_by_intersection_and_invalidate_exact_versions() -> Result<()> {
+    for bad in [json!([]), json!(["#bad"])] {
+        assert!(scope(json!({"text":"blue","tag":bad})).is_err());
+    }
+    let (db, q, c) = scope(json!({"text":"blue","tag":[" RED ","red","pink"]}))?;
+    db.execute_batch(
+        "DELETE FROM query_versions;
+        INSERT INTO search_owner_tags VALUES('a',1,'red'),('a',1,'pink'),('a',2,'red');",
+    )?;
+    let version = || {
+        db.query_row(
+            "SELECT exact FROM query_versions WHERE project='a'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(version()?, 3);
+    db.execute_batch("DELETE FROM query_versions;DELETE FROM search_owner_tags WHERE owner=2;")?;
+    assert_eq!(version()?, 1);
+    db.execute_batch("INSERT INTO search_owner_tags VALUES('a',2,'red')")?;
+    for (owner, key) in [(0, "project"), (1, "one"), (2, "two")] {
+        insert(&db, "a", owner, key, "name", "blue")?;
+    }
+    let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].task.as_deref(), Some("A"));
+    Ok(())
+}

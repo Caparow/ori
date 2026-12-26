@@ -67,10 +67,10 @@ fn event(value: &mut Value) {
     let (branch, fields): (&str, &[&str]) = match row["type"].as_str().expect("event type") {
         "created" | "import" => (
             "Creation",
-            &["desc", "parent", "options", "question", "patch"],
+            &["desc", "parent", "options", "question", "patch", "tags"],
         ),
-        "updated" => ("Update", &["patch"]),
-        "status" | "reopen" => ("Transition", &["patch"]),
+        "updated" => ("Update", &["patch", "tags_added", "tags_removed"]),
+        "status" | "reopen" => ("Transition", &["patch", "tags_added", "tags_removed"]),
         "log" => ("Log", &["text"]),
         "note" => {
             if let Some(mut note) = row.remove("note") {

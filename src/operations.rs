@@ -79,6 +79,7 @@ pub(crate) enum Handler {
     Timeline,
     Recap,
     Tasks,
+    TaskTags,
     Decisions,
     Move,
     TaskRead,
@@ -146,7 +147,10 @@ impl Field {
         self.optional()
     }
     pub fn flag(&self) -> String {
-        let key = if matches!(self.name, "options" | "targets") {
+        let key = if matches!(
+            self.name,
+            "options" | "targets" | "tags" | "add_tags" | "remove_tags"
+        ) {
             self.name.strip_suffix('s').unwrap_or(self.name)
         } else {
             self.name
@@ -188,7 +192,7 @@ impl Field {
                 {"type":"object","properties":{"kind":{"const":"agent"},"agent":{"type":"string","minLength":1},"session":{"type":"string","minLength":1}},"required":["kind","agent","session"],"additionalProperties":false}
             ]}),
         };
-        if self.name == "targets" {
+        if matches!(self.name, "targets" | "tag" | "add_tags" | "remove_tags") {
             p["minItems"] = json!(1);
         }
         p["description"] = json!(self.description);
@@ -245,6 +249,7 @@ pub(crate) enum Output {
     Item,
     Detail,
     Items,
+    Tags,
     Events,
     Timeline,
     Log,
@@ -347,6 +352,7 @@ impl Output {
                 ("continuations", "array"),
             ],
             Items => &[("items", "array")],
+            Tags => &[("items", "array"), ("unavailable", "array")],
             Timeline => &[("items", "array"), ("unavailable", "array")],
             Events => &[("events", "array")],
             Log => &[
@@ -418,9 +424,14 @@ impl Output {
                 "ancestors",
                 "ancestors_omitted",
                 "branch_counts",
+                "tags",
             ],
             Item | Detail => &["id", "title", "status", "revision"],
             Items => &["items"],
+            Tags => {
+                props.get_mut("items").unwrap()["items"] = json!({"type":"object","required":["tag","count"],"properties":{"tag":{"type":"string"},"count":{"type":"integer","minimum":1}}});
+                &["items", "unavailable"]
+            }
             Matches => &["items", "partial", "unavailable_count", "next_cursor"],
             Timeline => &["items", "unavailable", "next_cursor"],
             Events => &["events"],
@@ -494,7 +505,14 @@ impl Output {
                 .collect();
             props.insert("mapping".into(),json!({"type":"array","items":{"type":"object","properties":mapping,"required":keys}}));
         }
+        let tags =
+            json!({"type":"array","items":{"type":"string"},"maxItems":16,"uniqueItems":true});
+        if matches!(name, "task_list" | "task_decisions") {
+            props.get_mut("items").unwrap()["items"] =
+                json!({"type":"object","required":["tags"],"properties":{"tags":tags}});
+        }
         if name == "task_show" {
+            props.insert("tags".into(), tags);
             props.insert("status".into(), json!({"enum":fields::STATUS_VALUES}));
             props.insert("needs_input".into(), json!({"type":"boolean"}));
             for field in ["next", "acceptance", "position", "working_revision", "desc"] {
@@ -659,7 +677,8 @@ impl Operation {
             if matches!(
                 self.handler,
                 Handler::Search | Handler::Timeline | Handler::Recap
-            ) {
+            ) || matches!(k.as_str(), "tag" | "add_tags" | "remove_tags")
+            {
                 ensure!(
                     !v.as_array().is_some_and(Vec::is_empty),
                     "{k} must not be empty"
@@ -701,6 +720,31 @@ impl Operation {
                     .is_some_and(|targets| !targets.is_empty()),
                 "targets must contain at least one task"
             );
+        }
+        if self.handler == Handler::TaskTags && args.contains_key("view") {
+            ensure!(
+                !args.contains_key("active_only") && !args.contains_key("archived"),
+                "view cannot be combined with active_only or archived"
+            );
+        }
+        if self.name == "task_update" {
+            ensure!(
+                !args.contains_key("tags")
+                    || (!args.contains_key("add_tags") && !args.contains_key("remove_tags")),
+                "tags cannot be combined with add_tags or remove_tags"
+            );
+            if let (Some(add), Some(remove)) = (args.get("add_tags"), args.get("remove_tags")) {
+                let normalize = |value: &Value| {
+                    let tags: Vec<String> = serde_json::from_value(value.clone())?;
+                    crate::vocabulary::normalize_tags(&tags)
+                };
+                let added = normalize(add)?;
+                let removed = normalize(remove)?;
+                ensure!(
+                    added.iter().all(|tag| removed.binary_search(tag).is_err()),
+                    "add_tags and remove_tags must not overlap"
+                );
+            }
         }
         if self.name == "task_list" {
             ensure!(

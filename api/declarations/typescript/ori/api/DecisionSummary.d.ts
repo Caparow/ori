@@ -8,6 +8,7 @@ export declare class DecisionSummary implements BaboonGeneratedLatest {
     private readonly _parent;
     private readonly _type;
     private readonly _title;
+    private readonly _tags;
     private readonly _status;
     private readonly _revision;
     private readonly _archived;
@@ -26,12 +27,13 @@ export declare class DecisionSummary implements BaboonGeneratedLatest {
     private readonly _answer;
     private readonly _chosenOption;
     private readonly _answerer;
-    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, asker: Author | undefined, createdAt: string | undefined, root: TaskRef, reason: string | undefined, answeredAt: string | undefined, desc: string | undefined, options: Array<string>, optionsTotal: bigint, freeResponse: boolean, ancestorHistorical: boolean, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined);
+    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, asker: Author | undefined, createdAt: string | undefined, root: TaskRef, reason: string | undefined, answeredAt: string | undefined, desc: string | undefined, options: Array<string>, optionsTotal: bigint, freeResponse: boolean, ancestorHistorical: boolean, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined);
     get project(): string;
     get id(): string;
     get parent(): string | undefined;
     get type_(): string;
     get title(): string;
+    get tags(): Array<string>;
     get status(): string;
     get revision(): bigint;
     get archived(): boolean;
@@ -57,6 +59,7 @@ export declare class DecisionSummary implements BaboonGeneratedLatest {
         parent?: string | undefined;
         type?: string;
         title?: string;
+        tags?: Array<string>;
         status?: string;
         revision?: bigint;
         archived?: boolean;
@@ -82,6 +85,7 @@ export declare class DecisionSummary implements BaboonGeneratedLatest {
         parent: string | undefined;
         type: string;
         title: string;
+        tags: Array<string>;
         status: string;
         revision: bigint;
         archived: boolean;

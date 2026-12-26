@@ -984,3 +984,94 @@ fn task_history_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
         },
     )
 }
+
+#[test]
+fn task_tags_edits_conflicts_and_filters() -> Result<()> {
+    let mut db = fixture()?;
+    let parent = add(&mut db, "task", None, "Root")?;
+    let new = invoke(
+        &mut db,
+        "task_add",
+        json!({"author":{"kind":"owner"},"type":"decision","parent":parent,"title":"Choose","tags":[" Zoo ","a.b-c_d","ZOO"]}),
+    )?;
+    let id = &new["id"];
+    let shown = invoke(&mut db, "task_show", json!({"task":id}))?;
+    assert_eq!(shown["tags"], json!(["a.b-c_d", "zoo"]));
+    assert_eq!(
+        invoke(&mut db, "task_decisions", json!({}))?["items"][0]["tags"],
+        shown["tags"]
+    );
+    for args in [
+        json!({"text":"zoo"}),
+        json!({"text":"#Zoo"}),
+        json!({"tree_context":true,"tag":["ZOO","zoo","a.b-c_d"]}),
+    ] {
+        let page = invoke(&mut db, "task_list", args)?;
+        assert_eq!(page["items"][1]["tags"], shown["tags"]);
+    }
+    assert_eq!(
+        invoke(&mut db, "task_list", json!({"tag":["zoo","other"]}))?["items"],
+        json!([])
+    );
+    assert!(invoke(&mut db, "task_list", json!({"tag":[]})).is_err());
+    let clock: i64 = db.query_row("SELECT counter FROM native_clock", [], |r| r.get(0))?;
+    let mut update = |mut patch: Value| {
+        patch["author"] = json!({"kind":"owner"});
+        patch["task"] = id.clone();
+        invoke(&mut db, "task_update", patch)
+    };
+    for invalid in ["#a", "_a", "a b", "", "å", &"a".repeat(49)] {
+        assert!(update(json!({"tags":[invalid]})).is_err());
+    }
+    assert!(update(json!({"tags":(0..17).map(|i|i.to_string()).collect::<Vec<_>>()})).is_err());
+    assert!(update(json!({"tags":[],"add_tags":["a"]})).is_err());
+    assert!(update(json!({"add_tags":["A"],"remove_tags":["a"]})).is_err());
+    let rev = shown["revision"].as_i64().unwrap();
+    let changed = update(json!({"add_tags":["new"],"remove_tags":["Zoo"]}))?;
+    assert_eq!(changed["revision"], clock + 1);
+    let err = update(json!({"if_revision":rev,"tags":[]})).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<crate::error::OriError>()
+            .unwrap()
+            .detail
+            .as_ref()
+            .unwrap()["changed_fields"],
+        json!(["tags"])
+    );
+    assert_eq!(
+        update(json!({"title":"New","tags":["only"],"options":["Yes","No"]}))?["revision"],
+        clock + 2
+    );
+    assert_eq!(update(json!({"tags":["ONLY"]}))?["revision"], clock + 2);
+    assert_eq!(update(json!({"tags":[]}))?["revision"], clock + 3);
+    assert_eq!(
+        invoke(&mut db, "task_show", json!({"task":id}))?["tags"],
+        json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_revision_ignores_resubmitted_unchanged_tags() -> Result<()> {
+    let mut db = fixture()?;
+    let task = invoke(
+        &mut db,
+        "task_add",
+        json!({"author":{"kind":"owner"},"type":"task","title":"Before","tags":["red"]}),
+    )?;
+    invoke(
+        &mut db,
+        "task_update",
+        json!({"task":task["id"],"author":{"kind":"owner"},"title":"After","tags":[" RED "]}),
+    )?;
+    let err=invoke(&mut db,"task_update",json!({"task":task["id"],"author":{"kind":"owner"},"if_revision":task["revision"],"tags":[]})).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<crate::error::OriError>()
+            .unwrap()
+            .detail
+            .as_ref()
+            .unwrap()["changed_fields"],
+        json!(["title"])
+    );
+    Ok(())
+}

@@ -72,6 +72,7 @@ fn help(op: &Operation) -> String {
         text.push('\n');
     }
     if op.name == "task_update" {
+        text.push_str("  --clear-tags                         Remove all tags.\n");
         text.push_str(
             "  --clear-options                      Switch a decision to written answers.\n",
         );
@@ -260,6 +261,7 @@ impl Native {
         let mut i = 0;
         let mut literal = false;
         let mut clear_options = false;
+        let mut clear_tags = false;
         while i < tail.len() {
             let raw = tail[i];
             i += 1;
@@ -302,6 +304,14 @@ impl Native {
                             .is_none(),
                         "specify output once"
                     );
+                    continue;
+                }
+                "--clear-tags" if op.name == "task_update" => {
+                    ensure!(
+                        inline.is_none() && !clear_tags,
+                        "supply --clear-tags once, without a value"
+                    );
+                    clear_tags = true;
                     continue;
                 }
                 "--clear-options" if op.name == "task_update" => {
@@ -359,6 +369,13 @@ impl Native {
             } else {
                 insert(&mut native.args, f.name, v)?;
             }
+        }
+        if clear_tags {
+            ensure!(
+                !native.args.contains_key("tags"),
+                "choose --tag or --clear-tags"
+            );
+            insert(&mut native.args, "tags", json!([]))?;
         }
         if clear_options {
             ensure!(

@@ -8,7 +8,7 @@ pub(super) const PREVIEW_ITEMS: usize = 3;
 pub(super) const PREVIEW_CHARS: usize = 120;
 const LISTED_BLOCKS: usize = 3;
 /// Number of columns `summary_columns` selects and `read_summary_columns` reads, in that order.
-pub(in crate::ledger) const SUMMARY_COLUMNS: usize = 9;
+pub(in crate::ledger) const SUMMARY_COLUMNS: usize = 10;
 /// Position of the first summary column in the `list` query.
 const FIRST_SUMMARY_COLUMN: usize = 13;
 
@@ -25,7 +25,8 @@ pub(in crate::ledger) fn summary_columns(node: &str) -> String {
         (SELECT json_group_array(public_id) FROM (SELECT t.public_id FROM task_links l JOIN task_ids t ON t.owner=l.target
             WHERE l.source={node}.id AND l.relation='block' ORDER BY l.target LIMIT {LISTED_BLOCKS})),
         (SELECT count(*) FROM task_links WHERE source={node}.id AND relation='block'),
-        json_extract({node}.data,'$.disposition'),{state},{key}"
+        json_extract({node}.data,'$.disposition'),{state},{key},
+        (SELECT json_group_array(tag ORDER BY tag) FROM task_tags WHERE owner={node}.id)"
     )
 }
 pub(in crate::ledger) fn read_summary_columns(
@@ -46,6 +47,7 @@ pub(in crate::ledger) fn read_summary_columns(
     item["disposition"] = r.get::<_, Option<String>>(first + 6)?.into();
     item["flow_state"] = r.get::<_, Option<String>>(first + 7)?.into();
     item["wait_key"] = r.get::<_, Option<String>>(first + 8)?.into();
+    item["tags"] = serde_json::from_str(r.get_ref(first + 9)?.as_str()?)?;
     Ok(())
 }
 pub(super) fn preview_text(value: &str) -> String {
@@ -259,6 +261,7 @@ pub(in crate::ledger) fn text_matches(active: Option<&str>, exclude_decisions: b
             instr(ori_fold((SELECT public_id FROM task_ids WHERE owner=work_nodes.id)),?3)>0
             OR instr(ori_fold(json_extract(data,'$.title')),?3)>0
             OR instr(ori_fold(coalesce(json_extract(data,'$.desc'),'')),?3)>0
+            OR EXISTS(SELECT 1 FROM task_tags tt WHERE tt.owner=work_nodes.id AND instr('#'||tt.tag,?3)>0)
             OR EXISTS(SELECT 1 FROM json_each(data,'$.notes') WHERE instr(ori_fold(json_extract(value,'$.text')),?3)>0)
             OR EXISTS(SELECT 1 FROM json_each(data,'$.requirements') WHERE instr(ori_fold(value),?3)>0))
         UNION SELECT p.parent FROM ancestors a JOIN work_nodes p ON p.id=a.id WHERE p.parent<>0)
@@ -271,10 +274,10 @@ pub(in crate::ledger) fn tree_context(args: &serde_json::Map<String, Value>) -> 
         return Ok(false);
     }
     ensure!(
-        ["type", "status", "flow_state"]
+        ["type", "status", "flow_state", "tag"]
             .iter()
             .any(|key| args.get(*key).is_some_and(|v| !v.is_null())),
-        "invalid_argument: tree_context requires type, status or flow_state"
+        "invalid_argument: tree_context requires type, status, flow_state or tag"
     );
     ensure!(
         args.get("parent").is_none()
@@ -295,13 +298,19 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     let (limit, _) = page(args)?;
     let gen_id = generation(db)?;
     let exclude_decisions = args["exclude_decisions"] == true;
+    let tags = tags::parse_arg(args, "tag", false, true)?;
     let mut normalized;
-    let args = if args["exclude_decisions"] == false {
+    let args = if args["exclude_decisions"] == false || tags.is_some() {
         normalized = args.clone();
-        normalized
-            .as_object_mut()
-            .unwrap()
-            .remove("exclude_decisions");
+        if args["exclude_decisions"] == false {
+            normalized
+                .as_object_mut()
+                .unwrap()
+                .remove("exclude_decisions");
+        }
+        if let Some(tags) = &tags {
+            normalized["tag"] = json!(tags);
+        }
         &normalized
     } else {
         args
@@ -416,6 +425,7 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
         AND (?13 IS NULL OR EXISTS(SELECT 1 FROM work_flows f WHERE f.owner=n.id AND f.current=1 AND f.state=?13))
         AND (?14 IS NULL OR (n.kind<>'decision' AND n.id IN (SELECT id FROM {active_entries}) AND (
              (?14='needs_input' AND n.id IN (SELECT id FROM {pending_entries})) OR (?14='blocked' AND s.status='blocked') OR (?14='in_progress' AND s.status='in-progress'))))
+        AND (?15 IS NULL OR (SELECT count(*) FROM task_tags tt WHERE tt.owner=n.id AND tt.tag IN (SELECT value FROM json_each(?15)))=?16)
         {text_filter}");
     // With tree_context the rows are the matches plus their ancestors within the scope.
     let (parent, children) = if exclude_decisions {
@@ -470,7 +480,9 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
         args["type"].as_str(),
         args["view"].as_str(),
         args["flow_state"].as_str(),
-        args["attention"].as_str()
+        args["attention"].as_str(),
+        tags.as_ref().map(|_| args["tag"].to_string()),
+        tags.as_ref().map(Vec::len)
     ])?;
     let mut items = Vec::new();
     let mut last = String::new();
@@ -691,6 +703,12 @@ pub(super) fn insert_task(
         tasks::bind_affected(db, id, target)?;
     }
     let mut created = json!({"type":"created","title":data["title"],"desc":data["desc"],"parent":args["parent"],"options":args["options"],"status":data["status"],"evidence":args["evidence"],"artifact":artifact});
+    if let Some(tags) = tags::parse_arg(args, "tags", true, false)?
+        && !tags.is_empty()
+    {
+        tags::replace(db, id, &tags)?;
+        created["tags"] = tags.into();
+    }
     if k == "decision" {
         created["question"] = data["title"].clone();
     }
@@ -779,11 +797,36 @@ pub(super) fn mutate(
                     _ => before[key] != data[key],
                 };
                 if differs {
-                    changed.push(key);
+                    changed.push(key.as_str());
                 }
             }
+            let edits = tags::apply_update(db, id, args)?;
             store(db, id, data)?;
+            if edits.is_some() {
+                changed.push("tags");
+            }
+            // A change in either child table needs a revision only if store did not advance it.
+            if edits.is_some() || choices_changed {
+                let current: i64 =
+                    db.query_row("SELECT revision FROM work_nodes WHERE id=?", [id], |r| {
+                        r.get(0)
+                    })?;
+                if before["revision"] == current {
+                    db.execute(
+                        "UPDATE work_nodes SET revision=? WHERE id=?",
+                        params![revision(db)?, id],
+                    )?;
+                }
+            }
             let mut e = json!({"type":"updated","patch":args,"artifact":artifact,"timeline_fields":changed});
+            if let Some((added, removed)) = edits {
+                if !added.is_empty() {
+                    e["tags_added"] = added.into();
+                }
+                if !removed.is_empty() {
+                    e["tags_removed"] = removed.into();
+                }
+            }
             if let Some(next) = patch["status"].as_str()
                 && previous != next
             {

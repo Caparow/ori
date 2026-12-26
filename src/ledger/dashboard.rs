@@ -303,6 +303,7 @@ fn pending(db: &Connection, project: &str, count: u64) -> Result<Vec<Value>> {
 
 #[derive(Default)]
 struct WorkFilter<'a> {
+    tags: Option<Vec<String>>,
     text: &'a str,
     kind: &'a str,
     view: &'a str,
@@ -400,6 +401,7 @@ fn matches(
        AND (?2='all' OR (?2='archived' AND archived=1) OR (({active}) AND (?2='current' OR (?2='findings' AND kind IN ('defect','backlog_item')))))
        {text}
        AND (?7='' OR kind=?7)
+       AND (?8 IS NULL OR (SELECT count(*) FROM task_tags tt WHERE tt.owner=work_nodes.id AND tt.tag IN (SELECT value FROM json_each(?8)))=?9)
        AND (?5='' OR status=?5)
        AND (?6='' OR EXISTS(SELECT 1 FROM work_flows WHERE owner=work_nodes.id AND current=1 AND state=?6))
        ORDER BY {order} LIMIT ?4)
@@ -415,7 +417,13 @@ fn matches(
         count,
         filter.status,
         filter.flow_state,
-        filter.kind
+        filter.kind,
+        filter
+            .tags
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?,
+        filter.tags.as_ref().map(Vec::len)
     ])?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
@@ -521,6 +529,11 @@ impl Ledger {
             kind: args.get("type").and_then(Value::as_str).unwrap_or(""),
             view: args.get("view").and_then(Value::as_str).unwrap_or("all"),
             roots: true,
+            tags: args
+                .get("tag")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?,
             exclude_decisions: args.get("exclude_decisions") == Some(&Value::Bool(true)),
             status: args.get("status").and_then(Value::as_str).unwrap_or(""),
             flow_state: args.get("flow_state").and_then(Value::as_str).unwrap_or(""),

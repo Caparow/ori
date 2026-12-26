@@ -7,6 +7,7 @@ pub struct TaskSummary {
     pub parent: Option<String>,
     pub r#type: String,
     pub title: String,
+    pub tags: Vec<String>,
     pub status: String,
     pub revision: i64,
     pub archived: bool,
@@ -75,6 +76,13 @@ impl TaskSummary {
         });
         obj.insert("type".to_string(), serde_json::to_value(&self.r#type).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("title".to_string(), serde_json::to_value(&self.title).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+        obj.insert("tags".to_string(), {
+            let mut items = Vec::new();
+            for item in (self.tags).iter() {
+                items.push(serde_json::to_value(&(*item)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+            }
+            serde_json::Value::Array(items)
+        });
         obj.insert("status".to_string(), serde_json::to_value(&self.status).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("revision".to_string(), serde_json::Value::String((self.revision).to_string()));
         obj.insert("archived".to_string(), serde_json::to_value(&self.archived).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
@@ -165,6 +173,13 @@ impl TaskSummary {
             },
             r#type: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "type", "TaskSummary")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("TaskSummary: {}", e)))?,
             title: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "title", "TaskSummary")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("TaskSummary: {}", e)))?,
+            tags: {
+                let mut items = Vec::new();
+                for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "tags", "TaskSummary")?, "TaskSummary")?.iter() {
+                    items.push(serde_json::from_value::<String>(item.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("TaskSummary: {}", e)))?);
+                }
+                items
+            },
             status: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "status", "TaskSummary")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("TaskSummary: {}", e)))?,
             revision: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "revision", "TaskSummary")?, "TaskSummary")?,
             archived: serde_json::from_value::<bool>(crate::baboon_runtime::json_tools::field(obj, "archived", "TaskSummary")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("TaskSummary: {}", e)))?,
@@ -246,7 +261,7 @@ impl TaskSummary {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for TaskSummary {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        20
+        21
     }
 }
 
@@ -306,6 +321,19 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskSummary {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
                 value.title.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                crate::baboon_runtime::bin_tools::write_i32(&mut buffer, value.tags.len() as i32)?;
+            for item in (value.tags).iter() {
+                item.encode_ueba(ctx, &mut buffer)?;
+            }
                 let after = buffer.len();
                 let length = after - before;
                 if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
@@ -620,6 +648,10 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskSummary {
             }
             value.r#type.encode_ueba(ctx, writer)?;
             value.title.encode_ueba(ctx, writer)?;
+            crate::baboon_runtime::bin_tools::write_i32(writer, value.tags.len() as i32)?;
+            for item in (value.tags).iter() {
+                item.encode_ueba(ctx, writer)?;
+            }
             value.status.encode_ueba(ctx, writer)?;
             value.revision.encode_ueba(ctx, writer)?;
             value.archived.encode_ueba(ctx, writer)?;
@@ -750,6 +782,10 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskSummary {
         };
         let r#type = crate::baboon_runtime::bin_tools::read_string(reader)?;
         let title = crate::baboon_runtime::bin_tools::read_string(reader)?;
+        let tags = {
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| Ok(crate::baboon_runtime::bin_tools::read_string(reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        };
         let status = crate::baboon_runtime::bin_tools::read_string(reader)?;
         let revision = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let archived = crate::baboon_runtime::bin_tools::read_bool(reader)?;
@@ -825,6 +861,7 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskSummary {
             parent,
             r#type,
             title,
+            tags,
             status,
             revision,
             archived,

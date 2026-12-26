@@ -99,6 +99,9 @@ pub(in crate::ledger) fn entry(db: &Connection, e: &Entry) -> Result<()> {
     }
     let public_id = tasks::next_id(db, &e.kind)?;
     let id = insert_generated_node(db, parent, &e.kind, &public_id, &data)?;
+    if let Some(values) = &e.tags {
+        tags::replace(db, id, &tags::normalize(values, true)?)?;
+    }
     db.execute(
         "UPDATE snapshot_rows SET owner=? WHERE local=?",
         params![id, e.id],
@@ -230,7 +233,7 @@ fn details(db: &Connection, e: &Entry) -> Result<()> {
         db,
         id,
         &e.author,
-        &json!({"type":"import","title":e.title,"desc":data["desc"],"status":e.status,
+        &json!({"type":"import","title":e.title,"tags":tags::for_owner(db,id)?, "desc":data["desc"],"status":e.status,
         "parent":parent,"options":e.decision.as_ref().map(|d|&d.options),"artifact":data["finding"]["artifact"]}),
         None,
     )?;

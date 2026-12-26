@@ -25,13 +25,15 @@ export const EventData = {
 
 export class EventData_Creation implements BaboonAdtMemberMeta, BaboonGeneratedLatest {
     public readonly $type = 'ori.api/[ori.api/:#EventData]#Creation' as const;
+    private readonly _tags: Array<string> | undefined;
     private readonly _question: string | undefined;
     private readonly _desc: string | undefined;
     private readonly _parent: string | undefined;
     private readonly _options: Array<string> | undefined;
     private readonly _patch: TaskPatch | undefined;
 
-    constructor(question: string | undefined, desc: string | undefined, parent: string | undefined, options: Array<string> | undefined, patch: TaskPatch | undefined) {
+    constructor(tags: Array<string> | undefined, question: string | undefined, desc: string | undefined, parent: string | undefined, options: Array<string> | undefined, patch: TaskPatch | undefined) {
+        this._tags = tags
         this._question = question
         this._desc = desc
         this._parent = parent
@@ -39,6 +41,9 @@ export class EventData_Creation implements BaboonAdtMemberMeta, BaboonGeneratedL
         this._patch = patch
     }
 
+    public get tags(): Array<string> | undefined {
+        return this._tags;
+    }
     public get question(): string | undefined {
         return this._question;
     }
@@ -57,6 +62,7 @@ export class EventData_Creation implements BaboonAdtMemberMeta, BaboonGeneratedL
 
     public toJSON(): Record<string, unknown> {
         return {
+            tags: this._tags !== undefined ? this._tags : undefined,
             question: this._question !== undefined ? this._question : undefined,
             desc: this._desc !== undefined ? this._desc : undefined,
             parent: this._parent !== undefined ? this._parent : undefined,
@@ -65,8 +71,9 @@ export class EventData_Creation implements BaboonAdtMemberMeta, BaboonGeneratedL
         };
     }
 
-    public with(overrides: {question?: string | undefined; desc?: string | undefined; parent?: string | undefined; options?: Array<string> | undefined; patch?: TaskPatch | undefined}): EventData_Creation {
+    public with(overrides: {tags?: Array<string> | undefined; question?: string | undefined; desc?: string | undefined; parent?: string | undefined; options?: Array<string> | undefined; patch?: TaskPatch | undefined}): EventData_Creation {
         return new EventData_Creation(
+            'tags' in overrides ? overrides.tags! : this._tags,
             'question' in overrides ? overrides.question! : this._question,
             'desc' in overrides ? overrides.desc! : this._desc,
             'parent' in overrides ? overrides.parent! : this._parent,
@@ -75,8 +82,9 @@ export class EventData_Creation implements BaboonAdtMemberMeta, BaboonGeneratedL
         );
     }
 
-    public static fromPlain(obj: {question: string | undefined; desc: string | undefined; parent: string | undefined; options: Array<string> | undefined; patch: TaskPatch | undefined}): EventData_Creation {
+    public static fromPlain(obj: {tags: Array<string> | undefined; question: string | undefined; desc: string | undefined; parent: string | undefined; options: Array<string> | undefined; patch: TaskPatch | undefined}): EventData_Creation {
         return new EventData_Creation(
+            obj.tags,
             obj.question,
             obj.desc,
             obj.parent,
@@ -129,6 +137,7 @@ export class EventData_Creation_JsonCodec {
         }
     
         return {
+            "tags": value.tags === undefined ? null : Array.from(value.tags),
             "question": value.question === undefined ? null : value.question,
             "desc": value.desc === undefined ? null : value.desc,
             "parent": value.parent === undefined ? null : value.parent,
@@ -143,6 +152,7 @@ export class EventData_Creation_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new EventData_Creation (
+            obj["tags"] === undefined || obj["tags"] === null ? undefined : obj["tags"] === undefined || obj["tags"] === null ? undefined : (obj["tags"] as unknown[]).map(item => item as string),
             obj["question"] === undefined || obj["question"] === null ? undefined : obj["question"] === undefined || obj["question"] === null ? undefined : obj["question"] as string,
             obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] as string,
             obj["parent"] === undefined || obj["parent"] === null ? undefined : obj["parent"] === undefined || obj["parent"] === null ? undefined : obj["parent"] as string,
@@ -183,6 +193,25 @@ export class EventData_Creation_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.tags === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.tags).length);
+                for (const item of value.tags) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -269,6 +298,15 @@ export class EventData_Creation_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.tags === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.tags).length);
+                for (const item of value.tags) {
+                    BinTools.writeString(writer, item);
+                }
+            }
             if (value.question === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -310,14 +348,16 @@ export class EventData_Creation_UEBACodec {
             return EventData_Creation_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 5);
-        if (ctx.useIndices && indexCount !== 5) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 6);
+        if (ctx.useIndices && indexCount !== 6) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const tags = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const question = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const desc = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const parent = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const options = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const patch = (BinTools.readByte(reader) === 0 ? undefined : TaskPatch_UEBACodec.instance.decode(ctx, reader));
         return new EventData_Creation(
+            tags,
             question,
             desc,
             parent,
@@ -352,30 +392,46 @@ export class EventData_Creation_UEBACodec {
 export class EventData_Update implements BaboonAdtMemberMeta, BaboonGeneratedLatest {
     public readonly $type = 'ori.api/[ori.api/:#EventData]#Update' as const;
     private readonly _patch: TaskPatch;
+    private readonly _tagsAdded: Array<string> | undefined;
+    private readonly _tagsRemoved: Array<string> | undefined;
 
-    constructor(patch: TaskPatch) {
+    constructor(patch: TaskPatch, tagsAdded: Array<string> | undefined, tagsRemoved: Array<string> | undefined) {
         this._patch = patch
+        this._tagsAdded = tagsAdded
+        this._tagsRemoved = tagsRemoved
     }
 
     public get patch(): TaskPatch {
         return this._patch;
     }
+    public get tagsAdded(): Array<string> | undefined {
+        return this._tagsAdded;
+    }
+    public get tagsRemoved(): Array<string> | undefined {
+        return this._tagsRemoved;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
-            patch: this._patch
+            patch: this._patch,
+            tagsAdded: this._tagsAdded !== undefined ? this._tagsAdded : undefined,
+            tagsRemoved: this._tagsRemoved !== undefined ? this._tagsRemoved : undefined
         };
     }
 
-    public with(overrides: {patch?: TaskPatch}): EventData_Update {
+    public with(overrides: {patch?: TaskPatch; tagsAdded?: Array<string> | undefined; tagsRemoved?: Array<string> | undefined}): EventData_Update {
         return new EventData_Update(
-            'patch' in overrides ? overrides.patch! : this._patch
+            'patch' in overrides ? overrides.patch! : this._patch,
+            'tagsAdded' in overrides ? overrides.tagsAdded! : this._tagsAdded,
+            'tagsRemoved' in overrides ? overrides.tagsRemoved! : this._tagsRemoved
         );
     }
 
-    public static fromPlain(obj: {patch: TaskPatch}): EventData_Update {
+    public static fromPlain(obj: {patch: TaskPatch; tagsAdded: Array<string> | undefined; tagsRemoved: Array<string> | undefined}): EventData_Update {
         return new EventData_Update(
-            obj.patch
+            obj.patch,
+            obj.tagsAdded,
+            obj.tagsRemoved
         );
     }
 
@@ -424,6 +480,8 @@ export class EventData_Update_JsonCodec {
     
         return {
             "patch": TaskPatch_JsonCodec.instance.encode(BaboonCodecContext.Default, value.patch),
+            "tagsAdded": value.tagsAdded === undefined ? null : Array.from(value.tagsAdded),
+            "tagsRemoved": value.tagsRemoved === undefined ? null : Array.from(value.tagsRemoved),
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): EventData_Update {
@@ -434,6 +492,8 @@ export class EventData_Update_JsonCodec {
         const obj = json as Record<string, unknown>;
         return new EventData_Update (
             TaskPatch_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["patch"]),
+            obj["tagsAdded"] === undefined || obj["tagsAdded"] === null ? undefined : obj["tagsAdded"] === undefined || obj["tagsAdded"] === null ? undefined : (obj["tagsAdded"] as unknown[]).map(item => item as string),
+            obj["tagsRemoved"] === undefined || obj["tagsRemoved"] === null ? undefined : obj["tagsRemoved"] === undefined || obj["tagsRemoved"] === null ? undefined : (obj["tagsRemoved"] as unknown[]).map(item => item as string),
         )
     }
 
@@ -480,10 +540,66 @@ export class EventData_Update_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.tagsAdded === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.tagsAdded).length);
+                for (const item of value.tagsAdded) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.tagsRemoved === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.tagsRemoved).length);
+                for (const item of value.tagsRemoved) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
             TaskPatch_UEBACodec.instance.encode(ctx, value.patch, writer);
+            if (value.tagsAdded === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.tagsAdded).length);
+                for (const item of value.tagsAdded) {
+                    BinTools.writeString(writer, item);
+                }
+            }
+            if (value.tagsRemoved === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.tagsRemoved).length);
+                for (const item of value.tagsRemoved) {
+                    BinTools.writeString(writer, item);
+                }
+            }
         }
     }
     
@@ -492,11 +608,15 @@ export class EventData_Update_UEBACodec {
             return EventData_Update_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 1);
-        if (ctx.useIndices && indexCount !== 1) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 3);
+        if (ctx.useIndices && indexCount !== 3) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const patch = TaskPatch_UEBACodec.instance.decode(ctx, reader);
+        const tagsAdded = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
+        const tagsRemoved = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         return new EventData_Update(
             patch,
+            tagsAdded,
+            tagsRemoved,
         );
     }
 
@@ -526,30 +646,46 @@ export class EventData_Update_UEBACodec {
 export class EventData_Transition implements BaboonAdtMemberMeta, BaboonGeneratedLatest {
     public readonly $type = 'ori.api/[ori.api/:#EventData]#Transition' as const;
     private readonly _patch: TaskPatch | undefined;
+    private readonly _tagsAdded: Array<string> | undefined;
+    private readonly _tagsRemoved: Array<string> | undefined;
 
-    constructor(patch: TaskPatch | undefined) {
+    constructor(patch: TaskPatch | undefined, tagsAdded: Array<string> | undefined, tagsRemoved: Array<string> | undefined) {
         this._patch = patch
+        this._tagsAdded = tagsAdded
+        this._tagsRemoved = tagsRemoved
     }
 
     public get patch(): TaskPatch | undefined {
         return this._patch;
     }
+    public get tagsAdded(): Array<string> | undefined {
+        return this._tagsAdded;
+    }
+    public get tagsRemoved(): Array<string> | undefined {
+        return this._tagsRemoved;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
-            patch: this._patch !== undefined ? this._patch : undefined
+            patch: this._patch !== undefined ? this._patch : undefined,
+            tagsAdded: this._tagsAdded !== undefined ? this._tagsAdded : undefined,
+            tagsRemoved: this._tagsRemoved !== undefined ? this._tagsRemoved : undefined
         };
     }
 
-    public with(overrides: {patch?: TaskPatch | undefined}): EventData_Transition {
+    public with(overrides: {patch?: TaskPatch | undefined; tagsAdded?: Array<string> | undefined; tagsRemoved?: Array<string> | undefined}): EventData_Transition {
         return new EventData_Transition(
-            'patch' in overrides ? overrides.patch! : this._patch
+            'patch' in overrides ? overrides.patch! : this._patch,
+            'tagsAdded' in overrides ? overrides.tagsAdded! : this._tagsAdded,
+            'tagsRemoved' in overrides ? overrides.tagsRemoved! : this._tagsRemoved
         );
     }
 
-    public static fromPlain(obj: {patch: TaskPatch | undefined}): EventData_Transition {
+    public static fromPlain(obj: {patch: TaskPatch | undefined; tagsAdded: Array<string> | undefined; tagsRemoved: Array<string> | undefined}): EventData_Transition {
         return new EventData_Transition(
-            obj.patch
+            obj.patch,
+            obj.tagsAdded,
+            obj.tagsRemoved
         );
     }
 
@@ -598,6 +734,8 @@ export class EventData_Transition_JsonCodec {
     
         return {
             "patch": value.patch === undefined ? null : TaskPatch_JsonCodec.instance.encode(BaboonCodecContext.Default, value.patch),
+            "tagsAdded": value.tagsAdded === undefined ? null : Array.from(value.tagsAdded),
+            "tagsRemoved": value.tagsRemoved === undefined ? null : Array.from(value.tagsRemoved),
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): EventData_Transition {
@@ -608,6 +746,8 @@ export class EventData_Transition_JsonCodec {
         const obj = json as Record<string, unknown>;
         return new EventData_Transition (
             obj["patch"] === undefined || obj["patch"] === null ? undefined : obj["patch"] === undefined || obj["patch"] === null ? undefined : TaskPatch_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["patch"]),
+            obj["tagsAdded"] === undefined || obj["tagsAdded"] === null ? undefined : obj["tagsAdded"] === undefined || obj["tagsAdded"] === null ? undefined : (obj["tagsAdded"] as unknown[]).map(item => item as string),
+            obj["tagsRemoved"] === undefined || obj["tagsRemoved"] === null ? undefined : obj["tagsRemoved"] === undefined || obj["tagsRemoved"] === null ? undefined : (obj["tagsRemoved"] as unknown[]).map(item => item as string),
         )
     }
 
@@ -659,6 +799,44 @@ export class EventData_Transition_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.tagsAdded === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.tagsAdded).length);
+                for (const item of value.tagsAdded) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.tagsRemoved === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.tagsRemoved).length);
+                for (const item of value.tagsRemoved) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -668,6 +846,24 @@ export class EventData_Transition_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 TaskPatch_UEBACodec.instance.encode(ctx, value.patch, writer);
             }
+            if (value.tagsAdded === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.tagsAdded).length);
+                for (const item of value.tagsAdded) {
+                    BinTools.writeString(writer, item);
+                }
+            }
+            if (value.tagsRemoved === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.tagsRemoved).length);
+                for (const item of value.tagsRemoved) {
+                    BinTools.writeString(writer, item);
+                }
+            }
         }
     }
     
@@ -676,11 +872,15 @@ export class EventData_Transition_UEBACodec {
             return EventData_Transition_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 1);
-        if (ctx.useIndices && indexCount !== 1) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 3);
+        if (ctx.useIndices && indexCount !== 3) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const patch = (BinTools.readByte(reader) === 0 ? undefined : TaskPatch_UEBACodec.instance.decode(ctx, reader));
+        const tagsAdded = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
+        const tagsRemoved = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         return new EventData_Transition(
             patch,
+            tagsAdded,
+            tagsRemoved,
         );
     }
 
