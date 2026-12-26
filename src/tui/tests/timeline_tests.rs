@@ -1303,6 +1303,24 @@ fn tags_timeline_sentences_are_capped_but_details_are_complete() {
 
 #[test]
 fn tags_timeline_replacement_scrolls_both_complete_lists_at_eighty_columns() {
+    assert_tag_replacement_scrolls(timeline_reply);
+}
+
+#[test]
+fn inspector_timeline_replacement_scrolls_both_complete_tag_lists_at_eighty_columns() {
+    assert_tag_replacement_scrolls(|event| {
+        let mut app = timeline_reply(event.clone());
+        press(&mut app, KeyCode::Enter);
+        respond(
+            &mut app,
+            json!({"record":{"id":"T1","title":"Inspect source","project":PROJECT},"page":{"items":[event]}}),
+        );
+        assert_eq!(app.inspector.as_ref().unwrap().tab, app::TaskTab::Timeline);
+        app
+    });
+}
+
+fn assert_tag_replacement_scrolls(open: impl FnOnce(Value) -> App) {
     let labels = |suffix: &str| {
         (0..16)
             .map(|i| format!("{i:02}{}", suffix.repeat(46)))
@@ -1310,7 +1328,7 @@ fn tags_timeline_replacement_scrolls_both_complete_lists_at_eighty_columns() {
     };
     let added = labels("a");
     let removed = labels("b");
-    let mut app = timeline_reply(
+    let mut app = open(
         json!({"type":"updated", "task_id":"T1", "event_id":"e", "project":PROJECT,
         "tags_added":added,"tags_removed":removed,"patch":{}}),
     );

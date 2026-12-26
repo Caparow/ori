@@ -472,6 +472,24 @@ pub(super) enum Start {
     Directory(PathBuf),
 }
 
+#[derive(Default)]
+pub(super) struct TimelineViewport {
+    pub max_scroll: u16,
+    pub height: u16,
+}
+
+impl TimelineViewport {
+    pub fn scroll(&self, offset: u16, delta: isize) -> u16 {
+        // A page must not skip lines in a short detail pane. Keep Home and End absolute.
+        let page = self.height as isize;
+        let delta = match delta {
+            isize::MIN | isize::MAX => delta,
+            _ => delta.clamp(-page, page),
+        };
+        super::scroll_delta(offset, delta).min(self.max_scroll)
+    }
+}
+
 pub(super) struct App {
     pub loc: Location,
     pub tree: tree::TaskTree,
@@ -516,7 +534,7 @@ pub(super) struct App {
     draft_request: Option<(u64, DraftRead)>,
     pub time: LocalTime,
     timeline_details: Option<Value>,
-    pub timeline_detail_max: u16,
+    pub timeline_viewport: TimelineViewport,
     pub timeline_restarted: bool,
     actions: Option<usize>,
     action_target: Option<task_write::TaskTarget>,
@@ -691,7 +709,7 @@ impl App {
             draft_request: None,
             time: LocalTime::new(zone),
             timeline_details: None,
-            timeline_detail_max: 0,
+            timeline_viewport: Default::default(),
             timeline_restarted: false,
             actions: None,
             action_target: None,
@@ -2067,7 +2085,7 @@ impl App {
 
     pub fn toggle_timeline_details(&mut self) {
         self.scroll = 0;
-        self.timeline_detail_max = 0;
+        self.timeline_viewport = Default::default();
         if let Some(row) = self.rows.get(self.loc.index) {
             self.timeline_details = (!self.timeline_details(row)).then(|| list_identity(row));
         }

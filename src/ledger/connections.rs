@@ -177,14 +177,23 @@ impl Writers {
         }
         result
     }
-    pub(super) fn get(&self, base: &Path, role: Role) -> Result<Arc<Mutex<Connection>>> {
-        self.connection(base, role, true)
+    pub(super) fn writer(
+        &self,
+        base: &Path,
+        generation: &Generation,
+    ) -> Result<Arc<Mutex<Connection>>> {
+        self.connection(base, Role::Project, true, generation)
     }
     pub(super) fn reader(&self, base: &Path, role: Role) -> Result<Arc<Mutex<Connection>>> {
-        self.connection(base, role, false)
+        self.connection(base, role, false, &self.generation(base))
     }
-    fn connection(&self, base: &Path, role: Role, write: bool) -> Result<Arc<Mutex<Connection>>> {
-        let generation = self.generation(base);
+    fn connection(
+        &self,
+        base: &Path,
+        role: Role,
+        write: bool,
+        generation: &Generation,
+    ) -> Result<Arc<Mutex<Connection>>> {
         let identity = || -> Result<(u64, u64)> {
             let md =
                 fs::symlink_metadata(base.join(database::NAME)).context("open ledger database")?;
@@ -244,6 +253,52 @@ impl Writers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviction_during_base_resolution_does_not_repool_project_writers() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().join("project");
+        fs::create_dir(&project)?;
+        let ledger = crate::ledger::Ledger::open(tmp.path().join("home"))?;
+        let id = ledger.register(project.to_str().unwrap())?;
+        let base = crate::ledger::project_data(Path::new(&id));
+        let mut home = ledger.home(true)?;
+        let writer_cached = || {
+            let entries = ledger.writers.entries.lock().unwrap();
+            entries
+                .iter()
+                .any(|entry| entry.base == base && entry.write)
+        };
+        for stage in [true, false] {
+            // Force base resolution to repair the registration, then hold it at the registry write.
+            ledger.verified.lock().unwrap().clear();
+            home.execute("DELETE FROM project_files WHERE project=?", [&id])?;
+            let ignore = base.join(".gitignore");
+            fs::remove_file(&ignore)?;
+            let tx = home.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            std::thread::scope(|scope| -> Result<()> {
+                let operation = scope.spawn(|| {
+                    if stage {
+                        ledger.stage_native(&id, |_| Ok(()))
+                    } else {
+                        ledger.write_native(&id, |_| Ok(()))
+                    }
+                });
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                while !ignore.exists() {
+                    ensure!(std::time::Instant::now() < until, "repair did not begin");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                ledger.writers.evict(&base);
+                tx.commit()?;
+                operation.join().unwrap()
+            })?;
+            assert!(!writer_cached(), "evicted writer returned to the pool");
+            ledger.write_native(&id, |_| Ok(()))?;
+            assert!(writer_cached(), "a fresh checkout should be cached");
+        }
+        Ok(())
+    }
 
     #[test]
     fn project_remove_drops_reader_checked_out_before_eviction() -> Result<()> {

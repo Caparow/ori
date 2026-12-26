@@ -117,7 +117,7 @@ pub(crate) struct Inspector {
     pub(super) failed_detail: Option<DetailRead>,
     pub show_older_notes: bool,
     pub timeline_details: bool,
-    pub timeline_detail_max: u16,
+    pub timeline_viewport: super::TimelineViewport,
     viewport: super::ListViewport,
     pub missing_selection: Option<Value>,
 }
@@ -734,7 +734,7 @@ impl App {
         task.detail_scroll = 0;
         match task.selected_action() {
             Some(InspectorAction::Event(_)) => {
-                task.timeline_detail_max = 0;
+                task.timeline_viewport = Default::default();
                 task.timeline_details = !task.timeline_details;
             }
             Some(InspectorAction::History(entry)) if task.tab == TaskTab::Work => {
@@ -795,7 +795,7 @@ impl App {
             file: None,
             show_older_notes: false,
             timeline_details: false,
-            timeline_detail_max: 0,
+            timeline_viewport: Default::default(),
             viewport: super::ListViewport::default(),
             missing_selection: None,
             flow: Value::Null,

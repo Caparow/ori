@@ -758,9 +758,10 @@ impl Ledger {
         minimum: i64,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        let generation = self.writers.generation(&project_data(Path::new(id)));
         let base = self.base(id)?;
         self.with_move_recovery(f, |f| {
-            let writer = self.writers.get(&base, Role::Project)?;
+            let writer = self.writers.writer(&base, &generation)?;
             let mut db = writer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("project connection poisoned"))?;
@@ -791,9 +792,10 @@ impl Ledger {
         minimum: i64,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        let generation = self.writers.generation(&project_data(Path::new(id)));
         let base = self.base(id)?;
         self.with_move_recovery(f, |f| {
-            let writer = self.writers.get(&base, Role::Project)?;
+            let writer = self.writers.writer(&base, &generation)?;
             let mut db = writer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("project connection poisoned"))?;

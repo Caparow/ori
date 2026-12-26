@@ -318,9 +318,10 @@ fn artifact_file_input_changed_chunk_does_not_poison_keyed_retry() -> Result<()>
     let bytes = vec![7; CHUNK + 1];
     fs::write(&file, &bytes)?;
     // Change the last byte of the pinned file between scan and streaming.
+    let base = project.join(".ori");
     let writer = ledger
         .writers
-        .get(&project.join(".ori"), crate::ledger::Role::Project)?;
+        .writer(&base, &ledger.writers.generation(&base))?;
     {
         let db = writer.lock().unwrap();
         let source = file.clone();

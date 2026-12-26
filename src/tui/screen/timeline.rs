@@ -4,7 +4,7 @@ use super::{
     tree::{middle, summary_line},
 };
 use crate::tui::{
-    app::{author_label, timeline_action},
+    app::{TimelineViewport, author_label, timeline_action},
     form::{timeline_categories, timeline_groups},
 };
 use crate::vocabulary::{status_glyph, status_label};
@@ -493,7 +493,7 @@ pub(super) fn render(
         busy: app.busy(),
         more: !app.next.is_null(),
     };
-    app.timeline_detail_max = rows.render(
+    app.timeline_viewport = rows.render(
         frame,
         super::workspace::below(
             super::workspace::columns(area, u16::from(area.x > 0), area.width),
@@ -503,7 +503,7 @@ pub(super) fn render(
         p,
         now,
     );
-    app.scroll = app.scroll.min(app.timeline_detail_max);
+    app.scroll = app.scroll.min(app.timeline_viewport.max_scroll);
 }
 
 pub(super) fn render_task(
@@ -544,10 +544,10 @@ pub(super) fn render_task(
         busy: app.task_page_pending(),
         more: !task.next.is_null(),
     };
-    let limit = rows.render(frame, super::workspace::below(area, 2), hits, p, now);
+    let viewport = rows.render(frame, super::workspace::below(area, 2), hits, p, now);
     let task = app.inspector.as_mut().expect("timeline inspector");
-    task.timeline_detail_max = limit;
-    task.detail_scroll = task.detail_scroll.min(limit);
+    task.detail_scroll = task.detail_scroll.min(viewport.max_scroll);
+    task.timeline_viewport = viewport;
 }
 
 struct Events<'a> {
@@ -575,13 +575,13 @@ impl Events<'_> {
         hits: &mut Hits,
         p: &DrawContext<'_>,
         now: Timestamp,
-    ) -> u16 {
-        let mut detail_max = 0;
+    ) -> TimelineViewport {
+        let mut viewport = TimelineViewport::default();
         let mut first_row = 0;
         let app = self.app;
         let end = area.height;
         if end == 0 {
-            return 0;
+            return viewport;
         }
 
         if self.items.is_empty() {
@@ -610,11 +610,11 @@ impl Events<'_> {
                     p,
                 );
             }
-            return 0;
+            return viewport;
         }
         let width = area.width.saturating_sub(u16::from(self.task.is_none()));
         if first_row >= end || width <= EXTRA_COLUMN {
-            return 0;
+            return viewport;
         }
         let show_project = self.task.is_none() && app.loc.project.is_none();
         let category_columns = self
@@ -664,7 +664,7 @@ impl Events<'_> {
             .collect::<Vec<_>>();
         let selected = selected - offset;
         let Some(current_row) = rows.get(selected) else {
-            return 0;
+            return viewport;
         };
         let mut technical = self
             .task
@@ -802,12 +802,14 @@ impl Events<'_> {
                     height -= 1;
                 }
                 let line = row_within(area, first_row);
-                detail_max = u16::try_from(detail_lines.saturating_sub(usize::from(height)))
-                    .unwrap_or(u16::MAX);
+                viewport.height = height;
+                viewport.max_scroll =
+                    u16::try_from(detail_lines.saturating_sub(usize::from(height)))
+                        .unwrap_or(u16::MAX);
                 let scroll = self
                     .task
                     .map_or(app.scroll, |task| task.detail_scroll)
-                    .min(detail_max);
+                    .min(viewport.max_scroll);
                 frame.render_widget(
                     technical.scroll((scroll, 0)),
                     Rect::new(line.x + EXTRA_COLUMN, line.y, extra_width, height),
@@ -828,6 +830,6 @@ impl Events<'_> {
                 break;
             }
         }
-        detail_max
+        viewport
     }
 }

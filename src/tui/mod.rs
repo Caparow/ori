@@ -428,9 +428,10 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
                     file.scroll = scroll_delta(file.scroll, delta);
                 } else if inspector.event_detail.is_some() {
                     inspector.detail_scroll = scroll_delta(inspector.detail_scroll, delta);
-                } else if inspector.timeline_details && inspector.timeline_detail_max > 0 {
-                    inspector.detail_scroll = scroll_delta(inspector.detail_scroll, delta)
-                        .min(inspector.timeline_detail_max);
+                } else if inspector.timeline_details && inspector.timeline_viewport.max_scroll > 0 {
+                    inspector.detail_scroll = inspector
+                        .timeline_viewport
+                        .scroll(inspector.detail_scroll, delta);
                 } else if delta == isize::MIN || delta == isize::MAX {
                     inspector.work_selected = true;
                     inspector.index = inspector.navigation_index(delta);
@@ -448,9 +449,9 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
             } else if layer == Layer::Browse
                 && app.loc.view == View::Timeline
                 && app.selected_timeline_details()
-                && app.timeline_detail_max > 0
+                && app.timeline_viewport.max_scroll > 0
             {
-                app.scroll = scroll_delta(app.scroll, delta).min(app.timeline_detail_max);
+                app.scroll = app.timeline_viewport.scroll(app.scroll, delta);
             } else if app.loc.view == View::File {
                 app.scroll = scroll_delta(app.scroll, delta);
             } else if layer == Layer::Decision
