@@ -136,7 +136,10 @@ fn action(item: &Value, sentence: bool, p: &DrawContext<'_>) -> Vec<Span<'static
     let label = if sentence {
         label.as_str()
     } else {
-        label.strip_suffix(" on").unwrap_or(&label)
+        label
+            .strip_suffix(" on")
+            .or_else(|| label.strip_suffix(" from"))
+            .unwrap_or(&label)
     };
     vec![styled(label.to_owned(), p.style(Role::Muted))]
 }
@@ -418,9 +421,17 @@ pub(super) fn event_metadata(app: &App, item: &Value) -> String {
     } else {
         format!("\n{status_keys}")
     };
-    clean(&format!(
-        "{label}\nRecorded {recorded} · session {session}{status_keys}"
-    ))
+    let mut metadata = format!("{label}\nRecorded {recorded} · session {session}{status_keys}");
+    for (key, label) in [
+        ("tags_added", "Tags added"),
+        ("tags_removed", "Tags removed"),
+    ] {
+        let tags = crate::tui::app::tag_text(&item[key]);
+        if !tags.is_empty() {
+            metadata.push_str(&format!("\n{label}  {tags}"));
+        }
+    }
+    clean(&metadata)
 }
 
 pub(super) fn details(text: String, width: u16) -> Paragraph<'static> {
@@ -441,7 +452,7 @@ struct EventRow<'a> {
 
 pub(super) fn render(
     frame: &mut Frame,
-    app: &App,
+    app: &mut App,
     area: Rect,
     hits: &mut Hits,
     p: &DrawContext<'_>,
@@ -482,7 +493,7 @@ pub(super) fn render(
         busy: app.busy(),
         more: !app.next.is_null(),
     };
-    rows.render(
+    app.timeline_detail_max = rows.render(
         frame,
         super::workspace::below(
             super::workspace::columns(area, u16::from(area.x > 0), area.width),
@@ -492,11 +503,12 @@ pub(super) fn render(
         p,
         now,
     );
+    app.scroll = app.scroll.min(app.timeline_detail_max);
 }
 
 pub(super) fn render_task(
     frame: &mut Frame,
-    app: &App,
+    app: &mut App,
     area: Rect,
     hits: &mut Hits,
     p: &DrawContext<'_>,
@@ -532,7 +544,10 @@ pub(super) fn render_task(
         busy: app.task_page_pending(),
         more: !task.next.is_null(),
     };
-    rows.render(frame, super::workspace::below(area, 2), hits, p, now);
+    let limit = rows.render(frame, super::workspace::below(area, 2), hits, p, now);
+    let task = app.inspector.as_mut().expect("timeline inspector");
+    task.timeline_detail_max = limit;
+    task.detail_scroll = task.detail_scroll.min(limit);
 }
 
 struct Events<'a> {
@@ -560,12 +575,13 @@ impl Events<'_> {
         hits: &mut Hits,
         p: &DrawContext<'_>,
         now: Timestamp,
-    ) {
+    ) -> u16 {
+        let mut detail_max = 0;
         let mut first_row = 0;
         let app = self.app;
         let end = area.height;
         if end == 0 {
-            return;
+            return 0;
         }
 
         if self.items.is_empty() {
@@ -594,11 +610,11 @@ impl Events<'_> {
                     p,
                 );
             }
-            return;
+            return 0;
         }
         let width = area.width.saturating_sub(u16::from(self.task.is_none()));
         if first_row >= end || width <= EXTRA_COLUMN {
-            return;
+            return 0;
         }
         let show_project = self.task.is_none() && app.loc.project.is_none();
         let category_columns = self
@@ -648,9 +664,9 @@ impl Events<'_> {
             .collect::<Vec<_>>();
         let selected = selected - offset;
         let Some(current_row) = rows.get(selected) else {
-            return;
+            return 0;
         };
-        let technical = self
+        let mut technical = self
             .task
             .map_or_else(
                 || app.timeline_details(current_row.item),
@@ -660,9 +676,10 @@ impl Events<'_> {
                 details(event_metadata(app, current_row.item), extra_width)
                     .style(p.style(Role::Muted))
             });
-        let detail_height = technical.as_ref().map_or(0, |paragraph| {
-            paragraph.line_count(extra_width).min(window) as u16
-        });
+        let detail_lines = technical
+            .as_ref()
+            .map_or(0, |paragraph| paragraph.line_count(extra_width));
+        let detail_height = detail_lines.min(window) as u16;
         let mut start = selected;
         let mut occupied = 2 + current_row.extra_height + detail_height;
         let mut day = current_row.day;
@@ -768,11 +785,31 @@ impl Events<'_> {
                 );
                 first_row += height;
             }
-            if current && let Some(technical) = &technical {
+            if current
+                && first_row < event_end
+                && let Some(technical) = technical.take()
+            {
+                let mut height = detail_height.min(event_end.saturating_sub(first_row));
+                if detail_lines > usize::from(height) && height > 1 {
+                    put(
+                        frame,
+                        row_within(area, first_row),
+                        "          ↑↓ scroll details · Esc close",
+                        Role::Muted,
+                        p,
+                    );
+                    first_row += 1;
+                    height -= 1;
+                }
                 let line = row_within(area, first_row);
-                let height = detail_height.min(event_end.saturating_sub(first_row));
+                detail_max = u16::try_from(detail_lines.saturating_sub(usize::from(height)))
+                    .unwrap_or(u16::MAX);
+                let scroll = self
+                    .task
+                    .map_or(app.scroll, |task| task.detail_scroll)
+                    .min(detail_max);
                 frame.render_widget(
-                    technical,
+                    technical.scroll((scroll, 0)),
                     Rect::new(line.x + EXTRA_COLUMN, line.y, extra_width, height),
                 );
                 hits.push((Rect { height, ..line }, self.hit(offset + index)));
@@ -791,5 +828,6 @@ impl Events<'_> {
                 break;
             }
         }
+        detail_max
     }
 }

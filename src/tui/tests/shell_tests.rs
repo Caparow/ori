@@ -3369,3 +3369,21 @@ fn tab_buttons_and_scope_overflow_have_gapless_hit_targets() {
     assert_eq!((search.width, commands.width), (10, 12));
     assert_eq!(search.right(), commands.x);
 }
+
+#[test]
+fn tags_are_preview_only_and_take_at_most_two_rail_lines() {
+    let mut app = ready();
+    app.rows[0]["assignee"] = json!("Owner");
+    app.rows[0]["tags"] = json!(["api", "auth", "v2"]);
+    let screen = render(&mut app, 140, 40).0;
+    assert_eq!(screen.matches("#api #auth #v2").count(), 1, "{screen}");
+    assert!(screen.find("assignee").unwrap() < screen.find("#api").unwrap());
+    app.rows[0]["tags"] = json!(["a".repeat(48), "b".repeat(48), "hidden-tail"]);
+    let screen = render(&mut app, 140, 40).0;
+    assert!(
+        screen.contains('…') && !screen.contains("hidden-tail"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('d'));
+    assert!(!render(&mut app, 140, 40).0.contains("#aaa"));
+}

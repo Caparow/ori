@@ -266,6 +266,9 @@ pub(super) fn render(
             x = SETTINGS_INSET;
             line += 1;
         }
+        if line >= area.height.saturating_sub(1) {
+            break;
+        }
         let rect = workspace::columns(row_within(area, line), x, label.width() as u16);
         let style = if focus == search.focus {
             p.style(Role::Accent).bold().underlined()
@@ -283,6 +286,18 @@ pub(super) fn render(
         Paragraph::new(styled(engine, p.style(Role::Muted))).right_aligned(),
         row_within(area, area.height.saturating_sub(1)),
     );
+    if search.tag_unavailable > 0 && list.height > 0 {
+        workspace::text(
+            frame,
+            row_within(list, 0),
+            &format!(
+                "  Partial tag counts · Unavailable projects: {}",
+                search.tag_unavailable
+            ),
+            p.style(Role::Attention),
+        );
+        list = workspace::below(list, 1);
+    }
     let message = search.message();
     if let Some((message, failure)) = &message {
         let style = p.style(if *failure { Role::Failure } else { Role::Muted });
@@ -432,10 +447,14 @@ pub(super) fn render(
                 if y >= list.height {
                     break;
                 }
-                let label = field["source_label"]
-                    .as_str()
-                    .unwrap_or("match")
-                    .to_lowercase();
+                let label = if field["field"] == "tag" {
+                    "Tags".into()
+                } else {
+                    field["source_label"]
+                        .as_str()
+                        .unwrap_or("match")
+                        .to_lowercase()
+                };
                 let label = tree::summary_line(&label, FIELD_COLUMN - 2);
                 let prefix = format!(
                     "{}{label}{}",

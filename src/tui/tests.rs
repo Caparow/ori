@@ -265,6 +265,7 @@ fn mouse(app: &mut App, hits: &Hits, rect: Rect, kind: MouseEventKind) {
 fn find(app: &mut App, query: &str) {
     press(app, KeyCode::Char('/'));
     settings(app, true, None);
+    respond(app, json!({"items":[]}));
     paste(app, query);
     app.request_search();
 }

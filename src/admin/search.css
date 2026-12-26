@@ -66,3 +66,4 @@
 @media (max-width:360px){
   .search-hit{grid-template-columns:minmax(0,1fr)}
 }
+.search-options [data-focus=search-stag]{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}

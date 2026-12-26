@@ -529,9 +529,7 @@ impl Form {
     }
 
     pub fn dirty(&self) -> bool {
-        self.fields
-            .iter()
-            .any(|field| field.initial != field.input.value)
+        self.fields.iter().any(Field::changed)
     }
     pub fn cycle_choice(&mut self, direction: isize) {
         let Focus::Field(index) = self.focus else {
@@ -559,7 +557,7 @@ impl Form {
     pub fn keep_edits(&mut self, previous: &Self) {
         for field in &mut self.fields {
             if let Some(old) = previous.fields.iter().find(|old| old.key == field.key)
-                && old.input.value != old.initial
+                && old.changed()
             {
                 field.input = old.input.clone();
             }
@@ -672,7 +670,7 @@ impl Form {
                 "{} is required",
                 field.label
             );
-            if update && text == &field.initial {
+            if update && !field.changed() {
                 continue;
             }
             let value = if update {

@@ -460,6 +460,7 @@ fn work(task: &Inspector, summary: &Summary) -> Vec<Row> {
     }
     let details = [
         ("assignee", "Assignee"),
+        ("tags", "Tags"),
         ("acceptance", "Acceptance"),
         ("severity", "Severity"),
         ("reason", "Reason"),
@@ -471,6 +472,10 @@ fn work(task: &Inspector, summary: &Summary) -> Vec<Row> {
     ]
     .into_iter()
     .filter_map(|(key, label)| {
+        if key == "tags" {
+            let tags = crate::tui::app::tag_text(&record[key]);
+            return (!tags.is_empty()).then(|| Row::field(label, format!(" {tags}"), Role::Ident));
+        }
         if key == "assignee" && summary.assignee {
             return None;
         }

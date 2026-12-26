@@ -111,11 +111,12 @@ pub(in crate::tui) fn active_filters(owner: &Value) -> Vec<String> {
     TaskFilters::from_owner(owner).active()
 }
 
-/// The applied task filters of the project tree and All tasks: the text and the four choices,
+/// The applied task filters of the project tree and All tasks: text, tags and the four choices,
 /// each `None` while it reads `Any`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::tui) struct TaskFilters {
     text: String,
+    tags: Vec<String>,
     kind: Option<String>,
     status: Option<String>,
     flow_state: Option<String>,
@@ -142,6 +143,13 @@ impl TaskFilters {
                 .map(str::to_owned)
         };
         Self {
+            tags: owner["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             text: owner[TEXT_FILTER_KEY].as_str().unwrap_or("").to_owned(),
             kind: choice("type"),
             status: choice("status"),
@@ -153,6 +161,9 @@ impl TaskFilters {
     /// The location owner the Filters form is filled from.
     pub(in crate::tui) fn to_owner(&self) -> Value {
         let mut owner = json!({ TEXT_FILTER_KEY: self.text });
+        if !self.tags.is_empty() {
+            owner["tags"] = json!(self.tags);
+        }
         for (key, value) in self.chosen() {
             owner[key] = value.into();
         }
@@ -185,13 +196,18 @@ impl TaskFilters {
         Some(self.text.as_str())
             .filter(|text| !text.is_empty())
             .into_iter()
-            .chain(self.chosen().map(|(_, value)| value))
             .map(str::to_owned)
+            .chain(match self.tags.as_slice() {
+                [] => None,
+                [tag] => Some(format!("tag:{tag}")),
+                tags => Some(format!("tags:{}", tags.join(","))),
+            })
+            .chain(self.chosen().map(|(_, value)| value.to_owned()))
             .collect()
     }
 
     pub(in crate::tui) fn is_active(&self) -> bool {
-        !self.text.is_empty() || self.chosen().next().is_some()
+        !self.text.is_empty() || !self.tags.is_empty() || self.chosen().next().is_some()
     }
 
     /// The `task_list` arguments for the applied filters, shared by the project tree and All tasks.
@@ -207,8 +223,14 @@ impl TaskFilters {
                 crate::vocabulary::filter_value(key, value).into()
             };
         }
+        if !self.tags.is_empty() {
+            args["tag"] = json!(self.tags);
+        }
         if self.root.is_none()
-            && (self.kind.is_some() || self.status.is_some() || self.flow_state.is_some())
+            && (!self.tags.is_empty()
+                || self.kind.is_some()
+                || self.status.is_some()
+                || self.flow_state.is_some())
         {
             args["tree_context"] = true.into();
         }
@@ -325,7 +347,15 @@ impl App {
             self.loc.owner[TEXT_FILTER_KEY].as_str().unwrap_or(""),
             false,
         );
-        let fields = std::iter::once(text)
+        let tags = Field::text(
+            "tags",
+            "Tags",
+            &TaskFilters::from_owner(&self.loc.owner).tags.join(", "),
+            false,
+        )
+        .with_hint("optional, comma-separated (AND)");
+        let fields = [text, tags]
+            .into_iter()
             .chain(FILTER_OPTIONS.iter().map(|(key, label, values)| {
                 Field::text(
                     key,

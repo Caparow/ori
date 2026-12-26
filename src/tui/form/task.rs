@@ -106,6 +106,27 @@ pub(in crate::tui) fn link_text(edge: &Value, owner: &Value) -> String {
     format!("{} {peer}", link_relation(edge, owner))
 }
 
+fn parse_tags(value: &str, enforce_limit: bool) -> Result<Vec<String>> {
+    let tags = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.strip_prefix('#').unwrap_or(part).to_owned())
+        .collect::<Vec<_>>();
+    crate::ledger::normalize(&tags, enforce_limit)
+}
+
+impl Field {
+    pub(super) fn changed(&self) -> bool {
+        if self.input.value == self.initial {
+            return false;
+        }
+        // Tag initials come from the canonical record. Invalid drafts must survive a reload.
+        self.key != "tags"
+            || !parse_tags(&self.input.value, false)
+                .is_ok_and(|tags| tags.join(", ") == self.initial)
+    }
+}
+
 fn field_value(record: &Value, key: &str) -> String {
     let value = if matches!(key, "severity" | "evidence" | "blocking") {
         record
@@ -116,6 +137,11 @@ fn field_value(record: &Value, key: &str) -> String {
         &record[key]
     };
     match value {
+        Value::Array(tags) if key == "tags" => tags
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
         Value::String(text) => text.clone(),
         Value::Bool(value) => value.to_string(),
         _ => String::new(),
@@ -185,6 +211,7 @@ impl Form {
                 Field::text("status", "Status", "planned", true)
                     .choice(statuses().iter().copied())
                     .with_hint(CHOICE_HINT),
+                Field::text("tags", "Tags", "", false).with_hint("optional, comma-separated"),
             ],
         );
         form.title = format!("New task in {label}");
@@ -222,6 +249,7 @@ impl Form {
                     saved("next", "Next step", false),
                     saved("desc", "Description", false).with_multiline(),
                     saved("assignee", "Assignee", false),
+                    saved("tags", "Tags", false).with_hint("optional, comma-separated"),
                     saved("acceptance", "Acceptance", false).with_multiline(),
                     Field {
                         kind: FieldKind::Disclosure,
@@ -342,7 +370,12 @@ impl Form {
     pub(in crate::tui) fn visible_field(&self, index: usize) -> bool {
         let Some(task) = &self.task else { return true };
         match task.write {
-            TaskWrite::Edit => task.more || index <= 5,
+            TaskWrite::Edit => {
+                task.more
+                    || !self.fields[..index]
+                        .iter()
+                        .any(|field| field.kind == FieldKind::Disclosure)
+            }
             TaskWrite::Status => index != 1 || self.fields[0].input.value == "closed",
             _ => true,
         }
@@ -468,6 +501,7 @@ impl Form {
 
     pub(super) fn edit_field_argument(field: &Field) -> Result<Value> {
         Ok(match (field.key.as_str(), field.input.value.as_str()) {
+            ("tags", value) => json!(value),
             ("next" | "assignee" | "position" | "pr_url", "") => Value::Null,
             ("desc" | "acceptance" | "working_revision", "") => json!(""),
             (_, "") => anyhow::bail!("{} cannot be empty", field.label),
@@ -485,13 +519,18 @@ impl Form {
         let fields = self
             .fields
             .iter()
+            .filter(|field| field.changed())
             .filter_map(|field| {
-                if field.initial == field.input.value {
-                    return None;
-                }
+                let mine = if field.key == "tags" {
+                    parse_tags(&field.input.value, true)
+                        .map(|tags| tags.join(", "))
+                        .unwrap_or_else(|_| field.input.value.clone())
+                } else {
+                    field.input.value.clone()
+                };
                 let saved = field_value(&latest, &field.key);
                 (saved != field.initial || changed.iter().any(|key| *key == field.key))
-                    .then(|| (field.label.clone(), field.input.value.clone(), saved))
+                    .then(|| (field.label.clone(), mine, saved))
             })
             .collect::<Vec<_>>();
         if fields.is_empty() {
@@ -508,6 +547,14 @@ impl Form {
     }
 
     pub(super) fn map_task_arguments(&self, args: &mut Map<String, Value>) -> Result<()> {
+        if let Some(Value::String(raw)) = args.get("tags") {
+            let tags = parse_tags(raw, self.kind != super::FormKind::TaskFilters)?;
+            if tags.is_empty() && !self.is_write(TaskWrite::Edit) {
+                args.remove("tags");
+            } else {
+                args.insert("tags".into(), json!(tags));
+            }
+        }
         let Some(task) = &self.task else {
             return Ok(());
         };

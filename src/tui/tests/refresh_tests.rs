@@ -1287,6 +1287,7 @@ fn empty_filtered_tasks_refresh_selects_first_match() {
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
     press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     control(&mut app, 's');
     assert!(
@@ -1618,6 +1619,7 @@ fn filtered_all_tasks_missing_selection_picks_first_match() {
     press(&mut app, KeyCode::Char('4'));
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     control(&mut app, 's');

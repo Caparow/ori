@@ -1,11 +1,11 @@
-import { button, CURSOR_STALE, dialogHead, el, flowMark, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, plural, STALE_RESTARTS, statusChip, taskFlow, WORK_TAB } from "/admin/dom.js";
+import { routeTags, tagPicker, button, CURSOR_STALE, dialogHead, el, flowMark, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, plural, STALE_RESTARTS, statusChip, taskFlow, WORK_TAB } from "/admin/dom.js";
 
 const MODES = Object.freeze({
   ranked: "Best match", exact: "Exact text", regex: "Pattern", semantic: "Similar meaning",
 });
-const FACETS = Object.freeze({ stype: "Type", sstatus: "Status", sfield: "Field" });
+const FACETS = Object.freeze({ stype: "Type", sstatus: "Status", sfield: "Field", stag: "Tag" });
 const FIELDS = Object.freeze({
-  title: "Titles", description: "Descriptions", requirements: "Requirements", note: "Notes",
+  title: "Titles", description: "Descriptions", requirements: "Requirements", tag: "Tags", note: "Notes",
   log: "Logs", question: "Decisions", file: "Files",
 });
 const FIELD_ARGUMENTS = Object.freeze({
@@ -40,7 +40,7 @@ const LOG_TAB = "log";
 const SHOWN = "shown";
 const HIDDEN = "hidden";
 const CLOSED_STATUS = "closed";
-const FILTER_NOUN = "type, status and field filters";
+const FILTER_NOUN = "type, status, field and tag filters";
 
 function noMatchHint(closed) {
   const clear = "clear the " + FILTER_NOUN + ".";
@@ -60,22 +60,29 @@ function searchState(route, facets) {
     scope: route.project === null || params.sscope === ALL ? ALL : PROJECT,
     mode: Object.hasOwn(MODES, params.mode) ? params.mode : RANKED,
     closed: closedState(params),
-    values: Object.fromEntries(Object.entries(facets).map(([key, options]) =>
-      [key, (params[key] ?? "").split(",").filter((value) => Object.hasOwn(options, value))])),
+    values: { stag: routeTags(params.stag), ...Object.fromEntries(Object.entries(facets).map(([key, options]) =>
+      [key, (params[key] ?? "").split(",").filter((value) => Object.hasOwn(options, value))])) },
+  };
+}
+
+function tagScope(state) {
+  return {
+    ...(state.scope === ALL ? { all: true } : { project: state.project }),
+    active_only: state.closed === HIDDEN,
+    ...(state.closed === SHOWN ? { archived: false } : {}),
   };
 }
 
 function queryArgs(state) {
-  const { stype, sstatus, sfield } = state.values;
+  const { stype, sstatus, sfield, stag } = state.values;
   const field = [...new Set(sfield.flatMap((key) => (FIELD_ARGUMENTS[key] ?? key).split(",")))];
   return {
     text: state.query.trim(), mode: state.mode, verbose: true, limit: PAGE_SIZE,
-    ...(state.scope === ALL ? { all: true } : { project: state.project }),
+    ...tagScope(state),
     ...(stype.length ? { type: stype } : {}),
     ...(sstatus.length ? { status: sstatus } : {}),
     ...(field.length ? { field } : {}),
-    active_only: state.closed === "hidden",
-    ...(state.closed === SHOWN ? { archived: false } : {}),
+    ...(stag.length ? { tag: stag } : {}),
   };
 }
 
@@ -228,6 +235,7 @@ export function openSearch(ui, host, params) {
   const facets = { stype: ui.vocabulary.kinds, sstatus: ui.vocabulary.status, sfield: FIELDS };
   let state = searchState({ ...ui.router.route(), search: params }, facets);
   let facet = null;
+  let openTags = null;
   let semanticHelp = null;
   let settings = null;
   let items = new Map();
@@ -277,7 +285,9 @@ export function openSearch(ui, host, params) {
   host.show(root, { size: SEARCH });
   function change(changes, replace) {
     const route = ui.router.route();
-    if (!ui.router.go({ ...route, search: { ...route.search, ...changes } }, { replace })) {
+    const search = { ...route.search, ...changes };
+    if (!search.stag) delete search.stag;
+    if (!ui.router.go({ ...route, search }, { replace })) {
       input.value = state.query;
     }
   }
@@ -336,7 +346,7 @@ export function openSearch(ui, host, params) {
         }));
       const chips = Object.entries(FACETS).map(([key, label]) => {
         const chosen = state.values[key];
-        const suffix = chosen.length === 1 ? facets[key][chosen[0]] : chosen.length;
+        const suffix = chosen.length === 1 ? (key === "stag" ? "#" + chosen[0] : facets[key][chosen[0]]) : chosen.length;
         return action(chosen.length ? label + ": " + suffix : label, key, () => {
           facet = facet === key ? null : key;
           drawControls();
@@ -350,7 +360,7 @@ export function openSearch(ui, host, params) {
         }, false), { "aria-pressed": String(state.closed === key) })));
       const modified = Object.values(state.values).some((values) => values.length) || state.closed !== SHOWN;
       const clear = modified ? action("Clear", "clear-filters",
-        () => change({ stype: "", sstatus: "", sfield: "", sclosed: "" }, false), { class: "link-btn" }) : null;
+        () => change({ stype: "", sstatus: "", sfield: "", stag: "", sclosed: "" }, false), { class: "link-btn" }) : null;
       const semanticInfo = semanticOff
         ? action(ico("help"), "semantic-info", () => {
           semanticHelp = !showFix;
@@ -373,11 +383,24 @@ export function openSearch(ui, host, params) {
       controls.replaceChildren(modeGroup, scope, el("div", { class: "search-filter-group" }, chips, closed, clear),
         el("div", { hidden: !showFix, class: "search-settings" }, fix));
       facetPanel.hidden = facet === null;
+      if (facet !== "stag") openTags = null;
       if (facet === null) {
         facetPanel.replaceChildren();
         return;
       }
       const selected = state.values[facet];
+      if (facet === "stag") {
+        const scope = tagScope(state);
+        const key = JSON.stringify(scope);
+        if (openTags?.key === key) {
+          openTags.picker.update(selected);
+        } else {
+          const picker = tagPicker(ui, scope, selected, tags => change({ stag: tags.join(",") }, false), true);
+          openTags = { key, picker };
+          facetPanel.replaceChildren(picker.el);
+        }
+        return;
+      }
       const options = Object.entries(facets[facet]).map(([key, label]) => {
         const pressed = selected.includes(key);
         return action(label, facet + "-" + key, () => {
@@ -400,7 +423,7 @@ export function openSearch(ui, host, params) {
       noMatchHint(state.closed),
       state.scope === PROJECT ? [" ", action("Search all projects", "expand-scope",
         () => change({ sscope: ALL }, false), { class: "link-btn" })] : null,
-      hasFilters ? [" ", action("Clear filters", "clear", () => change({ stype: "", sstatus: "", sfield: "" }, false),
+      hasFilters ? [" ", action("Clear filters", "clear", () => change({ stype: "", sstatus: "", sfield: "", stag: "" }, false),
         { class: "link-btn" })] : null);
   }
 

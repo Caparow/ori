@@ -1,5 +1,5 @@
 // Task dialog, including the Work, Decisions, Files, Log, Flow and Timeline tabs.
-import { arrangeChildren, statusOptions, factsGrid, tabVisibility, childProgress, actor, ancestorPath, budgetMeter, button, CURSOR_STALE, dialogHead, flowStateWord, disclosure, el, flowPill, fullBudgetText, ico, menu, renderMarkdown, needsInput,
+import { tagButtons, arrangeChildren, statusOptions, factsGrid, tabVisibility, childProgress, actor, ancestorPath, budgetMeter, button, CURSOR_STALE, dialogHead, flowStateWord, disclosure, el, flowPill, fullBudgetText, ico, menu, renderMarkdown, needsInput,
   operationError, plural, readContinuation, readPages, relativeTime, severityTag, statusChip, tabs, time, waitLabel, WORK_TAB, zoneLabel } from "/admin/dom.js";
 import { decisionCard, decisionDetail, decisionInspector, keepCards } from "/admin/decision.js";
 import { composer, linkSection, readLinks } from "/admin/forms.js";
@@ -569,6 +569,8 @@ export async function openTaskDialog(ui, host, ref, isActive) {
       refreshSection(details, [factsGrid([
         ["Type", ui.vocabulary.kinds[task.type]], ["Assignee", task.assignee || "Unassigned"],
         ["Revision", el("span", { class: "id", "data-revision": task.revision }, "r" + task.revision)],
+        ["Tags", tagButtons(task.tags, tag => ui.router.go({ ...ui.router.projectPage(scope.project),
+          filters: { ptag: tag } }, { replace: false }))],
         ["Created by", [actor(task.author), " ", relativeTime(ui.clock, task.created_at)]],
         ["Position", task.position], ["Git revision", task.working_revision],
         ["Severity", task.severity && severityTag(task.severity, task.severity)],

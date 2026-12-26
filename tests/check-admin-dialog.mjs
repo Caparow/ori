@@ -2722,6 +2722,22 @@ try {
   api = adminApi(fixture.port);
   await session.start();
   await cdp("Browser.grantPermissions", { origin: new URL(base).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+  const project = fixture.projects.BCN;
+  const tagged = await create(project, "Tag editor", { tags: ["auth"] });
+  await openTask(project, tagged);
+  assert.equal(await text(BODY + " .task-tag"), "#auth");
+  await actions("Edit fields");
+  const input = form("edit") + " .tag-input input";
+  await type(input, "#API");
+  await key("Enter");
+  await type(input, "Auth");
+  await submit("edit");
+  await gone(form("edit"));
+  assert.deepEqual((await api("task_show", { project, task: tagged })).tags, ["api", "auth"]);
+  await click(BODY + " .task-tag[data-task-tag=api]");
+  await gone(MODAL);
+  await ready(taskRow(tagged));
+  assert.equal((await route()).ptag, "api");
   await forEachLayout(async (layout) => {
     await workAndDecisions(layout);
     await noteAndLogViews();

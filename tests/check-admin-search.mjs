@@ -138,6 +138,7 @@ async function seedFields(fixture, api) {
   const scope = { project: project(fixture), author: OWNER };
   const { id: task } = await api("task_add", {
     ...scope, type: "task", status: "planned",
+    tags: ["api", "harbourtag"],
     title: "Éléments " + PHRASE + " for the harbour beacon release", desc: "Résumé " + PHRASE,
   });
   await api("task_note", { ...scope, task, text: "前文 " + PHRASE });
@@ -195,7 +196,7 @@ async function searchGeometry(width) {
   const [queryBox] = await session.rects(wrap);
   const [scopeBox] = await session.rects(options + " .search-mode-group");
   assert(scopeBox && Math.abs(queryBox.left - scopeBox.left) <= 1);
-  for (const [selector, countExpected, height] of [[".seg:not(.search-modes)", 2, 28], [".filter-chip", 3, 28],
+  for (const [selector, countExpected, height] of [[".seg:not(.search-modes)", 2, 28], [".filter-chip", 4, 28],
     [".search-semantic-info", 1, 28]]) {
     const controls = options + " " + selector;
     assert.equal(await count(controls), countExpected);
@@ -758,7 +759,7 @@ async function unavailableSources(fixture, api) {
 const CLOSED_PHRASE = "Quillfeather";
 const SHIFT = 8;
 const NO_MATCH = "zzqxnomatch";
-const FILTER_NOUN = "type, status and field filters";
+const FILTER_NOUN = "type, status, field and tag filters";
 const NO_MATCH_HINTS = Object.freeze({
   hidden: "Try Show closed or Show archived, or clear the " + FILTER_NOUN + ".",
   shown: "Try Show archived or clear the " + FILTER_NOUN + ".",
@@ -983,6 +984,33 @@ try {
   const api = adminApi(fixture.port);
   const task = await seedFields(fixture, api);
   await session.start();
+  await navigate(url(fixture, { project: project(fixture), search: "harbourtag", stag: "#HARBOURTAG", sfield: "tag" }));
+  await idle();
+  assert.equal(await text(control("stag")), "Tag: #harbourtag");
+  assert.equal(await text(control("sfield")), "Field: Tags");
+  const snippet = group(project(fixture), task) + " [data-field=tag]";
+  await ready(snippet + " mark");
+  assert.equal(await text(snippet + " b"), "Tags");
+  await click(control("stag"));
+  await contains(SEARCH, "Matches all selected tags");
+  await ready(control("stag-api"));
+  await evaluate(`document.querySelector(${js(control("stag-api"))}).focus()`);
+  await querySent(() => key("Enter"), { tag: ["api", "harbourtag"] });
+  assert(await focused(control("stag-api")), "Toggling a tag keeps keyboard focus in the picker");
+  assert.equal(await pressed(control("stag-api")), "true");
+  const partial = await evaluate(`(async () => {
+    const {tagPicker} = await import("/admin/dom.js");
+    const api = {call: async () => ({items: [], unavailable: [{project: "offline", error: {message: "offline"}}]})};
+    const picker = tagPicker({api}, {all:true}, ["api"], () => {}, true);
+    await Promise.resolve();
+    return picker.el.textContent;
+  })()`);
+  assert.match(partial, /Unavailable projects: 1/);
+  assert.doesNotMatch(partial, /#api \(0\)|No tags in this view/);
+  assert.equal(await text(control("stag")), "Tag: 2");
+  await click(control("clear-filters"));
+  await idle();
+  assert.equal(await evaluate("new URL(location.href).searchParams.has(\"stag\")"), false);
   await scrollAfterSearch(fixture);
   await forEachLayout(async ({ width }) => {
     await openingAndChips(fixture, task, width);

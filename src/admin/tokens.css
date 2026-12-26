@@ -98,3 +98,14 @@
 :root[data-theme="light"]{color-scheme:light}
 :root[data-theme="dark"]{color-scheme:dark}
 @media (max-width:760px){:root{--page-px:14px}}
+
+.task-tags,.tag-picker{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;min-width:0}
+.task-tag{display:inline-block;max-width:100%;height:22px;padding:0 7px;border-radius:var(--r-md);font:var(--w-medium) var(--text-xs)/1 var(--mono);background:var(--raised);border:1px solid var(--line);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task-tag[hidden]{display:none}
+.task-tag .tag-prefix{color:var(--faint);font:inherit}
+button.task-tag:hover,.task-tag[aria-pressed=true]{border-color:var(--control-line-hover);color:var(--ink)}
+.task-tag[aria-pressed=true]{box-shadow:inset 0 0 0 1px currentColor}
+.tag-picker .task-tags{width:100%}
+.tag-picker .ctrl-input{max-width:100%}
+.facts-grid>div:has(.task-tags){grid-column:1/-1}
+@media(max-width:520px){button.task-tag,.tag-picker .ctrl-input{min-height:var(--ctrl-h-touch)}}

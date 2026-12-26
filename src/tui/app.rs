@@ -516,6 +516,7 @@ pub(super) struct App {
     draft_request: Option<(u64, DraftRead)>,
     pub time: LocalTime,
     timeline_details: Option<Value>,
+    pub timeline_detail_max: u16,
     pub timeline_restarted: bool,
     actions: Option<usize>,
     action_target: Option<task_write::TaskTarget>,
@@ -577,6 +578,16 @@ pub(super) use navigation::{
     NEEDS_SECTIONS, event_author, event_detail, event_name, event_target, history_row,
     status_event_target, timed_event, timeline_action,
 };
+pub(super) fn tag_text(tags: &Value) -> String {
+    tags.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|tag| format!("#{tag}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(super) fn unavailable_sources(count: u64) -> String {
     format!("Unavailable sources: {count}")
 }
@@ -680,6 +691,7 @@ impl App {
             draft_request: None,
             time: LocalTime::new(zone),
             timeline_details: None,
+            timeline_detail_max: 0,
             timeline_restarted: false,
             actions: None,
             action_target: None,
@@ -2013,7 +2025,7 @@ impl App {
         }
     }
 
-    fn selected_timeline_details(&self) -> bool {
+    pub(super) fn selected_timeline_details(&self) -> bool {
         self.rows
             .get(self.loc.index)
             .is_some_and(|row| self.timeline_details(row))
@@ -2054,6 +2066,8 @@ impl App {
     }
 
     pub fn toggle_timeline_details(&mut self) {
+        self.scroll = 0;
+        self.timeline_detail_max = 0;
         if let Some(row) = self.rows.get(self.loc.index) {
             self.timeline_details = (!self.timeline_details(row)).then(|| list_identity(row));
         }

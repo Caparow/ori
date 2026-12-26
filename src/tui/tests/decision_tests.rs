@@ -2002,3 +2002,30 @@ mod decision_rows {
         assert!(!all.contains("1 decisions"), "{all}");
     }
 }
+
+#[test]
+fn tags_on_short_decision_cards_leave_context_and_scroll_every_label() {
+    let mut app = answered_options();
+    let tags = (0..16)
+        .map(|i| format!("{i:02}{}", "a".repeat(46)))
+        .collect::<Vec<_>>();
+    app.loc.owner["tags"] = json!(tags);
+    app.loc.owner["desc"] = json!("Read this context");
+    let card = render(&mut app, 80, 18).0;
+    assert!(
+        card.contains("Read this context") && card.contains("whole context"),
+        "{card}"
+    );
+    press(&mut app, KeyCode::Char('+'));
+    assert!(app.decision_expanded);
+    respond(&mut app, json!("Read this context"));
+    let mut seen = render(&mut app, 80, 18).0;
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Down);
+        seen.push_str(&render(&mut app, 80, 18).0);
+    }
+    assert!(seen.contains("Read this context"));
+    for tag in tags {
+        assert!(seen.contains(&tag), "missing {tag}");
+    }
+}

@@ -25,9 +25,9 @@ const COUNT_TITLES = Object.freeze({
   projects: "registered projects",
 });
 const PROJECT_TABS = Object.freeze(["tasks", "decisions", "timeline", "files"]);
-const FILTER_KEYS = Object.freeze(["filter", "q", "ptype", "pstatus", "pflow", "proot", "scope", "types", "period", "since", "until", "tl_task", "tl_project",
-  "wfilter", "wq", "wtype", "wstatus", "wflow", "wroot", "fstate", "pfilter"]);
-const SEARCH_KEYS = Object.freeze(["search", "sscope", "mode", "stype", "sstatus", "sfield", "sclosed"]);
+const FILTER_KEYS = Object.freeze(["filter", "q", "ptype", "pstatus", "pflow", "ptag", "proot", "scope", "types", "period", "since", "until", "tl_task", "tl_project",
+  "wfilter", "wq", "wtype", "wstatus", "wflow", "wtag", "wroot", "fstate", "pfilter"]);
+const SEARCH_KEYS = Object.freeze(["search", "sscope", "mode", "stype", "sstatus", "sfield", "stag", "sclosed"]);
 const VIEW_MEMORY_KEYS = Object.freeze(["selection", "expanded", "pages"]);
 const SHELL_MEMORY_KEYS = Object.freeze(["scroll", "focus"]);
 const OVERVIEW_LIMIT = 100;
@@ -1358,7 +1358,7 @@ export function boot(window) {
     { key: "k", scope: listPosition, run: (event, { items, index }) => items[index - 1]?.focus() },
   ];
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && document.querySelector(".flow-hint:popover-open")) return;
+    if (event.key === "Escape" && document.querySelector(".flow-hint:popover-open, .tag-popover:popover-open")) return;
     if (state.sheet && event.key === "Tab") {
       const controls = focusableControls(sidebar);
       const last = controls.at(-1);

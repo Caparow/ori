@@ -1786,6 +1786,8 @@ fn task_preview(input: &PreviewInput, facts: &mut Facts) -> ViewPreview {
         );
     }
     facts.text("assignee", field("assignee"), Role::Text);
+    let tags = detail.get("tags").unwrap_or(&row["tags"]);
+    facts.text("tags", crate::tui::app::tag_text(tags), Role::Ident);
     if detail["needs_input"] == true || row["needs_input"] == true {
         facts.text("needs input", "Yes".into(), Role::Needs);
     }
@@ -1984,10 +1986,13 @@ fn previews(
         let value_width = usize::from(body.width).saturating_sub(left).max(1);
         if let [span] = fact.spans.as_slice() {
             let indent = " ".repeat(left);
-            for (index, text) in help_label_lines(&clean(&span.content), value_width)
-                .into_iter()
-                .enumerate()
-            {
+            let mut wrapped = help_label_lines(&clean(&span.content), value_width);
+            if fact.label == "tags" && wrapped.len() > 2 {
+                wrapped.truncate(2);
+                wrapped[1].push('…');
+                wrapped[1] = tree::summary_line(&wrapped[1], value_width as u16);
+            }
+            for (index, text) in wrapped.into_iter().enumerate() {
                 lines.push(Line::from(vec![
                     styled(
                         if index == 0 {

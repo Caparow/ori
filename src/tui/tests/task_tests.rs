@@ -2394,3 +2394,24 @@ fn more_in_decisions_row_is_navigable_and_opens_decisions_tab() {
     );
     assert_eq!(app.inspector.as_ref().unwrap().tab, app::TaskTab::Decisions);
 }
+
+#[test]
+fn tags_create_inspector_details_before_acceptance() {
+    for kind in ["task", "decision"] {
+        let mut app = ready();
+        app.rows[0]["type"] = json!(kind);
+        app.open().unwrap();
+        let record = json!({"id":"T1","title":"Details test","project":PROJECT,
+            "status":"planned","type":kind,"tags":["api","auth"],"acceptance":"Check the labels"});
+        if kind == "decision" {
+            respond(&mut app, record);
+        } else {
+            respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+        }
+        let screen = render(&mut app, 80, 23).0;
+        assert!(screen.contains("#api #auth"), "{screen}");
+        if kind == "task" {
+            assert!(screen.find("Tags").unwrap() < screen.find("Acceptance").unwrap());
+        }
+    }
+}

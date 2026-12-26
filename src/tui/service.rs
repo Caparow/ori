@@ -21,6 +21,7 @@ pub(super) enum Query {
         needs_you: bool,
     },
     Settings,
+    TaskTags(Map<String, Value>),
     WorkspaceTasks(Map<String, Value>),
     ProjectPage(String),
     RowPreview {
@@ -164,6 +165,9 @@ pub(super) async fn worker(
                 match request {
                     Query::Overview { needs_you } => {
                         Ok(Reply::Overview(overview(&client, needs_you).await?))
+                    }
+                    Query::TaskTags(args) => {
+                        Ok(Reply::Data(client.operation("task_tags", args).await?))
                     }
                     Query::WorkspaceTasks(args) => {
                         Ok(Reply::Data(all_items(&client, "task_list", args).await?))
@@ -618,6 +622,12 @@ async fn mark_tree_context(
             || contains(&row["id"])
             || contains(&row["title"])
             || contains(&row["desc"])
+            || row["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|tag| format!("#{tag}").contains(&needle))
         {
             continue;
         }
@@ -954,6 +964,7 @@ pub(super) fn validate_operation(name: &str, data: &Value) -> Result<()> {
     if matches!(
         name,
         "task_list"
+            | "task_tags"
             | "task_decisions"
             | "task_links"
             | "flow_list"
@@ -1495,7 +1506,8 @@ mod tests {
             {"project":"/beacon","id":"BCN-M-4","has_children":true},
             {"project":"/beacon","id":"BCN-D-7","has_children":false},
             {"project":"/beacon","id":"BCN-T-8","has_children":true,"title":"Lantern"},
-            {"project":"/beacon","id":"BCN-T-9","has_children":true,"desc":"Lantern"}
+            {"project":"/beacon","id":"BCN-T-9","has_children":true,"desc":"Lantern"},
+            {"project":"/beacon","id":"BCN-T-10","has_children":true,"tags":["lantern"]}
         ]});
         mark_tree_context(&Client, &mut page, "lantern")
             .await

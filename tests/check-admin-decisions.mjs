@@ -2074,6 +2074,19 @@ try {
   const api = adminApi(fixture.port);
   const empty = await startEmpty();
   await session.start();
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.decisions[0];
+  await api("task_update", { project, task, tags: ["stakeholder"], author: OWNER });
+  await navigate(address(base, { view: "decisions" }));
+  const decision = card(project, task);
+  await ready(decision);
+  assert.equal(await text(decision + " .task-tag"), "#stakeholder");
+  await click(decision + " .task-tag");
+  await ready(MODAL + " [data-dialog=search]");
+  const query = (k) => evaluate("new URL(location.href).searchParams.get(" + js(k) + ")");
+  assert.deepEqual(await Promise.all(["project", "sscope", "stag", "search"].map(query)),
+    [project, "project", "stakeholder", "stakeholder"]);
+  await api("task_update", { project, task, tags: [], author: OWNER });
   await taskDecisionRedirect(base, fixture);
   await progressPages(base, api, fixture);
   await draftHistory(base, fixture);

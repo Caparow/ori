@@ -1,6 +1,6 @@
 // Workspace views share the shell's project and flow overview.
-import { budgetSummary, el, flowPill, focusControl, ico, INPUT_DEBOUNCE_MS, inputWithClear, pageHead, plural, projectReadErrors, readLeadingPages, queueRow, relativeTime, unavailableMark, unavailableProjects, collapsesReadErrors, stateCounts, statusOptions, waitLabel, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
-import { maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
+import { routeTags, toggleTag, budgetSummary, el, flowPill, focusControl, ico, INPUT_DEBOUNCE_MS, inputWithClear, pageHead, plural, projectReadErrors, readLeadingPages, queueRow, relativeTime, unavailableMark, unavailableProjects, collapsesReadErrors, stateCounts, statusOptions, waitLabel, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
+import { treeTagFilter, watchTreeTags, maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
 
 const TASKS = "tasks";
 const FLOWS = "flows";
@@ -11,7 +11,7 @@ const CLOSED = "closed";
 const ACTIVE = "active";
 const DECISION = "decision";
 const PAGE_LIMIT = 50;
-const FILTER_PLACEHOLDER = "Filter by ID, title, description, requirements or notes";
+const FILTER_PLACEHOLDER = "Filter by ID, title, description, requirements, tags or notes";
 const TASK_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
 const TASK_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
 /** The flow segments: the served state words between the two aggregates. */
@@ -73,6 +73,7 @@ function taskFilters(ui, route) {
     type: f.wtype === DECISION ? "" : choice(f.wtype, ui.vocabulary.kinds, ""),
     status: choice(f.wstatus, ui.vocabulary.status, ""),
     flow: choice(f.wflow, FLOW_ORDER, ""),
+    tags: routeTags(f.wtag),
     roots: f.wroot === "1",
   };
 }
@@ -84,12 +85,12 @@ function readCollapsed(storage) {
 
 function groupCountText(filters, count, incomplete) {
   if (filters.text.trim() || incomplete) return count + SHOWN;
-  if (filters.type || filters.status || filters.flow || filters.roots) return count + " matching";
+  if (filters.type || filters.status || filters.flow || filters.tags.length || filters.roots) return count + " matching";
   return count === 1 ? "1 task" : count + " tasks";
 }
 
 function treeContext(filters) {
-  return !filters.roots && Boolean(filters.type || filters.status || filters.flow);
+  return !filters.roots && Boolean(filters.type || filters.status || filters.flow || filters.tags.length);
 }
 
 async function taskPages(ui, filters, count) {
@@ -100,6 +101,7 @@ async function taskPages(ui, filters, count) {
     ...filters.type ? { type: filters.type } : {},
     ...filters.status ? { status: filters.status } : {},
     ...filters.flow ? { flow_state: filters.flow } : {},
+    ...filters.tags.length ? { tag: filters.tags } : {},
     ...filters.roots ? { root: true } : {},
     ...treeContext(filters) ? { tree_context: true } : {},
   };
@@ -115,6 +117,7 @@ async function taskPages(ui, filters, count) {
 
 export function mountTasks(ui, root, route) {
   const win = root.ownerDocument.defaultView;
+  const unwatchTags = watchTreeTags(root);
   let filters = taskFilters(ui, route);
   let pages = 1;
   let selection = null;
@@ -183,7 +186,7 @@ export function mountTasks(ui, root, route) {
   const clear = () => {
     const current = ui.router.route();
     const next = { ...current.filters };
-    for (const key of ["wfilter", "wq", "wtype", "wstatus", "wflow", "wroot"]) delete next[key];
+    for (const key of ["wfilter", "wq", "wtype", "wstatus", "wflow", "wtag", "wroot"]) delete next[key];
     if (Object.keys(next).length === Object.keys(current.filters).length) return;
     invalidate();
     if (ui.router.go({ ...current, filters: next }, { replace: false })) focusControl(root, "workspace-task-text");
@@ -194,6 +197,8 @@ export function mountTasks(ui, root, route) {
     select("Status", "wstatus", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary)), filters.status),
     select("Type", "wtype", "All types", type, filters.type),
     select("Flow", "wflow", "Any flow", flow, filters.flow),
+    treeTagFilter(ui, { all: true, view: TASK_VIEWS[filters.view] }, filters.tags, FOCUS_PREFIX + "wtag:",
+      tags => changeFilter("wtag", tags.join(","), "")),
     el("button", { type: "button", class: "filter-chip", "data-focus": FOCUS_PREFIX + "wroot:",
       "aria-pressed": String(filters.roots), onClick: () => changeFilter("wroot", filters.roots ? "" : "1", ""),
     }, "Top-level only"), clearControl);
@@ -225,7 +230,7 @@ export function mountTasks(ui, root, route) {
   }
 
   function showClear() {
-    clearControl.hidden = !(filters.view !== OPEN || filters.text || filters.type || filters.status || filters.flow || filters.roots);
+    clearControl.hidden = !(filters.view !== OPEN || filters.text || filters.type || filters.status || filters.flow || filters.tags.length || filters.roots);
   }
 
   function forcedOpen() {
@@ -330,6 +335,7 @@ export function mountTasks(ui, root, route) {
           ...row, has_children: !filters.roots && row.has_children, parent: filters.roots ? null : row.parent,
         })), {
           project, expanded, selection: selection && selection.project === project ? selection.id : null,
+          onTagClick: tag => changeFilter("wtag", toggleTag(filters.tags, tag).join(","), ""),
           onActivate: (row, action) => onActivate(project, expanded, row, action),
         }));
       const toggle = groupToggle(project, name, treeEl.id, treeEl);
@@ -341,7 +347,7 @@ export function mountTasks(ui, root, route) {
     });
     const more = loaded.cursor !== null;
     if (!matches && !more) {
-      parts.push(el("div", { class: "empty-tree" }, !(filters.text || filters.type || filters.status || filters.flow || filters.roots) ?
+      parts.push(el("div", { class: "empty-tree" }, !(filters.text || filters.type || filters.status || filters.flow || filters.tags.length || filters.roots) ?
         [el("div", { class: "empty-title" }, NO_TASKS), el("div", { class: "empty-hint" }, NO_TASKS_HINT)] : [NO_MATCHES, " ", clearButton()]));
     }
     groups.replaceChildren(...parts);
@@ -358,7 +364,7 @@ export function mountTasks(ui, root, route) {
   return {
     update(next) {
       const incoming = taskFilters(ui, next);
-      if (Object.keys(incoming).some((key) => key !== "text" && incoming[key] !== filters[key])) {
+      if (Object.keys(incoming).some((key) => key !== "text" && String(incoming[key]) !== String(filters[key]))) {
         invalidate();
         return false;
       }
@@ -405,6 +411,7 @@ export function mountTasks(ui, root, route) {
       remembered = null;
     },
     dispose() {
+      unwatchTags();
       disposed = true;
       invalidate();
       root.replaceChildren();

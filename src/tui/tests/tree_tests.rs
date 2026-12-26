@@ -750,6 +750,7 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
     press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
     for _ in 0..3 {
         press(&mut app, KeyCode::Right);
     }
@@ -778,13 +779,13 @@ fn project_text_filter_dims_context_and_x_clears_both_task_pages() {
 }
 
 #[test]
-fn the_project_task_filters_form_has_text_and_the_four_filters_and_filters_the_project() {
+fn the_project_task_filters_form_has_text_tags_and_four_choices() {
     let mut app = ready();
     app.project(PROJECT.to_owned());
     respond(&mut app, json!({"items":[]}));
     press(&mut app, KeyCode::Char('f'));
     let screen = render(&mut app, 100, 30).0;
-    for label in ["Text", "Type", "Status", "Flow", "Level"] {
+    for label in ["Text", "Tags", "Type", "Status", "Flow", "Level"] {
         assert!(screen.contains(label), "{label}\n{screen}");
     }
     assert!(
@@ -792,6 +793,7 @@ fn the_project_task_filters_form_has_text_and_the_four_filters_and_filters_the_p
         "{screen}"
     );
     paste(&mut app, "lamp");
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     control(&mut app, 's');

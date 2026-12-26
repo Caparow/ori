@@ -56,7 +56,26 @@ export function statusSentence(ui, item) {
   return from ? "changed status from " + from + " to " + to + " on" : "changed status to " + to + " on";
 }
 
+function tagVerb(item) {
+  const added = item.tags_added ?? [];
+  const removed = item.tags_removed ?? [];
+  if (!added.length && !removed.length) return null;
+  if (Object.keys(item.patch ?? {}).length) return "edited";
+  const preview = (tags, prefix, limit) => tags.slice(0, limit).map(tag => prefix + "#" + tag).join(", ") +
+    (tags.length > limit ? " +" + (tags.length - limit) + " more" : "");
+  if (added.length && removed.length) {
+    return "updated tags (" + preview(added, "+", 2) + ", " + preview(removed, "-", 2) + ") on";
+  }
+  const tags = added.length ? added : removed;
+  return (added.length ? "added " : "removed ") + (tags.length === 1 ? "tag " : "tags ") +
+    preview(tags, "", 3) + (added.length ? " on" : " from");
+}
+
 function eventVerb(ui, item) {
+  if (item.type === "updated") {
+    const edit = tagVerb(item);
+    if (edit) return edit;
+  }
   const { eventVerbs, decisionEventVerbs, ownerEventVerbs } = ui.vocabulary;
   const verb = (item.author?.kind === "owner" ? ownerEventVerbs[item.type] : undefined)
     ?? (item.task_type === DECISION ? decisionEventVerbs[item.type] : undefined)
@@ -106,6 +125,8 @@ function eventDetails(ui, item) {
     "Previous status": item.previous_status,
     "Previous disposition": item.previous_disposition,
     "New status": item.new_status,
+    "Tags added": item.tags_added?.map(tag => "#" + tag).join(" ") || null,
+    "Tags removed": item.tags_removed?.map(tag => "#" + tag).join(" ") || null,
   };
   const project = ui.projects.name(item.project);
   const details = disclosure([ico("chevronRight"), el("span", { class: "timeline-project", title: "Ledger details for " + project },

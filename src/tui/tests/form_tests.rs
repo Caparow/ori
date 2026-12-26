@@ -1073,7 +1073,7 @@ fn task_write_forms_fit_the_design_sizes_with_design_focus_styles() {
             );
         }
         if write == TaskWrite::Edit {
-            for _ in 0..5 {
+            for _ in 0..6 {
                 press(&mut app, KeyCode::Tab);
             }
             let screen = render(&mut app, 80, 24).0;
@@ -1609,4 +1609,97 @@ fn new_task_project_choice_keeps_the_distinguishing_path_suffix() {
     control(&mut app, 's');
     let (_, args) = take_tool(&mut app, "task_add");
     assert_eq!(args["project"], second);
+}
+
+#[test]
+fn tags_in_create_edit_conflicts_and_task_filters() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('N'));
+    let Mode::Form(create) = &mut app.mode else {
+        panic!()
+    };
+    create.fields[1].input.value = "Tagged".into();
+    assert_eq!(create.fields.last().unwrap().key, "tags");
+    create.fields.last_mut().unwrap().input.value = "#AUTH, api, auth".into();
+    assert_eq!(create.arguments().unwrap()["tags"], json!(["api", "auth"]));
+    for bad in [
+        "##api".to_owned(),
+        (0..17).map(|i| i.to_string()).collect::<Vec<_>>().join(","),
+    ] {
+        create.fields.last_mut().unwrap().input.value = bad;
+        assert!(create.arguments().is_err());
+    }
+    let mut app = ready();
+    app.rows[0]["tags"] = json!(["api", "auth"]);
+    edit_selected(&mut app);
+    let full = app.selected();
+    respond_to_edit(&mut app, full);
+    let Mode::Form(edit) = &mut app.mode else {
+        panic!()
+    };
+    let index = edit.fields.iter().position(|f| f.key == "tags").unwrap();
+    assert_eq!(edit.fields[index].input.value, "api, auth");
+    edit.fields[index].input.value = "#AUTH, Api".into();
+    assert!(!edit.arguments().unwrap().contains_key("tags"));
+    edit.fields[index].input.value.clear();
+    assert_eq!(edit.arguments().unwrap()["tags"], json!([]));
+    edit.fields[index].input.value = "#Web, QA".into();
+    assert!(edit.open_conflict(
+        json!({"tags":["old","saved"]}),
+        "writer".into(),
+        &[json!("tags")]
+    ));
+    assert_eq!(
+        edit.conflict().unwrap().fields,
+        [("Tags".into(), "qa, web".into(), "old, saved".into())]
+    );
+
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "#Auth, API, auth");
+    control(&mut app, 's');
+    let (_, args) = take_tool(&mut app, "task_list");
+    assert_eq!(args["tag"], json!(["api", "auth"]));
+    assert_eq!(args["tree_context"], true);
+    assert!(render(&mut app, 160, 36).0.contains("tags:api,auth"));
+}
+
+#[test]
+fn tags_reload_keeps_only_real_edits_and_never_writes_back_old_spelling() {
+    for draft in ["#AUTH, Api", "#docs", "##invalid"] {
+        let mut app = ready();
+        app.rows[0]["tags"] = json!(["api", "auth"]);
+        let mut record = app.selected();
+        edit_selected(&mut app);
+        respond_to_edit(&mut app, record.clone());
+        let Mode::Form(edit) = &mut app.mode else {
+            panic!()
+        };
+        let index = edit.fields.iter().position(|f| f.key == "tags").unwrap();
+        edit.fields[index].input = form::Editor::from(draft);
+        let changed = draft != "#AUTH, Api";
+        assert_eq!(edit.dirty(), changed);
+        edit.fields[0].input = form::Editor::from("New title");
+        app.deferred = Some("Tags changed elsewhere".into());
+        control(&mut app, 'r');
+        let (request, _) = take_tool(&mut app, "task_show");
+        record["tags"] = json!(["web"]);
+        record["revision"] = json!(5);
+        app.accept(request, Ok(Reply::Data(record)));
+        let Mode::Form(edit) = &app.mode else {
+            panic!()
+        };
+        assert_eq!(
+            edit.fields[index].input.value,
+            if changed { draft } else { "web" }
+        );
+        if !changed {
+            control(&mut app, 's');
+            let (_, args) = take_tool(&mut app, "task_update");
+            assert_eq!(args["title"], "New title");
+            assert_eq!(args["if_revision"], 5);
+            assert!(args.get("tags").is_none());
+        }
+    }
 }

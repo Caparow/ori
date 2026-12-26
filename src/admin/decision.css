@@ -80,3 +80,4 @@
 .decision-history li:first-child{border-top:0}
 .decision-history time{font-size:var(--text-compact);color:var(--faint);white-space:nowrap}
 .decision-history .what{grid-column:1/-1;white-space:pre-wrap}
+.decision-head>.task-tags{grid-column:1;margin-block:4px}

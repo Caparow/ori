@@ -1,5 +1,5 @@
 // Forms opened in the modal host.
-import { ACTIVE_STATES, actor, arrangeChildren, bindSubmitShortcut, button, copyText, plural, dialogHead, el, operationError, OWNER_AUTHOR, readContinuation, readPages, statusChip, submissionKey } from "/admin/dom.js";
+import { parseTagList, formatTagPill, ACTIVE_STATES, actor, arrangeChildren, bindSubmitShortcut, button, copyText, plural, dialogHead, el, operationError, OWNER_AUTHOR, readContinuation, readPages, statusChip, submissionKey } from "/admin/dom.js";
 
 /** Every form kind of plan 2.1 "Dialogs and flows"; the router accepts form= only from this list. */
 export const FORM_KINDS = Object.freeze(["register", "new-task", "subtask", "edit", "move", "archive", "link",
@@ -135,12 +135,81 @@ async function readEditable(ui, scope) {
   return task;
 }
 
+function tagEditor(ui, project, selector = null) {
+  const list = el("datalist", { id: "project-tags" });
+  const input = el("input", { "aria-label": "Tags", list: list.id, autocomplete: "off", placeholder: "Add a tag" });
+  const chips = el("div", { class: "tag-input" }, input);
+  const control = el("div", { class: "field wide" }, el("span", {}, "Tags"), chips, list);
+  let committed = [];
+  const values = () => parseTagList([...committed, input.value].join(","), true);
+  const validate = () => {
+    try {
+      values();
+      input.setCustomValidity("");
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      input.setCustomValidity(error.message);
+    }
+  };
+  function populate(tags) {
+    committed = tags;
+    input.value = "";
+    input.setCustomValidity("");
+    chips.replaceChildren(...tags.map(tag => formatTagPill(tag, {
+      "aria-label": "Remove #" + tag, onClick: () => remove(tag),
+    }, " ×")), input);
+  }
+  function remove(tag) {
+    const pending = input.value;
+    populate(committed.filter(value => value !== tag));
+    input.value = pending;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }
+  function commit() {
+    validate();
+    if (!input.reportValidity()) return;
+    populate(values());
+    input.focus();
+  }
+  input.addEventListener("input", event => {
+    validate();
+    if (!event.isComposing && /[,\s]/.test(input.value)) commit();
+  });
+  input.addEventListener("keydown", event => {
+    if (event.isComposing || event.metaKey || event.ctrlKey || input.readOnly) return;
+    if (["Enter", ",", " "].includes(event.key)) {
+      event.preventDefault();
+      commit();
+    } else if (event.key === "Backspace" && !input.value && committed.length) {
+      event.preventDefault();
+      remove(committed.at(-1));
+    }
+  });
+  async function suggest() {
+    const path = selector?.value ?? project;
+    list.replaceChildren();
+    if (!path) return;
+    try {
+      const { items } = await ui.api.call("task_tags", { project: path, view: "all" });
+      if (path === (selector?.value ?? project)) list.replaceChildren(...items.map(({ tag }) => el("option", { value: tag })));
+    } catch (error) {
+      if (!ui.api.isError(error, null)) throw error;
+      ui.toast("Ori could not load tag suggestions. You can still enter tags.");
+    }
+  }
+  selector?.addEventListener("change", suggest);
+  suggest();
+  return { el: control, values, populate };
+}
+
 function createTask(ui, scope, task) {
   const type = select("type", TASK_TYPES.map((key) => [key, ui.vocabulary.kinds[key]]));
   if (task !== null) type.value = "sub_task";
   const status = select("status", ACTIVE_STATES.map((key) => [key, ui.vocabulary.status[key]]));
   const project = task === null ? select("project", ui.projects.paths().map((path) => [path, ui.projects.name(path)])) : null;
   if (project && scope.project) project.value = scope.project;
+  const tags = tagEditor(ui, scope.project, project);
   const options = optionEditor();
   options.el.hidden = true;
   const title = field("Title", el("input", { name: "title", placeholder: "What needs to happen", required: true, autofocus: true }), true);
@@ -159,12 +228,14 @@ function createTask(ui, scope, task) {
       project ? field("Project", project, true) : el("p", { class: "wide muted" }, "Under " + task.title),
       title,
       field("Type", type, false), field("Status", status, false), options.el,
-      field("Description", el("textarea", { name: "desc", rows: 3 }), true),
+      field("Description", el("textarea", { name: "desc", rows: 3 }), true), tags.el,
       el("p", { class: "wide form-note" },
         "Recorded as created by you. Agents add their name and session when they create tasks over MCP.")),
     save(data, write) {
       const desc = data.get("desc");
+      const labels = tags.values();
       return write("task_add", { project: project === null ? scope.project : data.get("project"), title: data.get("title").trim(), type: data.get("type"),
+        ...(labels.length ? { tags: labels } : {}),
         ...status.disabled ? { options: options.values() } : { status: data.get("status") }, ...(desc ? { desc } : {}), ...(task === null ? {} : { parent: task.id }) });
     },
   };
@@ -210,11 +281,13 @@ function edit(ui, scope, task) {
     ui.vocabulary.kinds[task.type]), el("small", {}, "Set when the task was created"));
   const finding = FINDING_TYPES.includes(task.type);
   const options = task.type === "decision" ? optionEditor() : null;
+  const tags = tagEditor(ui, scope.project);
   const body = el("div", { class: "form-grid" },
     field(options ? "Question" : "Title", title, true),
     field(options ? "Context" : "Description", el("textarea", { name: "desc", rows: 4 }), true),
-    options ? options.el : [
+    options ? [options.el, tags.el] : [
       field("Next step", input("next", "What should happen next"), true), field("Assignee", input("assignee", null), false), type,
+      tags.el,
       field("Acceptance", input("acceptance", "How we know it is done"), true),
       finding ? [
         field("Severity", select("severity", [["", "Unspecified"], ...["low", "medium", "high", "critical"].map((key) => [key, key[0].toUpperCase() + key.slice(1)])]), false),
@@ -235,6 +308,7 @@ function edit(ui, scope, task) {
     baseline = source;
     revision.textContent = "r" + baseline.revision;
     if (options) options.populate(source.options);
+    tags.populate(source.tags);
     retry = null;
     loaded = new Map();
     for (const control of body.querySelectorAll("[name]")) {
@@ -248,6 +322,8 @@ function edit(ui, scope, task) {
     refusal: "Ori did not save changes to " + task.id + ".",
     async save(data, write, form, draft) {
       const patch = {};
+      const labels = tags.values();
+      if (labels.join() !== baseline.tags.join()) patch.tags = labels;
       for (const [key, value] of data) {
         if (value === loaded.get(key) || (key === "severity" && value === "")) continue;
         if (key === "evidence" && !value.trim()) continue;
@@ -276,6 +352,7 @@ function edit(ui, scope, task) {
           if (!ui.api.isError(error, CONFLICT) || !Number.isInteger(error.detail?.current_revision)) throw error;
           const latest = await readEditable(ui, scope);
           const display = (value) => Array.isArray(value) ? JSON.stringify(value) : value;
+          const comparison = (key, value) => key === "tags" ? value.join(", ") || "—" : String(display(value) ?? "—");
           const overlaps = Object.keys(patch).filter((key) => {
             const saved = display(latest[key] ?? "");
             return saved !== display(baseline[key] ?? "") && saved !== display(patch[key] ?? "") &&
@@ -291,8 +368,8 @@ function edit(ui, scope, task) {
             el("b", {}, actor(events[0]?.author), " changed this task while you were editing."),
             el("table", { class: "form-comparison" }, el("thead", {}, el("tr", {}, ["Field", "Yours", "Now saved"].map((name) => el("th", { scope: "col" }, name)))),
               el("tbody", {}, overlaps.map((key) => el("tr", {},
-                el("td", {}, key === "options" ? "Options" : body.querySelector('[name="' + key + '"]').labels[0].firstElementChild.textContent),
-                el("td", {}, String(display(patch[key]) ?? "—")), el("td", {}, String(display(latest[key]) ?? "—")))))),
+                el("td", {}, key === "tags" ? "Tags" : key === "options" ? "Options" : body.querySelector('[name="' + key + '"]').labels[0].firstElementChild.textContent),
+                el("td", {}, comparison(key, patch[key])), el("td", {}, comparison(key, latest[key])))))),
             el("div", { class: "form-buttons" },
               button("Use saved (Ctrl+R)", () => {
                 if (form.getAttribute("aria-busy") === "true") return;

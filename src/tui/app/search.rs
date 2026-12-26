@@ -28,11 +28,13 @@ pub(in crate::tui) enum Focus {
     Type,
     Status,
     Field,
+    Tag,
 }
 const FIELDS: &[(&str, &[&str])] = &[
     ("Titles", &["title"]),
     ("Descriptions", &["description"]),
     ("Requirements", &["requirements"]),
+    ("Tags", &["tag"]),
     ("Notes", &["note"]),
     ("Logs", &["log"]),
     ("Decisions", &["question", "option", "answer", "reason"]),
@@ -40,7 +42,7 @@ const FIELDS: &[(&str, &[&str])] = &[
 ];
 
 impl Focus {
-    const ORDER: [Self; 7] = [
+    const ORDER: [Self; 8] = [
         Self::Query,
         Self::Scope,
         Self::Mode,
@@ -48,6 +50,7 @@ impl Focus {
         Self::Type,
         Self::Status,
         Self::Field,
+        Self::Tag,
     ];
 
     pub fn step(self, delta: isize) -> Self {
@@ -192,10 +195,10 @@ pub(super) struct FileActivation {
     name: String,
 }
 
-const NO_MATCH_CLOSED_HIDDEN: &str = "Tab to the filters and choose closed shown or archived shown, or clear the type, status and field filters; ctrl-r resets them.";
-const NO_MATCH_CLOSED_SHOWN: &str = "Tab to the filters and choose archived shown, or clear the type, status and field filters; ctrl-r resets them.";
+const NO_MATCH_CLOSED_HIDDEN: &str = "Tab to the filters and choose closed shown or archived shown, or clear the type, status, field and tag filters; ctrl-r resets them.";
+const NO_MATCH_CLOSED_SHOWN: &str = "Tab to the filters and choose archived shown, or clear the type, status, field and tag filters; ctrl-r resets them.";
 const NO_MATCH_ARCHIVED_SHOWN: &str =
-    "Clear the type, status and field filters; ctrl-r resets them.";
+    "Clear the type, status, field and tag filters; ctrl-r resets them.";
 
 /// Which finished work a search includes; archived items stay hidden unless asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,7 +236,9 @@ impl Facet {
     }
 
     fn step(&mut self, delta: isize, size: usize) {
-        self.cursor = (self.cursor as isize + delta).rem_euclid(size as isize) as usize;
+        if size != 0 {
+            self.cursor = (self.cursor as isize + delta).rem_euclid(size as isize) as usize;
+        }
     }
 
     fn label(&self, name: &str, focused: bool, value: impl Fn(usize) -> String) -> String {
@@ -276,6 +281,12 @@ pub(in crate::tui) struct Search {
     kind: Facet,
     status: Facet,
     field: Facet,
+    tag: Facet,
+    known_tags: Vec<String>,
+    tag_scope: Option<(bool, Visibility)>,
+    tag_request: Option<u64>,
+    tag_error: Option<String>,
+    pub tag_unavailable: usize,
     settings: Option<Settings>,
     settings_request: Option<u64>,
     settings_error: Option<String>,
@@ -306,6 +317,12 @@ impl Search {
             kind: Facet::default(),
             status: Facet::default(),
             field: Facet::default(),
+            tag: Facet::default(),
+            known_tags: Vec::new(),
+            tag_scope: None,
+            tag_request: None,
+            tag_error: None,
+            tag_unavailable: 0,
             settings: None,
             settings_request: None,
             settings_error: None,
@@ -335,8 +352,16 @@ impl Search {
         match self.focus {
             Focus::Query => false,
             Focus::Scope => self.project.is_some(),
+            Focus::Tag => !self.known_tags.is_empty() && self.tag_request.is_none(),
             Focus::Mode | Focus::Closed | Focus::Type | Focus::Status | Focus::Field => true,
         }
+    }
+
+    pub fn can_filter(&self) -> bool {
+        matches!(
+            self.focus,
+            Focus::Type | Focus::Status | Focus::Field | Focus::Tag
+        ) && self.can_change_setting()
     }
 
     pub fn mode(&self) -> &str {
@@ -367,7 +392,7 @@ impl Search {
         }
     }
 
-    pub fn facets(&self) -> [(Focus, String); 3] {
+    pub fn facets(&self) -> [(Focus, String); 4] {
         let focused = |focus| self.focus == focus;
         [
             (
@@ -387,6 +412,21 @@ impl Search {
                 self.field
                     .label("Field", focused(Focus::Field), |i| FIELDS[i].0.into()),
             ),
+            (
+                Focus::Tag,
+                if self.known_tags.is_empty() {
+                    if self.tag_unavailable > 0 {
+                        "Tag: Unknown".into()
+                    } else {
+                        "Tag: None".into()
+                    }
+                } else {
+                    self.tag
+                        .label("Tag", focused(Focus::Tag) && self.inside_filter, |i| {
+                            format!("#{}", self.known_tags[i])
+                        })
+                },
+            ),
         ]
     }
 
@@ -394,6 +434,7 @@ impl Search {
         self.kind = Facet::default();
         self.status = Facet::default();
         self.field = Facet::default();
+        self.tag = Facet::default();
         self.visibility = Visibility::ClosedShown;
         self.focus = Focus::Query;
         self.inside_filter = false;
@@ -404,6 +445,7 @@ impl Search {
             Focus::Type => self.kind.chosen.clear(),
             Focus::Status => self.status.chosen.clear(),
             Focus::Field => self.field.chosen.clear(),
+            Focus::Tag => self.tag.chosen.clear(),
             _ => return,
         }
         self.restart();
@@ -420,7 +462,10 @@ impl Search {
     }
 
     pub fn toggle_choice(&mut self) {
-        if matches!(self.focus, Focus::Type | Focus::Status | Focus::Field) && !self.inside_filter {
+        if !self.can_filter() {
+            return;
+        }
+        if !self.inside_filter {
             self.inside_filter = true;
             return;
         }
@@ -434,6 +479,7 @@ impl Search {
                 }
             }
             Focus::Field => self.field.toggle(),
+            Focus::Tag => self.tag.toggle(),
             _ => return,
         }
         self.restart();
@@ -474,6 +520,8 @@ impl Search {
             Focus::Type => self.kind.step(delta, crate::operations::KINDS.len()),
             Focus::Status => self.status.step(delta, crate::tui::form::statuses().len()),
             Focus::Field => self.field.step(delta, FIELDS.len()),
+            Focus::Tag if self.can_change_setting() => self.tag.step(delta, self.known_tags.len()),
+            Focus::Tag => return,
         }
         self.restart();
     }
@@ -513,8 +561,90 @@ impl Search {
         self.needs_query |= !self.cursor.is_null() && self.query_request.is_none();
     }
 
+    fn scope_args(&self) -> Value {
+        let mut args = json!({"active_only": self.visibility == Visibility::ClosedHidden});
+        if self.visibility == Visibility::ClosedShown {
+            args["archived"] = false.into();
+        }
+        if let Some(project) = self.project() {
+            args["project"] = project.into();
+        } else {
+            args["all"] = true.into();
+        }
+        args
+    }
+
+    fn selected_tags(&self) -> Vec<&str> {
+        self.tag
+            .chosen
+            .iter()
+            .map(|&index| self.known_tags[index].as_str())
+            .collect()
+    }
+
+    fn tag_query(&mut self) -> Option<Query> {
+        let scope = (self.all, self.visibility);
+        if self.tag_scope == Some(scope) {
+            return None;
+        }
+        self.tag_scope = Some(scope);
+        self.tag_error = None;
+        self.tag_unavailable = 0;
+        Some(Query::TaskTags(into_arguments(self.scope_args())))
+    }
+
+    fn receive_tags(&mut self, reply: Result<Reply>) {
+        self.tag_request = None;
+        // Input can change the scope before the next dispatch installs a new request ID.
+        if self.tag_scope != Some((self.all, self.visibility)) {
+            return;
+        }
+        let tags = reply.and_then(|reply| {
+            let Reply::Data(data) = reply else {
+                unreachable!("task tags reply")
+            };
+            self.tag_unavailable = data["unavailable"].as_array().map_or(0, Vec::len);
+            data["items"]
+                .as_array()
+                .context("Missing task tags")?
+                .iter()
+                .map(|item| {
+                    item["tag"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .context("Missing task tag")
+                })
+                .collect::<Result<Vec<_>>>()
+        });
+        match tags {
+            Ok(mut tags) => {
+                // Counts and ordering can both change when switching scope.
+                let selected = self.selected_tags();
+                if self.tag_unavailable > 0 {
+                    for &tag in &selected {
+                        if !tags.iter().any(|known| known == tag) {
+                            tags.push(tag.to_owned());
+                        }
+                    }
+                }
+                let chosen = tags
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, name)| selected.contains(&name.as_str()).then_some(index))
+                    .collect();
+                self.tag = Facet { chosen, cursor: 0 };
+                self.known_tags = tags;
+                if self.known_tags.is_empty() && self.focus == Focus::Tag {
+                    self.inside_filter = false;
+                }
+            }
+            Err(error) => self.tag_error = Some(format!("Could not read task tags. {error:#}")),
+        }
+    }
+
     fn query(&mut self) -> Option<Query> {
         if !self.needs_query
+            || (self.tag_request.is_some() && !self.tag.chosen.is_empty())
             || self.query_request.is_some()
             || (self.mode == SEMANTIC_MODE
                 && (self.settings_request.is_some()
@@ -529,17 +659,12 @@ impl Search {
         self.needs_query = false;
         self.query_error = None;
         self.coverage_error = None;
-        let mut args = json!({
-            "text": self.editor.value.trim(), "mode": MODES[self.mode].0,
-            "verbose": true, "active_only": self.visibility == Visibility::ClosedHidden,
-        });
-        if self.visibility == Visibility::ClosedShown {
-            args["archived"] = false.into();
-        }
-        if let Some(project) = self.project() {
-            args["project"] = project.into();
-        } else {
-            args["all"] = true.into();
+        let mut args = self.scope_args();
+        args["text"] = self.editor.value.trim().into();
+        args["mode"] = MODES[self.mode].0.into();
+        args["verbose"] = true.into();
+        if !self.tag.chosen.is_empty() {
+            args["tag"] = json!(self.selected_tags());
         }
         if !self.kind.chosen.is_empty() {
             args["type"] = json!(
@@ -677,6 +802,7 @@ impl Search {
             .settings_error
             .as_deref()
             .or(self.query_error.as_deref())
+            .or(self.tag_error.as_deref())
         {
             return Some((error.into(), true));
         }
@@ -747,6 +873,7 @@ impl App {
         self.set_focused_project(None, false);
         self.set_layer(Layer::Search, true);
         let mut search = Search::new(project);
+        search.tag_request = Some(self.background(search.tag_query().expect("initial tag scope")));
         search.settings_request = Some(self.background(Query::Settings));
         self.search = Some(Box::new(search));
     }
@@ -837,6 +964,10 @@ impl App {
         if self.saving() {
             return;
         }
+        if let Some(query) = self.search.as_mut().and_then(|search| search.tag_query()) {
+            let id = self.background(query);
+            self.search.as_mut().expect("search layer").tag_request = Some(id);
+        }
         if let Some(query) = self.search.as_mut().and_then(|search| search.query()) {
             let id = self.background(query);
             let search = self.search.as_mut().expect("search layer");
@@ -851,6 +982,10 @@ impl App {
                 .iter_mut()
                 .filter_map(|layer| layer.search.as_mut()),
         ) {
+            if search.tag_request == Some(id) {
+                search.receive_tags(reply);
+                return None;
+            }
             if search.settings_request == Some(id) {
                 search.receive_settings(reply);
                 return None;

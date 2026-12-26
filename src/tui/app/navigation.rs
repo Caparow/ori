@@ -27,6 +27,9 @@ pub(in crate::tui) fn event_name(kind: &str) -> &str {
 }
 
 pub(in crate::tui) fn event_summary(e: &Value) -> String {
+    if let Some(edit) = crate::human::tag_edit(e, e["task_id"].as_str().unwrap_or("")) {
+        return edit.trim_end().into();
+    }
     let kind = e["type"].as_str().unwrap_or("Event");
     let verb = if kind == "created" && e["task_type"] == "decision" {
         "Decision created"
@@ -114,6 +117,10 @@ pub(in crate::tui) fn status_event_target<'a>(status: &'a str, disposition: &Val
     }
 }
 pub(in crate::tui) fn timeline_action(item: &Value) -> String {
+    // The timeline draws its own target with a separate style.
+    if let Some(edit) = crate::human::tag_edit(item, "") {
+        return edit.trim_end().into();
+    }
     let kind = item["type"].as_str().unwrap_or_default();
     let key = item["key"]
         .as_str()
@@ -328,16 +335,20 @@ pub(in crate::tui) fn event_detail(e: &Value, now: Option<jiff::Timestamp>) -> S
                 continue;
             }
             let text = match value {
+                Value::Array(_) if matches!(key.as_str(), "tags_added" | "tags_removed") => {
+                    super::tag_text(value)
+                }
                 Value::String(s) => s.clone(),
                 Value::Object(_) | Value::Array(_) => format!("{value:#}"),
                 Value::Number(n) if key == "revision" => format!("r{n}"),
                 other => other.to_string(),
             };
             if !text.is_empty() {
-                let key = if key == "artifact_change" {
-                    "file change"
-                } else {
-                    key
+                let key = match key.as_str() {
+                    "artifact_change" => "file change",
+                    "tags_added" => "Tags added",
+                    "tags_removed" => "Tags removed",
+                    _ => key,
                 };
                 lines.push(format!("{}    {text}", key.replace('_', " ")))
             }

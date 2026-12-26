@@ -554,12 +554,7 @@ fn local(app: &App) -> Vec<Binding> {
                     _ => true,
                 })
                 .collect();
-            if matches!(
-                search.focus,
-                super::app::search::Focus::Type
-                    | super::app::search::Focus::Status
-                    | super::app::search::Focus::Field
-            ) {
+            if search.can_filter() {
                 let after_tab = entries
                     .iter()
                     .position(|entry| entry.label == "filters")
@@ -1108,12 +1103,7 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
         Layer::Commands => entries.push(bind(Up, "↑", "previous", Move(-1))),
         Layer::Search => {
             entries.push(PREVIOUS_TAB);
-            if matches!(
-                app.search.as_ref().expect("search").focus,
-                super::app::search::Focus::Type
-                    | super::app::search::Focus::Status
-                    | super::app::search::Focus::Field
-            ) {
+            if app.search.as_ref().expect("search").can_filter() {
                 entries.push(CLEAR);
                 entries.push(CHOOSE);
             }

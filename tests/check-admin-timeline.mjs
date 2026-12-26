@@ -991,6 +991,16 @@ try {
     await live(base, api, fixture, "Live timeline note at " + width + " width in " + scheme + " mode.");
     assert.deepEqual(session.errors, []);
   }, { phone: true });
+  const edit = { project: fixture.projects.BCN, task: fixture.ids.BCN.root, author: OWNER };
+  await api("task_update", { ...edit, tags: ["api", "auth", "internal", "legacy", "ux"] });
+  await api("task_update", { ...edit, tags: ["web"] });
+  await navigate(address(base));
+  await ready(ROWS);
+  assert.equal(await text(ROWS + " .timeline-verb"), "updated tags (+#web, -#api, -#auth +3 more) on");
+  await contains(VIEW, "added tags #api, #auth, #internal +2 more on");
+  await click(ROWS + " summary");
+  await contains(ROWS + " details", "Tags removed");
+  await contains(ROWS + " details", "#legacy");
   await workspaceFailure(base);
   await livePanel(base, api, fixture, false);
   await livePanel(base, api, fixture, true);

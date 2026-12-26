@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createApi } from "../src/admin/api.js";
 import { createRefresh } from "../src/admin/refresh.js";
-import { parseMarkdown, readContinuation, readLeadingPages, readPages } from "../src/admin/dom.js";
+import { parseMarkdown, parseTagList, routeTags, toggleTag, readContinuation, readLeadingPages, readPages } from "../src/admin/dom.js";
 import { startDaemon } from "./support/daemon.mjs";
 
 test("The daemon helper refuses a reserved port before it spawns anything", async () => {
   await assert.rejects(startDaemon({ binary: "unused", home: "unused", port: "7319", extraArguments: [], wait: null, name: "Reserved" }),
     /reserved port 7319/);
+});
+
+test("Tag input normalizes before checking the task limit; routes retain unknown labels", () => {
+  assert.deepEqual(parseTagList(" #AUTH, Api\napi , v2.0 "), ["api", "auth", "v2.0"]);
+  for (const value of ["##auth", "#", "a!", "-api", "K", "a".repeat(49)]) assert.throws(() => parseTagList(value), /Use lowercase/);
+  const tags = Array.from({ length: 16 }, (_, i) => "tag-" + i);
+  assert.equal(parseTagList([...tags, tags[0]].join(), true).length, 16);
+  assert.throws(() => parseTagList([...tags, "more"].join(), true), /16/);
+  assert.deepEqual(toggleTag(routeTags("#Unknown,Api,api,?"), "api"), ["unknown"]);
 });
 
 test("Markdown blocks, code shielding and inline formatting", () => {
@@ -119,7 +128,7 @@ for (const owner of ["project", "task", "task with failed read", "opening task"]
         if (owner === "task with failed read" && calls.length) return new Response("failed", { status: 500 });
         return Response.json({ task: {
           project, id: "BCN-T-1", type: "task", title: "Read", status: "planned", revision: "1",
-          archived: false, historical: false, needsInput: false, root: { id: "BCN-T-1", title: "Read" },
+          archived: false, historical: false, needsInput: false, tags: [], root: { id: "BCN-T-1", title: "Read" },
           counts: { childDone: "0", childTotal: "0", children: "0", decisions: "0", notes: "0", logs: "0", artifacts: "0", links: "0" },
           branchCounts: { decisions: "0", openDecisions: "0", artifacts: "0" }, ancestors: [], ancestorsOmitted: "0",
         } });

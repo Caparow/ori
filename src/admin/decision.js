@@ -1,4 +1,4 @@
-import { actor, arrangeChildren, disclosure, el, ico, renderMarkdown, LAYER, operationError, pageHead, projectReadErrors, unavailableMark,
+import { tagButtons, actor, arrangeChildren, disclosure, el, ico, renderMarkdown, LAYER, operationError, pageHead, projectReadErrors, unavailableMark,
   bindSubmitShortcut, OWNER_AUTHOR, readContinuation, readLeadingPages, relativeTime, statusChip, submissionKey, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
 
 const OPEN = "open";
@@ -170,6 +170,8 @@ function createDecisionCard(ui, initial, { context, open, onConflict, retain }) 
       open ? el("button", { type: "button", class: "btn small", "data-focus": "decision-inspect:" + decisionKey(row),
         onClick: showDialog }, "Inspect") : null),
     el("div", { class: "decision-asked" }, "Asked by ", actor(row.asker), " · ", relativeTime(ui.clock, row.created_at)),
+    tagButtons(row.tags, tag => ui.router.go({ ...ui.router.projectPage(row.project),
+      search: { sscope: "project", stag: tag, search: tag } }, { replace: false })),
     el("h3", { id: titleId }, row.title));
     if (desc.length || expandedDesc !== null) {
       const prose = renderMarkdown(expandedDesc ?? desc.slice(0, TEXT_LIMIT).join(""));

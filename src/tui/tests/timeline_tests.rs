@@ -1276,3 +1276,58 @@ fn rejected_fixture_reads_as_rejected() {
         );
     }
 }
+
+#[test]
+fn tags_timeline_sentences_are_capped_but_details_are_complete() {
+    let mut event = json!({"type":"updated", "task_id":"T1", "event_id":"e", "project":PROJECT,
+        "tags_added":["api","auth","web"],"tags_removed":["old"],"patch":{}});
+    let mut app = timeline_reply(event.clone());
+    app.toggle_timeline_details();
+    let screen = render(&mut app, 160, 36).0;
+    for expected in [
+        "updated tags (+#api, +#auth +1 more, -#old) on T1",
+        "Tags added",
+        "#web",
+        "Tags removed",
+    ] {
+        assert!(screen.contains(expected), "{expected}: {screen}");
+    }
+    assert!(app::event_detail(&event, None).contains("#api #auth #web"));
+    event["patch"]["title"] = json!("New title");
+    assert!(
+        render(&mut timeline_reply(event), 160, 36)
+            .0
+            .contains("edited T1")
+    );
+}
+
+#[test]
+fn tags_timeline_replacement_scrolls_both_complete_lists_at_eighty_columns() {
+    let labels = |suffix: &str| {
+        (0..16)
+            .map(|i| format!("{i:02}{}", suffix.repeat(46)))
+            .collect::<Vec<_>>()
+    };
+    let added = labels("a");
+    let removed = labels("b");
+    let mut app = timeline_reply(
+        json!({"type":"updated", "task_id":"T1", "event_id":"e", "project":PROJECT,
+        "tags_added":added,"tags_removed":removed,"patch":{}}),
+    );
+    press(&mut app, KeyCode::Char('i'));
+    let first = render(&mut app, 80, 24).0;
+    assert!(first.contains("Tags added"), "{first}");
+    let mut seen = first.clone();
+    for _ in 0..4 {
+        press(&mut app, KeyCode::PageDown);
+        seen.push_str(&render(&mut app, 80, 24).0);
+    }
+    assert!(seen.contains("Tags removed"));
+    for tag in added.iter().chain(&removed) {
+        assert!(seen.contains(tag), "missing {tag}");
+    }
+    press(&mut app, KeyCode::Home);
+    assert_eq!(render(&mut app, 80, 24).0, first);
+    press(&mut app, KeyCode::Esc);
+    assert!(!render(&mut app, 80, 24).0.contains("Tags added"));
+}

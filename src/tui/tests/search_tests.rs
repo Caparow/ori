@@ -328,7 +328,7 @@ fn no_match_hint_depends_on_the_visibility_state() {
     };
     assert_eq!(
         hint(&app),
-        "No matches for “zzz”. Tab to the filters and choose archived shown, or clear the type, status and field filters; ctrl-r resets them."
+        "No matches for “zzz”. Tab to the filters and choose archived shown, or clear the type, status, field and tag filters; ctrl-r resets them."
     );
     for _ in 0..3 {
         press(&mut app, KeyCode::Tab);
@@ -342,17 +342,17 @@ fn no_match_hint_depends_on_the_visibility_state() {
     settle(&mut app, KeyCode::Left);
     assert_eq!(
         hint(&app),
-        "No matches for “zzz”. Tab to the filters and choose closed shown or archived shown, or clear the type, status and field filters; ctrl-r resets them."
+        "No matches for “zzz”. Tab to the filters and choose closed shown or archived shown, or clear the type, status, field and tag filters; ctrl-r resets them."
     );
     settle(&mut app, KeyCode::Right);
     settle(&mut app, KeyCode::Right);
     assert_eq!(
         hint(&app),
-        "No matches for “zzz”. Clear the type, status and field filters; ctrl-r resets them."
+        "No matches for “zzz”. Clear the type, status, field and tag filters; ctrl-r resets them."
     );
     let screen = render(&mut app, 160, 36).0;
     assert!(
-        screen.contains("Clear the type, status and field filters"),
+        screen.contains("Clear the type, status, field and tag filters"),
         "{screen}"
     );
 }
@@ -536,6 +536,7 @@ fn search_rereads_settings_on_reconnect_without_refreshing_on_project_changes() 
         press(&mut app, key);
     }
     settings(&mut app, false, Some("The daemon's specific fix."));
+    respond(&mut app, json!({"items":[]}));
     assert!(
         render(&mut app, 80, 24)
             .0
@@ -866,7 +867,7 @@ fn search_facets_restart_after_a_pending_page_and_preserve_focus() {
         press(&mut app, KeyCode::Right);
     }
     press(&mut app, KeyCode::Char(' '));
-    for _ in 1..5 {
+    for _ in 1..6 {
         press(&mut app, KeyCode::Right);
     }
     press(&mut app, KeyCode::Char(' '));
@@ -1244,4 +1245,174 @@ mod search_coverage {
             );
         }
     }
+}
+
+#[test]
+fn tags_facet_is_inert_when_empty_and_retains_selections_by_name() {
+    let mut app = ready();
+    app.open_search();
+    settings(&mut app, true, None);
+    press(&mut app, KeyCode::BackTab);
+    assert!(render(&mut app, 120, 36).0.contains("Tag: None"));
+    for key in [KeyCode::Left, KeyCode::Right, KeyCode::Char(' ')] {
+        press(&mut app, key);
+    }
+    assert!(!app.search.as_ref().unwrap().inside_filter);
+    respond(
+        &mut app,
+        json!({"items":[{"tag":"api","count":2},{"tag":"web","count":1}]}),
+    );
+    for key in [
+        KeyCode::Char(' '),
+        KeyCode::Char(' '),
+        KeyCode::Right,
+        KeyCode::Char(' '),
+    ] {
+        press(&mut app, key);
+    }
+    assert!(render(&mut app, 120, 36).0.contains("Tag: #web ✓ (2)"));
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "ship");
+    app.request_search();
+    let (id, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["tag"], json!(["api", "web"]));
+    app.accept(id, Ok(Reply::Data(search_page(json!({"items":[]})))));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"tag":"web","count":4},{"tag":"ux","count":2}]}),
+    );
+    app.request_search();
+    let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["all"], true);
+    assert_eq!(args["tag"], json!(["web"]));
+    assert!(render(&mut app, 120, 36).0.contains("Tag: #web"));
+}
+
+#[test]
+fn tags_visibility_uses_the_same_scope_as_search_and_ignores_stale_replies() {
+    let mut app = ready();
+    app.open_search();
+    settings(&mut app, true, None);
+    let tags_request = |app: &mut App| {
+        let (id, Query::TaskTags(args)) = app.requests.pop().unwrap() else {
+            panic!("expected tag counts")
+        };
+        (id, Value::Object(args))
+    };
+    let (old, args) = tags_request(&mut app);
+    assert_eq!(
+        args,
+        json!({"project":PROJECT,"active_only":false,"archived":false})
+    );
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Left);
+    app.request_search();
+    let (new, args) = tags_request(&mut app);
+    assert_eq!(args, json!({"project":PROJECT,"active_only":true}));
+    app.accept(new, Ok(Reply::Data(json!({"items":[]}))));
+    app.accept(
+        old,
+        Ok(Reply::Data(json!({"items":[{"tag":"old","count":1}]}))),
+    );
+    assert!(render(&mut app, 120, 36).0.contains("Tag: None"));
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Char(' '));
+    assert!(!app.search.as_ref().unwrap().inside_filter);
+    press(&mut app, KeyCode::BackTab);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Right);
+    }
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char(' '));
+    }
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "api");
+    app.request_search();
+    let (query, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["field"], json!(["tag"]));
+    assert!(args.get("tag").is_none());
+    app.accept(query, Ok(Reply::Data(search_page(json!({"items":[{"project":PROJECT, "task_id":"T1", "field":"tag",
+        "source_label":"Tags", "snippet":"#api #web", "highlights":[{"start_byte":1,"end_byte":4}]}]})))));
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("Tags") && line.contains("#api #web")),
+        "{screen}"
+    );
+}
+
+fn selected_tag_search() -> App {
+    let mut app = ready();
+    app.open_search();
+    settings(&mut app, true, None);
+    respond(
+        &mut app,
+        json!({"items":[{"tag":"closed-only","count":1}],"unavailable":[]}),
+    );
+    for key in [
+        KeyCode::BackTab,
+        KeyCode::Char(' '),
+        KeyCode::Char(' '),
+        KeyCode::Tab,
+    ] {
+        press(&mut app, key);
+    }
+    app
+}
+
+#[test]
+fn tags_reply_between_visibility_change_and_dispatch_cannot_clear_selection() {
+    let mut app = selected_tag_search();
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Left);
+    app.request_search();
+    let (hidden, Query::TaskTags(_)) = app.requests.pop().unwrap() else {
+        panic!()
+    };
+    press(&mut app, KeyCode::Right);
+    app.accept(
+        hidden,
+        Ok(Reply::Data(json!({"items":[], "unavailable":[]}))),
+    );
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"tag":"closed-only","count":1}],"unavailable":[]}),
+    );
+    assert!(render(&mut app, 120, 36).0.contains("Tag: #closed-only"));
+}
+
+#[test]
+fn tags_partial_counts_do_not_claim_absence_or_drop_a_selected_tag() {
+    let mut app = selected_tag_search();
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[],"unavailable":[{"project":PROJECT,"error":{"message":"offline"}}]}),
+    );
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        screen.contains("Tag: #closed-only") && screen.contains("Unavailable projects: 1"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::BackTab);
+    paste(&mut app, "note");
+    app.request_search();
+    assert_eq!(
+        take_tool(&mut app, "search_query").1["tag"],
+        json!(["closed-only"])
+    );
 }

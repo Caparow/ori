@@ -33,3 +33,7 @@
 .form-choices label{display:flex;gap:8px;align-items:center;padding:3px 0;min-height:var(--ctrl-h)}
 .form-conflict,.form-archive-blockers{display:grid;gap:8px;padding:10px 14px;margin-bottom:12px;border-radius:8px;background:var(--blocked-soft);border:1px solid var(--blocked);color:var(--blocked);font-size:var(--text-sm);overflow-wrap:anywhere}
 .form-mapping-foot{justify-content:space-between}
+.tag-input{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border:1px solid var(--control-line);border-radius:var(--r-md);padding:4px 6px;background:var(--canvas);min-width:0}
+.tag-input:focus-within{outline:2px solid var(--focus)}
+.field .tag-input input{flex:1 1 100px;height:22px;border:0;outline:none;padding:0 3px;background:transparent}
+@media(max-width:520px){.field .tag-input input{min-height:var(--ctrl-h-touch)}}

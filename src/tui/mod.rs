@@ -105,10 +105,7 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
         Hit::SearchFocus(focus) => {
             let search = app.search.as_mut().expect("search layer");
             search.set_focus(focus);
-            if matches!(
-                focus,
-                app::search::Focus::Type | app::search::Focus::Status | app::search::Focus::Field
-            ) {
+            if search.can_filter() {
                 search.inside_filter = true;
                 search.toggle_choice();
             } else if search.can_change_setting() {
@@ -431,6 +428,9 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
                     file.scroll = scroll_delta(file.scroll, delta);
                 } else if inspector.event_detail.is_some() {
                     inspector.detail_scroll = scroll_delta(inspector.detail_scroll, delta);
+                } else if inspector.timeline_details && inspector.timeline_detail_max > 0 {
+                    inspector.detail_scroll = scroll_delta(inspector.detail_scroll, delta)
+                        .min(inspector.timeline_detail_max);
                 } else if delta == isize::MIN || delta == isize::MAX {
                     inspector.work_selected = true;
                     inspector.index = inspector.navigation_index(delta);
@@ -445,6 +445,12 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
                 } else {
                     inspector.step(delta);
                 }
+            } else if layer == Layer::Browse
+                && app.loc.view == View::Timeline
+                && app.selected_timeline_details()
+                && app.timeline_detail_max > 0
+            {
+                app.scroll = scroll_delta(app.scroll, delta).min(app.timeline_detail_max);
             } else if app.loc.view == View::File {
                 app.scroll = scroll_delta(app.scroll, delta);
             } else if layer == Layer::Decision

@@ -22,6 +22,7 @@ struct CardRows {
     asker: u16,
     title: u16,
     path: u16,
+    tags: u16,
     before_context: u16,
     context: u16,
     context_link: u16,
@@ -102,6 +103,7 @@ fn allocate_rows(height: u16, want: CardRows) -> CardRows {
     }
     rows.asker = grant(&mut left, want.asker);
     rows.path = grant(&mut left, want.path);
+    rows.tags = grant(&mut left, want.tags);
 
     let context = want.context + want.context_link;
     let extra_context = context - rows.context - rows.context_link;
@@ -332,6 +334,13 @@ pub(super) fn render(
             );
             (choice, wrapped(&message, text))
         });
+    let tags = crate::tui::app::tag_text(&decision["tags"]);
+    let tag_rows = (!expanded && !tags.is_empty())
+        .then(|| wrapped(&format!("Tags        {tags}"), p.style(Role::Ident)));
+    let tag_height = tag_rows
+        .as_ref()
+        .map_or(0, |widget| height(widget, area.width));
+    let more_context = continued || count > context_rows || tag_height > 2;
     let rows = allocate_rows(
         area.height,
         CardRows {
@@ -339,9 +348,10 @@ pub(super) fn render(
             asker: 1,
             title: height(&title, area.width).min(2),
             path: 1,
+            tags: tag_height.min(2),
             before_context: 1,
             context: context_rows,
-            context_link: u16::from(preview && !reviewing && (continued || count > context_rows)),
+            context_link: u16::from(preview && !reviewing && more_context),
             after_context: u16::from(preview),
             notice: notice_rows,
             after_notice: u16::from(notice.is_some()),
@@ -415,6 +425,12 @@ pub(super) fn render(
             muted,
         );
     }
+    if let Some(widget) = tag_rows {
+        if rows.tags < tag_height && !background {
+            app.decision_context_hint = true;
+        }
+        draw_text(frame, section(rows.tags), widget, p.style(Role::Ident));
+    }
     section(rows.before_context);
     if !loaded {
         if app.busy() {
@@ -429,7 +445,11 @@ pub(super) fn render(
             .as_ref()
             .and_then(serde_json::Value::as_str)
             .unwrap_or(desc);
-        let widget = Paragraph::new(clean(expanded))
+        let mut content = clean(expanded);
+        if !tags.is_empty() {
+            content.push_str(&format!("\n\nTags        {}", clean(&tags)));
+        }
+        let widget = Paragraph::new(content)
             .wrap(Wrap { trim: true })
             .style(text);
         let height = widget.line_count(section.width);
@@ -450,7 +470,7 @@ pub(super) fn render(
         };
         draw_text(frame, preview_area, context, context_style);
     } else {
-        if rows.context_link == 0 && rows.context > 0 && (rows.context < count || continued) {
+        if rows.context_link == 0 && rows.context > 0 && (rows.context < count || more_context) {
             let width = "… + whole context".width() as u16;
             preview_area.width -= width;
             cell = Rect::new(preview_area.right(), preview_area.y, width, 1);
