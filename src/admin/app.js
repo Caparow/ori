@@ -1399,11 +1399,6 @@ export function boot(window) {
       event.preventDefault();
       return;
     }
-    if (!layer && key === "Escape" && state.entry.index > 0) {
-      event.preventDefault();
-      history.back();
-      return;
-    }
     const action = key === ":" ? palette : commands().find((item) => item.key === (key === "p" ? "6" : key))?.run;
     if (action) {
       event.preventDefault();

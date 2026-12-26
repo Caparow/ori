@@ -48,16 +48,26 @@ export function maxIdWidth(rows) {
   return rows.length ? Math.max(...rows.map((row) => row.id.length)) + "ch" : null;
 }
 
+/** nodes are the Tag chip and its popover; sync shows a changed selection without closing the popover. */
 export function treeTagFilter(ui, scope, selected, focus, choose) {
   const panel = el("div", { class: "tag-popover", popover: "auto" });
-  const label = selected.length === 1 ? "#" + selected[0] : selected.length;
-  const chip = el("button", { type: "button", class: "filter-chip tag-filter", "data-focus": focus,
-    "aria-pressed": String(selected.length > 0) }, label ? "Tag: " + label : "Tag");
+  const chip = el("button", { type: "button", class: "filter-chip tag-filter", "data-focus": focus });
+  let picker = null;
+  function sync(tags) {
+    selected = tags;
+    const label = tags.length === 1 ? "#" + tags[0] : tags.length;
+    chip.textContent = label ? "Tag: " + label : "Tag";
+    chip.setAttribute("aria-pressed", String(tags.length > 0));
+    picker?.update(tags);
+  }
+  sync(selected);
   chip.popoverTargetElement = panel;
   panel.addEventListener("beforetoggle", event => {
-    if (event.newState === "open") panel.replaceChildren(tagPicker(ui, { ...scope, exclude_decisions: true }, selected, choose).el);
+    if (event.newState !== "open") return;
+    picker = tagPicker(ui, { ...scope, exclude_decisions: true }, selected, choose);
+    panel.replaceChildren(picker.el);
   });
-  return [chip, panel];
+  return { nodes: [chip, panel], sync, isOpen: () => panel.matches(":popover-open") };
 }
 
 const PHONE_TAGS = "(max-width: 520px)";
@@ -65,8 +75,12 @@ function treePill(tag, phone) {
   return formatTagPill(tag, phone ? null : { tabindex: "-1" });
 }
 
+export function phoneTags(win) {
+  return win.matchMedia(PHONE_TAGS);
+}
+
 export function watchTreeTags(root) {
-  const media = root.ownerDocument.defaultView.matchMedia(PHONE_TAGS);
+  const media = phoneTags(root.ownerDocument.defaultView);
   const sync = () => {
     for (const node of root.querySelectorAll(".tree-rows .task-tag")) {
       node.replaceWith(treePill(node.dataset.taskTag, media.matches));
@@ -79,12 +93,12 @@ export function watchTreeTags(root) {
 /**
  * Rows of one project's tree in task_list order (a parent before its children).
  * `expanded` is a Set of IDs that this function changes in place when a branch is toggled;
- * `selection` is the selected ID or null. onActivate(row, action) reports "select", "toggle" and "open".
+ * `selection` is the selected ID or null; `phone` selects the non-interactive tags of the narrow layout;
+ * tagFilterOpen() reports an open Tag popover, which hovering must not close. onActivate(row, action) reports "select", "toggle" and "open".
  * Returns the `role=group` element holding the rows; collapsed branches stay in it, hidden. The last visible row
  * carries `data-last`, which removes its separator.
  */
-export function treeRows(ui, rows, { project, expanded, selection, onActivate, onTagClick }) {
-  const phone = window.matchMedia(PHONE_TAGS).matches;
+export function treeRows(ui, rows, { project, expanded, selection, phone, tagFilterOpen, onActivate, onTagClick }) {
   const depths = new Map();
   const branches = new Map();
   const items = new Map();
@@ -132,7 +146,7 @@ export function treeRows(ui, rows, { project, expanded, selection, onActivate, o
   group.addEventListener("focusout", hide);
   group.addEventListener("pointerover", (event) => {
     const button = event.target.closest(".flow-info");
-    if (event.pointerType === "mouse" && button && !button.contains(event.relatedTarget) &&
+    if (event.pointerType === "mouse" && button && !button.contains(event.relatedTarget) && !tagFilterOpen() &&
       !(button === hint.previousElementSibling && hint.matches(":popover-open"))) describe(button.closest(".row"), true);
   });
   group.addEventListener("pointerout", (event) => {
@@ -422,13 +436,14 @@ export function mountTree(ui, root, route) {
     hidden: true,
     onClick: () => toggleAllBranches(),
   }, "Collapse all");
+  const tagFilter = treeTagFilter(ui, { project, view: FILTER_VIEWS[state.query.filter] }, state.query.tags,
+    SUBFILTER_FOCUS + "ptag", tags => changeSubfilter("ptag", tags.join(",")));
   const subfilters = el("div", { class: "tree-subfilters" },
     subfilterSelect("Status", "pstatus", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary)), state.query.status),
     subfilterSelect("Type", "ptype", "All types", typeLabels, state.query.type),
     subfilterSelect("Flow", "pflow", "Any flow",
       Object.fromEntries(Object.entries(ui.vocabulary.flows).filter(([key]) => key !== NO_FLOW)), state.query.flow),
-    treeTagFilter(ui, { project, view: FILTER_VIEWS[state.query.filter] }, state.query.tags,
-      SUBFILTER_FOCUS + "ptag", tags => changeSubfilter("ptag", tags.join(","))),
+    tagFilter.nodes,
     el("button", {
       type: "button",
       class: "filter-chip",
@@ -471,7 +486,9 @@ export function mountTree(ui, root, route) {
     if (value) filters[key] = value;
     else delete filters[key];
     invalidate();
-    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusControl(doc, SUBFILTER_FOCUS + key);
+    if (ui.router.go({ ...state.route, filters }, { replace: false }) && !tagFilter.isOpen()) {
+      focusControl(doc, SUBFILTER_FOCUS + key);
+    }
   }
 
   function clearText() {
@@ -542,10 +559,14 @@ export function mountTree(ui, root, route) {
   /** Once after the mount, field by field: the entry's memory (Back/Forward, reload), else the project's stored state. */
   function restore() {
     const memory = ui.router.memory();
-    const selection = memory === null ? null : memory.selection;
     restoreExpansion(memory);
-    state.selection = selection !== null && selection.project === project ? selection.id : storedSelections(ui.storage)[project] ?? null;
+    restoreSelection(memory);
     return memory === null || memory.pages === null ? 1 : memory.pages;
+  }
+
+  function restoreSelection(memory) {
+    const selection = memory?.selection;
+    state.selection = selection?.project === project ? selection.id : storedSelections(ui.storage)[project] ?? null;
   }
 
   function restoreExpansion(memory) {
@@ -650,6 +671,8 @@ export function mountTree(ui, root, route) {
         project,
         expanded: state.expanded,
         selection: state.selection,
+        phone: phoneTags(win).matches,
+        tagFilterOpen: tagFilter.isOpen,
         onActivate,
         onTagClick: tag => changeSubfilter("ptag", toggleTag(state.query.tags, tag).join(",")),
       }));
@@ -687,15 +710,17 @@ export function mountTree(ui, root, route) {
       const incoming = subfiltersOf(ui, next);
       if (incoming.filter !== state.query.filter || incoming.type !== state.query.type ||
         incoming.status !== state.query.status || incoming.flow !== state.query.flow ||
-        incoming.tags.join() !== state.query.tags.join() || incoming.roots !== state.query.roots) {
+        incoming.roots !== state.query.roots) {
         invalidate();
         return false;
       }
       state.route = next;
-      if (incoming.text === state.query.text) return true;
+      if (incoming.text === state.query.text && incoming.tags.join() === state.query.tags.join()) return true;
       state.query = incoming;
+      tagFilter.sync(incoming.tags);
       const memory = ui.router.memory();
       restoreExpansion(memory);
+      if (!state.typing) restoreSelection(memory);
       if (input.value !== incoming.text) {
         input.value = incoming.text;
         inputWrap.sync();

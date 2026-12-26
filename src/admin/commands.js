@@ -16,7 +16,7 @@ function navigationKeys(commands) {
     { label: "Tree: collapse or go to the parent / expand or enter", key: "← / →" },
     { label: "Tab bar: previous / next tab", key: "← / →" }, { label: "Browser history back", key: "Alt+←" },
     { label: named("/"), key: "/" }, { label: "Command palette", key: "Ctrl/⌘+K · :" },
-    { label: "Back or close", key: "Esc" }, { label: "Key list", key: "?" },
+    { label: "Close the top layer", key: "Esc" }, { label: "Key list", key: "?" },
   ];
 }
 

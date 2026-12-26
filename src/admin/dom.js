@@ -722,7 +722,9 @@ export function toggleTag(tags, tag) {
 
 export function formatTagPill(tag, props = {}, suffix = "") {
   return el(props === null ? "span" : "button", { type: props === null ? null : "button", class: "task-tag",
-    title: "#" + tag, "data-task-tag": tag, ...props }, el("span", { class: "tag-prefix" }, "#"), tag, suffix);
+    title: "#" + tag, "data-task-tag": tag, ...props },
+    el("span", { class: "task-tag-name" }, el("span", { class: "tag-prefix" }, "#"), tag),
+    suffix ? el("span", { class: "task-tag-suffix" }, suffix) : null);
 }
 
 export function tagButtons(tags, choose) {
@@ -752,13 +754,18 @@ export function tagPicker(ui, scope, selected, choose, search = false) {
   }
   function update(tags) {
     selected = tags;
+    const cleared = !selected.length && clear === clear.ownerDocument.activeElement;
     clear.hidden = !selected.length;
-    if (!loaded) return;
+    if (!loaded) {
+      if (cleared) input.focus();
+      return;
+    }
     if (!pills.size) options.replaceChildren();
     for (const tag of selected) if (!pills.has(tag)) add(tag, partial ? null : 0);
     for (const [tag, pill] of pills) pill.setAttribute("aria-pressed", String(selected.includes(tag)));
     if (!partial && !pills.size) options.append("No tags in this view.");
     if (input.value) filterOptions();
+    if (cleared) (input.hidden ? options.querySelector(".task-tag:not([hidden])") : input)?.focus();
   }
   function filterOptions() {
     input.setCustomValidity("");
@@ -771,7 +778,11 @@ export function tagPicker(ui, scope, selected, choose, search = false) {
     event.preventDefault();
     try {
       const tag = normalizeTag(input.value);
-      if (!selected.includes(tag)) choose([...selected, tag].sort());
+      if (!selected.includes(tag)) {
+        input.value = "";
+        choose([...selected, tag].sort());
+        filterOptions();
+      }
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       input.setCustomValidity(error.message);
@@ -782,7 +793,7 @@ export function tagPicker(ui, scope, selected, choose, search = false) {
     partial = unavailable.length > 0;
     if (partial) picker.append(el("span", { class: "hint", role: "status" },
       "Partial tag counts · Unavailable projects: " + unavailable.length));
-    input.hidden = !search && items.length <= 8 && !input.value;
+    input.hidden = !search && items.length <= 8 && !input.value && input !== input.ownerDocument.activeElement;
     loaded = true;
     for (const { tag, count } of items) add(tag, count);
     update(selected);

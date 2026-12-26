@@ -228,6 +228,7 @@ a.btn:hover{text-decoration:none}
 .tree-tools .ctrl-select{max-width:116px;padding-inline:8px 23px}
 .tree-tools .seg button{padding-inline:9px}
 .tree-tools .filter-chip{border-radius:var(--r-md)}
+.tree-tools .tag-filter{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 @media (max-width:520px){
   :where(button,select,textarea,summary,[role=tab],input:not([type=checkbox],[type=radio])){min-height:var(--ctrl-h-touch)}
   :where(a[href]:not(.md-prose a)){display:inline-flex;align-items:center;min-height:var(--ctrl-h-touch)}
@@ -258,3 +259,16 @@ a.btn:hover{text-decoration:none}
   .qrow[data-list=items] :is(.ctx,.reason){grid-column:1/-1}
 }
 @media (hover:none) and (pointer:coarse){.kbd-hint{display:none}}
+.task-tags,.tag-picker{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;min-width:0}
+.task-tag{display:inline-flex;align-items:center;justify-content:center;gap:4px;max-width:100%;min-width:0;height:22px;padding:0 7px;border-radius:var(--r-md);font:var(--w-medium) var(--text-xs)/1 var(--mono);background:var(--raised);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.task-tag[hidden]{display:none}
+.task-tag .tag-prefix{color:var(--faint);font:inherit}
+/* Two classes: a field's label rule also matches the spans of a chip inside it. */
+.task-tag .task-tag-name{min-width:0;overflow:hidden;text-overflow:ellipsis;color:inherit;font:inherit}
+.task-tag .task-tag-suffix{flex:none;color:var(--faint);font:inherit;font-variant-numeric:tabular-nums}
+button.task-tag:hover{border-color:var(--control-line-hover);color:var(--ink)}
+.task-tag[aria-pressed=true]{border-color:var(--control-line-hover);color:var(--ink);box-shadow:inset 0 0 0 1px currentColor}
+.tag-picker .task-tags{width:100%}
+.tag-picker .ctrl-input{max-width:100%}
+.facts-grid>div:has(.task-tags){grid-column:1/-1}
+@media(max-width:520px){button.task-tag{min-width:var(--ctrl-h-touch);min-height:var(--ctrl-h-touch)}.tag-picker .ctrl-input{min-height:var(--ctrl-h-touch)}}

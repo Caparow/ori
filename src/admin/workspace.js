@@ -1,6 +1,6 @@
 // Workspace views share the shell's project and flow overview.
 import { routeTags, toggleTag, budgetSummary, el, flowPill, focusControl, ico, INPUT_DEBOUNCE_MS, inputWithClear, pageHead, plural, projectReadErrors, readLeadingPages, queueRow, relativeTime, unavailableMark, unavailableProjects, collapsesReadErrors, stateCounts, statusOptions, waitLabel, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
-import { treeTagFilter, watchTreeTags, maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
+import { treeTagFilter, watchTreeTags, phoneTags, maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
 
 const TASKS = "tasks";
 const FLOWS = "flows";
@@ -175,7 +175,7 @@ export function mountTasks(ui, root, route) {
 
   const changeFilter = (key, value, initial) => {
     invalidate();
-    if (navigateFilter(ui, key, value, initial)) {
+    if (navigateFilter(ui, key, value, initial) && !tagFilter.isOpen()) {
       focusControl(root, FOCUS_PREFIX + key + ":" + (key === "wfilter" ? value : ""));
     }
   };
@@ -193,12 +193,13 @@ export function mountTasks(ui, root, route) {
   };
   const clearButton = () => el("button", { type: "button", class: "link-btn", "data-clear-filters": true, onClick: clear }, CLEAR_FILTERS);
   const clearControl = clearButton();
+  const tagFilter = treeTagFilter(ui, { all: true, view: TASK_VIEWS[filters.view] }, filters.tags, FOCUS_PREFIX + "wtag:",
+    tags => changeFilter("wtag", tags.join(","), ""));
   const advanced = el("div", { class: "workspace-task-filters" },
     select("Status", "wstatus", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary)), filters.status),
     select("Type", "wtype", "All types", type, filters.type),
     select("Flow", "wflow", "Any flow", flow, filters.flow),
-    treeTagFilter(ui, { all: true, view: TASK_VIEWS[filters.view] }, filters.tags, FOCUS_PREFIX + "wtag:",
-      tags => changeFilter("wtag", tags.join(","), "")),
+    tagFilter.nodes,
     el("button", { type: "button", class: "filter-chip", "data-focus": FOCUS_PREFIX + "wroot:",
       "aria-pressed": String(filters.roots), onClick: () => changeFilter("wroot", filters.roots ? "" : "1", ""),
     }, "Top-level only"), clearControl);
@@ -335,6 +336,8 @@ export function mountTasks(ui, root, route) {
           ...row, has_children: !filters.roots && row.has_children, parent: filters.roots ? null : row.parent,
         })), {
           project, expanded, selection: selection && selection.project === project ? selection.id : null,
+          phone: phoneTags(win).matches,
+          tagFilterOpen: tagFilter.isOpen,
           onTagClick: tag => changeFilter("wtag", toggleTag(filters.tags, tag).join(","), ""),
           onActivate: (row, action) => onActivate(project, expanded, row, action),
         }));
@@ -364,12 +367,13 @@ export function mountTasks(ui, root, route) {
   return {
     update(next) {
       const incoming = taskFilters(ui, next);
-      if (Object.keys(incoming).some((key) => key !== "text" && String(incoming[key]) !== String(filters[key]))) {
+      if (Object.keys(incoming).some((key) => key !== "text" && key !== "tags" && String(incoming[key]) !== String(filters[key]))) {
         invalidate();
         return false;
       }
-      if (incoming.text === filters.text) return true;
+      if (incoming.text === filters.text && incoming.tags.join() === filters.tags.join()) return true;
       filters = incoming;
+      tagFilter.sync(filters.tags);
       if (input.value !== filters.text) {
         input.value = filters.text;
         inputWrap.sync();
