@@ -32,6 +32,7 @@ import { PassReference, PassReference_JsonCodec, PassReference_UEBACodec } from 
 import { PendingDecision, PendingDecision_JsonCodec, PendingDecision_UEBACodec } from './PendingDecision';
 import { PreviousFlow, PreviousFlow_JsonCodec, PreviousFlow_UEBACodec } from './PreviousFlow';
 import { ProjectSummary, ProjectSummary_JsonCodec, ProjectSummary_UEBACodec } from './ProjectSummary';
+import { ReviewGate, ReviewGate_JsonCodec, ReviewGate_UEBACodec } from './ReviewGate';
 import { SearchHit, SearchHit_JsonCodec, SearchHit_UEBACodec } from './SearchHit';
 import { TagCount, TagCount_JsonCodec, TagCount_UEBACodec } from './TagCount';
 import { TaskCounts, TaskCounts_JsonCodec, TaskCounts_UEBACodec } from './TaskCounts';
@@ -128,6 +129,9 @@ import { Out as ProjectserviceProjectaddOut, Out_JsonCodec as ProjectserviceProj
 import { Err as ProjectserviceProjectlistErr, Err_JsonCodec as ProjectserviceProjectlistErr_JsonCodec, Err_UEBACodec as ProjectserviceProjectlistErr_UEBACodec } from './project-service/projectlist/err';
 import { In as ProjectserviceProjectlistIn, In_JsonCodec as ProjectserviceProjectlistIn_JsonCodec, In_UEBACodec as ProjectserviceProjectlistIn_UEBACodec } from './project-service/projectlist/in';
 import { Out as ProjectserviceProjectlistOut, Out_JsonCodec as ProjectserviceProjectlistOut_JsonCodec, Out_UEBACodec as ProjectserviceProjectlistOut_UEBACodec } from './project-service/projectlist/out';
+import { Err as ProjectserviceProjectremoveErr, Err_JsonCodec as ProjectserviceProjectremoveErr_JsonCodec, Err_UEBACodec as ProjectserviceProjectremoveErr_UEBACodec } from './project-service/projectremove/err';
+import { In as ProjectserviceProjectremoveIn, In_JsonCodec as ProjectserviceProjectremoveIn_JsonCodec, In_UEBACodec as ProjectserviceProjectremoveIn_UEBACodec } from './project-service/projectremove/in';
+import { Out as ProjectserviceProjectremoveOut, Out_JsonCodec as ProjectserviceProjectremoveOut_JsonCodec, Out_UEBACodec as ProjectserviceProjectremoveOut_UEBACodec } from './project-service/projectremove/out';
 import { Err as ProjectserviceProjectstatusErr, Err_JsonCodec as ProjectserviceProjectstatusErr_JsonCodec, Err_UEBACodec as ProjectserviceProjectstatusErr_UEBACodec } from './project-service/projectstatus/err';
 import { In as ProjectserviceProjectstatusIn, In_JsonCodec as ProjectserviceProjectstatusIn_JsonCodec, In_UEBACodec as ProjectserviceProjectstatusIn_UEBACodec } from './project-service/projectstatus/in';
 import { Out as ProjectserviceProjectstatusOut, Out_JsonCodec as ProjectserviceProjectstatusOut_JsonCodec, Out_UEBACodec as ProjectserviceProjectstatusOut_UEBACodec } from './project-service/projectstatus/out';
@@ -224,6 +228,7 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(PendingDecision_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => PendingDecision_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(PreviousFlow_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => PreviousFlow_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ProjectSummary_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectSummary_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ReviewGate_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ReviewGate_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(SearchHit_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => SearchHit_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TagCount_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TagCount_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskCounts_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskCounts_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -320,6 +325,9 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(ProjectserviceProjectlistErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectlistErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ProjectserviceProjectlistIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectlistIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ProjectserviceProjectlistOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectlistOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ProjectserviceProjectremoveErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectremoveErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ProjectserviceProjectremoveIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectremoveIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ProjectserviceProjectremoveOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectremoveOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ProjectserviceProjectstatusErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectstatusErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ProjectserviceProjectstatusIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectstatusIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ProjectserviceProjectstatusOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ProjectserviceProjectstatusOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -418,6 +426,7 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(PendingDecision_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => PendingDecision_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(PreviousFlow_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => PreviousFlow_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ProjectSummary_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectSummary_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ReviewGate_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ReviewGate_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(SearchHit_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => SearchHit_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TagCount_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TagCount_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskCounts_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskCounts_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -514,6 +523,9 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(ProjectserviceProjectlistErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectlistErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ProjectserviceProjectlistIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectlistIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ProjectserviceProjectlistOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectlistOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ProjectserviceProjectremoveErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectremoveErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ProjectserviceProjectremoveIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectremoveIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ProjectserviceProjectremoveOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectremoveOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ProjectserviceProjectstatusErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectstatusErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ProjectserviceProjectstatusIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectstatusIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ProjectserviceProjectstatusOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ProjectserviceProjectstatusOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -621,6 +633,7 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#PreviousFlow": ['1.0.0'],
         "ori.api/:#ProjectService": ['1.0.0'],
         "ori.api/:#ProjectSummary": ['1.0.0'],
+        "ori.api/:#ReviewGate": ['1.0.0'],
         "ori.api/:#SearchHit": ['1.0.0'],
         "ori.api/:#SearchService": ['1.0.0'],
         "ori.api/:#StatusService": ['1.0.0'],
@@ -720,6 +733,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/ProjectService/projectList#err": ['1.0.0'],
         "ori.api/ProjectService/projectList#in": ['1.0.0'],
         "ori.api/ProjectService/projectList#out": ['1.0.0'],
+        "ori.api/ProjectService/projectRemove#err": ['1.0.0'],
+        "ori.api/ProjectService/projectRemove#in": ['1.0.0'],
+        "ori.api/ProjectService/projectRemove#out": ['1.0.0'],
         "ori.api/ProjectService/projectStatus#err": ['1.0.0'],
         "ori.api/ProjectService/projectStatus#in": ['1.0.0'],
         "ori.api/ProjectService/projectStatus#out": ['1.0.0'],
@@ -835,6 +851,7 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#PreviousFlow": { '1.0.0': 'identical' },
         "ori.api/:#ProjectService": { '1.0.0': 'identical' },
         "ori.api/:#ProjectSummary": { '1.0.0': 'identical' },
+        "ori.api/:#ReviewGate": { '1.0.0': 'identical' },
         "ori.api/:#SearchHit": { '1.0.0': 'identical' },
         "ori.api/:#SearchService": { '1.0.0': 'identical' },
         "ori.api/:#StatusService": { '1.0.0': 'identical' },
@@ -934,6 +951,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/ProjectService/projectList#err": { '1.0.0': 'identical' },
         "ori.api/ProjectService/projectList#in": { '1.0.0': 'identical' },
         "ori.api/ProjectService/projectList#out": { '1.0.0': 'identical' },
+        "ori.api/ProjectService/projectRemove#err": { '1.0.0': 'identical' },
+        "ori.api/ProjectService/projectRemove#in": { '1.0.0': 'identical' },
+        "ori.api/ProjectService/projectRemove#out": { '1.0.0': 'identical' },
         "ori.api/ProjectService/projectStatus#err": { '1.0.0': 'identical' },
         "ori.api/ProjectService/projectStatus#in": { '1.0.0': 'identical' },
         "ori.api/ProjectService/projectStatus#out": { '1.0.0': 'identical' },

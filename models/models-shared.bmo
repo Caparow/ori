@@ -130,6 +130,9 @@ data TagCount {
 }
 
 data TaskSummary {
+  lens: opt[str]
+  verdict: opt[str]
+  revisionReviewed: opt[str]
   project: str
   id: str
   parent: opt[str]
@@ -187,6 +190,9 @@ data DecisionSummary {
 }
 
 data TaskDetail {
+  lens: opt[str]
+  verdict: opt[str]
+  revisionReviewed: opt[str]
   project: str
   id: str
   parent: opt[str]
@@ -241,7 +247,20 @@ data TaskDetail {
   continuations: opt[lst[Continuation]]
 }
 
+data ReviewGate {
+  taskId: str
+  project: opt[str]
+  title: str
+  lens: opt[str]
+  verdict: opt[str]
+  revisionReviewed: opt[str]
+  openBlockingFindings: i64
+}
+
 data AttentionItem {
+  lens: opt[str]
+  verdict: opt[str]
+  revisionReviewed: opt[str]
   project: str
   id: str
   type: str
@@ -401,6 +420,7 @@ data PreviousFlow {
 }
 
 data BudgetReceipt {
+  taskRevision: opt[i64]
   project: str
   taskId: str
   key: opt[str]
@@ -419,6 +439,9 @@ data ArtifactChange {
 }
 
 data TaskPatch {
+  lens: opt[TextChange]
+  verdict: opt[TextChange]
+  revisionReviewed: opt[TextChange]
   tags: opt[lst[str]]
   addTags: opt[lst[str]]
   removeTags: opt[lst[str]]
@@ -498,6 +521,9 @@ adt EventData {
 }
 
 data Event {
+  lens: opt[str]
+  verdict: opt[str]
+  revisionReviewed: opt[str]
   type: str
   id: opt[i64]
   eventId: opt[str]
@@ -513,6 +539,8 @@ data Event {
   reason: opt[str]
   status: opt[str]
   previousStatus: opt[str]
+  previousVerdict: opt[str]
+  newVerdict: opt[str]
   previousDisposition: opt[str]
   newStatus: opt[str]
   artifact: opt[Artifact]

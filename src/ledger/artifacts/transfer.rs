@@ -1,5 +1,6 @@
 use super::super::Ledger;
 use super::*;
+use sha2::{Digest, Sha256};
 use std::io::{Seek, Write};
 
 pub(in crate::ledger) fn freeze_and_index(
@@ -130,6 +131,110 @@ fn write_chunk(
     })
 }
 
+fn add_file(ledger: &Ledger, base: &Path, project: &str, a: &Value, file: &str) -> Result<Value> {
+    let path = ledger.artifact_source(project, file)?;
+    let filename = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("invalid_argument: missing filename")?;
+    let mut begin = a.clone();
+    let fields = begin.as_object_mut().unwrap();
+    fields.remove("file");
+    fields.remove("author");
+    fields.entry("filename").or_insert(json!(filename));
+    fields.entry("name").or_insert(json!(filename));
+    let key = native::check_request_key(a["request_key"].as_str())?;
+    // A completed receipt can replace the scan only when the caller pins the digest.
+    let completed = if let Some(key) = key {
+        ledger.read_native(project, |db| {
+            Ok(db
+                .query_row(
+                    "SELECT result FROM native_receipts WHERE key=?",
+                    [key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?)
+        })?
+    } else {
+        None
+    };
+    let mut source = None;
+    let mut hashes = Vec::new();
+    let (size, sha) = if let (Some(saved), Some(sha)) = (&completed, a["sha256"].as_str()) {
+        let result: Value = serde_json::from_str(saved)?;
+        ensure!(
+            result["sha256"] == sha,
+            "conflict: request key reused with different digest"
+        );
+        (number(&result, "size")?, sha.to_owned())
+    } else {
+        let mut input = ledger
+            .open_artifact_source(path)
+            .context("not_found: regular artifact source unavailable")?;
+        let scanned = files::scan(&mut input, |_, bytes| {
+            hashes.push(Sha256::digest(bytes));
+            Ok(())
+        })?;
+        input.rewind()?;
+        source = Some(input);
+        scanned
+    };
+    ensure!(
+        a["size"].as_u64().is_none_or(|n| n == size)
+            && a["sha256"].as_str().is_none_or(|s| s == sha),
+        "conflict: size or digest differs"
+    );
+    begin["size"] = json!(size);
+    begin["sha256"] = json!(sha);
+    if let Some(key) = key {
+        begin["request_key"] = json!(format!(
+            "file-{}-{}",
+            crate::records::digest(key.as_bytes()),
+            sha
+        ));
+    }
+    let mut finish = json!({"author":a["author"],"size":size,"sha256":sha});
+    if let Some(key) = key {
+        finish["request_key"] = json!(key);
+    }
+    if completed.is_some() {
+        // Match both signatures, including owner/name and author, without staging a new upload.
+        return ledger.read_native(project, |db| {
+            let conflict = || bail!("conflict: request key reused with different arguments");
+            let start = native::receipt(db, "artifact_upload_begin", &begin, conflict)?;
+            finish["upload"] = start["upload"].clone();
+            native::receipt(db, "artifact_upload_finish", &finish, conflict)
+        });
+    }
+    let start = ledger.native_call(project, "artifact_upload_begin", &begin)?;
+    let id = string(&start, "upload")?;
+    finish["upload"] = json!(id);
+    let mut input = source.context("missing artifact source")?;
+    let streamed = files::scan(&mut input, |part, bytes| {
+        // Acknowledgments survive retries. Never stage a chunk that differs from the scan.
+        let digest = Sha256::digest(bytes);
+        ensure!(
+            hashes.get(part as usize) == Some(&digest),
+            "conflict: artifact source changed during upload"
+        );
+        write_chunk(
+            ledger,
+            base,
+            project,
+            id,
+            part * CHUNK as u64,
+            bytes,
+            &crate::records::hex(&digest),
+        )?;
+        Ok(())
+    })?;
+    ensure!(
+        streamed == (size, sha),
+        "conflict: artifact source changed during upload"
+    );
+    transfer(ledger, base, project, "artifact_upload_finish", &finish)
+}
+
 pub(in crate::ledger) fn transfer(
     ledger: &Ledger,
     base: &Path,
@@ -138,6 +243,13 @@ pub(in crate::ledger) fn transfer(
     a: &Value,
 ) -> Result<Value> {
     if tool == "artifact_add" {
+        if let Some(file) = a["file"].as_str() {
+            ensure!(
+                a.get("bytes_base64").is_none(),
+                "invalid_argument: choose file or bytes_base64"
+            );
+            return add_file(ledger, base, project, a, file);
+        }
         let bytes = upload::decode(a)?;
         let sha = crate::records::digest(&bytes);
         let mut begin = Value::Object(

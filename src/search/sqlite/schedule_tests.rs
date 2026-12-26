@@ -23,6 +23,9 @@ fn commits_wake_the_indexer_and_notices_are_bounded() -> Result<()> {
     )?;
     wake.try_recv()?;
     assert!(updates.notices.lock().unwrap().projects.remove(&name));
+    ledger.unregister(&name)?;
+    wake.try_recv()?;
+    assert!(updates.notices.lock().unwrap().registry);
     for i in 0..2 * MAX_NOTICES {
         updates.changed(&i.to_string());
         updates.recheck(i as i64);
@@ -224,6 +227,27 @@ fn file_queue_queries_seek_by_project_and_deadline_or_cursor() -> Result<()> {
         assert!(
             details[0].starts_with("SEARCH sources") && details[0].contains(index),
             "{details:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn project_remove_refresh_drops_versions_after_cascaded_sources() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ledger = Ledger::open(tmp.path().join("home"))?;
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("schema.sql"))?;
+    db.execute("INSERT INTO projects(project) VALUES('gone')", [])?;
+    db.execute("INSERT INTO sources(project,family,source_key,part,owner,kind,revision,state) VALUES('gone','entry','1','title',1,'task','1','ready')",[])?;
+    let mut projects = vec!["gone".to_owned()];
+    refresh(&ledger, &mut db, &mut projects, &mut HashMap::new())?;
+    for table in ["projects", "sources", "query_versions"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))?,
+            0,
+            "{table}"
         );
     }
     Ok(())

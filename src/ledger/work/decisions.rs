@@ -138,7 +138,12 @@ pub(super) fn respond(
         OriError::new(ErrorCode::InvalidArgument, "task is not a decision")
     );
     let mut data = row_data(db, owner)?;
-    check_task_rev(db, owner, args, data["revision"].as_i64().unwrap())?;
+    check_task_rev(
+        db,
+        owner,
+        args["if_revision"].as_i64(),
+        data["revision"].as_i64().unwrap(),
+    )?;
     ensure!(
         !data["archived"].as_bool().unwrap() && !historical_ancestor(db, owner)?,
         OriError::new(ErrorCode::Conflict, "question belongs to a closed branch")

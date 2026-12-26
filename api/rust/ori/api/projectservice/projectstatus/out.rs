@@ -4,6 +4,7 @@ use crate::ori::api::decision_summary::DecisionSummary;
 use crate::ori::api::event::Event;
 use crate::ori::api::more_attention::MoreAttention;
 use crate::ori::api::project_summary::ProjectSummary;
+use crate::ori::api::review_gate::ReviewGate;
 use crate::ori::api::task_summary::TaskSummary;
 use std::collections::BTreeMap;
 
@@ -20,6 +21,7 @@ pub struct Out {
     pub blocked: Vec<AttentionItem>,
     pub in_progress: Vec<AttentionItem>,
     pub needs_input: Vec<AttentionItem>,
+    pub reviews: Option<Vec<ReviewGate>>,
     pub recent: Vec<Event>,
     pub last_activity_at: Option<String>,
     pub items: Vec<TaskSummary>,
@@ -118,6 +120,16 @@ impl Out {
             }
             serde_json::Value::Array(items)
         });
+        obj.insert("reviews".to_string(), match &self.reviews {
+            None => serde_json::Value::Null,
+            Some(v) => {
+            let mut items = Vec::new();
+            for item in ((*v)).iter() {
+                items.push((*item).encode_json(ctx)?);
+            }
+            serde_json::Value::Array(items)
+        },
+        });
         obj.insert("recent".to_string(), {
             let mut items = Vec::new();
             for item in (self.recent).iter() {
@@ -214,6 +226,16 @@ impl Out {
                 }
                 items
             },
+            reviews: match obj.get("reviews") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
+                let mut items = Vec::new();
+                for item in crate::baboon_runtime::json_tools::expect_array(v, "Out")?.iter() {
+                    items.push(ReviewGate::decode_json(ctx, item)?);
+                }
+                items
+            }),
+            },
             recent: {
                 let mut items = Vec::new();
                 for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "recent", "Out")?, "Out")?.iter() {
@@ -256,7 +278,7 @@ impl Out {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for Out {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        15
+        16
     }
 }
 
@@ -417,6 +439,25 @@ impl crate::baboon_runtime::BaboonBinEncode for Out {
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.reviews {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
                 crate::baboon_runtime::bin_tools::write_i32(&mut buffer, value.recent.len() as i32)?;
             for item in (value.recent).iter() {
                 item.encode_ueba(ctx, &mut buffer)?;
@@ -552,6 +593,16 @@ impl crate::baboon_runtime::BaboonBinEncode for Out {
             for item in (value.needs_input).iter() {
                 item.encode_ueba(ctx, writer)?;
             }
+            match &value.reviews {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for item in (v).iter() {
+                        item.encode_ueba(ctx, writer)?;
+                    }
+                }
+            }
             crate::baboon_runtime::bin_tools::write_i32(writer, value.recent.len() as i32)?;
             for item in (value.recent).iter() {
                 item.encode_ueba(ctx, writer)?;
@@ -635,6 +686,13 @@ impl crate::baboon_runtime::BaboonBinDecode for Out {
             let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
             (0..count).map(|_| Ok(AttentionItem::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
         };
+        let reviews = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| Ok(ReviewGate::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+        }) }
+        };
         let recent = {
             let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
             (0..count).map(|_| Ok(Event::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
@@ -671,6 +729,7 @@ impl crate::baboon_runtime::BaboonBinDecode for Out {
             blocked,
             in_progress,
             needs_input,
+            reviews,
             recent,
             last_activity_at,
             items,

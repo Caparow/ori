@@ -8,8 +8,8 @@ pub(crate) mod tags;
 pub(in crate::ledger) mod tasks;
 pub(super) mod transfer;
 pub(super) use records::{
-    CURRENT_FLOW_JOIN, FLOW_COLUMNS, log_reply, read_summary_columns, summary_columns,
-    text_matches, tree_context,
+    CURRENT_FLOW_JOIN, FLOW_COLUMNS, flatten_review, log_reply, read_summary_columns,
+    summary_columns, text_matches, tree_context,
 };
 pub(super) mod status;
 
@@ -206,8 +206,8 @@ fn check_rev(args: &Value, rev: i64) -> Result<()> {
     }
     Ok(())
 }
-fn check_task_rev(db: &Connection, owner: i64, args: &Value, current: i64) -> Result<()> {
-    let Some(expected) = args["if_revision"].as_i64().filter(|&rev| rev != current) else {
+fn check_task_rev(db: &Connection, owner: i64, expected: Option<i64>, current: i64) -> Result<()> {
+    let Some(expected) = expected.filter(|&rev| rev != current) else {
         return Ok(());
     };
     let mut fields = std::collections::BTreeSet::new();
@@ -283,6 +283,13 @@ fn insert_node(
 ) -> Result<i64> {
     db.prepare_cached("INSERT INTO work_nodes(parent,kind,label,ordinal,origin,revision,archived,data) SELECT ?1,?2,?3,coalesce(max(ordinal),-1)+1,?4,?5,?6,?7 FROM work_nodes WHERE parent=?1")?.execute(params![parent,kind,label,origin.to_string(),revision(db)?,archived,data.to_string()])?;
     Ok(db.last_insert_rowid())
+}
+fn append_note(data: &mut Value, text: &str, author: &Author) -> Result<Value> {
+    data["notes"]
+        .as_array_mut()
+        .context("invalid stored notes")?
+        .push(json!({"text":text,"author":author}));
+    Ok(json!({"type":"note","note":{"text":text}}))
 }
 fn store(db: &Connection, id: i64, mut data: Value) -> Result<()> {
     let object = data.as_object_mut().context("invalid object")?;

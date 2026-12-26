@@ -170,7 +170,7 @@ impl Ledger {
         self.known(src)?;
         self.known(dst)?;
         let _guards = self.move_guards(src, dst)?;
-        let home = self.home(true)?;
+        let mut home = self.home(true)?;
 
         let key = super::native::check_request_key(args["request_key"].as_str())?;
         let args_text = args.to_string();
@@ -205,7 +205,15 @@ impl Ledger {
             id
         } else {
             let id = crate::records::random_token();
-            home.execute("INSERT INTO subtree_moves(id,source,destination,arguments,request_key) VALUES(?,?,?,?,?)",params![id,src,dst,args_text,key])?;
+            let tx = home.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for project in [src, dst] {
+                ensure!(
+                    database::home_generation(&tx, project)?.is_some_and(|n| n > 0),
+                    "unregistered_project: {project}"
+                );
+            }
+            tx.execute("INSERT INTO subtree_moves(id,source,destination,arguments,request_key) VALUES(?,?,?,?,?)",params![id,src,dst,args_text,key])?;
+            tx.commit()?;
             id
         };
         self.finish_move(&home, &id, src, dst, args, true)

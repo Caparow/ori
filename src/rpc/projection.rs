@@ -116,7 +116,15 @@ fn event(value: &mut Value) {
         other => panic!("unknown event {other}"),
     };
     if let Some(patch) = row.get_mut("patch").and_then(Value::as_object_mut) {
-        for field in ["assignee", "next", "position", "pr_url"] {
+        for field in [
+            "assignee",
+            "next",
+            "position",
+            "pr_url",
+            "lens",
+            "verdict",
+            "revision_reviewed",
+        ] {
             if let Some(change) = patch.get_mut(field) {
                 *change = json!({"value":change.take()});
             }

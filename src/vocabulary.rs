@@ -107,6 +107,9 @@ pub(crate) fn normalize_tags(values: &[String]) -> Result<Vec<String>> {
     Ok(tags)
 }
 
+pub(crate) const REVIEW_VERDICTS: &[&str] = &["pass", "fail", "changes_requested", "blocked"];
+pub(crate) const REVIEW_FIELDS: [&str; 3] = ["lens", "verdict", "revision_reviewed"];
+
 pub(crate) const SEARCH_FIELDS: &[&str] = &[
     "id",
     "title",
@@ -120,6 +123,9 @@ pub(crate) const SEARCH_FIELDS: &[&str] = &[
     "assignee",
     "tag",
     "working_revision",
+    "lens",
+    "verdict",
+    "revision_reviewed",
     "pr_url",
     "reference",
     "author",

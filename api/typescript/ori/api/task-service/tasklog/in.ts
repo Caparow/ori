@@ -3,6 +3,9 @@ import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailu
 import {Author, Author_JsonCodec, Author_UEBACodec} from '../../Author'
 
 export class In implements BaboonGeneratedLatest {
+    private readonly _lens: string | undefined;
+    private readonly _verdict: string | undefined;
+    private readonly _revisionReviewed: string | undefined;
     private readonly _artifact: string | undefined;
     private readonly _artifactOwner: string | undefined;
     private readonly _artifactRevision: bigint | undefined;
@@ -15,7 +18,10 @@ export class In implements BaboonGeneratedLatest {
     private readonly _text: string;
     private readonly _workingRevision: string | undefined;
 
-    constructor(artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author, evidence: string | undefined, ifRevision: bigint | undefined, project: string, requestKey: string | undefined, task: string, text: string, workingRevision: string | undefined) {
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author, evidence: string | undefined, ifRevision: bigint | undefined, project: string, requestKey: string | undefined, task: string, text: string, workingRevision: string | undefined) {
+        this._lens = lens
+        this._verdict = verdict
+        this._revisionReviewed = revisionReviewed
         this._artifact = artifact
         this._artifactOwner = artifactOwner
         this._artifactRevision = artifactRevision
@@ -29,6 +35,15 @@ export class In implements BaboonGeneratedLatest {
         this._workingRevision = workingRevision
     }
 
+    public get lens(): string | undefined {
+        return this._lens;
+    }
+    public get verdict(): string | undefined {
+        return this._verdict;
+    }
+    public get revisionReviewed(): string | undefined {
+        return this._revisionReviewed;
+    }
     public get artifact(): string | undefined {
         return this._artifact;
     }
@@ -65,6 +80,9 @@ export class In implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            lens: this._lens !== undefined ? this._lens : undefined,
+            verdict: this._verdict !== undefined ? this._verdict : undefined,
+            revisionReviewed: this._revisionReviewed !== undefined ? this._revisionReviewed : undefined,
             artifact: this._artifact !== undefined ? this._artifact : undefined,
             artifactOwner: this._artifactOwner !== undefined ? this._artifactOwner : undefined,
             artifactRevision: this._artifactRevision !== undefined ? this._artifactRevision : undefined,
@@ -79,8 +97,11 @@ export class In implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {artifact?: string | undefined; artifactOwner?: string | undefined; artifactRevision?: bigint | undefined; author?: Author; evidence?: string | undefined; ifRevision?: bigint | undefined; project?: string; requestKey?: string | undefined; task?: string; text?: string; workingRevision?: string | undefined}): In {
+    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; artifact?: string | undefined; artifactOwner?: string | undefined; artifactRevision?: bigint | undefined; author?: Author; evidence?: string | undefined; ifRevision?: bigint | undefined; project?: string; requestKey?: string | undefined; task?: string; text?: string; workingRevision?: string | undefined}): In {
         return new In(
+            'lens' in overrides ? overrides.lens! : this._lens,
+            'verdict' in overrides ? overrides.verdict! : this._verdict,
+            'revisionReviewed' in overrides ? overrides.revisionReviewed! : this._revisionReviewed,
             'artifact' in overrides ? overrides.artifact! : this._artifact,
             'artifactOwner' in overrides ? overrides.artifactOwner! : this._artifactOwner,
             'artifactRevision' in overrides ? overrides.artifactRevision! : this._artifactRevision,
@@ -95,8 +116,11 @@ export class In implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {artifact: string | undefined; artifactOwner: string | undefined; artifactRevision: bigint | undefined; author: Author; evidence: string | undefined; ifRevision: bigint | undefined; project: string; requestKey: string | undefined; task: string; text: string; workingRevision: string | undefined}): In {
+    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; artifact: string | undefined; artifactOwner: string | undefined; artifactRevision: bigint | undefined; author: Author; evidence: string | undefined; ifRevision: bigint | undefined; project: string; requestKey: string | undefined; task: string; text: string; workingRevision: string | undefined}): In {
         return new In(
+            obj.lens,
+            obj.verdict,
+            obj.revisionReviewed,
             obj.artifact,
             obj.artifactOwner,
             obj.artifactRevision,
@@ -150,6 +174,9 @@ export class In_JsonCodec {
         }
     
         return {
+            "lens": value.lens === undefined ? null : value.lens,
+            "verdict": value.verdict === undefined ? null : value.verdict,
+            "revisionReviewed": value.revisionReviewed === undefined ? null : value.revisionReviewed,
             "artifact": value.artifact === undefined ? null : value.artifact,
             "artifactOwner": value.artifactOwner === undefined ? null : value.artifactOwner,
             "artifactRevision": value.artifactRevision === undefined ? null : value.artifactRevision.toString(),
@@ -170,6 +197,9 @@ export class In_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new In (
+            obj["lens"] === undefined || obj["lens"] === null ? undefined : obj["lens"] === undefined || obj["lens"] === null ? undefined : obj["lens"] as string,
+            obj["verdict"] === undefined || obj["verdict"] === null ? undefined : obj["verdict"] === undefined || obj["verdict"] === null ? undefined : obj["verdict"] as string,
+            obj["revisionReviewed"] === undefined || obj["revisionReviewed"] === null ? undefined : obj["revisionReviewed"] === undefined || obj["revisionReviewed"] === null ? undefined : obj["revisionReviewed"] as string,
             obj["artifact"] === undefined || obj["artifact"] === null ? undefined : obj["artifact"] === undefined || obj["artifact"] === null ? undefined : obj["artifact"] as string,
             obj["artifactOwner"] === undefined || obj["artifactOwner"] === null ? undefined : obj["artifactOwner"] === undefined || obj["artifactOwner"] === null ? undefined : obj["artifactOwner"] as string,
             obj["artifactRevision"] === undefined || obj["artifactRevision"] === null ? undefined : obj["artifactRevision"] === undefined || obj["artifactRevision"] === null ? undefined : BaboonInt64.read(obj["artifactRevision"], "i64/u64"),
@@ -212,6 +242,54 @@ export class In_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.lens === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.lens);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.verdict === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.verdict);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.revisionReviewed === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.revisionReviewed);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -371,6 +449,24 @@ export class In_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.lens === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.lens);
+            }
+            if (value.verdict === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.verdict);
+            }
+            if (value.revisionReviewed === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.revisionReviewed);
+            }
             if (value.artifact === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -425,8 +521,11 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 11);
-        if (ctx.useIndices && indexCount !== 11) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 14);
+        if (ctx.useIndices && indexCount !== 14) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const lens = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const verdict = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const revisionReviewed = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const artifact = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const artifactOwner = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const artifactRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
@@ -439,6 +538,9 @@ export class In_UEBACodec {
         const text = BinTools.readString(reader);
         const workingRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new In(
+            lens,
+            verdict,
+            revisionReviewed,
             artifact,
             artifactOwner,
             artifactRevision,

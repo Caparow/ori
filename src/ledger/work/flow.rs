@@ -306,6 +306,13 @@ fn accounting(db: &Connection, tool: &str, args: &Value, owner: i64) -> Result<V
     let exists = budget.is_some();
     let rev = budget.unwrap_or(0);
     check_rev(args, rev)?;
+    let finishing = tool == "flow_pass_finish";
+    let note = if finishing && args.get("note").is_some() {
+        Some(req(args, "note")?)
+    } else {
+        None
+    };
+    let mut handoff = None;
     let mut changed = false;
     let receipt = match tool {
         "flow_budget_adopt" => {
@@ -403,6 +410,16 @@ fn accounting(db: &Connection, tool: &str, args: &Value, owner: i64) -> Result<V
                     if !is_open {
                         format!("already finished round {round} {key}")
                     } else {
+                        let data = row_data(db, owner)?;
+                        check_task_rev(
+                            db,
+                            owner,
+                            args["if_task_revision"].as_i64(),
+                            data["revision"].as_i64().unwrap(),
+                        )?;
+                        if note.is_some() || args.get("next").is_some() {
+                            handoff = Some(data);
+                        }
                         db.execute(
                             "UPDATE work_passes SET active=0,outcome=? WHERE budget=? AND key=?",
                             params![text, root, key],
@@ -488,10 +505,39 @@ fn accounting(db: &Connection, tool: &str, args: &Value, owner: i64) -> Result<V
                 change["outcome"] = outcome.into();
             }
         }
+        let mut edits = Vec::new();
+        if let Some(mut data) = handoff {
+            if let Some(text) = note {
+                edits.push(append_note(&mut data, text, &author)?);
+            }
+            if let Some(next) = args.get("next") {
+                let fields = if data["next"] != *next {
+                    vec!["next"]
+                } else {
+                    Vec::new()
+                };
+                data["next"] = next.clone();
+                edits
+                    .push(json!({"type":"updated","patch":{"next":next},"timeline_fields":fields}));
+            }
+            store(db, owner, data)?;
+        }
         event(db, owner, &author, &change, None)?;
+        for edit in edits {
+            event(db, owner, &author, &edit, None)?;
+        }
     }
+    let task_revision: Option<i64> = if finishing {
+        Some(db.query_row(
+            "SELECT revision FROM work_nodes WHERE id=?",
+            [owner],
+            |row| row.get(0),
+        )?)
+    } else {
+        None
+    };
     Ok(
-        json!({"address":args["task"],"key":args["key"],"receipt":receipt,"used":used,"adopted":initial,"cap":cap,"deadline":deadline,"revision":rev}),
+        json!({"task_revision":task_revision,"address":args["task"],"key":args["key"],"receipt":receipt,"used":used,"adopted":initial,"cap":cap,"deadline":deadline,"revision":rev}),
     )
 }
 

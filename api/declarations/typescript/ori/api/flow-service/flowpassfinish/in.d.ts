@@ -1,18 +1,25 @@
 import { type BaboonGeneratedLatest } from '../../../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../../../BaboonSharedRuntime';
 import { Author } from '../../Author';
+import { TextChange } from '../../TextChange';
 export declare class In implements BaboonGeneratedLatest {
     private readonly _author;
     private readonly _ifRevision;
+    private readonly _ifTaskRevision;
     private readonly _key;
+    private readonly _note;
+    private readonly _next;
     private readonly _outcome;
     private readonly _project;
     private readonly _requestKey;
     private readonly _task;
-    constructor(author: Author, ifRevision: bigint | undefined, key: string, outcome: string, project: string, requestKey: string | undefined, task: string);
+    constructor(author: Author, ifRevision: bigint | undefined, ifTaskRevision: bigint | undefined, key: string, note: string | undefined, next: TextChange | undefined, outcome: string, project: string, requestKey: string | undefined, task: string);
     get author(): Author;
     get ifRevision(): bigint | undefined;
+    get ifTaskRevision(): bigint | undefined;
     get key(): string;
+    get note(): string | undefined;
+    get next(): TextChange | undefined;
     get outcome(): string;
     get project(): string;
     get requestKey(): string | undefined;
@@ -21,7 +28,10 @@ export declare class In implements BaboonGeneratedLatest {
     with(overrides: {
         author?: Author;
         ifRevision?: bigint | undefined;
+        ifTaskRevision?: bigint | undefined;
         key?: string;
+        note?: string | undefined;
+        next?: TextChange | undefined;
         outcome?: string;
         project?: string;
         requestKey?: string | undefined;
@@ -30,7 +40,10 @@ export declare class In implements BaboonGeneratedLatest {
     static fromPlain(obj: {
         author: Author;
         ifRevision: bigint | undefined;
+        ifTaskRevision: bigint | undefined;
         key: string;
+        note: string | undefined;
+        next: TextChange | undefined;
         outcome: string;
         project: string;
         requestKey: string | undefined;

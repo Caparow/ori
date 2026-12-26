@@ -40,7 +40,7 @@ def check_source_contract():
 
 def schema(binary, tools):
     assert "task_reconcile" not in tools
-    assert len(tools) == 45
+    assert len(tools) == 46
     for name in ("task_list", "search_query"):
         assert "conflicted" not in tools[name]["inputSchema"]["properties"]
     assert subprocess.run([binary, "task", "reconcile", "--help"], capture_output=True).returncode
@@ -57,10 +57,11 @@ def schema(binary, tools):
     branch_counts = 300  # task_show totals for all decisions, open decisions and current files.
     search_hit_flow_fields = 78  # Nullable flow_state and wait_key on search_query hit items.
     task_tags = 2_400  # Tag counts, edits, filters and task/decision tag arrays.
+    ergonomics = 2_500  # File sources, batched pass finish, review fields and project removal.
     assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
                             + flow_outputs + artifact_outputs + navigation_and_detail
                             + portal_read_fields + recap_tool + branch_counts
-                            + search_hit_flow_fields + task_tags), len(encoded)
+                            + search_hit_flow_fields + task_tags + ergonomics), len(encoded)
     hit = tools["search_query"]["outputSchema"]["properties"]["items"]["items"]["properties"]
     assert hit["task_archived"] == {"type": ["boolean", "null"]}, hit.keys()
     for field in ("flow_state", "wait_key"):
@@ -144,7 +145,7 @@ def schema(binary, tools):
             "flow_pass_assert_idle","artifact_upload_status","artifact_list","artifact_show","artifact_read",
         }), name
         assert t["annotations"]["destructiveHint"] == (name in {
-            "task_update", "task_answer", "task_move", "task_archive", "task_reopen",
+            "project_remove", "task_update", "task_answer", "task_move", "task_archive", "task_reopen",
             "task_unlink", "artifact_add", "artifact_upload_finish",
             "artifact_link", "artifact_remove", "flow_start", "flow_pause", "flow_await",
             "flow_resume", "flow_close", "flow_budget_adopt", "flow_pass_finish",
@@ -256,6 +257,12 @@ def verify(binary,root):
         for p in (a,b):
             p.mkdir(); call("project_add",project=str(p),key="TST")
         assert set(call("project_list")["projects"])=={str(a),str(b)}
+        spare = root / "spare"
+        spare.mkdir()
+        call("project_add", project=str(spare))
+        assert call("project_remove", project=str(spare)) == {"project":str(spare), "removed":True}
+        assert (spare / ".ori" / "ledger.db").is_file()
+        invalid("project_remove", "unregistered_project", project=str(spare))
         p=str(a); owner={"kind":"owner"}
         empty_status = call("project_status", project=p)
         assert empty_status["last_activity_at"] is None and empty_status["priority_items"] == []
@@ -340,6 +347,8 @@ def verify(binary,root):
         assert "address" not in fin and "task_id" not in fin and fin == note("artifact_show", name="part.dat")
         assert fin == note("artifact_upload_finish", author=owner, upload=begin["upload"], size=len(blob),sha256=digest)
         add = dict(name="project.dat", bytes_base64=base64.b64encode(blob).decode(), author=owner, request_key="project-add")
+        for source in ({}, {"bytes_base64":"YQ=="}, {"file":str(a / "source"), "bytes_base64":"YQ=="}):
+            invalid("artifact_add", "invalid_argument", project=p, author=owner, **source)
         direct = note("artifact_add", **add)
         assert direct == note("artifact_add", **add) == note("artifact_show", name=add["name"])
         assert "address" not in direct and "task_id" not in direct

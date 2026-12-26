@@ -362,14 +362,10 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
             check_task_rev(
                 db,
                 owner,
-                args,
+                args["if_revision"].as_i64(),
                 item["revision"].as_i64().context("missing task revision")?,
             )?;
-            let change = json!({"type":"note","note":{"text":text}});
-            item["notes"]
-                .as_array_mut()
-                .context("invalid stored notes")?
-                .push(json!({"text":text,"author":author}));
+            let change = append_note(&mut item, text, &author)?;
             store(db, owner, item)?;
             event(db, owner, &author, &change, None)?;
             return mutation_result(db, project, owner);

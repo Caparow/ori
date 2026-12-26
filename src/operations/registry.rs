@@ -15,6 +15,9 @@ operations! {
     (project add, Register, Registration, Project, "Register a project directory.", [
         PROJECT.form(Form::Positional), PROJECT_KEY.optional()
     ]),
+    (project remove, Unregister, Mutation, RemovedProject, "Unregister an exact project root without deleting its files.", [
+        PROJECT.form(Form::Positional)
+    ]),
     (project list, Projects, Read, Projects, "List registered projects.", []),
     (project status, Status, Read, Dashboard, "Read counts and work needing attention.", [
         PROJECT.form(Form::Positional).optional(), ALL.optional(), PRIORITIES.optional(),
@@ -31,6 +34,7 @@ operations! {
         DASH_LIMIT.optional(), CURSOR.optional()
     ]),
     (task add, Work, Mutation, Item, "Create a task or decision.", [
+        LENS.optional(), VERDICT.optional(), REVIEWED.optional(),
         PROJECT, TYPE, TITLE, DESC.optional(), PARENT.optional(), TAGS.filter(),
         OPTIONS.form(Form::Repeat).optional(), STATUS.optional(), NEXT.optional(),
         ASSIGNEE.optional(), ACCEPTANCE.optional(), POSITION.optional(), WORKING.optional(),
@@ -59,6 +63,7 @@ operations! {
         LIMIT.optional(), CURSOR.optional()
     ]),
     (task update, Work, Mutation, Item, "Change the supplied task fields.", [
+        LENS.change(), VERDICT.change(), REVIEWED.change(),
         PROJECT, TASK.form(Form::Positional), STATUS.optional(), REASON.optional(),
         TITLE.optional(), DESC.optional(), OPTIONS.form(Form::Repeat).optional(),
         TAGS.filter(), ADD_TAGS.filter(), REMOVE_TAGS.filter(),
@@ -74,6 +79,7 @@ operations! {
     ]),
     (task log, Work, Mutation, Log, "Append a top-level task log entry.", [
         PROJECT, TASK.form(Form::Positional), TEXT.form(Form::Positional), EVIDENCE.optional(),
+        LENS.optional(), VERDICT.optional(), REVIEWED.optional(),
         WORKING.optional(), ARTIFACT.optional(), ARTIFACT_OWNER.optional(), ARTIFACT_REV.optional(),
         AUTHOR.form(Form::AuthorFlags), IF_REV.optional(), REQUEST.optional()
     ]),
@@ -124,7 +130,7 @@ operations! {
         PROJECT, HIT.form(Form::Positional), OFFSET.optional(), READ_LIMIT.optional()
     ]),
     (artifact add, ArtifactTransfer, Mutation, Artifact, "Store immutable artifact bytes.", [
-        PROJECT, BYTES.form(Form::File), TASK.optional(), NAME.optional(), FILENAME.optional(),
+        PROJECT, BYTES.optional().form(Form::File), FILE.optional(), TASK.optional(), NAME.optional(), FILENAME.optional(),
         SIZE.optional(), HASH.optional(), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (artifact upload begin, Artifact, Staging, Upload, "Begin a resumable artifact upload.", [
@@ -191,7 +197,8 @@ operations! {
         AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (flow pass finish, Flow, Mutation, Flow, "Finish a reserved pass.", [
-        PROJECT, TASK.form(Form::Positional), PASS_KEY, OUTCOME, IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+        PROJECT, TASK.form(Form::Positional), PASS_KEY, OUTCOME, NOTE.optional(), NEXT.optional(),
+        IF_TASK_REV.optional(), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (flow pass assert_idle, Flow, Read, Flow, "Check for outstanding subtree passes.", [
         PROJECT, TASK.form(Form::Positional)

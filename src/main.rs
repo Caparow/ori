@@ -93,7 +93,10 @@ fn execute() -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     let mcp = match cli.command {
-        Command::Serve(search) => return browser::serve(cli.port, search).await,
+        Command::Serve {
+            search,
+            artifact_roots,
+        } => return browser::serve(cli.port, search, artifact_roots).await,
         Command::Tui { path, theme } => {
             ensure!(
                 path.is_none() || cli.project.is_none(),

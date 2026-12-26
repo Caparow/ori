@@ -201,3 +201,154 @@ fn archive_blocks_new_attachment_mutations_but_allows_final_receipt_replay() -> 
     assert_eq!(call("artifact_upload_finish", finish(0))?, published);
     Ok(())
 }
+
+#[test]
+fn artifact_file_input_streams_and_replays_pinned_digest() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let ledger = Ledger::open(root.join("home"))?;
+    let id = ledger.register(project.to_str().unwrap())?;
+    let add = |args: &Value| ledger.native_call(id.trim(), "artifact_add", args);
+    let file = project.join("proof.bin");
+    let bytes = vec![42; CHUNK + 1];
+    fs::write(&file, &bytes)?;
+    let mut args = json!({"file":file,"request_key":"proof", "author":{"kind":"owner"}});
+    let result = add(&args)?;
+    assert_eq!(result["name"], "proof.bin");
+    assert_eq!(result["sha256"], crate::records::digest(&bytes));
+    assert_eq!(add(&args)?, result);
+    fs::write(&file, b"changed")?;
+    assert!(add(&args).is_err());
+    fs::remove_file(&file)?;
+    assert_eq!(
+        crate::error::OriError::classify(add(&args).unwrap_err()).code,
+        crate::error::ErrorCode::NotFound
+    );
+    args["sha256"] = result["sha256"].clone();
+    assert_eq!(add(&args)?, result);
+    args["name"] = json!("other");
+    assert!(add(&args).is_err());
+    let outside = root.join("outside");
+    fs::write(&outside, b"x")?;
+    symlink(&outside, &file)?;
+    symlink(&root, project.join("alias"))?;
+    for path in [
+        outside,
+        file,
+        project.join("alias/outside"),
+        project.join("../outside"),
+        project.join(".ori/ledger.db"),
+        project,
+    ] {
+        assert!(add(&json!({"file":path,"author":{"kind":"owner"}})).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn artifact_file_input_extra_roots_exclude_other_ledgers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let ledger =
+        Ledger::open(root.join("home"))?.with_artifact_roots(vec![tmp.path().to_owned()])?;
+    let project = root.join("project");
+    let other = root.join("other");
+    fs::create_dir(&project)?;
+    fs::create_dir(&other)?;
+    let id = ledger.register(project.to_str().unwrap())?;
+    ledger.register(other.to_str().unwrap())?;
+    let add = |path| {
+        ledger.native_call(
+            &id,
+            "artifact_add",
+            &json!({"file":path,"author":{"kind":"owner"}}),
+        )
+    };
+    assert!(add(other.join(".ori/ledger.db")).is_err());
+    let empty = other.join("empty");
+    fs::write(&empty, b"")?;
+    assert_eq!(add(empty)?["size"], 0);
+    Ok(())
+}
+
+#[test]
+fn artifact_file_input_excludes_protected_directory_identities() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let ledger = Ledger::open(root.join("home"))?.with_artifact_roots(vec![root.clone()])?;
+    let project = root.join("project");
+    let other = root.join("other");
+    fs::create_dir(&project)?;
+    fs::create_dir(&other)?;
+    let id = ledger.register(project.to_str().unwrap())?;
+    ledger.register(other.to_str().unwrap())?;
+    let add = |file| {
+        ledger.native_call(
+            &id,
+            "artifact_add",
+            &json!({"file":file,"author":{"kind":"owner"}}),
+        )
+    };
+    let private = root.join("home/private");
+    fs::write(&private, b"private")?;
+    let alias = root.join("HOME/private");
+    if alias.exists() {
+        assert!(add(alias).is_err(), "case alias exposed the home directory");
+    }
+    let relocated = root.join("relocated");
+    fs::rename(other.join(".ori"), &relocated)?;
+    assert!(
+        add(relocated.join("ledger.meta")).is_err(),
+        "renamed registered data directory was readable"
+    );
+    Ok(())
+}
+
+#[test]
+fn artifact_file_input_changed_chunk_does_not_poison_keyed_retry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let ledger = Ledger::open(root.join("home"))?;
+    let id = ledger.register(project.to_str().unwrap())?;
+    let file = project.join("proof");
+    let bytes = vec![7; CHUNK + 1];
+    fs::write(&file, &bytes)?;
+    // Change the last byte of the pinned file between scan and streaming.
+    let writer = ledger
+        .writers
+        .get(&project.join(".ori"), crate::ledger::Role::Project)?;
+    {
+        let db = writer.lock().unwrap();
+        let source = file.clone();
+        db.create_scalar_function(
+            "change_source",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |_| {
+                use std::os::unix::fs::FileExt;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&source)
+                    .unwrap()
+                    .write_all_at(&[8], CHUNK as u64)
+                    .unwrap();
+                Ok(0)
+            },
+        )?;
+        db.execute_batch("CREATE TEMP TRIGGER change_source AFTER INSERT ON artifact_uploads BEGIN SELECT change_source(); END;")?;
+    }
+    let args = json!({"file":file,"request_key":"proof", "author":{"kind":"owner"}});
+    assert!(ledger.native_call(&id, "artifact_add", &args).is_err());
+    writer
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER change_source")?;
+    fs::write(&file, &bytes)?;
+    let result = ledger.native_call(&id, "artifact_add", &args)?;
+    assert_eq!(result["sha256"], crate::records::digest(&bytes));
+    Ok(())
+}

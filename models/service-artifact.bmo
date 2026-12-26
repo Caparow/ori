@@ -2,7 +2,8 @@ root service ArtifactService {
   def artifactAdd (
     data in {
       author: Author
-      bytesBase64: str
+      bytesBase64: opt[str]
+      file: opt[str]
       filename: opt[str]
       ifRevision: opt[i64]
       name: opt[str]

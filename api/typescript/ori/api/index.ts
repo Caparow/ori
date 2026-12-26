@@ -30,6 +30,7 @@ export * from './PassReference';
 export * from './PendingDecision';
 export * from './PreviousFlow';
 export * from './ProjectSummary';
+export * from './ReviewGate';
 export * from './SearchHit';
 export * from './TagCount';
 export * from './TaskCounts';

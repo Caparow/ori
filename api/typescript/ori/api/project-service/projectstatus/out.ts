@@ -6,6 +6,7 @@ import {DecisionSummary, DecisionSummary_JsonCodec, DecisionSummary_UEBACodec} f
 import {Event, Event_JsonCodec, Event_UEBACodec} from '../../Event'
 import {MoreAttention, MoreAttention_JsonCodec, MoreAttention_UEBACodec} from '../../MoreAttention'
 import {ProjectSummary, ProjectSummary_JsonCodec, ProjectSummary_UEBACodec} from '../../ProjectSummary'
+import {ReviewGate, ReviewGate_JsonCodec, ReviewGate_UEBACodec} from '../../ReviewGate'
 import {TaskSummary, TaskSummary_JsonCodec, TaskSummary_UEBACodec} from '../../TaskSummary'
 
 export class Out implements BaboonGeneratedLatest {
@@ -20,6 +21,7 @@ export class Out implements BaboonGeneratedLatest {
     private readonly _blocked: Array<AttentionItem>;
     private readonly _inProgress: Array<AttentionItem>;
     private readonly _needsInput: Array<AttentionItem>;
+    private readonly _reviews: Array<ReviewGate> | undefined;
     private readonly _recent: Array<Event>;
     private readonly _lastActivityAt: string | undefined;
     private readonly _items: Array<TaskSummary>;
@@ -27,7 +29,7 @@ export class Out implements BaboonGeneratedLatest {
     private readonly _priorityItems: Array<TaskSummary>;
     private readonly _nextCursor: string | undefined;
 
-    constructor(project: string | undefined, key: string | undefined, generation: bigint | undefined, flowStates: Record<string, bigint> | undefined, counts: DashboardCounts, countsComplete: boolean, more: MoreAttention, decisionsOpen: Array<DecisionSummary>, blocked: Array<AttentionItem>, inProgress: Array<AttentionItem>, needsInput: Array<AttentionItem>, recent: Array<Event>, lastActivityAt: string | undefined, items: Array<TaskSummary>, projects: Array<ProjectSummary>, priorityItems: Array<TaskSummary>, nextCursor: string | undefined) {
+    constructor(project: string | undefined, key: string | undefined, generation: bigint | undefined, flowStates: Record<string, bigint> | undefined, counts: DashboardCounts, countsComplete: boolean, more: MoreAttention, decisionsOpen: Array<DecisionSummary>, blocked: Array<AttentionItem>, inProgress: Array<AttentionItem>, needsInput: Array<AttentionItem>, reviews: Array<ReviewGate> | undefined, recent: Array<Event>, lastActivityAt: string | undefined, items: Array<TaskSummary>, projects: Array<ProjectSummary>, priorityItems: Array<TaskSummary>, nextCursor: string | undefined) {
         this._project = project
         this._key = key
         this._generation = generation
@@ -39,6 +41,7 @@ export class Out implements BaboonGeneratedLatest {
         this._blocked = blocked
         this._inProgress = inProgress
         this._needsInput = needsInput
+        this._reviews = reviews
         this._recent = recent
         this._lastActivityAt = lastActivityAt
         this._items = items
@@ -80,6 +83,9 @@ export class Out implements BaboonGeneratedLatest {
     public get needsInput(): Array<AttentionItem> {
         return this._needsInput;
     }
+    public get reviews(): Array<ReviewGate> | undefined {
+        return this._reviews;
+    }
     public get recent(): Array<Event> {
         return this._recent;
     }
@@ -112,6 +118,7 @@ export class Out implements BaboonGeneratedLatest {
             blocked: this._blocked,
             inProgress: this._inProgress,
             needsInput: this._needsInput,
+            reviews: this._reviews !== undefined ? this._reviews : undefined,
             recent: this._recent,
             lastActivityAt: this._lastActivityAt !== undefined ? this._lastActivityAt : undefined,
             items: this._items,
@@ -121,7 +128,7 @@ export class Out implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {project?: string | undefined; key?: string | undefined; generation?: bigint | undefined; flowStates?: Record<string, bigint> | undefined; counts?: DashboardCounts; countsComplete?: boolean; more?: MoreAttention; decisionsOpen?: Array<DecisionSummary>; blocked?: Array<AttentionItem>; inProgress?: Array<AttentionItem>; needsInput?: Array<AttentionItem>; recent?: Array<Event>; lastActivityAt?: string | undefined; items?: Array<TaskSummary>; projects?: Array<ProjectSummary>; priorityItems?: Array<TaskSummary>; nextCursor?: string | undefined}): Out {
+    public with(overrides: {project?: string | undefined; key?: string | undefined; generation?: bigint | undefined; flowStates?: Record<string, bigint> | undefined; counts?: DashboardCounts; countsComplete?: boolean; more?: MoreAttention; decisionsOpen?: Array<DecisionSummary>; blocked?: Array<AttentionItem>; inProgress?: Array<AttentionItem>; needsInput?: Array<AttentionItem>; reviews?: Array<ReviewGate> | undefined; recent?: Array<Event>; lastActivityAt?: string | undefined; items?: Array<TaskSummary>; projects?: Array<ProjectSummary>; priorityItems?: Array<TaskSummary>; nextCursor?: string | undefined}): Out {
         return new Out(
             'project' in overrides ? overrides.project! : this._project,
             'key' in overrides ? overrides.key! : this._key,
@@ -134,6 +141,7 @@ export class Out implements BaboonGeneratedLatest {
             'blocked' in overrides ? overrides.blocked! : this._blocked,
             'inProgress' in overrides ? overrides.inProgress! : this._inProgress,
             'needsInput' in overrides ? overrides.needsInput! : this._needsInput,
+            'reviews' in overrides ? overrides.reviews! : this._reviews,
             'recent' in overrides ? overrides.recent! : this._recent,
             'lastActivityAt' in overrides ? overrides.lastActivityAt! : this._lastActivityAt,
             'items' in overrides ? overrides.items! : this._items,
@@ -143,7 +151,7 @@ export class Out implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {project: string | undefined; key: string | undefined; generation: bigint | undefined; flowStates: Record<string, bigint> | undefined; counts: DashboardCounts; countsComplete: boolean; more: MoreAttention; decisionsOpen: Array<DecisionSummary>; blocked: Array<AttentionItem>; inProgress: Array<AttentionItem>; needsInput: Array<AttentionItem>; recent: Array<Event>; lastActivityAt: string | undefined; items: Array<TaskSummary>; projects: Array<ProjectSummary>; priorityItems: Array<TaskSummary>; nextCursor: string | undefined}): Out {
+    public static fromPlain(obj: {project: string | undefined; key: string | undefined; generation: bigint | undefined; flowStates: Record<string, bigint> | undefined; counts: DashboardCounts; countsComplete: boolean; more: MoreAttention; decisionsOpen: Array<DecisionSummary>; blocked: Array<AttentionItem>; inProgress: Array<AttentionItem>; needsInput: Array<AttentionItem>; reviews: Array<ReviewGate> | undefined; recent: Array<Event>; lastActivityAt: string | undefined; items: Array<TaskSummary>; projects: Array<ProjectSummary>; priorityItems: Array<TaskSummary>; nextCursor: string | undefined}): Out {
         return new Out(
             obj.project,
             obj.key,
@@ -156,6 +164,7 @@ export class Out implements BaboonGeneratedLatest {
             obj.blocked,
             obj.inProgress,
             obj.needsInput,
+            obj.reviews,
             obj.recent,
             obj.lastActivityAt,
             obj.items,
@@ -215,6 +224,7 @@ export class Out_JsonCodec {
             "blocked": Array.from(value.blocked).map(item => AttentionItem_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "inProgress": Array.from(value.inProgress).map(item => AttentionItem_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "needsInput": Array.from(value.needsInput).map(item => AttentionItem_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "reviews": value.reviews === undefined ? null : Array.from(value.reviews).map(item => ReviewGate_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "recent": Array.from(value.recent).map(item => Event_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "lastActivityAt": value.lastActivityAt === undefined ? null : value.lastActivityAt,
             "items": Array.from(value.items).map(item => TaskSummary_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
@@ -241,6 +251,7 @@ export class Out_JsonCodec {
             (obj["blocked"] as unknown[]).map(item => AttentionItem_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             (obj["inProgress"] as unknown[]).map(item => AttentionItem_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             (obj["needsInput"] as unknown[]).map(item => AttentionItem_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            obj["reviews"] === undefined || obj["reviews"] === null ? undefined : obj["reviews"] === undefined || obj["reviews"] === null ? undefined : (obj["reviews"] as unknown[]).map(item => ReviewGate_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             (obj["recent"] as unknown[]).map(item => Event_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             obj["lastActivityAt"] === undefined || obj["lastActivityAt"] === null ? undefined : obj["lastActivityAt"] === undefined || obj["lastActivityAt"] === null ? undefined : obj["lastActivityAt"] as string,
             (obj["items"] as unknown[]).map(item => TaskSummary_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
@@ -438,6 +449,25 @@ export class Out_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.reviews === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.reviews).length);
+                for (const item of value.reviews) {
+                    ReviewGate_UEBACodec.instance.encode(ctx, item, buffer);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 BinTools.writeI32(buffer, Array.from(value.recent).length);
             for (const item of value.recent) {
                 Event_UEBACodec.instance.encode(ctx, item, buffer);
@@ -575,6 +605,15 @@ export class Out_UEBACodec {
             for (const item of value.needsInput) {
                 AttentionItem_UEBACodec.instance.encode(ctx, item, writer);
             }
+            if (value.reviews === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.reviews).length);
+                for (const item of value.reviews) {
+                    ReviewGate_UEBACodec.instance.encode(ctx, item, writer);
+                }
+            }
             BinTools.writeI32(writer, Array.from(value.recent).length);
             for (const item of value.recent) {
                 Event_UEBACodec.instance.encode(ctx, item, writer);
@@ -611,8 +650,8 @@ export class Out_UEBACodec {
             return Out_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 15);
-        if (ctx.useIndices && indexCount !== 15) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 16);
+        if (ctx.useIndices && indexCount !== 16) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const key = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const generation = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
@@ -624,6 +663,7 @@ export class Out_UEBACodec {
         const blocked = Array.from({ length: BinTools.readI32(reader) }, () => AttentionItem_UEBACodec.instance.decode(ctx, reader));
         const inProgress = Array.from({ length: BinTools.readI32(reader) }, () => AttentionItem_UEBACodec.instance.decode(ctx, reader));
         const needsInput = Array.from({ length: BinTools.readI32(reader) }, () => AttentionItem_UEBACodec.instance.decode(ctx, reader));
+        const reviews = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => ReviewGate_UEBACodec.instance.decode(ctx, reader)));
         const recent = Array.from({ length: BinTools.readI32(reader) }, () => Event_UEBACodec.instance.decode(ctx, reader));
         const lastActivityAt = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const items = Array.from({ length: BinTools.readI32(reader) }, () => TaskSummary_UEBACodec.instance.decode(ctx, reader));
@@ -642,6 +682,7 @@ export class Out_UEBACodec {
             blocked,
             inProgress,
             needsInput,
+            reviews,
             recent,
             lastActivityAt,
             items,

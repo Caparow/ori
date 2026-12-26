@@ -3,6 +3,9 @@ import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../.
 import { Author } from './Author';
 import { TextChange } from './TextChange';
 export declare class TaskPatch implements BaboonGeneratedLatest {
+    private readonly _lens;
+    private readonly _verdict;
+    private readonly _revisionReviewed;
     private readonly _tags;
     private readonly _addTags;
     private readonly _removeTags;
@@ -30,7 +33,10 @@ export declare class TaskPatch implements BaboonGeneratedLatest {
     private readonly _author;
     private readonly _ifRevision;
     private readonly _requestKey;
-    constructor(tags: Array<string> | undefined, addTags: Array<string> | undefined, removeTags: Array<string> | undefined, task: string | undefined, title: string | undefined, desc: string | undefined, status: string | undefined, reason: string | undefined, options: Array<string> | undefined, assignee: TextChange | undefined, next: TextChange | undefined, position: TextChange | undefined, acceptance: string | undefined, workingRevision: string | undefined, prUrl: TextChange | undefined, severity: string | undefined, findingStatus: string | undefined, evidence: string | undefined, affected: string | undefined, blocking: boolean | undefined, disposition: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author | undefined, ifRevision: bigint | undefined, requestKey: string | undefined);
+    constructor(lens: TextChange | undefined, verdict: TextChange | undefined, revisionReviewed: TextChange | undefined, tags: Array<string> | undefined, addTags: Array<string> | undefined, removeTags: Array<string> | undefined, task: string | undefined, title: string | undefined, desc: string | undefined, status: string | undefined, reason: string | undefined, options: Array<string> | undefined, assignee: TextChange | undefined, next: TextChange | undefined, position: TextChange | undefined, acceptance: string | undefined, workingRevision: string | undefined, prUrl: TextChange | undefined, severity: string | undefined, findingStatus: string | undefined, evidence: string | undefined, affected: string | undefined, blocking: boolean | undefined, disposition: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author | undefined, ifRevision: bigint | undefined, requestKey: string | undefined);
+    get lens(): TextChange | undefined;
+    get verdict(): TextChange | undefined;
+    get revisionReviewed(): TextChange | undefined;
     get tags(): Array<string> | undefined;
     get addTags(): Array<string> | undefined;
     get removeTags(): Array<string> | undefined;
@@ -60,6 +66,9 @@ export declare class TaskPatch implements BaboonGeneratedLatest {
     get requestKey(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        lens?: TextChange | undefined;
+        verdict?: TextChange | undefined;
+        revisionReviewed?: TextChange | undefined;
         tags?: Array<string> | undefined;
         addTags?: Array<string> | undefined;
         removeTags?: Array<string> | undefined;
@@ -89,6 +98,9 @@ export declare class TaskPatch implements BaboonGeneratedLatest {
         requestKey?: string | undefined;
     }): TaskPatch;
     static fromPlain(obj: {
+        lens: TextChange | undefined;
+        verdict: TextChange | undefined;
+        revisionReviewed: TextChange | undefined;
         tags: Array<string> | undefined;
         addTags: Array<string> | undefined;
         removeTags: Array<string> | undefined;

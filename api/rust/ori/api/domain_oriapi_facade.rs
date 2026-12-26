@@ -51,6 +51,50 @@ impl BaboonAnyJsonCodec for SearchServiceSearchQueryInV1_0_0JsonCodec {
         Ok(Box::new(v))
     }
 }
+impl BaboonGeneratedDyn for crate::ori::api::projectservice::projectremove::input::In {
+    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
+    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
+    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/ProjectService/projectRemove#in" }
+    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
+    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
+    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
+    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
+    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
+        match tier {
+            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            _ => None,
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
+}
+struct ProjectServiceProjectRemoveInV1_0_0BinCodec;
+impl BaboonAnyBinCodec for ProjectServiceProjectRemoveInV1_0_0BinCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ProjectService/projectRemove#in" }
+    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::projectservice::projectremove::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ProjectServiceProjectRemoveInV1_0_0BinCodec.encode: wrong type"))?;
+        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
+    }
+    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::projectservice::projectremove::input::In as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
+        Ok(Box::new(v))
+    }
+}
+struct ProjectServiceProjectRemoveInV1_0_0JsonCodec;
+impl BaboonAnyJsonCodec for ProjectServiceProjectRemoveInV1_0_0JsonCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ProjectService/projectRemove#in" }
+    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::projectservice::projectremove::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ProjectServiceProjectRemoveInV1_0_0JsonCodec.encode: wrong type"))?;
+        v.encode_json(ctx)
+    }
+    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::projectservice::projectremove::input::In>::decode_json(ctx, wire)?;
+        Ok(Box::new(v))
+    }
+}
 impl BaboonGeneratedDyn for crate::ori::api::taskservice::taskadd::out::Out {
     fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
     fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
@@ -755,50 +799,6 @@ impl BaboonAnyJsonCodec for TaskServiceTaskListInV1_0_0JsonCodec {
         Ok(Box::new(v))
     }
 }
-impl BaboonGeneratedDyn for crate::ori::api::flowservice::flowpassfinish::input::In {
-    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
-    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
-    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/FlowService/flowPassFinish#in" }
-    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
-    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
-    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
-    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
-    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
-        match tier {
-            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            _ => None,
-        }
-    }
-    fn as_any(&self) -> &dyn std::any::Any { self }
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
-}
-struct FlowServiceFlowPassFinishInV1_0_0BinCodec;
-impl BaboonAnyBinCodec for FlowServiceFlowPassFinishInV1_0_0BinCodec {
-    fn type_identifier(&self) -> &str { "ori.api/FlowService/flowPassFinish#in" }
-    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
-        let v = value.as_any().downcast_ref::<crate::ori::api::flowservice::flowpassfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("FlowServiceFlowPassFinishInV1_0_0BinCodec.encode: wrong type"))?;
-        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
-    }
-    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
-        let v = <crate::ori::api::flowservice::flowpassfinish::input::In as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
-        Ok(Box::new(v))
-    }
-}
-struct FlowServiceFlowPassFinishInV1_0_0JsonCodec;
-impl BaboonAnyJsonCodec for FlowServiceFlowPassFinishInV1_0_0JsonCodec {
-    fn type_identifier(&self) -> &str { "ori.api/FlowService/flowPassFinish#in" }
-    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
-        let v = value.as_any().downcast_ref::<crate::ori::api::flowservice::flowpassfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("FlowServiceFlowPassFinishInV1_0_0JsonCodec.encode: wrong type"))?;
-        v.encode_json(ctx)
-    }
-    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
-        let v = <crate::ori::api::flowservice::flowpassfinish::input::In>::decode_json(ctx, wire)?;
-        Ok(Box::new(v))
-    }
-}
 impl BaboonGeneratedDyn for crate::ori::api::taskservice::tasklink::err::Err {
     fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
     fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
@@ -1104,6 +1104,94 @@ impl BaboonAnyJsonCodec for TaskServiceTaskArchiveInV1_0_0JsonCodec {
     }
     fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
         let v = <crate::ori::api::taskservice::taskarchive::input::In>::decode_json(ctx, wire)?;
+        Ok(Box::new(v))
+    }
+}
+impl BaboonGeneratedDyn for crate::ori::api::flowservice::flowpassfinish::input::In {
+    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
+    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
+    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/FlowService/flowPassFinish#in" }
+    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
+    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
+    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
+    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
+    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
+        match tier {
+            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            _ => None,
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
+}
+struct FlowServiceFlowPassFinishInV1_0_0BinCodec;
+impl BaboonAnyBinCodec for FlowServiceFlowPassFinishInV1_0_0BinCodec {
+    fn type_identifier(&self) -> &str { "ori.api/FlowService/flowPassFinish#in" }
+    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::flowservice::flowpassfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("FlowServiceFlowPassFinishInV1_0_0BinCodec.encode: wrong type"))?;
+        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
+    }
+    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::flowservice::flowpassfinish::input::In as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
+        Ok(Box::new(v))
+    }
+}
+struct FlowServiceFlowPassFinishInV1_0_0JsonCodec;
+impl BaboonAnyJsonCodec for FlowServiceFlowPassFinishInV1_0_0JsonCodec {
+    fn type_identifier(&self) -> &str { "ori.api/FlowService/flowPassFinish#in" }
+    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::flowservice::flowpassfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("FlowServiceFlowPassFinishInV1_0_0JsonCodec.encode: wrong type"))?;
+        v.encode_json(ctx)
+    }
+    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::flowservice::flowpassfinish::input::In>::decode_json(ctx, wire)?;
+        Ok(Box::new(v))
+    }
+}
+impl BaboonGeneratedDyn for crate::ori::api::review_gate::ReviewGate {
+    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
+    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
+    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/:#ReviewGate" }
+    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
+    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
+    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
+    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
+    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
+        match tier {
+            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            _ => None,
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
+}
+struct ReviewGateV1_0_0BinCodec;
+impl BaboonAnyBinCodec for ReviewGateV1_0_0BinCodec {
+    fn type_identifier(&self) -> &str { "ori.api/:#ReviewGate" }
+    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::review_gate::ReviewGate>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ReviewGateV1_0_0BinCodec.encode: wrong type"))?;
+        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
+    }
+    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::review_gate::ReviewGate as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
+        Ok(Box::new(v))
+    }
+}
+struct ReviewGateV1_0_0JsonCodec;
+impl BaboonAnyJsonCodec for ReviewGateV1_0_0JsonCodec {
+    fn type_identifier(&self) -> &str { "ori.api/:#ReviewGate" }
+    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::review_gate::ReviewGate>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ReviewGateV1_0_0JsonCodec.encode: wrong type"))?;
+        v.encode_json(ctx)
+    }
+    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::review_gate::ReviewGate>::decode_json(ctx, wire)?;
         Ok(Box::new(v))
     }
 }
@@ -4319,6 +4407,50 @@ impl BaboonAnyJsonCodec for ActivityServiceRecapErrV1_0_0JsonCodec {
         Ok(Box::new(v))
     }
 }
+impl BaboonGeneratedDyn for crate::ori::api::projectservice::projectremove::err::Err {
+    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
+    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
+    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/ProjectService/projectRemove#err" }
+    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
+    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
+    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
+    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
+    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
+        match tier {
+            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            _ => None,
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
+}
+struct ProjectServiceProjectRemoveErrV1_0_0BinCodec;
+impl BaboonAnyBinCodec for ProjectServiceProjectRemoveErrV1_0_0BinCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ProjectService/projectRemove#err" }
+    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::projectservice::projectremove::err::Err>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ProjectServiceProjectRemoveErrV1_0_0BinCodec.encode: wrong type"))?;
+        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
+    }
+    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::projectservice::projectremove::err::Err as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
+        Ok(Box::new(v))
+    }
+}
+struct ProjectServiceProjectRemoveErrV1_0_0JsonCodec;
+impl BaboonAnyJsonCodec for ProjectServiceProjectRemoveErrV1_0_0JsonCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ProjectService/projectRemove#err" }
+    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::projectservice::projectremove::err::Err>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ProjectServiceProjectRemoveErrV1_0_0JsonCodec.encode: wrong type"))?;
+        v.encode_json(ctx)
+    }
+    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::projectservice::projectremove::err::Err>::decode_json(ctx, wire)?;
+        Ok(Box::new(v))
+    }
+}
 impl BaboonGeneratedDyn for crate::ori::api::highlight::Highlight {
     fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
     fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
@@ -6827,50 +6959,6 @@ impl BaboonAnyJsonCodec for UploadStatusInfoV1_0_0JsonCodec {
         Ok(Box::new(v))
     }
 }
-impl BaboonGeneratedDyn for crate::ori::api::artifactservice::artifactuploadfinish::input::In {
-    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
-    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
-    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/ArtifactService/artifactUploadFinish#in" }
-    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
-    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
-    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
-    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
-    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
-        match tier {
-            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
-            _ => None,
-        }
-    }
-    fn as_any(&self) -> &dyn std::any::Any { self }
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
-}
-struct ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec;
-impl BaboonAnyBinCodec for ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec {
-    fn type_identifier(&self) -> &str { "ori.api/ArtifactService/artifactUploadFinish#in" }
-    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
-        let v = value.as_any().downcast_ref::<crate::ori::api::artifactservice::artifactuploadfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec.encode: wrong type"))?;
-        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
-    }
-    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
-        let v = <crate::ori::api::artifactservice::artifactuploadfinish::input::In as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
-        Ok(Box::new(v))
-    }
-}
-struct ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec;
-impl BaboonAnyJsonCodec for ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec {
-    fn type_identifier(&self) -> &str { "ori.api/ArtifactService/artifactUploadFinish#in" }
-    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
-        let v = value.as_any().downcast_ref::<crate::ori::api::artifactservice::artifactuploadfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec.encode: wrong type"))?;
-        v.encode_json(ctx)
-    }
-    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
-        let v = <crate::ori::api::artifactservice::artifactuploadfinish::input::In>::decode_json(ctx, wire)?;
-        Ok(Box::new(v))
-    }
-}
 impl BaboonGeneratedDyn for crate::ori::api::flowservice::flowlist::input::In {
     fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
     fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
@@ -7220,6 +7308,94 @@ impl BaboonAnyJsonCodec for AnswerV1_0_0JsonCodec {
     }
     fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
         let v = <crate::ori::api::answer::Answer>::decode_json(ctx, wire)?;
+        Ok(Box::new(v))
+    }
+}
+impl BaboonGeneratedDyn for crate::ori::api::projectservice::projectremove::out::Out {
+    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
+    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
+    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/ProjectService/projectRemove#out" }
+    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
+    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
+    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
+    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
+    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
+        match tier {
+            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            _ => None,
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
+}
+struct ProjectServiceProjectRemoveOutV1_0_0BinCodec;
+impl BaboonAnyBinCodec for ProjectServiceProjectRemoveOutV1_0_0BinCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ProjectService/projectRemove#out" }
+    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::projectservice::projectremove::out::Out>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ProjectServiceProjectRemoveOutV1_0_0BinCodec.encode: wrong type"))?;
+        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
+    }
+    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::projectservice::projectremove::out::Out as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
+        Ok(Box::new(v))
+    }
+}
+struct ProjectServiceProjectRemoveOutV1_0_0JsonCodec;
+impl BaboonAnyJsonCodec for ProjectServiceProjectRemoveOutV1_0_0JsonCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ProjectService/projectRemove#out" }
+    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::projectservice::projectremove::out::Out>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ProjectServiceProjectRemoveOutV1_0_0JsonCodec.encode: wrong type"))?;
+        v.encode_json(ctx)
+    }
+    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::projectservice::projectremove::out::Out>::decode_json(ctx, wire)?;
+        Ok(Box::new(v))
+    }
+}
+impl BaboonGeneratedDyn for crate::ori::api::artifactservice::artifactuploadfinish::input::In {
+    fn baboon_domain_version_dyn(&self) -> &str { "1.0.0" }
+    fn baboon_domain_identifier_dyn(&self) -> &str { "ori.api" }
+    fn baboon_type_identifier_dyn(&self) -> &str { "ori.api/ArtifactService/artifactUploadFinish#in" }
+    fn baboon_same_in_versions_dyn(&self) -> Vec<String> { vec!["1.0.0".to_string()] }
+    fn baboon_first_same_in_version_dyn(&self) -> Option<std::borrow::Cow<'_, str>> { Some(std::borrow::Cow::Borrowed("1.0.0")) }
+    fn baboon_forward_readable_dyn(&self) -> Vec<(String, String)> { vec![("1.0.0".to_string(), "identical".to_string())] }
+    fn baboon_min_reader_versions_dyn(&self) -> Vec<(String, String)> { vec![("json-additive".to_string(), "1.0.0".to_string()), ("prefix-compact".to_string(), "1.0.0".to_string()), ("prefix-any-mode".to_string(), "1.0.0".to_string()), ("identical".to_string(), "1.0.0".to_string())] }
+    fn baboon_min_reader_version_dyn(&self, tier: &str) -> Option<std::borrow::Cow<'_, str>> {
+        match tier {
+            "json-additive" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-compact" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "prefix-any-mode" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            "identical" => Some(std::borrow::Cow::Borrowed("1.0.0")),
+            _ => None,
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> { self }
+}
+struct ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec;
+impl BaboonAnyBinCodec for ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ArtifactService/artifactUploadFinish#in" }
+    fn encode_dyn(&self, ctx: &BaboonCodecContext, writer: &mut dyn Write, value: &dyn BaboonGeneratedDyn) -> Result<(), crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::artifactservice::artifactuploadfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec.encode: wrong type"))?;
+        v.encode_ueba(ctx, writer).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))
+    }
+    fn decode_dyn(&self, ctx: &BaboonCodecContext, reader: &mut dyn Read) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::artifactservice::artifactuploadfinish::input::In as BaboonBinDecode>::decode_ueba(ctx, reader).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("{}", e)))?;
+        Ok(Box::new(v))
+    }
+}
+struct ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec;
+impl BaboonAnyJsonCodec for ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec {
+    fn type_identifier(&self) -> &str { "ori.api/ArtifactService/artifactUploadFinish#in" }
+    fn encode_json_dyn(&self, ctx: &BaboonCodecContext, value: &dyn BaboonGeneratedDyn) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
+        let v = value.as_any().downcast_ref::<crate::ori::api::artifactservice::artifactuploadfinish::input::In>().ok_or_else(|| crate::any_opaque::BaboonCodecError::encoder_failure("ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec.encode: wrong type"))?;
+        v.encode_json(ctx)
+    }
+    fn decode_json_dyn(&self, ctx: &BaboonCodecContext, wire: &serde_json::Value) -> Result<Box<dyn BaboonGeneratedDyn>, crate::any_opaque::BaboonCodecError> {
+        let v = <crate::ori::api::artifactservice::artifactuploadfinish::input::In>::decode_json(ctx, wire)?;
         Ok(Box::new(v))
     }
 }
@@ -8284,6 +8460,7 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
     fn same_in_versions(&self, type_id: &str) -> Vec<String> {
         match type_id {
             "ori.api/SearchService/searchQuery#in" => vec!["1.0.0".to_string()],
+            "ori.api/ProjectService/projectRemove#in" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskAdd#out" => vec!["1.0.0".to_string()],
             "ori.api/:#TaskDetail" => vec!["1.0.0".to_string()],
             "ori.api/StatusService/streams#out" => vec!["1.0.0".to_string()],
@@ -8300,7 +8477,6 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/FlowService/flowPause#err" => vec!["1.0.0".to_string()],
             "ori.api/ArtifactService/artifactRead#in" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskList#in" => vec!["1.0.0".to_string()],
-            "ori.api/FlowService/flowPassFinish#in" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskLink#err" => vec!["1.0.0".to_string()],
             "ori.api/ProjectService/projectAdd#out" => vec!["1.0.0".to_string()],
             "ori.api/:#DatabaseHeader" => vec!["1.0.0".to_string()],
@@ -8308,6 +8484,8 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/ArtifactService/artifactRemove#in" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskUpdate#in" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskArchive#in" => vec!["1.0.0".to_string()],
+            "ori.api/FlowService/flowPassFinish#in" => vec!["1.0.0".to_string()],
+            "ori.api/:#ReviewGate" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskShow#in" => vec!["1.0.0".to_string()],
             "ori.api/SearchService/searchRead#err" => vec!["1.0.0".to_string()],
             "ori.api/ArtifactService/artifactUploadBegin#out" => vec!["1.0.0".to_string()],
@@ -8381,6 +8559,7 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/ArtifactService/artifactRead#err" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskAdd#in" => vec!["1.0.0".to_string()],
             "ori.api/ActivityService/recap#err" => vec!["1.0.0".to_string()],
+            "ori.api/ProjectService/projectRemove#err" => vec!["1.0.0".to_string()],
             "ori.api/:#Highlight" => vec!["1.0.0".to_string()],
             "ori.api/:#TaskSummary" => vec!["1.0.0".to_string()],
             "ori.api/ArtifactService/artifactRemove#out" => vec!["1.0.0".to_string()],
@@ -8438,7 +8617,6 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/TaskService/taskNote#err" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskUnlink#in" => vec!["1.0.0".to_string()],
             "ori.api/:#UploadStatusInfo" => vec!["1.0.0".to_string()],
-            "ori.api/ArtifactService/artifactUploadFinish#in" => vec!["1.0.0".to_string()],
             "ori.api/FlowService/flowList#in" => vec!["1.0.0".to_string()],
             "ori.api/FlowService/flowResume#in" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskList#err" => vec!["1.0.0".to_string()],
@@ -8447,6 +8625,8 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/TaskService/taskTags#err" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskNote#in" => vec!["1.0.0".to_string()],
             "ori.api/:#Answer" => vec!["1.0.0".to_string()],
+            "ori.api/ProjectService/projectRemove#out" => vec!["1.0.0".to_string()],
+            "ori.api/ArtifactService/artifactUploadFinish#in" => vec!["1.0.0".to_string()],
             "ori.api/ArtifactService/artifactShow#in" => vec!["1.0.0".to_string()],
             "ori.api/TaskService/taskAdd#err" => vec!["1.0.0".to_string()],
             "ori.api/FlowService/flowStart#in" => vec!["1.0.0".to_string()],
@@ -8477,6 +8657,7 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
     fn forward_readable_versions(&self, type_id: &str) -> Vec<(String, String)> {
         match type_id {
             "ori.api/SearchService/searchQuery#in" => vec![("1.0.0".to_string(), "identical".to_string())],
+            "ori.api/ProjectService/projectRemove#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskAdd#out" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/:#TaskDetail" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/StatusService/streams#out" => vec![("1.0.0".to_string(), "identical".to_string())],
@@ -8493,7 +8674,6 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/FlowService/flowPause#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/ArtifactService/artifactRead#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskList#in" => vec![("1.0.0".to_string(), "identical".to_string())],
-            "ori.api/FlowService/flowPassFinish#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskLink#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/ProjectService/projectAdd#out" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/:#DatabaseHeader" => vec![("1.0.0".to_string(), "identical".to_string())],
@@ -8501,6 +8681,8 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/ArtifactService/artifactRemove#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskUpdate#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskArchive#in" => vec![("1.0.0".to_string(), "identical".to_string())],
+            "ori.api/FlowService/flowPassFinish#in" => vec![("1.0.0".to_string(), "identical".to_string())],
+            "ori.api/:#ReviewGate" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskShow#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/SearchService/searchRead#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/ArtifactService/artifactUploadBegin#out" => vec![("1.0.0".to_string(), "identical".to_string())],
@@ -8574,6 +8756,7 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/ArtifactService/artifactRead#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskAdd#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/ActivityService/recap#err" => vec![("1.0.0".to_string(), "identical".to_string())],
+            "ori.api/ProjectService/projectRemove#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/:#Highlight" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/:#TaskSummary" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/ArtifactService/artifactRemove#out" => vec![("1.0.0".to_string(), "identical".to_string())],
@@ -8631,7 +8814,6 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/TaskService/taskNote#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskUnlink#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/:#UploadStatusInfo" => vec![("1.0.0".to_string(), "identical".to_string())],
-            "ori.api/ArtifactService/artifactUploadFinish#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/FlowService/flowList#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/FlowService/flowResume#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskList#err" => vec![("1.0.0".to_string(), "identical".to_string())],
@@ -8640,6 +8822,8 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
             "ori.api/TaskService/taskTags#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskNote#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/:#Answer" => vec![("1.0.0".to_string(), "identical".to_string())],
+            "ori.api/ProjectService/projectRemove#out" => vec![("1.0.0".to_string(), "identical".to_string())],
+            "ori.api/ArtifactService/artifactUploadFinish#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/ArtifactService/artifactShow#in" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/TaskService/taskAdd#err" => vec![("1.0.0".to_string(), "identical".to_string())],
             "ori.api/FlowService/flowStart#in" => vec![("1.0.0".to_string(), "identical".to_string())],
@@ -8671,6 +8855,7 @@ impl BaboonAnyMeta for DomainOriApiV1_0_0Meta {
 fn make_ori_api_v1_0_0_json_codecs() -> Arc<AbstractBaboonJsonCodecsImpl> {
     let mut t = AbstractBaboonJsonCodecsImpl::new();
     t.register("ori.api/SearchService/searchQuery#in", || Arc::new(SearchServiceSearchQueryInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
+    t.register("ori.api/ProjectService/projectRemove#in", || Arc::new(ProjectServiceProjectRemoveInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskAdd#out", || Arc::new(TaskServiceTaskAddOutV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/:#TaskDetail", || Arc::new(TaskDetailV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/StatusService/streams#out", || Arc::new(StatusServiceStreamsOutV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
@@ -8687,7 +8872,6 @@ fn make_ori_api_v1_0_0_json_codecs() -> Arc<AbstractBaboonJsonCodecsImpl> {
     t.register("ori.api/FlowService/flowPause#err", || Arc::new(FlowServiceFlowPauseErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/ArtifactService/artifactRead#in", || Arc::new(ArtifactServiceArtifactReadInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskList#in", || Arc::new(TaskServiceTaskListInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
-    t.register("ori.api/FlowService/flowPassFinish#in", || Arc::new(FlowServiceFlowPassFinishInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskLink#err", || Arc::new(TaskServiceTaskLinkErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/ProjectService/projectAdd#out", || Arc::new(ProjectServiceProjectAddOutV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/:#DatabaseHeader", || Arc::new(DatabaseHeaderV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
@@ -8695,6 +8879,8 @@ fn make_ori_api_v1_0_0_json_codecs() -> Arc<AbstractBaboonJsonCodecsImpl> {
     t.register("ori.api/ArtifactService/artifactRemove#in", || Arc::new(ArtifactServiceArtifactRemoveInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskUpdate#in", || Arc::new(TaskServiceTaskUpdateInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskArchive#in", || Arc::new(TaskServiceTaskArchiveInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
+    t.register("ori.api/FlowService/flowPassFinish#in", || Arc::new(FlowServiceFlowPassFinishInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
+    t.register("ori.api/:#ReviewGate", || Arc::new(ReviewGateV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskShow#in", || Arc::new(TaskServiceTaskShowInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/SearchService/searchRead#err", || Arc::new(SearchServiceSearchReadErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/ArtifactService/artifactUploadBegin#out", || Arc::new(ArtifactServiceArtifactUploadBeginOutV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
@@ -8768,6 +8954,7 @@ fn make_ori_api_v1_0_0_json_codecs() -> Arc<AbstractBaboonJsonCodecsImpl> {
     t.register("ori.api/ArtifactService/artifactRead#err", || Arc::new(ArtifactServiceArtifactReadErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskAdd#in", || Arc::new(TaskServiceTaskAddInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/ActivityService/recap#err", || Arc::new(ActivityServiceRecapErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
+    t.register("ori.api/ProjectService/projectRemove#err", || Arc::new(ProjectServiceProjectRemoveErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/:#Highlight", || Arc::new(HighlightV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/:#TaskSummary", || Arc::new(TaskSummaryV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/ArtifactService/artifactRemove#out", || Arc::new(ArtifactServiceArtifactRemoveOutV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
@@ -8825,7 +9012,6 @@ fn make_ori_api_v1_0_0_json_codecs() -> Arc<AbstractBaboonJsonCodecsImpl> {
     t.register("ori.api/TaskService/taskNote#err", || Arc::new(TaskServiceTaskNoteErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskUnlink#in", || Arc::new(TaskServiceTaskUnlinkInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/:#UploadStatusInfo", || Arc::new(UploadStatusInfoV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
-    t.register("ori.api/ArtifactService/artifactUploadFinish#in", || Arc::new(ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/FlowService/flowList#in", || Arc::new(FlowServiceFlowListInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/FlowService/flowResume#in", || Arc::new(FlowServiceFlowResumeInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskList#err", || Arc::new(TaskServiceTaskListErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
@@ -8834,6 +9020,8 @@ fn make_ori_api_v1_0_0_json_codecs() -> Arc<AbstractBaboonJsonCodecsImpl> {
     t.register("ori.api/TaskService/taskTags#err", || Arc::new(TaskServiceTaskTagsErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskNote#in", || Arc::new(TaskServiceTaskNoteInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/:#Answer", || Arc::new(AnswerV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
+    t.register("ori.api/ProjectService/projectRemove#out", || Arc::new(ProjectServiceProjectRemoveOutV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
+    t.register("ori.api/ArtifactService/artifactUploadFinish#in", || Arc::new(ArtifactServiceArtifactUploadFinishInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/ArtifactService/artifactShow#in", || Arc::new(ArtifactServiceArtifactShowInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/TaskService/taskAdd#err", || Arc::new(TaskServiceTaskAddErrV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
     t.register("ori.api/FlowService/flowStart#in", || Arc::new(FlowServiceFlowStartInV1_0_0JsonCodec) as Arc<dyn BaboonAnyJsonCodec>);
@@ -8863,6 +9051,7 @@ fn make_ori_api_v1_0_0_json_codecs() -> Arc<AbstractBaboonJsonCodecsImpl> {
 fn make_ori_api_v1_0_0_bin_codecs() -> Arc<AbstractBaboonUebaCodecsImpl> {
     let mut t = AbstractBaboonUebaCodecsImpl::new();
     t.register("ori.api/SearchService/searchQuery#in", || Arc::new(SearchServiceSearchQueryInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
+    t.register("ori.api/ProjectService/projectRemove#in", || Arc::new(ProjectServiceProjectRemoveInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskAdd#out", || Arc::new(TaskServiceTaskAddOutV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/:#TaskDetail", || Arc::new(TaskDetailV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/StatusService/streams#out", || Arc::new(StatusServiceStreamsOutV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
@@ -8879,7 +9068,6 @@ fn make_ori_api_v1_0_0_bin_codecs() -> Arc<AbstractBaboonUebaCodecsImpl> {
     t.register("ori.api/FlowService/flowPause#err", || Arc::new(FlowServiceFlowPauseErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/ArtifactService/artifactRead#in", || Arc::new(ArtifactServiceArtifactReadInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskList#in", || Arc::new(TaskServiceTaskListInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
-    t.register("ori.api/FlowService/flowPassFinish#in", || Arc::new(FlowServiceFlowPassFinishInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskLink#err", || Arc::new(TaskServiceTaskLinkErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/ProjectService/projectAdd#out", || Arc::new(ProjectServiceProjectAddOutV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/:#DatabaseHeader", || Arc::new(DatabaseHeaderV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
@@ -8887,6 +9075,8 @@ fn make_ori_api_v1_0_0_bin_codecs() -> Arc<AbstractBaboonUebaCodecsImpl> {
     t.register("ori.api/ArtifactService/artifactRemove#in", || Arc::new(ArtifactServiceArtifactRemoveInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskUpdate#in", || Arc::new(TaskServiceTaskUpdateInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskArchive#in", || Arc::new(TaskServiceTaskArchiveInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
+    t.register("ori.api/FlowService/flowPassFinish#in", || Arc::new(FlowServiceFlowPassFinishInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
+    t.register("ori.api/:#ReviewGate", || Arc::new(ReviewGateV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskShow#in", || Arc::new(TaskServiceTaskShowInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/SearchService/searchRead#err", || Arc::new(SearchServiceSearchReadErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/ArtifactService/artifactUploadBegin#out", || Arc::new(ArtifactServiceArtifactUploadBeginOutV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
@@ -8960,6 +9150,7 @@ fn make_ori_api_v1_0_0_bin_codecs() -> Arc<AbstractBaboonUebaCodecsImpl> {
     t.register("ori.api/ArtifactService/artifactRead#err", || Arc::new(ArtifactServiceArtifactReadErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskAdd#in", || Arc::new(TaskServiceTaskAddInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/ActivityService/recap#err", || Arc::new(ActivityServiceRecapErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
+    t.register("ori.api/ProjectService/projectRemove#err", || Arc::new(ProjectServiceProjectRemoveErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/:#Highlight", || Arc::new(HighlightV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/:#TaskSummary", || Arc::new(TaskSummaryV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/ArtifactService/artifactRemove#out", || Arc::new(ArtifactServiceArtifactRemoveOutV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
@@ -9017,7 +9208,6 @@ fn make_ori_api_v1_0_0_bin_codecs() -> Arc<AbstractBaboonUebaCodecsImpl> {
     t.register("ori.api/TaskService/taskNote#err", || Arc::new(TaskServiceTaskNoteErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskUnlink#in", || Arc::new(TaskServiceTaskUnlinkInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/:#UploadStatusInfo", || Arc::new(UploadStatusInfoV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
-    t.register("ori.api/ArtifactService/artifactUploadFinish#in", || Arc::new(ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/FlowService/flowList#in", || Arc::new(FlowServiceFlowListInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/FlowService/flowResume#in", || Arc::new(FlowServiceFlowResumeInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskList#err", || Arc::new(TaskServiceTaskListErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
@@ -9026,6 +9216,8 @@ fn make_ori_api_v1_0_0_bin_codecs() -> Arc<AbstractBaboonUebaCodecsImpl> {
     t.register("ori.api/TaskService/taskTags#err", || Arc::new(TaskServiceTaskTagsErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskNote#in", || Arc::new(TaskServiceTaskNoteInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/:#Answer", || Arc::new(AnswerV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
+    t.register("ori.api/ProjectService/projectRemove#out", || Arc::new(ProjectServiceProjectRemoveOutV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
+    t.register("ori.api/ArtifactService/artifactUploadFinish#in", || Arc::new(ArtifactServiceArtifactUploadFinishInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/ArtifactService/artifactShow#in", || Arc::new(ArtifactServiceArtifactShowInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/TaskService/taskAdd#err", || Arc::new(TaskServiceTaskAddErrV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);
     t.register("ori.api/FlowService/flowStart#in", || Arc::new(FlowServiceFlowStartInV1_0_0BinCodec) as Arc<dyn BaboonAnyBinCodec>);

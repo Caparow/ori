@@ -2,11 +2,14 @@ use super::database::{self, Role};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const MAX_IDLE: usize = 8;
@@ -36,8 +39,21 @@ impl Reader {
         }
     }
 }
+// Each checkout holds the generation it started in. Eviction retires it even
+// while SQLite is opening a connection or a reader is out of the idle pool.
+#[derive(Default)]
+pub(super) struct Generation {
+    evicted: AtomicBool,
+}
+impl Generation {
+    pub(super) fn evicted(&self) -> bool {
+        self.evicted.load(Ordering::Acquire)
+    }
+}
+
 type Entries = Mutex<VecDeque<Entry>>;
 pub(super) struct Writers {
+    generations: Mutex<HashMap<PathBuf, Arc<Generation>>>,
     entries: Arc<Entries>,
     readers: Arc<Mutex<VecDeque<Reader>>>,
     shutdown: std::sync::mpsc::Sender<()>,
@@ -65,6 +81,7 @@ impl Default for Writers {
             }
         });
         Self {
+            generations: Default::default(),
             entries,
             readers,
             shutdown,
@@ -81,9 +98,39 @@ impl Drop for Writers {
     }
 }
 impl Writers {
+    pub(super) fn generation(&self, base: &Path) -> Arc<Generation> {
+        let mut generations = self
+            .generations
+            .lock()
+            .expect("connection generations poisoned");
+        if let Some(current) = generations.get(base) {
+            return current.clone();
+        }
+        let current = Arc::new(Generation::default());
+        generations.insert(base.to_owned(), current.clone());
+        current
+    }
+    pub(super) fn evict(&self, base: &Path) {
+        let mut generations = self
+            .generations
+            .lock()
+            .expect("connection generations poisoned");
+        if let Some(current) = generations.remove(base) {
+            current.evicted.store(true, Ordering::Release);
+        }
+        self.entries
+            .lock()
+            .expect("writer cache poisoned")
+            .retain(|entry| entry.base != base);
+        self.readers
+            .lock()
+            .expect("reader pool poisoned")
+            .retain(|reader| reader.base != base);
+    }
     pub(super) fn read<T>(
         &self,
         base: &Path,
+        generation: &Generation,
         opened: Option<Reader>,
         f: impl FnOnce(&mut Connection, &mut super::dashboard::Observation) -> Result<T>,
     ) -> Result<T> {
@@ -120,6 +167,9 @@ impl Writers {
         if reader.db.is_autocommit() {
             reader.idle = std::time::Instant::now();
             let mut pool = lock()?;
+            if generation.evicted() {
+                return result;
+            }
             if pool.len() == MAX_IDLE {
                 pool.pop_front();
             }
@@ -134,6 +184,7 @@ impl Writers {
         self.connection(base, role, false)
     }
     fn connection(&self, base: &Path, role: Role, write: bool) -> Result<Arc<Mutex<Connection>>> {
+        let generation = self.generation(base);
         let identity = || -> Result<(u64, u64)> {
             let md =
                 fs::symlink_metadata(base.join(database::NAME)).context("open ledger database")?;
@@ -166,6 +217,9 @@ impl Writers {
             .entries
             .lock()
             .map_err(|_| anyhow::anyhow!("writer cache poisoned"))?;
+        if generation.evicted() {
+            return Ok(connection);
+        }
         if let Some(other) = pool
             .iter()
             .find(|e| e.base == base && e.role == role && e.write == write && e.id == id)
@@ -184,5 +238,29 @@ impl Writers {
             last_used: std::time::Instant::now(),
         });
         Ok(connection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_remove_drops_reader_checked_out_before_eviction() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().join("project");
+        fs::create_dir(&project)?;
+        let ledger = crate::ledger::Ledger::open(tmp.path().join("home"))?;
+        let id = ledger.register(project.to_str().unwrap())?;
+        let base = crate::ledger::project_data(Path::new(&id));
+        let pool = &ledger.writers;
+        pool.read(&base, &pool.generation(&base), None, |_, _| {
+            pool.evict(&base);
+            Ok(())
+        })?;
+        assert!(pool.readers.lock().unwrap().is_empty());
+        pool.read(&base, &pool.generation(&base), None, |_, _| Ok(()))?;
+        assert_eq!(pool.readers.lock().unwrap().len(), 1);
+        Ok(())
     }
 }

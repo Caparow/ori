@@ -47,7 +47,7 @@ impl Selection {
         match self {
             Self::Timeline => "CASE WHEN ?6 IS NULL THEN action<>'log' ELSE action IN (SELECT value FROM json_each(?6)) END".into(),
             Self::Recap => format!("action<>'import'
-                AND (author='owner' OR action IN (SELECT value FROM json_each('{}')))
+                AND (author='owner' OR verdict_changed OR action IN (SELECT value FROM json_each('{}')))
                 AND (?6 IS NULL OR action IN (SELECT value FROM json_each(?6)))", json!(RECAP_AGENT_EVENTS)),
         }
     }
@@ -215,17 +215,18 @@ fn local(
         .map(|id| work::tasks::resolve(db, id))
         .transpose()?;
     let project_events = if snapshot.project_event != 0 && owner.is_none() {
-        "UNION ALL SELECT json_extract(event,'$.recorded_at'),1,id,json_extract(event,'$.type'),NULL,NULL,json_extract(event,'$.author.kind')
+        "UNION ALL SELECT json_extract(event,'$.recorded_at'),1,id,json_extract(event,'$.type'),NULL,NULL,json_extract(event,'$.author.kind'),0
             FROM project_events WHERE id<=?3"
     } else {
         ""
     };
     let predicate = selection.predicate();
-    let sql = format!("WITH facts(at,src,id,kind,old,new,author) AS (
+    let sql = format!("WITH facts(at,src,id,kind,old,new,author,verdict_changed) AS (
         SELECT coalesce(json_extract(e.event,'$.recorded_at'),h.recorded_at,json_extract(e.event,'$.recorded_date'),''),
             0,e.id,json_extract(e.event,'$.type'),coalesce(json_extract(e.event,'$.previous_status'),h.previous_status),
             coalesce(json_extract(e.event,'$.new_status'),h.new_status),
-            json_extract(e.event,'$.author.kind')
+            json_extract(e.event,'$.author.kind'),
+            json_extract(e.event,'$.previous_verdict') IS NOT json_extract(e.event,'$.new_verdict')
         FROM work_events e LEFT JOIN entry_status_history h ON h.source_event=e.id
         WHERE e.id<=?1 AND (?2 IS NULL OR e.owner=?2 OR (?13 AND e.owner IN ({DESCENDANTS})))
             AND (json_array_length(e.event,'$.timeline_fields') IS NOT 0
@@ -233,7 +234,7 @@ fn local(
         {project_events}),
         actions AS (
         SELECT CASE WHEN length(at)=10 THEN at||'T00:00:00.000000000Z'
-                    WHEN length(at)=24 THEN substr(at,1,23)||'000000Z' ELSE at END instant, src,id,author,
+                    WHEN length(at)=24 THEN substr(at,1,23)||'000000Z' ELSE at END instant, src,id,author,verdict_changed,
             CASE WHEN kind='updated' AND old IS NOT new THEN 'status'
                 ELSE kind END action FROM facts)
         SELECT instant,src,id,action FROM actions

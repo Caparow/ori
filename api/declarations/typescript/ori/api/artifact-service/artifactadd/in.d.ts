@@ -4,6 +4,7 @@ import { Author } from '../../Author';
 export declare class In implements BaboonGeneratedLatest {
     private readonly _author;
     private readonly _bytesBase64;
+    private readonly _file;
     private readonly _filename;
     private readonly _ifRevision;
     private readonly _name;
@@ -12,9 +13,10 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _sha256;
     private readonly _size;
     private readonly _task;
-    constructor(author: Author, bytesBase64: string, filename: string | undefined, ifRevision: bigint | undefined, name: string | undefined, project: string, requestKey: string | undefined, sha256: string | undefined, size: bigint | undefined, task: string | undefined);
+    constructor(author: Author, bytesBase64: string | undefined, file: string | undefined, filename: string | undefined, ifRevision: bigint | undefined, name: string | undefined, project: string, requestKey: string | undefined, sha256: string | undefined, size: bigint | undefined, task: string | undefined);
     get author(): Author;
-    get bytesBase64(): string;
+    get bytesBase64(): string | undefined;
+    get file(): string | undefined;
     get filename(): string | undefined;
     get ifRevision(): bigint | undefined;
     get name(): string | undefined;
@@ -26,7 +28,8 @@ export declare class In implements BaboonGeneratedLatest {
     toJSON(): Record<string, unknown>;
     with(overrides: {
         author?: Author;
-        bytesBase64?: string;
+        bytesBase64?: string | undefined;
+        file?: string | undefined;
         filename?: string | undefined;
         ifRevision?: bigint | undefined;
         name?: string | undefined;
@@ -38,7 +41,8 @@ export declare class In implements BaboonGeneratedLatest {
     }): In;
     static fromPlain(obj: {
         author: Author;
-        bytesBase64: string;
+        bytesBase64: string | undefined;
+        file: string | undefined;
         filename: string | undefined;
         ifRevision: bigint | undefined;
         name: string | undefined;

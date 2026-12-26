@@ -230,6 +230,9 @@ pub(super) fn read(db: &Connection, project: &str, family: &str, key: &str) -> R
                             ..log(source.owner, key)
                         };
                         source.value(out, "log", &e["text"]);
+                        for key in crate::vocabulary::REVIEW_FIELDS {
+                            source.value(out, key, &e["review"][key]);
+                        }
                         source.value(out, "working_revision", &e["working_revision"]);
                         source.value(out, "evidence", &e["evidence"]);
                         source.author(out, &e["author"]);
@@ -494,6 +497,9 @@ fn edits(
     ] {
         fields.push((k, k, &data[k]));
     }
+    for k in crate::vocabulary::REVIEW_FIELDS {
+        fields.push((k, k, &data["review"][k]));
+    }
     for k in ["severity", "affected", "evidence"] {
         fields.push((k, k, &finding[k]));
     }
@@ -511,6 +517,9 @@ fn edits(
             let old = match event.kind() {
                 "reopen" if key == "next" => &event.data["next"],
                 "updated" => &event.data["patch"][key],
+                "created" if crate::vocabulary::REVIEW_FIELDS.contains(&key) => {
+                    &event.data["review"][key]
+                }
                 "created" if key == "evidence" => &event.data["evidence"],
                 "created" if field == "question" => &event.data["question"],
                 "archive" if key == "disposition" => &event.data["disposition"],

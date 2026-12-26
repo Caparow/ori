@@ -40,6 +40,7 @@ fn event(
         .next()?
         .context("cursor_stale: timeline event missing")?;
     let mut value: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+    work::flatten_review(&mut value);
     for (i, key) in [
         "task_id",
         "task_type",

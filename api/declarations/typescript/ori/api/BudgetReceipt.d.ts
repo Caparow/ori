@@ -1,6 +1,7 @@
 import { type BaboonGeneratedLatest } from '../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../BaboonSharedRuntime';
 export declare class BudgetReceipt implements BaboonGeneratedLatest {
+    private readonly _taskRevision;
     private readonly _project;
     private readonly _taskId;
     private readonly _key;
@@ -10,7 +11,8 @@ export declare class BudgetReceipt implements BaboonGeneratedLatest {
     private readonly _cap;
     private readonly _deadline;
     private readonly _revision;
-    constructor(project: string, taskId: string, key: string | undefined, receipt: string, used: bigint, adopted: bigint, cap: bigint | undefined, deadline: string | undefined, revision: bigint);
+    constructor(taskRevision: bigint | undefined, project: string, taskId: string, key: string | undefined, receipt: string, used: bigint, adopted: bigint, cap: bigint | undefined, deadline: string | undefined, revision: bigint);
+    get taskRevision(): bigint | undefined;
     get project(): string;
     get taskId(): string;
     get key(): string | undefined;
@@ -22,6 +24,7 @@ export declare class BudgetReceipt implements BaboonGeneratedLatest {
     get revision(): bigint;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        taskRevision?: bigint | undefined;
         project?: string;
         taskId?: string;
         key?: string | undefined;
@@ -33,6 +36,7 @@ export declare class BudgetReceipt implements BaboonGeneratedLatest {
         revision?: bigint;
     }): BudgetReceipt;
     static fromPlain(obj: {
+        taskRevision: bigint | undefined;
         project: string;
         taskId: string;
         key: string | undefined;

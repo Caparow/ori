@@ -2,8 +2,10 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub(in crate::ledger) const CHUNK: usize = crate::operations::ARTIFACT_CHUNK_MAX as usize;
@@ -48,7 +50,12 @@ pub(in crate::ledger) fn directory(parent: &File, name: &str, create: bool) -> R
 }
 
 pub(crate) fn physical_directory(path: &Path) -> Result<File> {
+    walk_directory(path, |_| Ok(()))
+}
+
+fn walk_directory(path: &Path, check: impl Fn(&File) -> Result<()>) -> Result<File> {
     let mut dir = File::open(if path.is_absolute() { "/" } else { "." })?;
+    check(&dir)?;
     for component in path.components() {
         match component {
             std::path::Component::Normal(name) => {
@@ -65,6 +72,7 @@ pub(crate) fn physical_directory(path: &Path) -> Result<File> {
                     )
                 })?
                 .into();
+                check(&dir)?;
             }
             std::path::Component::CurDir | std::path::Component::RootDir => (),
             _ => anyhow::bail!("invalid directory path: {}", path.display()),
@@ -73,8 +81,78 @@ pub(crate) fn physical_directory(path: &Path) -> Result<File> {
     Ok(dir)
 }
 
+impl crate::ledger::Ledger {
+    pub(crate) fn with_artifact_roots(mut self, roots: Vec<std::path::PathBuf>) -> Result<Self> {
+        for root in roots {
+            let path = root
+                .canonicalize()
+                .with_context(|| format!("invalid artifact root: {}", root.display()))?;
+            ensure!(path.is_dir(), "invalid artifact root: {}", path.display());
+            self.artifact_roots.push(path);
+        }
+        Ok(self)
+    }
+
+    pub(super) fn artifact_source<'a>(&self, project: &str, file: &'a str) -> Result<&'a Path> {
+        let path = Path::new(file);
+        ensure!(
+            path.is_absolute()
+                && !file.chars().any(char::is_control)
+                && !path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir)
+                        || c.as_os_str().eq_ignore_ascii_case(".ori"))
+                && (path.starts_with(project)
+                    || self
+                        .artifact_roots
+                        .iter()
+                        .any(|root| path.starts_with(root)))
+                && !path.starts_with(&self.cache),
+            "invalid_argument: artifact source must be under an allowed root outside ledger data"
+        );
+        Ok(path)
+    }
+
+    pub(super) fn open_artifact_source(&self, path: &Path) -> Result<File> {
+        let home = self.cache.metadata()?;
+        let mut excluded = HashSet::from([(home.dev(), home.ino())]);
+        self.read_registry(|db| {
+            // registration_identity records directory dev:ino before the database pair.
+            let mut stmt = db.prepare_cached("SELECT identity FROM project_files")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let mut parts = row.get_ref(0)?.as_str()?.split(':');
+                let mut number = || -> Result<u64> {
+                    Ok(parts
+                        .next()
+                        .context("invalid project directory identity")?
+                        .parse()?)
+                };
+                excluded.insert((number()?, number()?));
+            }
+            Ok(())
+        })?;
+        let dir = walk_directory(path.parent().context("missing file directory")?, |dir| {
+            let md = dir.metadata()?;
+            ensure!(
+                !excluded.contains(&(md.dev(), md.ino())),
+                crate::error::OriError::new(
+                    crate::error::ErrorCode::InvalidArgument,
+                    "artifact source is inside ledger data"
+                )
+            );
+            Ok(())
+        })?;
+        regular_file(dir, path)
+    }
+}
+
 pub(crate) fn physical_file(path: &Path) -> Result<File> {
     let dir = physical_directory(path.parent().context("missing file directory")?)?;
+    regular_file(dir, path)
+}
+
+fn regular_file(dir: File, path: &Path) -> Result<File> {
     let file: File = fs::openat(
         &dir,
         path.file_name().context("missing filename")?,
@@ -365,7 +443,6 @@ pub(in crate::ledger) fn append(file: &mut File, offset: u64, bytes: &[u8]) -> R
         file.metadata()?.len() >= offset,
         "integrity_error: missing acknowledged upload bytes"
     );
-    use std::os::unix::fs::MetadataExt;
     ensure!(
         file.metadata()?.nlink() == 1,
         "conflict: upload is already published"

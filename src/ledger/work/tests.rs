@@ -1075,3 +1075,42 @@ fn stale_revision_ignores_resubmitted_unchanged_tags() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn finish_handoff_is_atomic_and_keyless_replay_is_inert() -> Result<()> {
+    let mut db = fixture()?;
+    let task = add(&mut db, "task", None, "Review")?;
+    let args = json!({"task":task,"author":{"kind":"owner"},"key":"review","assignment":"Inspect","used":0});
+    for op in ["flow_budget_adopt", "flow_start", "flow_pass_reserve"] {
+        invoke(&mut db, op, args.clone())?;
+    }
+    let before = invoke(&mut db, "task_show", json!({"task":task}))?;
+    let mut finish = json!({"task":task,"author":{"kind":"owner"},"key":"review","outcome":"Reviewed","note":"Pass notes","next":"Ship","if_task_revision":0});
+    assert!(invoke(&mut db, "flow_pass_finish", finish.clone()).is_err());
+    finish["if_task_revision"] = before["revision"].clone();
+    let mut blank = finish.clone();
+    blank["note"] = json!("  ");
+    assert!(invoke(&mut db, "flow_pass_finish", blank).is_err());
+    assert!(invoke(&mut db, "flow_pass_assert_idle", json!({"task":task})).is_err());
+    let first = invoke(&mut db, "flow_pass_finish", finish.clone())?;
+    let replay = invoke(&mut db, "flow_pass_finish", finish)?;
+    let after = invoke(&mut db, "task_show", json!({"task":task}))?;
+    assert_eq!(after["revision"], first["task_revision"]);
+    assert_eq!(replay["task_revision"], first["task_revision"]);
+    assert_ne!(after["revision"], before["revision"]);
+    assert_eq!(after["next"], "Ship");
+    assert_eq!(after["notes"].as_array().unwrap().len(), 1);
+    let history = invoke(&mut db, "task_history", json!({"task":task}))?;
+    for kind in ["flow_pass_finish", "note", "updated"] {
+        assert_eq!(
+            history["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["type"] == kind)
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}

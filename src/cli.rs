@@ -24,7 +24,13 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Run the local HTTP daemon.
-    Serve(crate::search::SearchOptions),
+    Serve {
+        #[command(flatten)]
+        search: crate::search::SearchOptions,
+        /// Extra daemon artifact input directory. Repeatable; also reads ORI_ARTIFACT_ROOTS.
+        #[arg(long = "allow-artifact-root", value_name = "PATH")]
+        artifact_roots: Vec<PathBuf>,
+    },
     /// Open the interactive ledger workbench.
     Tui {
         path: Option<PathBuf>,

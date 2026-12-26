@@ -1,20 +1,27 @@
 import {type BaboonGeneratedLatest} from '../../../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../../../BaboonSharedRuntime'
 import {Author, Author_JsonCodec, Author_UEBACodec} from '../../Author'
+import {TextChange, TextChange_JsonCodec, TextChange_UEBACodec} from '../../TextChange'
 
 export class In implements BaboonGeneratedLatest {
     private readonly _author: Author;
     private readonly _ifRevision: bigint | undefined;
+    private readonly _ifTaskRevision: bigint | undefined;
     private readonly _key: string;
+    private readonly _note: string | undefined;
+    private readonly _next: TextChange | undefined;
     private readonly _outcome: string;
     private readonly _project: string;
     private readonly _requestKey: string | undefined;
     private readonly _task: string;
 
-    constructor(author: Author, ifRevision: bigint | undefined, key: string, outcome: string, project: string, requestKey: string | undefined, task: string) {
+    constructor(author: Author, ifRevision: bigint | undefined, ifTaskRevision: bigint | undefined, key: string, note: string | undefined, next: TextChange | undefined, outcome: string, project: string, requestKey: string | undefined, task: string) {
         this._author = author
         this._ifRevision = ifRevision
+        this._ifTaskRevision = ifTaskRevision
         this._key = key
+        this._note = note
+        this._next = next
         this._outcome = outcome
         this._project = project
         this._requestKey = requestKey
@@ -27,8 +34,17 @@ export class In implements BaboonGeneratedLatest {
     public get ifRevision(): bigint | undefined {
         return this._ifRevision;
     }
+    public get ifTaskRevision(): bigint | undefined {
+        return this._ifTaskRevision;
+    }
     public get key(): string {
         return this._key;
+    }
+    public get note(): string | undefined {
+        return this._note;
+    }
+    public get next(): TextChange | undefined {
+        return this._next;
     }
     public get outcome(): string {
         return this._outcome;
@@ -47,7 +63,10 @@ export class In implements BaboonGeneratedLatest {
         return {
             author: this._author,
             ifRevision: this._ifRevision !== undefined ? this._ifRevision : undefined,
+            ifTaskRevision: this._ifTaskRevision !== undefined ? this._ifTaskRevision : undefined,
             key: this._key,
+            note: this._note !== undefined ? this._note : undefined,
+            next: this._next !== undefined ? this._next : undefined,
             outcome: this._outcome,
             project: this._project,
             requestKey: this._requestKey !== undefined ? this._requestKey : undefined,
@@ -55,11 +74,14 @@ export class In implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {author?: Author; ifRevision?: bigint | undefined; key?: string; outcome?: string; project?: string; requestKey?: string | undefined; task?: string}): In {
+    public with(overrides: {author?: Author; ifRevision?: bigint | undefined; ifTaskRevision?: bigint | undefined; key?: string; note?: string | undefined; next?: TextChange | undefined; outcome?: string; project?: string; requestKey?: string | undefined; task?: string}): In {
         return new In(
             'author' in overrides ? overrides.author! : this._author,
             'ifRevision' in overrides ? overrides.ifRevision! : this._ifRevision,
+            'ifTaskRevision' in overrides ? overrides.ifTaskRevision! : this._ifTaskRevision,
             'key' in overrides ? overrides.key! : this._key,
+            'note' in overrides ? overrides.note! : this._note,
+            'next' in overrides ? overrides.next! : this._next,
             'outcome' in overrides ? overrides.outcome! : this._outcome,
             'project' in overrides ? overrides.project! : this._project,
             'requestKey' in overrides ? overrides.requestKey! : this._requestKey,
@@ -67,11 +89,14 @@ export class In implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {author: Author; ifRevision: bigint | undefined; key: string; outcome: string; project: string; requestKey: string | undefined; task: string}): In {
+    public static fromPlain(obj: {author: Author; ifRevision: bigint | undefined; ifTaskRevision: bigint | undefined; key: string; note: string | undefined; next: TextChange | undefined; outcome: string; project: string; requestKey: string | undefined; task: string}): In {
         return new In(
             obj.author,
             obj.ifRevision,
+            obj.ifTaskRevision,
             obj.key,
+            obj.note,
+            obj.next,
             obj.outcome,
             obj.project,
             obj.requestKey,
@@ -120,7 +145,10 @@ export class In_JsonCodec {
         return {
             "author": Author_JsonCodec.instance.encode(BaboonCodecContext.Default, value.author),
             "ifRevision": value.ifRevision === undefined ? null : value.ifRevision.toString(),
+            "ifTaskRevision": value.ifTaskRevision === undefined ? null : value.ifTaskRevision.toString(),
             "key": value.key,
+            "note": value.note === undefined ? null : value.note,
+            "next": value.next === undefined ? null : TextChange_JsonCodec.instance.encode(BaboonCodecContext.Default, value.next),
             "outcome": value.outcome,
             "project": value.project,
             "requestKey": value.requestKey === undefined ? null : value.requestKey,
@@ -136,7 +164,10 @@ export class In_JsonCodec {
         return new In (
             Author_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["author"]),
             obj["ifRevision"] === undefined || obj["ifRevision"] === null ? undefined : obj["ifRevision"] === undefined || obj["ifRevision"] === null ? undefined : BaboonInt64.read(obj["ifRevision"], "i64/u64"),
+            obj["ifTaskRevision"] === undefined || obj["ifTaskRevision"] === null ? undefined : obj["ifTaskRevision"] === undefined || obj["ifTaskRevision"] === null ? undefined : BaboonInt64.read(obj["ifTaskRevision"], "i64/u64"),
             obj["key"] as string,
+            obj["note"] === undefined || obj["note"] === null ? undefined : obj["note"] === undefined || obj["note"] === null ? undefined : obj["note"] as string,
+            obj["next"] === undefined || obj["next"] === null ? undefined : obj["next"] === undefined || obj["next"] === null ? undefined : TextChange_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["next"]),
             obj["outcome"] as string,
             obj["project"] as string,
             obj["requestKey"] === undefined || obj["requestKey"] === null ? undefined : obj["requestKey"] === undefined || obj["requestKey"] === null ? undefined : obj["requestKey"] as string,
@@ -203,7 +234,55 @@ export class In_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.ifTaskRevision === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.ifTaskRevision);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 BinTools.writeString(buffer, value.key);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.note === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.note);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.next === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                TextChange_UEBACodec.instance.encode(ctx, value.next, buffer);
+            }
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
@@ -269,7 +348,25 @@ export class In_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeI64(writer, value.ifRevision);
             }
+            if (value.ifTaskRevision === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.ifTaskRevision);
+            }
             BinTools.writeString(writer, value.key);
+            if (value.note === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.note);
+            }
+            if (value.next === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                TextChange_UEBACodec.instance.encode(ctx, value.next, writer);
+            }
             BinTools.writeString(writer, value.outcome);
             BinTools.writeString(writer, value.project);
             if (value.requestKey === undefined) {
@@ -287,11 +384,14 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 7);
-        if (ctx.useIndices && indexCount !== 7) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 10);
+        if (ctx.useIndices && indexCount !== 10) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const author = Author_UEBACodec.instance.decode(ctx, reader);
         const ifRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
+        const ifTaskRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const key = BinTools.readString(reader);
+        const note = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const next = (BinTools.readByte(reader) === 0 ? undefined : TextChange_UEBACodec.instance.decode(ctx, reader));
         const outcome = BinTools.readString(reader);
         const project = BinTools.readString(reader);
         const requestKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -299,7 +399,10 @@ export class In_UEBACodec {
         return new In(
             author,
             ifRevision,
+            ifTaskRevision,
             key,
+            note,
+            next,
             outcome,
             project,
             requestKey,

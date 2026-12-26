@@ -37,6 +37,7 @@ def check(binary, directory):
         root = call("task_add", type="task", title="Shared TitleProbe", desc="DescProbe Shared",
                     acceptance="AcceptProbe", position="PositionProbe", assignee="AssigneeProbe",
                     next="NextProbe", working_revision="RevisionProbe", author=author,
+                    lens="LensProbe", verdict="changes_requested", revision_reviewed="ReviewedProbe",
                     tags=["TagProbe", "Blue"], request_key="ReceiptProbe")["id"]
         call("task_update", author={"kind":"owner"}, task=root, status="blocked", reason="StatusProbe")
         child = api.add_task(project, "Shared ChildProbe", "Child body", kind="pull_request",
@@ -51,7 +52,7 @@ def check(binary, directory):
         call("task_archive", task=archived, author=owner, archive_disposition="cancelled", reason="ArchiveReason")
         for _ in range(2):
             call("task_note", task=root, text="NoteProbe", author=owner)
-        log = call("task_log", task=root, text="LogProbe", author=author)
+        log = call("task_log", task=root, text="LogProbe", author=author, lens="LogLens")
         question = call("task_add", type="decision", title="QuestionProbe", parent=root,
                         options=["OptionProbe", "OptionProbe"], author=owner)["id"]
         decision = call("task_add", type="decision", title="Decision", parent=root,
@@ -76,10 +77,12 @@ def check(binary, directory):
         decoy = call("task_add", type="decision", title="Unrelated", author=owner)["id"]
         ready("FileProbe")
 
+        assert exact("LogLens", field=["lens"], task=root)
         inventory = {
             root: dict(id=root, tag="#tagprobe", title="TitleProbe", description="DescProbe", note="NoteProbe",
                        next="NextProbe", acceptance="AcceptProbe", position="PositionProbe",
                        assignee="AssigneeProbe", working_revision="RevisionProbe", author="agent",
+                       lens="LensProbe", verdict="changes_requested", revision_reviewed="ReviewedProbe",
                        agent="AgentProbe", session="SessionProbe", type="task", status="blocked",
                        previous_status="planned", status_description="StatusProbe", log="LogProbe",
                        relation="relate", target=child, deadline=deadline, name="NameProbe",

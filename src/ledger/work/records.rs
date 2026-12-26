@@ -1,6 +1,7 @@
 use super::*;
 use crate::ledger::native;
 use crate::operations::TASK_LIMIT_MAX;
+use crate::vocabulary::{REVIEW_FIELDS, REVIEW_VERDICTS};
 
 const PAGE: usize = 64;
 const EXCERPT: usize = 4096;
@@ -8,7 +9,7 @@ pub(super) const PREVIEW_ITEMS: usize = 3;
 pub(super) const PREVIEW_CHARS: usize = 120;
 const LISTED_BLOCKS: usize = 3;
 /// Number of columns `summary_columns` selects and `read_summary_columns` reads, in that order.
-pub(in crate::ledger) const SUMMARY_COLUMNS: usize = 10;
+pub(in crate::ledger) const SUMMARY_COLUMNS: usize = 11;
 /// Position of the first summary column in the `list` query.
 const FIRST_SUMMARY_COLUMN: usize = 13;
 
@@ -26,7 +27,7 @@ pub(in crate::ledger) fn summary_columns(node: &str) -> String {
             WHERE l.source={node}.id AND l.relation='block' ORDER BY l.target LIMIT {LISTED_BLOCKS})),
         (SELECT count(*) FROM task_links WHERE source={node}.id AND relation='block'),
         json_extract({node}.data,'$.disposition'),{state},{key},
-        (SELECT json_group_array(tag ORDER BY tag) FROM task_tags WHERE owner={node}.id)"
+        (SELECT json_group_array(tag ORDER BY tag) FROM task_tags WHERE owner={node}.id),json_extract({node}.data,'$.review')"
     )
 }
 pub(in crate::ledger) fn read_summary_columns(
@@ -48,6 +49,10 @@ pub(in crate::ledger) fn read_summary_columns(
     item["flow_state"] = r.get::<_, Option<String>>(first + 7)?.into();
     item["wait_key"] = r.get::<_, Option<String>>(first + 8)?.into();
     item["tags"] = serde_json::from_str(r.get_ref(first + 9)?.as_str()?)?;
+    if let Some(raw) = r.get::<_, Option<String>>(first + 10)? {
+        item["review"] = serde_json::from_str(&raw)?;
+        flatten_review(item);
+    }
     Ok(())
 }
 pub(super) fn preview_text(value: &str) -> String {
@@ -515,6 +520,43 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     }
     Ok(page)
 }
+pub(in crate::ledger) fn flatten_review(item: &mut Value) {
+    let fields = item.as_object_mut().unwrap();
+    if let Some(Value::Object(review)) = fields.remove("review") {
+        fields.extend(review);
+    }
+}
+
+fn review_patch(data: &mut Value, args: &Value, decision: bool, clearable: bool) -> Result<()> {
+    for key in REVIEW_FIELDS {
+        let Some(value) = args.get(key) else { continue };
+        ensure!(
+            !decision,
+            "invalid_argument: review fields are not available on decisions"
+        );
+        if clearable && value.is_null() {
+            if let Some(review) = data.get_mut("review").and_then(Value::as_object_mut) {
+                review.remove(key);
+                if review.is_empty() {
+                    data.as_object_mut().unwrap().remove("review");
+                }
+            }
+            continue;
+        }
+        let text = req(args, key)?;
+        ensure!(
+            flow::single(text),
+            "invalid_argument: expected single-line {key}"
+        );
+        ensure!(
+            key != "verdict" || REVIEW_VERDICTS.contains(&text),
+            "invalid_argument: unknown review verdict"
+        );
+        data["review"][key] = value.clone();
+    }
+    Ok(())
+}
+
 fn common_patch(data: &mut Value, args: &Value) -> Result<()> {
     for key in [
         "title",
@@ -570,6 +612,7 @@ fn pin(db: &Connection, project: &str, args: &Value) -> Result<(Option<i64>, Opt
 }
 fn history_event(id: i64, address: &str, raw: &str) -> Result<Value> {
     let mut event: Value = serde_json::from_str(raw)?;
+    flatten_review(&mut event);
     event
         .as_object_mut()
         .context("invalid stored event")?
@@ -686,6 +729,7 @@ pub(super) fn insert_task(
         data["finding"] = json!({"kind":fk,"affected":null,"blocking":null,"severity":null,"status":null,"evidence":null});
     }
     common_patch(&mut data, args)?;
+    review_patch(&mut data, args, k == "decision", false)?;
     let (version, artifact) = pin(db, project, args)?;
     if let Some(proof) = &artifact {
         ensure!(
@@ -712,6 +756,9 @@ pub(super) fn insert_task(
     if k == "decision" {
         created["question"] = data["title"].clone();
     }
+    if let Some(review) = data.get("review") {
+        created["review"] = review.clone();
+    }
     let event = event(db, id, &author, &created, None)?;
     evidence::bind(db, version, Some(event), Some(id))?;
     Ok(id)
@@ -727,12 +774,17 @@ pub(super) fn mutate(
 ) -> Result<Option<Value>> {
     let author = Author::read(&args["author"])?;
     let editable = matches!(tool, "task_update" | "task_archive");
-    let question = editable && decisions::is_question(db, id)?;
+    let question = (editable || tool == "task_log") && decisions::is_question(db, id)?;
     let mut data = row_data(db, id)?;
     let root = db.query_row("SELECT parent=0 FROM work_nodes WHERE id=?", [id], |r| {
         r.get::<_, bool>(0)
     })?;
-    check_task_rev(db, id, args, data["revision"].as_i64().unwrap())?;
+    check_task_rev(
+        db,
+        id,
+        args["if_revision"].as_i64(),
+        data["revision"].as_i64().unwrap(),
+    )?;
     let mut choices_changed = false;
     if editable {
         if question {
@@ -779,6 +831,7 @@ pub(super) fn mutate(
                 data["disposition"] = Value::Null;
             }
             common_patch(&mut data, patch)?;
+            review_patch(&mut data, patch, question, true)?;
             if let Some(target) = patch.get("affected") {
                 ensure!(
                     !data["finding"].is_null(),
@@ -790,6 +843,9 @@ pub(super) fn mutate(
             for key in args.as_object().unwrap().keys() {
                 let differs = match key.as_str() {
                     "options" => choices_changed,
+                    "lens" | "verdict" | "revision_reviewed" => {
+                        before["review"][key] != data["review"][key]
+                    }
                     "finding_status" => before["finding"]["status"] != data["finding"]["status"],
                     "kind" | "affected" | "severity" | "blocking" | "evidence" | "artifact" => {
                         before["finding"][key] != data["finding"][key]
@@ -800,6 +856,7 @@ pub(super) fn mutate(
                     changed.push(key.as_str());
                 }
             }
+            let review = data["review"].clone();
             let edits = tags::apply_update(db, id, args)?;
             store(db, id, data)?;
             if edits.is_some() {
@@ -819,6 +876,13 @@ pub(super) fn mutate(
                 }
             }
             let mut e = json!({"type":"updated","patch":args,"artifact":artifact,"timeline_fields":changed});
+            if before["review"]["verdict"] != review["verdict"] {
+                e["previous_verdict"] = before["review"]["verdict"].clone();
+                e["new_verdict"] = review["verdict"].clone();
+            }
+            if before["review"] != review {
+                e["review"] = review;
+            }
             if let Some((added, removed)) = edits {
                 if !added.is_empty() {
                     e["tags_added"] = added.into();
@@ -854,7 +918,8 @@ pub(super) fn mutate(
             }
             let text = req(args, "text")?;
             let (version, artifact) = pin(db, project, args)?;
-            let event_data = json!({"type":"log","artifact":artifact,"evidence":args["evidence"],"working_revision":args["working_revision"]});
+            let mut event_data = json!({"type":"log","artifact":artifact,"evidence":args["evidence"],"working_revision":args["working_revision"]});
+            review_patch(&mut event_data, args, question, false)?;
             db.execute(
                 "UPDATE work_nodes SET revision=? WHERE id=?",
                 params![revision(db)?, id],
@@ -1018,6 +1083,7 @@ pub(in crate::ledger) fn log_reply(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let mut data: Value = serde_json::from_str(&raw)?;
+    flatten_review(&mut data);
     let event_id = data
         .as_object_mut()
         .context("invalid log event")?

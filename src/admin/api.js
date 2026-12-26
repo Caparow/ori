@@ -71,7 +71,7 @@ function view(value, field) {
     if ((field === "patch" || field === "payload") && item === undefined) continue;
     const name = key.replace(/[A-Z]/g, c => "_" + c.toLowerCase());
     if (key === "payload") Object.assign(row, view(item, key));
-    else if (field === "patch" && ["assignee", "position", "prUrl", "next"].includes(key)) {
+    else if (field === "patch" && ["assignee", "position", "prUrl", "next", "lens", "verdict", "revisionReviewed"].includes(key)) {
       row[name] = item.value ?? null;
     } else row[name] = view(item, key);
   }

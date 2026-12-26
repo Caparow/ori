@@ -2,6 +2,7 @@ import {type BaboonGeneratedLatest} from '../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../BaboonSharedRuntime'
 
 export class BudgetReceipt implements BaboonGeneratedLatest {
+    private readonly _taskRevision: bigint | undefined;
     private readonly _project: string;
     private readonly _taskId: string;
     private readonly _key: string | undefined;
@@ -12,7 +13,8 @@ export class BudgetReceipt implements BaboonGeneratedLatest {
     private readonly _deadline: string | undefined;
     private readonly _revision: bigint;
 
-    constructor(project: string, taskId: string, key: string | undefined, receipt: string, used: bigint, adopted: bigint, cap: bigint | undefined, deadline: string | undefined, revision: bigint) {
+    constructor(taskRevision: bigint | undefined, project: string, taskId: string, key: string | undefined, receipt: string, used: bigint, adopted: bigint, cap: bigint | undefined, deadline: string | undefined, revision: bigint) {
+        this._taskRevision = taskRevision
         this._project = project
         this._taskId = taskId
         this._key = key
@@ -24,6 +26,9 @@ export class BudgetReceipt implements BaboonGeneratedLatest {
         this._revision = revision
     }
 
+    public get taskRevision(): bigint | undefined {
+        return this._taskRevision;
+    }
     public get project(): string {
         return this._project;
     }
@@ -54,6 +59,7 @@ export class BudgetReceipt implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            taskRevision: this._taskRevision !== undefined ? this._taskRevision : undefined,
             project: this._project,
             taskId: this._taskId,
             key: this._key !== undefined ? this._key : undefined,
@@ -66,8 +72,9 @@ export class BudgetReceipt implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {project?: string; taskId?: string; key?: string | undefined; receipt?: string; used?: bigint; adopted?: bigint; cap?: bigint | undefined; deadline?: string | undefined; revision?: bigint}): BudgetReceipt {
+    public with(overrides: {taskRevision?: bigint | undefined; project?: string; taskId?: string; key?: string | undefined; receipt?: string; used?: bigint; adopted?: bigint; cap?: bigint | undefined; deadline?: string | undefined; revision?: bigint}): BudgetReceipt {
         return new BudgetReceipt(
+            'taskRevision' in overrides ? overrides.taskRevision! : this._taskRevision,
             'project' in overrides ? overrides.project! : this._project,
             'taskId' in overrides ? overrides.taskId! : this._taskId,
             'key' in overrides ? overrides.key! : this._key,
@@ -80,8 +87,9 @@ export class BudgetReceipt implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {project: string; taskId: string; key: string | undefined; receipt: string; used: bigint; adopted: bigint; cap: bigint | undefined; deadline: string | undefined; revision: bigint}): BudgetReceipt {
+    public static fromPlain(obj: {taskRevision: bigint | undefined; project: string; taskId: string; key: string | undefined; receipt: string; used: bigint; adopted: bigint; cap: bigint | undefined; deadline: string | undefined; revision: bigint}): BudgetReceipt {
         return new BudgetReceipt(
+            obj.taskRevision,
             obj.project,
             obj.taskId,
             obj.key,
@@ -133,6 +141,7 @@ export class BudgetReceipt_JsonCodec {
         }
     
         return {
+            "taskRevision": value.taskRevision === undefined ? null : value.taskRevision.toString(),
             "project": value.project,
             "taskId": value.taskId,
             "key": value.key === undefined ? null : value.key,
@@ -151,6 +160,7 @@ export class BudgetReceipt_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new BudgetReceipt (
+            obj["taskRevision"] === undefined || obj["taskRevision"] === null ? undefined : obj["taskRevision"] === undefined || obj["taskRevision"] === null ? undefined : BaboonInt64.read(obj["taskRevision"], "i64/u64"),
             obj["project"] as string,
             obj["taskId"] as string,
             obj["key"] === undefined || obj["key"] === null ? undefined : obj["key"] === undefined || obj["key"] === null ? undefined : obj["key"] as string,
@@ -191,6 +201,22 @@ export class BudgetReceipt_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.taskRevision === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.taskRevision);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -302,6 +328,12 @@ export class BudgetReceipt_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.taskRevision === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.taskRevision);
+            }
             BinTools.writeString(writer, value.project);
             BinTools.writeString(writer, value.taskId);
             if (value.key === undefined) {
@@ -334,8 +366,9 @@ export class BudgetReceipt_UEBACodec {
             return BudgetReceipt_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 6);
-        if (ctx.useIndices && indexCount !== 6) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 7);
+        if (ctx.useIndices && indexCount !== 7) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const taskRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const project = BinTools.readString(reader);
         const taskId = BinTools.readString(reader);
         const key = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -346,6 +379,7 @@ export class BudgetReceipt_UEBACodec {
         const deadline = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const revision = BinTools.readI64(reader);
         return new BudgetReceipt(
+            taskRevision,
             project,
             taskId,
             key,

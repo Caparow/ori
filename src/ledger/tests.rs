@@ -2034,3 +2034,198 @@ fn task_tags_scope_and_workspace_counts() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn review_metadata_rolls_up_and_agent_verdict_changes_reach_recap() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let call = |tool: &str, mut args: serde_json::Value| {
+        args["project"] = json!(f.project);
+        args["author"] = json!({"kind":"agent","agent":"reviewer","session":"review"});
+        exec(&store, tool, args)
+    };
+    let task = call(
+        "task_add",
+        json!({"type":"task","title":"Review","status":"blocked","lens":"correctness","verdict":"blocked","revision_reviewed":"abc"}),
+    )?;
+    let id = &task["id"];
+    let show = || call("task_show", json!({"task":id}));
+    assert_eq!(show()?["lens"], "correctness");
+    assert!(show()?.get("review").is_none());
+    assert_eq!(
+        call("task_list", json!({}))?["items"][0]["revision_reviewed"],
+        "abc"
+    );
+    for patch in [
+        json!({"task":id,"verdict":"almost"}),
+        json!({"task":id,"lens":"  "}),
+        json!({"task":id,"revision_reviewed":"a\nb"}),
+    ] {
+        assert!(call("task_update", patch).is_err());
+    }
+    assert!(
+        call(
+            "task_add",
+            json!({"type":"decision","title":"Which?","lens":"docs"})
+        )
+        .is_err()
+    );
+    let finding = call(
+        "task_add",
+        json!({"type":"defect","parent":id,"title":"Problem","affected":id,"blocking":true,"lens":"tests"}),
+    )?;
+    let status = call("project_status", json!({}))?;
+    assert_eq!(status["blocked"][0]["verdict"], "blocked");
+    assert_eq!(status["reviews"][0]["open_blocking_findings"], 1);
+    let all = exec(&store, "project_status", json!({"all":true}))?;
+    assert_eq!(all["reviews"][1]["project"], f.project);
+    assert_eq!(all["reviews"][1]["task_id"], finding["id"]);
+    call(
+        "task_update",
+        json!({"task":finding["id"],"finding_status":"Closed"}),
+    )?;
+    assert_eq!(
+        call("project_status", json!({}))?["reviews"][0]["open_blocking_findings"],
+        0
+    );
+    let log = call(
+        "task_log",
+        json!({"task":id,"text":"result","lens":"docs","verdict":"pass"}),
+    )?;
+    assert_eq!(log["event"]["verdict"], "pass");
+    assert_eq!(show()?["verdict"], "blocked");
+    call(
+        "task_update",
+        json!({"task":id,"verdict":"changes_requested"}),
+    )?;
+    call("task_update", json!({"task":id,"title":"Renamed"}))?;
+    let recap = call("recap", json!({"event":["updated"]}))?;
+    assert_eq!(recap["items"].as_array().unwrap().len(), 1);
+    assert_eq!(recap["items"][0]["previous_verdict"], "blocked");
+    assert_eq!(recap["items"][0]["new_verdict"], "changes_requested");
+    assert_eq!(recap["items"][0]["patch"]["verdict"], "changes_requested");
+    call(
+        "task_update",
+        json!({"task":id,"verdict":null,"lens":null,"revision_reviewed":null}),
+    )?;
+    assert!(show()?["verdict"].is_null());
+    let cleared = show()?["revision"].clone();
+    assert_eq!(
+        call("task_update", json!({"task":id,"verdict":null}))?["revision"],
+        cleared
+    );
+    assert_eq!(
+        call("project_status", json!({}))?["reviews"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        call("recap", json!({"event":["updated"]}))?["items"][0]["previous_verdict"],
+        "changes_requested"
+    );
+    Ok(())
+}
+
+#[test]
+fn project_remove_is_exact_preserves_data_and_accepts_missing_roots() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&["child"])?;
+    let task = added(&store, &f.project, "Retained")?;
+    let remove = |path: &str| exec(&store, "project_remove", json!({"project":path}));
+    assert!(remove(&format!("{}/child", f.project)).is_err());
+    exec(&store, "project_status", json!({"project":f.project}))?;
+    let mut changes = store.subscribe();
+    assert_eq!(
+        remove(&f.project)?,
+        json!({"project":f.project,"removed":true})
+    );
+    let change = changes.try_recv()?;
+    assert_eq!(change.project, f.project);
+    assert_eq!(change.generation, 0);
+    assert!(store.projects()?.is_empty());
+    assert!(!store.verified.lock().unwrap().contains_key(&f.base));
+    assert!(f.base.join(database::NAME).is_file());
+    assert!(remove(&f.project).is_err());
+    f.add(&store)?;
+    assert_eq!(
+        exec(
+            &store,
+            "task_show",
+            json!({"project":f.project,"task":task["id"]})
+        )?["title"],
+        "Retained"
+    );
+    fs::rename(
+        &f.project,
+        Path::new(&f.project).with_file_name("relocated"),
+    )?;
+    assert_eq!(remove(&format!("{}/child/..", f.project))?["removed"], true);
+    Ok(())
+}
+
+#[test]
+fn project_remove_refuses_either_side_of_pending_move() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&["other"])?;
+    let other = store.register(&format!("{}/other", f.project))?;
+    let home = store.home(true)?;
+    home.execute(
+        "INSERT INTO subtree_moves(id,source,destination,arguments) VALUES('pending',?,?,'{}')",
+        params![f.project, other],
+    )?;
+    for project in [&f.project, &other] {
+        let err = exec(&store, "project_remove", json!({"project":project})).unwrap_err();
+        assert!(err.to_string().contains("move_in_progress"), "{err}");
+    }
+    assert_eq!(store.projects()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn project_remove_prefers_registered_spelling_to_redirected_root() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let other = f.cache.with_file_name("other");
+    fs::create_dir(&other)?;
+    let other_id = store.register(other.to_str().unwrap())?;
+    fs::create_dir(other.join("child"))?;
+    std::os::unix::fs::symlink(other.join("child"), Path::new(&f.project).join("redirect"))?;
+    assert!(
+        store
+            .unregister(&format!("{}/redirect/..", f.project))
+            .is_err()
+    );
+    fs::rename(&f.project, f.cache.with_file_name("old-project"))?;
+    std::os::unix::fs::symlink(&other, &f.project)?;
+    assert_eq!(store.unregister(&format!("{}/.", f.project))?, f.project);
+    assert!(store.unregister(&f.project).is_err());
+    assert_eq!(store.projects()?, [other_id]);
+    Ok(())
+}
+
+#[test]
+fn project_remove_during_implicit_repair_stays_removed() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let mut home = store.home(true)?;
+    home.execute("DELETE FROM project_files WHERE project=?", [&f.project])?;
+    fs::remove_file(f.base.join(".gitignore"))?;
+    // Hold the registry write lock until maintenance has passed its initial lookup.
+    let tx = home.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    std::thread::scope(|scope| -> Result<()> {
+        let repair = scope.spawn(|| store.base(&f.project));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while !f.base.join(".gitignore").exists() {
+            ensure!(std::time::Instant::now() < until, "repair did not begin");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        tx.execute("DELETE FROM projects WHERE project=?", [&f.project])?;
+        tx.commit()?;
+        let result = repair.join().unwrap();
+        assert!(
+            store.projects()?.is_empty(),
+            "repair resurrected registration"
+        );
+        assert!(result.is_err());
+        Ok(())
+    })?;
+    f.add(&store)?;
+    Ok(())
+}

@@ -51,7 +51,12 @@ fn help(op: &Operation) -> String {
             Form::Rest => format!("TARGET... or {}", f.flag()),
             _ => f.flag(),
         };
-        text.push_str(&format!("  {form:36} {}", f.description));
+        let description = if f.name == "file" {
+            "Local file to upload (or - for stdin)."
+        } else {
+            f.description
+        };
+        text.push_str(&format!("  {form:36} {description}"));
         if matches!(
             op.handler,
             operations::Handler::Search
@@ -255,6 +260,7 @@ impl Native {
             });
             return Ok(Some(native));
         }
+        let mut file = None;
         let mut pos = Vec::new();
         let mut owner = false;
         let (mut agent, mut session, mut output) = (None, None, None);
@@ -277,6 +283,14 @@ impl Native {
                 .split_once('=')
                 .map_or((raw, None), |(k, v)| (k, Some(v)));
             match flag {
+                "--file" if op.name == "artifact_add" => {
+                    ensure!(
+                        file.replace(PathBuf::from(take(inline, tail, &mut i, flag)?))
+                            .is_none(),
+                        "specify file once"
+                    );
+                    continue;
+                }
                 "--owner" if op.has("author") => {
                     ensure!(
                         !owner && inline.is_none(),
@@ -397,7 +411,6 @@ impl Native {
             insert(&mut native.args, "author", author)?;
         }
         let mut pos = pos.into_iter();
-        let mut file = None;
         for f in op
             .fields
             .iter()
@@ -420,7 +433,10 @@ impl Native {
                         "specify project once"
                     );
                 } else if f.cli == Form::File {
-                    file = Some(PathBuf::from(raw));
+                    ensure!(
+                        file.replace(PathBuf::from(raw)).is_none(),
+                        "specify file once"
+                    );
                 } else {
                     insert(&mut native.args, f.name, input(f, raw, true)?)?;
                 }
@@ -443,6 +459,10 @@ impl Native {
             Action::Save(output.unwrap_or_else(|| PathBuf::from(filename)))
         } else if let Some(path) = file {
             if op.name == "artifact_add" {
+                ensure!(
+                    !native.args.contains_key("bytes_base64"),
+                    "choose a file or --bytes-base64"
+                );
                 Action::Store(path)
             } else {
                 Action::Chunk(path)
@@ -450,6 +470,15 @@ impl Native {
         } else {
             Action::Call(op.name)
         };
+        if op.handler == operations::Handler::Unregister {
+            ensure!(
+                native
+                    .project
+                    .as_ref()
+                    .is_some_and(|path| !path.as_os_str().is_empty()),
+                "project remove requires PATH or --project PATH"
+            );
+        }
         let mut check = native.args.clone();
         if op.has("project")
             && (native.project.is_some() || check.get("all") != Some(&Value::Bool(true)))

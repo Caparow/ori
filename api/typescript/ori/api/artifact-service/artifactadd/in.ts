@@ -4,7 +4,8 @@ import {Author, Author_JsonCodec, Author_UEBACodec} from '../../Author'
 
 export class In implements BaboonGeneratedLatest {
     private readonly _author: Author;
-    private readonly _bytesBase64: string;
+    private readonly _bytesBase64: string | undefined;
+    private readonly _file: string | undefined;
     private readonly _filename: string | undefined;
     private readonly _ifRevision: bigint | undefined;
     private readonly _name: string | undefined;
@@ -14,9 +15,10 @@ export class In implements BaboonGeneratedLatest {
     private readonly _size: bigint | undefined;
     private readonly _task: string | undefined;
 
-    constructor(author: Author, bytesBase64: string, filename: string | undefined, ifRevision: bigint | undefined, name: string | undefined, project: string, requestKey: string | undefined, sha256: string | undefined, size: bigint | undefined, task: string | undefined) {
+    constructor(author: Author, bytesBase64: string | undefined, file: string | undefined, filename: string | undefined, ifRevision: bigint | undefined, name: string | undefined, project: string, requestKey: string | undefined, sha256: string | undefined, size: bigint | undefined, task: string | undefined) {
         this._author = author
         this._bytesBase64 = bytesBase64
+        this._file = file
         this._filename = filename
         this._ifRevision = ifRevision
         this._name = name
@@ -30,8 +32,11 @@ export class In implements BaboonGeneratedLatest {
     public get author(): Author {
         return this._author;
     }
-    public get bytesBase64(): string {
+    public get bytesBase64(): string | undefined {
         return this._bytesBase64;
+    }
+    public get file(): string | undefined {
+        return this._file;
     }
     public get filename(): string | undefined {
         return this._filename;
@@ -61,7 +66,8 @@ export class In implements BaboonGeneratedLatest {
     public toJSON(): Record<string, unknown> {
         return {
             author: this._author,
-            bytesBase64: this._bytesBase64,
+            bytesBase64: this._bytesBase64 !== undefined ? this._bytesBase64 : undefined,
+            file: this._file !== undefined ? this._file : undefined,
             filename: this._filename !== undefined ? this._filename : undefined,
             ifRevision: this._ifRevision !== undefined ? this._ifRevision : undefined,
             name: this._name !== undefined ? this._name : undefined,
@@ -73,10 +79,11 @@ export class In implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {author?: Author; bytesBase64?: string; filename?: string | undefined; ifRevision?: bigint | undefined; name?: string | undefined; project?: string; requestKey?: string | undefined; sha256?: string | undefined; size?: bigint | undefined; task?: string | undefined}): In {
+    public with(overrides: {author?: Author; bytesBase64?: string | undefined; file?: string | undefined; filename?: string | undefined; ifRevision?: bigint | undefined; name?: string | undefined; project?: string; requestKey?: string | undefined; sha256?: string | undefined; size?: bigint | undefined; task?: string | undefined}): In {
         return new In(
             'author' in overrides ? overrides.author! : this._author,
             'bytesBase64' in overrides ? overrides.bytesBase64! : this._bytesBase64,
+            'file' in overrides ? overrides.file! : this._file,
             'filename' in overrides ? overrides.filename! : this._filename,
             'ifRevision' in overrides ? overrides.ifRevision! : this._ifRevision,
             'name' in overrides ? overrides.name! : this._name,
@@ -88,10 +95,11 @@ export class In implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {author: Author; bytesBase64: string; filename: string | undefined; ifRevision: bigint | undefined; name: string | undefined; project: string; requestKey: string | undefined; sha256: string | undefined; size: bigint | undefined; task: string | undefined}): In {
+    public static fromPlain(obj: {author: Author; bytesBase64: string | undefined; file: string | undefined; filename: string | undefined; ifRevision: bigint | undefined; name: string | undefined; project: string; requestKey: string | undefined; sha256: string | undefined; size: bigint | undefined; task: string | undefined}): In {
         return new In(
             obj.author,
             obj.bytesBase64,
+            obj.file,
             obj.filename,
             obj.ifRevision,
             obj.name,
@@ -143,7 +151,8 @@ export class In_JsonCodec {
     
         return {
             "author": Author_JsonCodec.instance.encode(BaboonCodecContext.Default, value.author),
-            "bytesBase64": value.bytesBase64,
+            "bytesBase64": value.bytesBase64 === undefined ? null : value.bytesBase64,
+            "file": value.file === undefined ? null : value.file,
             "filename": value.filename === undefined ? null : value.filename,
             "ifRevision": value.ifRevision === undefined ? null : value.ifRevision.toString(),
             "name": value.name === undefined ? null : value.name,
@@ -162,7 +171,8 @@ export class In_JsonCodec {
         const obj = json as Record<string, unknown>;
         return new In (
             Author_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["author"]),
-            obj["bytesBase64"] as string,
+            obj["bytesBase64"] === undefined || obj["bytesBase64"] === null ? undefined : obj["bytesBase64"] === undefined || obj["bytesBase64"] === null ? undefined : obj["bytesBase64"] as string,
+            obj["file"] === undefined || obj["file"] === null ? undefined : obj["file"] === undefined || obj["file"] === null ? undefined : obj["file"] as string,
             obj["filename"] === undefined || obj["filename"] === null ? undefined : obj["filename"] === undefined || obj["filename"] === null ? undefined : obj["filename"] as string,
             obj["ifRevision"] === undefined || obj["ifRevision"] === null ? undefined : obj["ifRevision"] === undefined || obj["ifRevision"] === null ? undefined : BaboonInt64.read(obj["ifRevision"], "i64/u64"),
             obj["name"] === undefined || obj["name"] === null ? undefined : obj["name"] === undefined || obj["name"] === null ? undefined : obj["name"] as string,
@@ -217,7 +227,28 @@ export class In_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.bytesBase64 === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
                 BinTools.writeString(buffer, value.bytesBase64);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.file === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.file);
+            }
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
@@ -351,7 +382,18 @@ export class In_UEBACodec {
         } else {
             BinTools.writeByte(writer, 0x00)
             Author_UEBACodec.instance.encode(ctx, value.author, writer);
-            BinTools.writeString(writer, value.bytesBase64);
+            if (value.bytesBase64 === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.bytesBase64);
+            }
+            if (value.file === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.file);
+            }
             if (value.filename === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -403,10 +445,11 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 10);
-        if (ctx.useIndices && indexCount !== 10) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 11);
+        if (ctx.useIndices && indexCount !== 11) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const author = Author_UEBACodec.instance.decode(ctx, reader);
-        const bytesBase64 = BinTools.readString(reader);
+        const bytesBase64 = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const file = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const filename = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const ifRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const name = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -418,6 +461,7 @@ export class In_UEBACodec {
         return new In(
             author,
             bytesBase64,
+            file,
             filename,
             ifRevision,
             name,

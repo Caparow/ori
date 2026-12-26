@@ -67,11 +67,18 @@ pub(crate) struct Change {
     pub generation: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Registration {
+    Explicit,
+    Repair,
+}
+
 pub struct Ledger {
     changes: tokio::sync::broadcast::Sender<Change>,
     search_listener: std::sync::Mutex<Option<std::sync::Weak<dyn crate::search::ChangeListener>>>,
     overview_reads: dashboard::OverviewReads,
     pub(crate) cache: PathBuf,
+    artifact_roots: Vec<PathBuf>,
     _daemon: File,
     verified: std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>>,
 
@@ -138,6 +145,7 @@ impl Ledger {
         drop(home);
         let ledger = Self {
             cache,
+            artifact_roots: Vec::new(),
             _daemon: lock,
             changes: tokio::sync::broadcast::channel(256).0,
             search_listener: Default::default(),
@@ -190,7 +198,11 @@ impl Ledger {
             .as_ref()
             .and_then(std::sync::Weak::upgrade);
         if let Some(listener) = listener {
-            listener.changed(project);
+            if generation == 0 {
+                listener.registry_changed();
+            } else {
+                listener.changed(project);
+            }
         }
         if self.changes.receiver_count() != 0 {
             let _ = self.changes.send(Change {
@@ -328,8 +340,7 @@ impl Ledger {
             if let Some(db) = self.current_registration(id, &data, None)? {
                 reader = Some(connections::Reader::new(&data, identity, db));
             } else {
-                self.known(id)?;
-                self.register_project(id, None)?;
+                self.repair_project(id)?;
             }
             self.verified
                 .lock()
@@ -460,12 +471,92 @@ impl Ledger {
         }
         Ok(None)
     }
+    pub(crate) fn unregister(&self, root: &str) -> Result<String> {
+        let path = Path::new(root);
+        ensure!(
+            path.is_absolute(),
+            "invalid_argument: project must be an absolute directory"
+        );
+        // A registered path is authoritative even if it is missing or now redirects elsewhere.
+        let mut normalized = PathBuf::new();
+        let mut traversed_parent = false;
+        for component in path.components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    traversed_parent = true;
+                    normalized.pop();
+                }
+                std::path::Component::CurDir => (),
+                _ => normalized.push(component),
+            }
+        }
+        let lexical = normalized
+            .to_str()
+            .context("invalid_argument: non-UTF-8 project path")?;
+        let mut home = self.home(true)?;
+        let tx = home.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = if database::home_generation(&tx, lexical)?.is_some() {
+            if traversed_parent {
+                match path.canonicalize() {
+                    Ok(physical) => ensure!(
+                        physical == normalized,
+                        "invalid_argument: ambiguous project path"
+                    ),
+                    Err(e) if e.kind() == ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            lexical.to_owned()
+        } else {
+            // Allow canonical prefixes such as /tmp, but not a redirected final component
+            // or a symlink followed by '..' that changes the selected project.
+            let canonical = Self::canonical_project(root)?;
+            let parent = normalized.parent().context("unregistered_project: /")?;
+            let leaf = normalized.file_name().context("unregistered_project: /")?;
+            ensure!(
+                parent.canonicalize()?.join(leaf) == Path::new(&canonical)
+                    && database::home_generation(&tx, &canonical)?.is_some(),
+                "unregistered_project: {lexical}"
+            );
+            canonical
+        };
+        let moving: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM subtree_moves WHERE done=0 AND (source=?1 OR destination=?1))",
+            [&id],
+            |r| r.get(0),
+        )?;
+        ensure!(!moving, "move_in_progress: {id}");
+        tx.execute("DELETE FROM project_files WHERE project=?", [&id])?;
+        tx.execute("DELETE FROM projects WHERE project=?", [&id])?;
+        tx.commit()?;
+        let base = project_data(Path::new(&id));
+        self.verified
+            .lock()
+            .expect("registration cache poisoned")
+            .remove(&base);
+        self.overview_reads.remove(&id);
+        self.writers.evict(&base);
+        self.notify(&id, 0);
+        Ok(id)
+    }
     #[cfg(test)]
     pub fn register(&self, root: &str) -> Result<String> {
         self.register_project(root, None)
     }
     pub(crate) fn register_project(&self, root: &str, key: Option<&str>) -> Result<String> {
+        self.prepare_project(root, key, Registration::Explicit)
+    }
+    fn repair_project(&self, id: &str) -> Result<()> {
+        self.known(id)?;
+        self.prepare_project(id, None, Registration::Repair)?;
+        Ok(())
+    }
+    fn prepare_project(&self, root: &str, key: Option<&str>, mode: Registration) -> Result<String> {
         let (id, base) = self.registration_path(root)?;
+        ensure!(
+            mode == Registration::Explicit || root == id,
+            "conflict: registered project path has been redirected"
+        );
         if self.current_registration(&id, &base, key)?.is_some() {
             return Ok(id);
         }
@@ -501,6 +592,10 @@ impl Ledger {
             return Ok(id);
         }
         let minimum = database::home_generation(&self.home(false)?, &id)?.unwrap_or(0);
+        ensure!(
+            mode == Registration::Explicit || minimum > 0,
+            "unregistered_project: {id}"
+        );
         ensure!(
             existing || minimum == 0,
             "registered project database is missing"
@@ -579,11 +674,25 @@ impl Ledger {
         let mut home = self.home(true)?;
         let tx = home.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_root()?;
-        tx.execute(
-            "INSERT INTO projects(project,generation) VALUES(?1,?2)
-                ON CONFLICT(project) DO UPDATE SET generation=excluded.generation",
-            params![id, generation],
-        )?;
+        match mode {
+            Registration::Explicit => {
+                tx.execute(
+                    "INSERT INTO projects(project,generation) VALUES(?1,?2)
+                        ON CONFLICT(project) DO UPDATE SET generation=excluded.generation",
+                    params![id, generation],
+                )?;
+            }
+            Registration::Repair => {
+                // Only an explicit registration may recreate a concurrently removed row.
+                ensure!(
+                    tx.execute(
+                        "UPDATE projects SET generation=? WHERE project=? AND generation>0",
+                        params![generation, id]
+                    )? == 1,
+                    "unregistered_project: {id}"
+                );
+            }
+        }
         tx.execute(
             "INSERT INTO project_files VALUES(?1,?2)
                 ON CONFLICT(project) DO UPDATE SET identity=excluded.identity",
@@ -618,14 +727,16 @@ impl Ledger {
     ) -> Result<T> {
         let minimum = self.known(id)?;
         self.with_move_recovery(f, |f| {
+            let generation = self.writers.generation(&project_data(Path::new(id)));
             let (base, opened) = self.checked_base(id)?;
-            self.writers.read(&base, opened, |db, dashboard| {
-                let tx = db.transaction()?;
-                database::registered_generation(&tx, id, minimum)?;
-                let out = f.take().unwrap()(&tx, dashboard)?;
-                tx.commit()?;
-                Ok(out)
-            })
+            self.writers
+                .read(&base, &generation, opened, |db, dashboard| {
+                    let tx = db.transaction()?;
+                    database::registered_generation(&tx, id, minimum)?;
+                    let out = f.take().unwrap()(&tx, dashboard)?;
+                    tx.commit()?;
+                    Ok(out)
+                })
         })
         .map_err(|error| {
             crate::error::OriError::project_storage(error, id, crate::error::Access::Read)

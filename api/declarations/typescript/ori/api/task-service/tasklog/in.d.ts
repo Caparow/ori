@@ -2,6 +2,9 @@ import { type BaboonGeneratedLatest } from '../../../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../../../BaboonSharedRuntime';
 import { Author } from '../../Author';
 export declare class In implements BaboonGeneratedLatest {
+    private readonly _lens;
+    private readonly _verdict;
+    private readonly _revisionReviewed;
     private readonly _artifact;
     private readonly _artifactOwner;
     private readonly _artifactRevision;
@@ -13,7 +16,10 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _task;
     private readonly _text;
     private readonly _workingRevision;
-    constructor(artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author, evidence: string | undefined, ifRevision: bigint | undefined, project: string, requestKey: string | undefined, task: string, text: string, workingRevision: string | undefined);
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, artifact: string | undefined, artifactOwner: string | undefined, artifactRevision: bigint | undefined, author: Author, evidence: string | undefined, ifRevision: bigint | undefined, project: string, requestKey: string | undefined, task: string, text: string, workingRevision: string | undefined);
+    get lens(): string | undefined;
+    get verdict(): string | undefined;
+    get revisionReviewed(): string | undefined;
     get artifact(): string | undefined;
     get artifactOwner(): string | undefined;
     get artifactRevision(): bigint | undefined;
@@ -27,6 +33,9 @@ export declare class In implements BaboonGeneratedLatest {
     get workingRevision(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        lens?: string | undefined;
+        verdict?: string | undefined;
+        revisionReviewed?: string | undefined;
         artifact?: string | undefined;
         artifactOwner?: string | undefined;
         artifactRevision?: bigint | undefined;
@@ -40,6 +49,9 @@ export declare class In implements BaboonGeneratedLatest {
         workingRevision?: string | undefined;
     }): In;
     static fromPlain(obj: {
+        lens: string | undefined;
+        verdict: string | undefined;
+        revisionReviewed: string | undefined;
         artifact: string | undefined;
         artifactOwner: string | undefined;
         artifactRevision: bigint | undefined;

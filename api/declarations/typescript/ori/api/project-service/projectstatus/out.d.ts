@@ -6,6 +6,7 @@ import { DecisionSummary } from '../../DecisionSummary';
 import { Event } from '../../Event';
 import { MoreAttention } from '../../MoreAttention';
 import { ProjectSummary } from '../../ProjectSummary';
+import { ReviewGate } from '../../ReviewGate';
 import { TaskSummary } from '../../TaskSummary';
 export declare class Out implements BaboonGeneratedLatest {
     private readonly _project;
@@ -19,13 +20,14 @@ export declare class Out implements BaboonGeneratedLatest {
     private readonly _blocked;
     private readonly _inProgress;
     private readonly _needsInput;
+    private readonly _reviews;
     private readonly _recent;
     private readonly _lastActivityAt;
     private readonly _items;
     private readonly _projects;
     private readonly _priorityItems;
     private readonly _nextCursor;
-    constructor(project: string | undefined, key: string | undefined, generation: bigint | undefined, flowStates: Record<string, bigint> | undefined, counts: DashboardCounts, countsComplete: boolean, more: MoreAttention, decisionsOpen: Array<DecisionSummary>, blocked: Array<AttentionItem>, inProgress: Array<AttentionItem>, needsInput: Array<AttentionItem>, recent: Array<Event>, lastActivityAt: string | undefined, items: Array<TaskSummary>, projects: Array<ProjectSummary>, priorityItems: Array<TaskSummary>, nextCursor: string | undefined);
+    constructor(project: string | undefined, key: string | undefined, generation: bigint | undefined, flowStates: Record<string, bigint> | undefined, counts: DashboardCounts, countsComplete: boolean, more: MoreAttention, decisionsOpen: Array<DecisionSummary>, blocked: Array<AttentionItem>, inProgress: Array<AttentionItem>, needsInput: Array<AttentionItem>, reviews: Array<ReviewGate> | undefined, recent: Array<Event>, lastActivityAt: string | undefined, items: Array<TaskSummary>, projects: Array<ProjectSummary>, priorityItems: Array<TaskSummary>, nextCursor: string | undefined);
     get project(): string | undefined;
     get key(): string | undefined;
     get generation(): bigint | undefined;
@@ -37,6 +39,7 @@ export declare class Out implements BaboonGeneratedLatest {
     get blocked(): Array<AttentionItem>;
     get inProgress(): Array<AttentionItem>;
     get needsInput(): Array<AttentionItem>;
+    get reviews(): Array<ReviewGate> | undefined;
     get recent(): Array<Event>;
     get lastActivityAt(): string | undefined;
     get items(): Array<TaskSummary>;
@@ -56,6 +59,7 @@ export declare class Out implements BaboonGeneratedLatest {
         blocked?: Array<AttentionItem>;
         inProgress?: Array<AttentionItem>;
         needsInput?: Array<AttentionItem>;
+        reviews?: Array<ReviewGate> | undefined;
         recent?: Array<Event>;
         lastActivityAt?: string | undefined;
         items?: Array<TaskSummary>;
@@ -75,6 +79,7 @@ export declare class Out implements BaboonGeneratedLatest {
         blocked: Array<AttentionItem>;
         inProgress: Array<AttentionItem>;
         needsInput: Array<AttentionItem>;
+        reviews: Array<ReviewGate> | undefined;
         recent: Array<Event>;
         lastActivityAt: string | undefined;
         items: Array<TaskSummary>;

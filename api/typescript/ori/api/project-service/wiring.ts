@@ -4,6 +4,8 @@ import {In_JsonCodec as projectadd_In_JsonCodec, In_UEBACodec as projectadd_In_U
 import {Out_JsonCodec as projectadd_Out_JsonCodec, Out_UEBACodec as projectadd_Out_UEBACodec} from './projectadd/out'
 import {In_JsonCodec as projectlist_In_JsonCodec, In_UEBACodec as projectlist_In_UEBACodec} from './projectlist/in'
 import {Out_JsonCodec as projectlist_Out_JsonCodec, Out_UEBACodec as projectlist_Out_UEBACodec} from './projectlist/out'
+import {In_JsonCodec as projectremove_In_JsonCodec, In_UEBACodec as projectremove_In_UEBACodec} from './projectremove/in'
+import {Out_JsonCodec as projectremove_Out_JsonCodec, Out_UEBACodec as projectremove_Out_UEBACodec} from './projectremove/out'
 import {In_JsonCodec as projectstatus_In_JsonCodec, In_UEBACodec as projectstatus_In_UEBACodec} from './projectstatus/in'
 import {Out_JsonCodec as projectstatus_Out_JsonCodec, Out_UEBACodec as projectstatus_Out_UEBACodec} from './projectstatus/out'
 import {type ProjectService} from './service'
@@ -19,6 +21,11 @@ export async function invokeJson_ProjectService(
             const decoded = projectadd_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
             const result = await impl.projectAdd(decoded);
             return JSON.stringify(projectadd_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
+        }
+        case "projectRemove": {
+            const decoded = projectremove_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
+            const result = await impl.projectRemove(decoded);
+            return JSON.stringify(projectremove_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
         }
         case "projectList": {
             const decoded = projectlist_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
@@ -48,6 +55,14 @@ export async function invokeUeba_ProjectService(
             const result = await impl.projectAdd(decoded);
             const writer = new BaboonBinWriter();
             projectadd_Out_UEBACodec.instance.encode(ctx, result, writer);
+            return writer.toBytes();
+        }
+        case "projectRemove": {
+            const reader = new BaboonBinReader(data);
+            const decoded = projectremove_In_UEBACodec.instance.decode(ctx, reader);
+            const result = await impl.projectRemove(decoded);
+            const writer = new BaboonBinWriter();
+            projectremove_Out_UEBACodec.instance.encode(ctx, result, writer);
             return writer.toBytes();
         }
         case "projectList": {

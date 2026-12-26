@@ -13,6 +13,7 @@ const PENDING: &str = "SELECT id,next_check FROM sources WHERE project=? AND dis
 
 #[derive(Default)]
 struct Notices {
+    registry: bool,
     projects: HashSet<String>,
     files: VecDeque<i64>,
 }
@@ -24,6 +25,10 @@ pub(super) struct Updates {
 }
 
 impl crate::search::ChangeListener for Updates {
+    fn registry_changed(&self) {
+        self.notices.lock().unwrap().registry = true;
+        let _ = self.index.try_send(());
+    }
     fn changed(&self, project: &str) {
         let mut notices = self.notices.lock().unwrap();
         if notices.projects.len() < MAX_NOTICES {
@@ -194,6 +199,8 @@ fn refresh(
         let tx = db.transaction()?;
         for p in projects.iter().filter(|p| names.binary_search(p).is_err()) {
             tx.execute("DELETE FROM projects WHERE project=?", [p])?;
+            // Cascaded source deletes bump the version via query_source_removed.
+            tx.execute("DELETE FROM query_versions WHERE project=?", [p])?;
         }
         for p in names.iter().filter(|p| projects.binary_search(p).is_err()) {
             tx.execute("INSERT INTO projects(project) VALUES(?)", [p])?;
@@ -294,13 +301,18 @@ pub(super) fn run(
                 worker.active = None;
                 write_file(source.as_ref(), &db, &text, output)?;
             }
-            for name in updates.notices.lock().unwrap().projects.drain() {
+            let mut notices = updates.notices.lock().unwrap();
+            if std::mem::take(&mut notices.registry) {
+                registry = Instant::now();
+            }
+            for name in notices.projects.drain() {
                 if let Some(state) = states.get_mut(&name) {
                     state.collect = Instant::now();
                 } else {
                     registry = Instant::now();
                 }
             }
+            drop(notices);
             if Instant::now() >= registry {
                 refresh(source.as_ref(), &mut db, &mut projects, &mut states)?;
                 registry = Instant::now() + RECONCILE;

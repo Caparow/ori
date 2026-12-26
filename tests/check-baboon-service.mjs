@@ -80,8 +80,9 @@ function inputs(name, args) {
     if (name === "task_answer" && k === "answer")
       wire.answer = typeof v === "string" ? { Literal: { text: v } } : { Choice: { option: v } };
     else if (
-      ["task_add", "task_update"].includes(name) &&
-      ["assignee", "position", "next", "pr_url"].includes(k)
+      (["task_add", "task_update"].includes(name) && ["assignee", "position", "next", "pr_url"].includes(k)) ||
+      (name === "task_update" && ["lens", "verdict", "revision_reviewed"].includes(k)) ||
+      (name === "flow_pass_finish" && k === "next")
     )
       wire[camel(k)] = { value: v };
     else wire[camel(k)] = v;
@@ -96,7 +97,7 @@ function flatten(value) {
   for (const [k, v] of Object.entries(value)) {
     if (k === "patch" && v) {
       result.patch = flatten(v);
-      for (const key of ["assignee", "next", "position", "pr_url"])
+      for (const key of ["assignee", "next", "position", "pr_url", "lens", "verdict", "revision_reviewed"])
         if (result.patch[key]) result.patch[key] = result.patch[key].value;
     } else if (k === "payload") {
       if (v) {
@@ -388,7 +389,9 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("flow_start", write);
     await run("flow_pass_reserve", { ...write, key: "round", assignment: "read" });
     assert.equal(Number((await run("flow_pass_reserve", { ...write, key: "round", assignment: "read" })).used), 1);
-    await run("flow_pass_finish", { ...write, key: "round", outcome: "verified" });
+    const finish = await run("flow_pass_finish", { ...write, key: "round", outcome: "verified",
+      note: "Verified", next: "Publish", if_task_revision: Number((await call("task_show", scope)).revision) });
+    assert.equal(finish.task_revision, (await call("task_show", scope)).revision);
     await run("flow_pass_assert_idle", scope);
     await run("flow_pause", { ...write, checkpoint: "x".repeat(24000) });
     const flow = await run("flow_status", scope);
@@ -430,14 +433,15 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("artifact_upload_status", { project, upload });
     await run("artifact_upload_finish", { project, upload, size: content.length, sha256, author: owner });
     await run("artifact_list", scope);
-    assert.equal((await run("task_show", scope)).next, null);
+    assert.equal((await run("task_show", scope)).next, "Publish");
     await run("timeline", { project });
     await run("task_note", { ...write, text: "UniqueNeedle" + "x".repeat(24000) });
     const history = await run("task_history", scope);
     assert(history.events[0].continuations.length);
     const edits = history.events.filter((event) => event.type === "updated");
-    assert.equal(edits[0].patch.next, null);
-    assert.equal(edits[1].patch.next, "read");
+    assert.equal(edits[0].patch.next, "Publish");
+    assert.equal(edits[1].patch.next, null);
+    assert.equal(edits[2].patch.next, "read");
     const timeline = await run("timeline", { project, limit: 1 });
     assert(timeline.items[0].truncated);
     await run("task_read", { ...scope, cursor: timeline.items[0].cursor, limit: 65536 });
@@ -490,6 +494,14 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     assert.equal((await run("search_query", tagQuery)).items[0].source_label, "Tags");
     await run("task_update", { ...taggedWrite, tags: [] });
     assert.deepEqual((await run("task_show", taggedScope)).tags, []);
+    await writeFile(project + "/proof.txt", "Proof");
+    assert.equal((await run("artifact_add", { project, author: owner, file: project + "/proof.txt" })).name, "proof.txt");
+    await run("task_update", { ...taggedWrite, lens: "tests", verdict: "fail", revision_reviewed: "a1" });
+    await run("task_log", { ...taggedWrite, text: "Review findings", lens: "tests", verdict: "fail" });
+    await run("project_status", { project });
+    await run("task_update", { ...taggedWrite, verdict: null });
+    await run("task_history", taggedScope);
+    assert.equal((await run("project_remove", { project: other })).removed, true);
     assert.deepEqual(checked, new Set(mcp.catalog));
     if (checkAuthors) assert.equal(authored.size, 22);
     if (peer) assert.equal(index, baseline.length);

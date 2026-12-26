@@ -85,6 +85,8 @@ pub mod project_service_wiring;
 pub mod project_summary;
 pub use project_summary::*;
 pub mod projectservice;
+pub mod review_gate;
+pub use review_gate::*;
 pub mod search_hit;
 pub use search_hit::*;
 pub mod search_service;

@@ -3,6 +3,8 @@ import {In as projectadd_In, In_JsonCodec as projectadd_In_JsonCodec, In_UEBACod
 import {Out as projectadd_Out, Out_JsonCodec as projectadd_Out_JsonCodec, Out_UEBACodec as projectadd_Out_UEBACodec} from './projectadd/out'
 import {In as projectlist_In, In_JsonCodec as projectlist_In_JsonCodec, In_UEBACodec as projectlist_In_UEBACodec} from './projectlist/in'
 import {Out as projectlist_Out, Out_JsonCodec as projectlist_Out_JsonCodec, Out_UEBACodec as projectlist_Out_UEBACodec} from './projectlist/out'
+import {In as projectremove_In, In_JsonCodec as projectremove_In_JsonCodec, In_UEBACodec as projectremove_In_UEBACodec} from './projectremove/in'
+import {Out as projectremove_Out, Out_JsonCodec as projectremove_Out_JsonCodec, Out_UEBACodec as projectremove_Out_UEBACodec} from './projectremove/out'
 import {In as projectstatus_In, In_JsonCodec as projectstatus_In_JsonCodec, In_UEBACodec as projectstatus_In_UEBACodec} from './projectstatus/in'
 import {Out as projectstatus_Out, Out_JsonCodec as projectstatus_Out_JsonCodec, Out_UEBACodec as projectstatus_Out_UEBACodec} from './projectstatus/out'
 
@@ -28,6 +30,19 @@ export class ProjectServiceClient {
         return projectadd_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as projectadd_Out;
     }
     
+    public async projectRemove(arg: projectremove_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<projectremove_Out> {
+        const writer = new BaboonBinWriter();
+        projectremove_In_UEBACodec.instance.encode(ctx, arg, writer);;
+        const resp = await this.transportUeba("ProjectService", "projectRemove", writer.toBytes());
+        return projectremove_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
+    }
+
+    public async projectRemoveJson(arg: projectremove_In): Promise<projectremove_Out> {
+        const encoded = JSON.stringify(projectremove_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
+        const resp = await this.transportJson("ProjectService", "projectRemove", encoded);
+        return projectremove_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as projectremove_Out;
+    }
+
     public async projectList(arg: projectlist_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<projectlist_Out> {
         const writer = new BaboonBinWriter();
         projectlist_In_UEBACodec.instance.encode(ctx, arg, writer);;

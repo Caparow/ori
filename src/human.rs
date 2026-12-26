@@ -10,6 +10,22 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or("")
 }
 
+fn review(row: &Value) -> String {
+    if !vocabulary::REVIEW_FIELDS
+        .iter()
+        .any(|key| row[key].is_string())
+    {
+        return String::new();
+    }
+    let lens = row["lens"].as_str().unwrap_or("review");
+    let verdict = row["verdict"].as_str().unwrap_or("pending");
+    let revision = row["revision_reviewed"]
+        .as_str()
+        .map(|rev| format!(" @ {rev}"))
+        .unwrap_or_default();
+    format!("  [{lens}: {verdict}{revision}]")
+}
+
 fn task(out: &mut impl Write, row: &Value) -> Result<()> {
     write!(
         out,
@@ -18,6 +34,7 @@ fn task(out: &mut impl Write, row: &Value) -> Result<()> {
         text(row, "title"),
         vocabulary::status_label(vocabulary::display_status(row).unwrap_or(""))
     )?;
+    write!(out, "{}", review(row))?;
     if let Some(project) = row["project"].as_str() {
         write!(out, "  {project}")?;
     }
@@ -55,14 +72,15 @@ fn event(out: &mut impl Write, row: &Value) -> Result<()> {
     };
     writeln!(
         out,
-        "{}  {}  {}  {}",
+        "{}  {}  {}  {}{}",
         text(row, "task_id"),
         vocabulary::event_time(event),
         vocabulary::event_label(kind),
         ["text", "reason", "description", "new_status", "title"]
             .iter()
             .find_map(|k| event[*k].as_str())
-            .unwrap_or("")
+            .unwrap_or(""),
+        review(event)
     )?;
     tag_details(out, event)
 }
@@ -264,6 +282,10 @@ pub(crate) fn render_timeline(out: &mut impl Write, page: &Value, structured: bo
             }
             writeln!(out)?;
         }
+        let badge = review(row);
+        if !badge.is_empty() {
+            writeln!(out, "{badge}")?;
+        }
         for key in ["artifact_change", "artifact"] {
             let pin = &row[key];
             if let Some(name) = pin["name"].as_str() {
@@ -431,6 +453,20 @@ fn dashboard(out: &mut impl Write, result: &Value) -> Result<()> {
             writeln!(out, "No tasks currently need attention.")?;
         } else {
             writeln!(out, "No tasks need attention in the readable projects.")?;
+        }
+    }
+    if let Some(rows) = result["reviews"].as_array().filter(|r| !r.is_empty()) {
+        writeln!(out, "\nReviews")?;
+        for row in rows {
+            writeln!(
+                out,
+                "{}  {}{}  {} open blocking findings  {}",
+                text(row, "task_id"),
+                text(row, "title"),
+                review(row),
+                row["open_blocking_findings"],
+                text(row, "project")
+            )?;
         }
     }
     if let Some(rows) = result["recent"].as_array().filter(|r| !r.is_empty()) {
@@ -658,6 +694,7 @@ pub(crate) fn render(
     output: Output,
 ) -> Result<()> {
     match output {
+        Output::RemovedProject => writeln!(out, "Unregistered {}", text(value, "project"))?,
         Output::Project => {
             writeln!(
                 out,

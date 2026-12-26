@@ -292,6 +292,36 @@
           "root"
         ],
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "project" : {
             "type" : "string"
           },
@@ -499,6 +529,17 @@
           "revision"
         ],
         "properties" : {
+          "taskRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "project" : {
             "type" : "string"
           },
@@ -1045,6 +1086,36 @@
           "type"
         ],
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "type" : {
             "type" : "string"
           },
@@ -1181,6 +1252,26 @@
             ]
           },
           "previousStatus" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "previousVerdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "newVerdict" : {
             "oneOf" : [
               {
                 "type" : "string"
@@ -2609,6 +2700,66 @@
           }
         }
       },
+      "ori_api_ReviewGate" : {
+        "type" : "object",
+        "required" : [
+          "taskId",
+          "title",
+          "openBlockingFindings"
+        ],
+        "properties" : {
+          "taskId" : {
+            "type" : "string"
+          },
+          "project" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "openBlockingFindings" : {
+            "type" : "string",
+            "format" : "int64"
+          }
+        }
+      },
       "ori_api_SearchHit" : {
         "type" : "object",
         "required" : [
@@ -3042,6 +3193,36 @@
           "ancestorsOmitted"
         ],
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "project" : {
             "type" : "string"
           },
@@ -3520,6 +3701,36 @@
       "ori_api_TaskPatch" : {
         "type" : "object",
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "tags" : {
             "oneOf" : [
               {
@@ -3935,6 +4146,36 @@
           "needsInput"
         ],
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "project" : {
             "type" : "string"
           },
@@ -4548,7 +4789,6 @@
         "type" : "object",
         "required" : [
           "author",
-          "bytesBase64",
           "project"
         ],
         "properties" : {
@@ -4556,7 +4796,24 @@
             "$ref" : "#/components/schemas/ori_api_Author"
           },
           "bytesBase64" : {
-            "type" : "string"
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "file" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           },
           "filename" : {
             "oneOf" : [
@@ -6001,8 +6258,39 @@
               }
             ]
           },
+          "ifTaskRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "key" : {
             "type" : "string"
+          },
+          "note" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "next" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           },
           "outcome" : {
             "type" : "string"
@@ -6444,6 +6732,43 @@
           }
         }
       },
+      "ori_api_ProjectService_projectRemove_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_ProjectService_projectRemove_in" : {
+        "type" : "object",
+        "required" : [
+          "project"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ori_api_ProjectService_projectRemove_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "removed"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "removed" : {
+            "type" : "boolean"
+          }
+        }
+      },
       "ori_api_ProjectService_projectStatus_err" : {
         "type" : "object",
         "required" : [
@@ -6604,6 +6929,19 @@
             "items" : {
               "$ref" : "#/components/schemas/ori_api_AttentionItem"
             }
+          },
+          "reviews" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ori_api_ReviewGate"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
           },
           "recent" : {
             "type" : "array",
@@ -7304,6 +7642,36 @@
           "type"
         ],
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "acceptance" : {
             "oneOf" : [
               {
@@ -8198,6 +8566,36 @@
           "text"
         ],
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "artifact" : {
             "oneOf" : [
               {
@@ -8923,6 +9321,36 @@
           "task"
         ],
         "properties" : {
+          "lens" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "addTags" : {
             "oneOf" : [
               {

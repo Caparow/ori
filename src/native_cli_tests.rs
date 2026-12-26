@@ -142,3 +142,82 @@ fn task_text_and_snapshot_help_describe_tags() -> Result<()> {
     assert!(import.contains("tags") && import.contains("array"));
     Ok(())
 }
+
+#[test]
+fn artifact_file_input_is_exclusive() -> Result<()> {
+    let add = command(&["artifact", "add", "--file", "proof"])?;
+    assert!(matches!(add.action,Action::Store(path) if path==Path::new("proof")));
+    assert!(!add.args.contains_key("file"));
+    for extra in ["other", "--bytes-base64=YQ==", "--file=other"] {
+        assert!(command(&["artifact", "add", "--file", "proof", extra]).is_err());
+    }
+    assert!(command(&["artifact", "add"]).is_err());
+    Ok(())
+}
+
+#[test]
+fn finish_handoff_flags() -> Result<()> {
+    let op = command(&[
+        "flow",
+        "pass",
+        "finish",
+        "A",
+        "--key",
+        "k",
+        "--outcome",
+        "done",
+        "--note",
+        "proof",
+        "--next",
+        "ship",
+        "--if-task-revision",
+        "2",
+    ])?;
+    assert_eq!(op.args["if_task_revision"], 2);
+    assert_eq!(op.args["note"], "proof");
+    assert_eq!(op.args["next"], "ship");
+    Ok(())
+}
+
+#[test]
+fn review_metadata_flags() -> Result<()> {
+    let add = command(&[
+        "task",
+        "add",
+        "--type",
+        "task",
+        "--title",
+        "Review",
+        "--lens",
+        "tests",
+        "--verdict",
+        "pass",
+        "--revision-reviewed",
+        "rev",
+    ])?;
+    assert_eq!(add.args["revision_reviewed"], "rev");
+    let edit = command(&["task", "update", "A", "--verdict="])?;
+    assert_eq!(edit.args.get("verdict"), Some(&Value::Null));
+    assert!(command(&["task", "update", "A", "--verdict", "ok"]).is_err());
+    Ok(())
+}
+
+#[test]
+fn project_remove_requires_explicit_root() -> Result<()> {
+    for args in [
+        &["project", "remove"][..],
+        &["project", "remove", "--project="],
+        &["project", "remove", "p", "--project", "p"],
+    ] {
+        assert!(command(args).is_err());
+    }
+    for args in [
+        &["project", "remove", "p"][..],
+        &["project", "remove", "--project", "p"],
+    ] {
+        let parsed = command(args)?;
+        assert_eq!(parsed.project, Some(PathBuf::from("p")));
+        assert!(matches!(parsed.action, Action::Call("project_remove")));
+    }
+    Ok(())
+}

@@ -6,6 +6,9 @@ import {Continuation, Continuation_JsonCodec, Continuation_UEBACodec} from './Co
 import {EventData, EventData_JsonCodec, EventData_UEBACodec} from './EventData'
 
 export class Event implements BaboonGeneratedLatest {
+    private readonly _lens: string | undefined;
+    private readonly _verdict: string | undefined;
+    private readonly _revisionReviewed: string | undefined;
     private readonly _type: string;
     private readonly _id: bigint | undefined;
     private readonly _eventId: string | undefined;
@@ -21,6 +24,8 @@ export class Event implements BaboonGeneratedLatest {
     private readonly _reason: string | undefined;
     private readonly _status: string | undefined;
     private readonly _previousStatus: string | undefined;
+    private readonly _previousVerdict: string | undefined;
+    private readonly _newVerdict: string | undefined;
     private readonly _previousDisposition: string | undefined;
     private readonly _newStatus: string | undefined;
     private readonly _artifact: Artifact | undefined;
@@ -34,7 +39,10 @@ export class Event implements BaboonGeneratedLatest {
     private readonly _next: string | undefined;
     private readonly _payload: EventData | undefined;
 
-    constructor(type_: string, id: bigint | undefined, eventId: string | undefined, project: string | undefined, taskId: string | undefined, taskTitle: string | undefined, taskType: string | undefined, author: Author | undefined, revision: bigint | undefined, recordedAt: string | undefined, recordedDate: string | undefined, description: string | undefined, reason: string | undefined, status: string | undefined, previousStatus: string | undefined, previousDisposition: string | undefined, newStatus: string | undefined, artifact: Artifact | undefined, originalOwner: string | undefined, evidence: string | undefined, workingRevision: string | undefined, truncated: boolean | undefined, cursor: string | undefined, continuations: Array<Continuation> | undefined, title: string | undefined, next: string | undefined, payload: EventData | undefined) {
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, type_: string, id: bigint | undefined, eventId: string | undefined, project: string | undefined, taskId: string | undefined, taskTitle: string | undefined, taskType: string | undefined, author: Author | undefined, revision: bigint | undefined, recordedAt: string | undefined, recordedDate: string | undefined, description: string | undefined, reason: string | undefined, status: string | undefined, previousStatus: string | undefined, previousVerdict: string | undefined, newVerdict: string | undefined, previousDisposition: string | undefined, newStatus: string | undefined, artifact: Artifact | undefined, originalOwner: string | undefined, evidence: string | undefined, workingRevision: string | undefined, truncated: boolean | undefined, cursor: string | undefined, continuations: Array<Continuation> | undefined, title: string | undefined, next: string | undefined, payload: EventData | undefined) {
+        this._lens = lens
+        this._verdict = verdict
+        this._revisionReviewed = revisionReviewed
         this._type = type_
         this._id = id
         this._eventId = eventId
@@ -50,6 +58,8 @@ export class Event implements BaboonGeneratedLatest {
         this._reason = reason
         this._status = status
         this._previousStatus = previousStatus
+        this._previousVerdict = previousVerdict
+        this._newVerdict = newVerdict
         this._previousDisposition = previousDisposition
         this._newStatus = newStatus
         this._artifact = artifact
@@ -64,6 +74,15 @@ export class Event implements BaboonGeneratedLatest {
         this._payload = payload
     }
 
+    public get lens(): string | undefined {
+        return this._lens;
+    }
+    public get verdict(): string | undefined {
+        return this._verdict;
+    }
+    public get revisionReviewed(): string | undefined {
+        return this._revisionReviewed;
+    }
     public get type_(): string {
         return this._type;
     }
@@ -109,6 +128,12 @@ export class Event implements BaboonGeneratedLatest {
     public get previousStatus(): string | undefined {
         return this._previousStatus;
     }
+    public get previousVerdict(): string | undefined {
+        return this._previousVerdict;
+    }
+    public get newVerdict(): string | undefined {
+        return this._newVerdict;
+    }
     public get previousDisposition(): string | undefined {
         return this._previousDisposition;
     }
@@ -148,6 +173,9 @@ export class Event implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            lens: this._lens !== undefined ? this._lens : undefined,
+            verdict: this._verdict !== undefined ? this._verdict : undefined,
+            revisionReviewed: this._revisionReviewed !== undefined ? this._revisionReviewed : undefined,
             type: this._type,
             id: this._id !== undefined ? this._id : undefined,
             eventId: this._eventId !== undefined ? this._eventId : undefined,
@@ -163,6 +191,8 @@ export class Event implements BaboonGeneratedLatest {
             reason: this._reason !== undefined ? this._reason : undefined,
             status: this._status !== undefined ? this._status : undefined,
             previousStatus: this._previousStatus !== undefined ? this._previousStatus : undefined,
+            previousVerdict: this._previousVerdict !== undefined ? this._previousVerdict : undefined,
+            newVerdict: this._newVerdict !== undefined ? this._newVerdict : undefined,
             previousDisposition: this._previousDisposition !== undefined ? this._previousDisposition : undefined,
             newStatus: this._newStatus !== undefined ? this._newStatus : undefined,
             artifact: this._artifact !== undefined ? this._artifact : undefined,
@@ -178,8 +208,11 @@ export class Event implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {type?: string; id?: bigint | undefined; eventId?: string | undefined; project?: string | undefined; taskId?: string | undefined; taskTitle?: string | undefined; taskType?: string | undefined; author?: Author | undefined; revision?: bigint | undefined; recordedAt?: string | undefined; recordedDate?: string | undefined; description?: string | undefined; reason?: string | undefined; status?: string | undefined; previousStatus?: string | undefined; previousDisposition?: string | undefined; newStatus?: string | undefined; artifact?: Artifact | undefined; originalOwner?: string | undefined; evidence?: string | undefined; workingRevision?: string | undefined; truncated?: boolean | undefined; cursor?: string | undefined; continuations?: Array<Continuation> | undefined; title?: string | undefined; next?: string | undefined; payload?: EventData | undefined}): Event {
+    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; type?: string; id?: bigint | undefined; eventId?: string | undefined; project?: string | undefined; taskId?: string | undefined; taskTitle?: string | undefined; taskType?: string | undefined; author?: Author | undefined; revision?: bigint | undefined; recordedAt?: string | undefined; recordedDate?: string | undefined; description?: string | undefined; reason?: string | undefined; status?: string | undefined; previousStatus?: string | undefined; previousVerdict?: string | undefined; newVerdict?: string | undefined; previousDisposition?: string | undefined; newStatus?: string | undefined; artifact?: Artifact | undefined; originalOwner?: string | undefined; evidence?: string | undefined; workingRevision?: string | undefined; truncated?: boolean | undefined; cursor?: string | undefined; continuations?: Array<Continuation> | undefined; title?: string | undefined; next?: string | undefined; payload?: EventData | undefined}): Event {
         return new Event(
+            'lens' in overrides ? overrides.lens! : this._lens,
+            'verdict' in overrides ? overrides.verdict! : this._verdict,
+            'revisionReviewed' in overrides ? overrides.revisionReviewed! : this._revisionReviewed,
             'type' in overrides ? overrides.type! : this._type,
             'id' in overrides ? overrides.id! : this._id,
             'eventId' in overrides ? overrides.eventId! : this._eventId,
@@ -195,6 +228,8 @@ export class Event implements BaboonGeneratedLatest {
             'reason' in overrides ? overrides.reason! : this._reason,
             'status' in overrides ? overrides.status! : this._status,
             'previousStatus' in overrides ? overrides.previousStatus! : this._previousStatus,
+            'previousVerdict' in overrides ? overrides.previousVerdict! : this._previousVerdict,
+            'newVerdict' in overrides ? overrides.newVerdict! : this._newVerdict,
             'previousDisposition' in overrides ? overrides.previousDisposition! : this._previousDisposition,
             'newStatus' in overrides ? overrides.newStatus! : this._newStatus,
             'artifact' in overrides ? overrides.artifact! : this._artifact,
@@ -210,8 +245,11 @@ export class Event implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {type: string; id: bigint | undefined; eventId: string | undefined; project: string | undefined; taskId: string | undefined; taskTitle: string | undefined; taskType: string | undefined; author: Author | undefined; revision: bigint | undefined; recordedAt: string | undefined; recordedDate: string | undefined; description: string | undefined; reason: string | undefined; status: string | undefined; previousStatus: string | undefined; previousDisposition: string | undefined; newStatus: string | undefined; artifact: Artifact | undefined; originalOwner: string | undefined; evidence: string | undefined; workingRevision: string | undefined; truncated: boolean | undefined; cursor: string | undefined; continuations: Array<Continuation> | undefined; title: string | undefined; next: string | undefined; payload: EventData | undefined}): Event {
+    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; type: string; id: bigint | undefined; eventId: string | undefined; project: string | undefined; taskId: string | undefined; taskTitle: string | undefined; taskType: string | undefined; author: Author | undefined; revision: bigint | undefined; recordedAt: string | undefined; recordedDate: string | undefined; description: string | undefined; reason: string | undefined; status: string | undefined; previousStatus: string | undefined; previousVerdict: string | undefined; newVerdict: string | undefined; previousDisposition: string | undefined; newStatus: string | undefined; artifact: Artifact | undefined; originalOwner: string | undefined; evidence: string | undefined; workingRevision: string | undefined; truncated: boolean | undefined; cursor: string | undefined; continuations: Array<Continuation> | undefined; title: string | undefined; next: string | undefined; payload: EventData | undefined}): Event {
         return new Event(
+            obj.lens,
+            obj.verdict,
+            obj.revisionReviewed,
             obj.type,
             obj.id,
             obj.eventId,
@@ -227,6 +265,8 @@ export class Event implements BaboonGeneratedLatest {
             obj.reason,
             obj.status,
             obj.previousStatus,
+            obj.previousVerdict,
+            obj.newVerdict,
             obj.previousDisposition,
             obj.newStatus,
             obj.artifact,
@@ -281,6 +321,9 @@ export class Event_JsonCodec {
         }
     
         return {
+            "lens": value.lens === undefined ? null : value.lens,
+            "verdict": value.verdict === undefined ? null : value.verdict,
+            "revisionReviewed": value.revisionReviewed === undefined ? null : value.revisionReviewed,
             "type": value.type_,
             "id": value.id === undefined ? null : value.id.toString(),
             "eventId": value.eventId === undefined ? null : value.eventId,
@@ -296,6 +339,8 @@ export class Event_JsonCodec {
             "reason": value.reason === undefined ? null : value.reason,
             "status": value.status === undefined ? null : value.status,
             "previousStatus": value.previousStatus === undefined ? null : value.previousStatus,
+            "previousVerdict": value.previousVerdict === undefined ? null : value.previousVerdict,
+            "newVerdict": value.newVerdict === undefined ? null : value.newVerdict,
             "previousDisposition": value.previousDisposition === undefined ? null : value.previousDisposition,
             "newStatus": value.newStatus === undefined ? null : value.newStatus,
             "artifact": value.artifact === undefined ? null : Artifact_JsonCodec.instance.encode(BaboonCodecContext.Default, value.artifact),
@@ -317,6 +362,9 @@ export class Event_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new Event (
+            obj["lens"] === undefined || obj["lens"] === null ? undefined : obj["lens"] === undefined || obj["lens"] === null ? undefined : obj["lens"] as string,
+            obj["verdict"] === undefined || obj["verdict"] === null ? undefined : obj["verdict"] === undefined || obj["verdict"] === null ? undefined : obj["verdict"] as string,
+            obj["revisionReviewed"] === undefined || obj["revisionReviewed"] === null ? undefined : obj["revisionReviewed"] === undefined || obj["revisionReviewed"] === null ? undefined : obj["revisionReviewed"] as string,
             obj["type"] as string,
             obj["id"] === undefined || obj["id"] === null ? undefined : obj["id"] === undefined || obj["id"] === null ? undefined : BaboonInt64.read(obj["id"], "i64/u64"),
             obj["eventId"] === undefined || obj["eventId"] === null ? undefined : obj["eventId"] === undefined || obj["eventId"] === null ? undefined : obj["eventId"] as string,
@@ -332,6 +380,8 @@ export class Event_JsonCodec {
             obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] as string,
             obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] as string,
             obj["previousStatus"] === undefined || obj["previousStatus"] === null ? undefined : obj["previousStatus"] === undefined || obj["previousStatus"] === null ? undefined : obj["previousStatus"] as string,
+            obj["previousVerdict"] === undefined || obj["previousVerdict"] === null ? undefined : obj["previousVerdict"] === undefined || obj["previousVerdict"] === null ? undefined : obj["previousVerdict"] as string,
+            obj["newVerdict"] === undefined || obj["newVerdict"] === null ? undefined : obj["newVerdict"] === undefined || obj["newVerdict"] === null ? undefined : obj["newVerdict"] as string,
             obj["previousDisposition"] === undefined || obj["previousDisposition"] === null ? undefined : obj["previousDisposition"] === undefined || obj["previousDisposition"] === null ? undefined : obj["previousDisposition"] as string,
             obj["newStatus"] === undefined || obj["newStatus"] === null ? undefined : obj["newStatus"] === undefined || obj["newStatus"] === null ? undefined : obj["newStatus"] as string,
             obj["artifact"] === undefined || obj["artifact"] === null ? undefined : obj["artifact"] === undefined || obj["artifact"] === null ? undefined : Artifact_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["artifact"]),
@@ -375,6 +425,54 @@ export class Event_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.lens === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.lens);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.verdict === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.verdict);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.revisionReviewed === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.revisionReviewed);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -614,6 +712,38 @@ export class Event_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.previousVerdict === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.previousVerdict);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.newVerdict === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.newVerdict);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 if (value.previousDisposition === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
@@ -808,6 +938,24 @@ export class Event_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.lens === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.lens);
+            }
+            if (value.verdict === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.verdict);
+            }
+            if (value.revisionReviewed === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.revisionReviewed);
+            }
             BinTools.writeString(writer, value.type_);
             if (value.id === undefined) {
                 BinTools.writeByte(writer, 0);
@@ -893,6 +1041,18 @@ export class Event_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.previousStatus);
             }
+            if (value.previousVerdict === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.previousVerdict);
+            }
+            if (value.newVerdict === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.newVerdict);
+            }
             if (value.previousDisposition === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -976,8 +1136,11 @@ export class Event_UEBACodec {
             return Event_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 27);
-        if (ctx.useIndices && indexCount !== 27) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 32);
+        if (ctx.useIndices && indexCount !== 32) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const lens = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const verdict = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const revisionReviewed = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const type_ = BinTools.readString(reader);
         const id = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const eventId = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -993,6 +1156,8 @@ export class Event_UEBACodec {
         const reason = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const status = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const previousStatus = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const previousVerdict = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const newVerdict = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const previousDisposition = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const newStatus = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const artifact = (BinTools.readByte(reader) === 0 ? undefined : Artifact_UEBACodec.instance.decode(ctx, reader));
@@ -1006,6 +1171,9 @@ export class Event_UEBACodec {
         const next = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const payload = (BinTools.readByte(reader) === 0 ? undefined : EventData_UEBACodec.instance.decode(ctx, reader));
         return new Event(
+            lens,
+            verdict,
+            revisionReviewed,
             type_,
             id,
             eventId,
@@ -1021,6 +1189,8 @@ export class Event_UEBACodec {
             reason,
             status,
             previousStatus,
+            previousVerdict,
+            newVerdict,
             previousDisposition,
             newStatus,
             artifact,

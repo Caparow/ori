@@ -2,6 +2,9 @@ import { type BaboonGeneratedLatest } from '../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../BaboonSharedRuntime';
 import { TaskRef } from './TaskRef';
 export declare class AttentionItem implements BaboonGeneratedLatest {
+    private readonly _lens;
+    private readonly _verdict;
+    private readonly _revisionReviewed;
     private readonly _project;
     private readonly _id;
     private readonly _type;
@@ -15,7 +18,10 @@ export declare class AttentionItem implements BaboonGeneratedLatest {
     private readonly _recordedAt;
     private readonly _flowState;
     private readonly _waitKey;
-    constructor(project: string, id: string, type_: string, title: string, status: string, severity: string | undefined, root: TaskRef, ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, reason: string | undefined, recordedAt: string | undefined, flowState: string | undefined, waitKey: string | undefined);
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, type_: string, title: string, status: string, severity: string | undefined, root: TaskRef, ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, reason: string | undefined, recordedAt: string | undefined, flowState: string | undefined, waitKey: string | undefined);
+    get lens(): string | undefined;
+    get verdict(): string | undefined;
+    get revisionReviewed(): string | undefined;
     get project(): string;
     get id(): string;
     get type_(): string;
@@ -31,6 +37,9 @@ export declare class AttentionItem implements BaboonGeneratedLatest {
     get waitKey(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        lens?: string | undefined;
+        verdict?: string | undefined;
+        revisionReviewed?: string | undefined;
         project?: string;
         id?: string;
         type?: string;
@@ -46,6 +55,9 @@ export declare class AttentionItem implements BaboonGeneratedLatest {
         waitKey?: string | undefined;
     }): AttentionItem;
     static fromPlain(obj: {
+        lens: string | undefined;
+        verdict: string | undefined;
+        revisionReviewed: string | undefined;
         project: string;
         id: string;
         type: string;

@@ -2,6 +2,7 @@
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BudgetReceipt {
+    pub task_revision: Option<i64>,
     pub project: String,
     pub task_id: String,
     pub key: Option<String>,
@@ -50,6 +51,10 @@ impl BudgetReceipt {
     /// fields that hold a UEBA payload, provided `ctx` carries a facade.
     pub fn encode_json(&self, _ctx: &crate::baboon_runtime::BaboonCodecContext) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
         let mut obj = serde_json::Map::new();
+        obj.insert("taskRevision".to_string(), match &self.task_revision {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::Value::String(((*v)).to_string()),
+        });
         obj.insert("project".to_string(), serde_json::to_value(&self.project).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("taskId".to_string(), serde_json::to_value(&self.task_id).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("key".to_string(), match &self.key {
@@ -75,6 +80,10 @@ impl BudgetReceipt {
     pub fn decode_json(_ctx: &crate::baboon_runtime::BaboonCodecContext, wire: &serde_json::Value) -> Result<Self, crate::any_opaque::BaboonCodecError> {
         let obj = crate::baboon_runtime::json_tools::expect_object(wire, "BudgetReceipt")?;
         Ok(Self {
+            task_revision: match obj.get("taskRevision") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "BudgetReceipt")?),
+            },
             project: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "project", "BudgetReceipt")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("BudgetReceipt: {}", e)))?,
             task_id: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "taskId", "BudgetReceipt")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("BudgetReceipt: {}", e)))?,
             key: match obj.get("key") {
@@ -99,7 +108,7 @@ impl BudgetReceipt {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for BudgetReceipt {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        6
+        7
     }
 }
 
@@ -109,6 +118,22 @@ impl crate::baboon_runtime::BaboonBinEncode for BudgetReceipt {
         if ctx.use_indices() {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x01)?;
             let mut buffer: Vec<u8> = Vec::new();
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.task_revision {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([9, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
@@ -217,6 +242,13 @@ impl crate::baboon_runtime::BaboonBinEncode for BudgetReceipt {
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
+            match &value.task_revision {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
             value.project.encode_ueba(ctx, writer)?;
             value.task_id.encode_ueba(ctx, writer)?;
             match &value.key {
@@ -255,6 +287,10 @@ impl crate::baboon_runtime::BaboonBinDecode for BudgetReceipt {
         if ctx.use_indices() {
             if index.len() != <Self as crate::baboon_runtime::BaboonBinCodecIndexed>::index_elements_count(ctx) as usize { return Err("Unexpected UEBA index count".into()); }
         }
+        let task_revision = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
+        };
         let project = crate::baboon_runtime::bin_tools::read_string(reader)?;
         let task_id = crate::baboon_runtime::bin_tools::read_string(reader)?;
         let key = {
@@ -274,6 +310,7 @@ impl crate::baboon_runtime::BaboonBinDecode for BudgetReceipt {
         };
         let revision = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         Ok(BudgetReceipt {
+            task_revision,
             project,
             task_id,
             key,

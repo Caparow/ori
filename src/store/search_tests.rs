@@ -17,7 +17,10 @@ fn blocked_extraction_cannot_publish_after_restart_or_mode_switch() -> Result<()
     use clap::Parser;
     for mode in ["off", "usearch"] {
         let cli = crate::Cli::try_parse_from(["ori", "serve", "--search-vectors", mode])?;
-        let crate::Command::Serve(options) = cli.command else {
+        let crate::Command::Serve {
+            search: options, ..
+        } = cli.command
+        else {
             unreachable!()
         };
         blocked_extraction(true, Some(options))?;

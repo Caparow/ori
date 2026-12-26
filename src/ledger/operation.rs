@@ -29,6 +29,7 @@ pub(super) fn task_fields(item: &mut Value) {
     if !item["id"].is_string() || !item["status"].is_string() || !item["type"].is_string() {
         return;
     }
+    super::work::flatten_review(item);
     let fields = item.as_object_mut().unwrap();
     if let Some(Value::Object(finding)) = fields.remove("finding") {
         for (field, value) in finding {
@@ -56,6 +57,14 @@ impl Ledger {
         mut args: Map<String, Value>,
         search: &dyn SearchEngine,
     ) -> Result<Value> {
+        if op.handler == Handler::Unregister {
+            let project = self.unregister(
+                args["project"]
+                    .as_str()
+                    .context("invalid_argument: missing project")?,
+            )?;
+            return Ok(json!({"project":project,"removed":true}));
+        }
         if let Some(Value::String(path)) = args.get_mut("project") {
             *path = self.resolve_project(path)?;
         }

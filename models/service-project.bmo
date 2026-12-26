@@ -11,6 +11,15 @@ root service ProjectService {
     data err { error: Failure }
   )
 
+  def projectRemove (
+    data in { project: str }
+    data out {
+      project: str
+      removed: bit
+    }
+    data err { error: Failure }
+  )
+
   def projectList (
     data in {}
     data out { projects: lst[str] }
@@ -37,6 +46,7 @@ root service ProjectService {
       blocked: lst[AttentionItem]
       inProgress: lst[AttentionItem]
       needsInput: lst[AttentionItem]
+      reviews: opt[lst[ReviewGate]]
       recent: lst[Event]
       lastActivityAt: opt[str]
       items: lst[TaskSummary]

@@ -27,6 +27,8 @@ ori project status
 ori tui
 ```
 
+`ori project remove PATH` (or `ori project remove --project PATH`) unregisters only the specified root. It leaves the project and `.ori` intact. Use the path shown by `ori project list` if the directory has already been deleted.
+
 A fresh project with that key assigns `ORI-T-1` to the first task. Use the IDs printed by your own commands. `ori project status --all` shows pending decisions, work needing input, blocked work and work in progress across projects. Each nested item identifies its owning root. `ori task list --parent ORI-T-1` lists the task's children.
 
 Use `ori task list --text retry` to match IDs, titles, descriptions, notes and imported requirements, including ancestors of matching tasks. Use `--title` and `--desc` for separate phrase filters. Read ordered requirements with `ori task show`. For long arrays follow the `/requirements` continuation and parse the combined text as JSON.
@@ -45,6 +47,8 @@ ori timeline --task ORI-T-1 --event log
 
 A note adds context to any task. A log records progress on a top-level task and can pin a specific artifact revision. Task history lists changes to one task, newest first. The timeline combines changes across tasks. Logs require explicit selection. The CLI, portal and terminal attribute human actions to the owner. An agent supplies both its name and session. On commands that support them, pass the current revision as `--if-revision` and reuse `--request-key` only to retry the identical write. Re-read after a conflict.
 
+Record a review on a non-decision task with `ori task update ORI-T-1 --lens correctness --verdict pass --revision-reviewed abc123`. Each field is optional; an empty update value clears it. Verdicts are `pass`, `fail`, `changes_requested` and `blocked`. `task add` accepts the same fields. On `task log` they describe only that log entry. `project status` lists active reviews and counts open blocking findings.
+
 Create a decision under the task it concerns. Repeat `--option` with one nonblank choice per flag, recommended choice first. For a written answer, omit the options when creating the decision. On update, omitting options keeps existing choices. Use `--clear-options` or MCP `options:[]` to switch to written answers.
 
 ```sh
@@ -59,7 +63,7 @@ A positive integer selects a one-based option. Literal text records a written an
 
 ## Restore context with recap and the timeline
 
-When starting or resuming work, or after a context compaction, run `ori recap` first to restore prioritized context. It lists every owner event except imports, newest first, along with these agent events — `created`, `status`, `task_answer`, `task_reopen`, `archive`, `reopen`, `move`, `flow_close` and `flow_await`. The `event` filter only narrows this selection. For a task and its descendants, call MCP `recap` with `{"project":"/absolute/project","task":"ORI-T-1","descendants":true}`. For the latest events, run `ori timeline` in a project or use `--all` across projects.
+When starting or resuming work, or after a context compaction, run `ori recap` first to restore prioritized context. It lists every owner event except imports, newest first, along with these agent events — `created`, `status`, `task_answer`, `task_reopen`, `archive`, `reopen`, `move`, `flow_close` and `flow_await` — plus agent updates that change a review verdict. The `event` filter only narrows this selection. For a task and its descendants, call MCP `recap` with `{"project":"/absolute/project","task":"ORI-T-1","descendants":true}`. For the latest events, run `ori timeline` in a project or use `--all` across projects.
 
 ```sh
 ori recap --task ORI-T-1 --descendants
@@ -93,6 +97,8 @@ cmp report.md restored-report.md
 ori search query "Release manifest" --task ORI-T-1 --mode exact
 ```
 
+`ori artifact add --file report.md` uploads a local file just like the positional form. MCP `artifact_add` takes either `bytes_base64` (up to 256 KiB decoded; supply `name` or `filename`) or `file` (an absolute daemon path, defaulting the name and filename to its basename). Use a regular file under the canonical project root, without symlinks, `..` or `.ori` components. To allow additional directories, repeat `ori serve --allow-artifact-root PATH` or set `ORI_ARTIFACT_ROOTS` to a colon-separated list. A retry with the same `request_key` and matching `sha256` can return the receipt after the source is gone.
+
 Managed artifacts have immutable revisions, SHA-256 digests and a logical name. Omit `--task` for project evidence. `ori artifact link LOCATION` stores an external reference. Search reads individual fields and text extracted from files. URL artifacts contribute their reference text only.
 
 ## Search
@@ -122,7 +128,7 @@ ori search query 'retry\s+timeout' --mode regex --task ORI-T-1
 
 Indexing runs in the background. Repeat the query if a recent write is missing. Check `partial` and `unavailable_count` before relying on the results. With vectors enabled, try `ori search query "retry timeout" --mode semantic --task ORI-T-1 --owner-only --verbose --json`. Only semantic queries depend on model availability and vector progress. Check `semantic_ready`, `semantic_pending` and `semantic_error` in each project's coverage if results are partial.
 
-The CLI defaults to the registered project containing the current directory, the deepest one when projects are nested. `--project` and MCP `project` accept the project directory or any directory inside it, and results name the project directory. A directory containing an unregistered `.ori/ledger.db` ends the lookup with `unregistered_project`. `ori init`, `ori project add` and `ori project import` take the exact project directory. The first example corresponds to MCP `search_query` with `{"all":true,"text":"retry timeout","field":["title","description"]}`. Supply either `project` or `all:true`. A task scope includes descendants unless you set `owner_only`. Repeat list flags or use nonempty MCP arrays to accept any listed value. Different filters must all match. For example, combine `--status planned --status blocked` with `--history=false`. Date filters use RFC3339, include `--since`, exclude `--until` and skip undated sources.
+The CLI defaults to the registered project containing the current directory, the deepest one when projects are nested. `--project` and MCP `project` accept the project directory or any directory inside it, and results name the project directory. A directory containing an unregistered `.ori/ledger.db` ends the lookup with `unregistered_project`. `ori init`, `ori project add`, `ori project remove` and `ori project import` take the exact project directory. The first example corresponds to MCP `search_query` with `{"all":true,"text":"retry timeout","field":["title","description"]}`. Supply either `project` or `all:true`. A task scope includes descendants unless you set `owner_only`. Repeat list flags or use nonempty MCP arrays to accept any listed value. Different filters must all match. For example, combine `--status planned --status blocked` with `--history=false`. Date filters use RFC3339, include `--since`, exclude `--until` and skip undated sources.
 
 Query text takes 1–4096 UTF-8 bytes. Set `--limit` to 1–100 results (default 10) and `--context` to 0–256 characters per side (default 32). MCP and CLI `--json` return bounded text and a pinned `hit`. Use `--verbose` for ownership, byte ranges, highlights and coverage. Use `--archived=false` or `--blocking=true` to narrow the query. `--archived=false` keeps project files and other sources without a task.
 
@@ -154,7 +160,7 @@ For your own Node.js plugin, use [ori-api](pi/ori-api/README.md). It packages th
 
 ## Baboon services
 
-Use the [generated Rust or TypeScript clients](api/README.md) from the same revision as your daemon. The [Baboon contract](models/current.baboon) stays at version `1.0.0` and changes in place. It exposes the 44 ledger operations with camelCase names, plus `getVersionInfo`, `settings` and `streams`.
+Use the [generated Rust or TypeScript clients](api/README.md) from the same revision as your daemon. The [Baboon contract](models/current.baboon) stays at version `1.0.0` and changes in place. It exposes the 46 ledger operations with camelCase names, plus `getVersionInfo`, `settings` and `streams`.
 
 The HTTP base is `/api/`. POST to `/api/{service}/{method}` using the [service for that method](api/README.md#ori-service-bindings). For a JSON request, replace the project path and task ID with your own.
 
@@ -174,9 +180,11 @@ The default Streamable HTTP endpoint is `http://127.0.0.1:7319/mcp`. Configure t
 
 Use `ori mcp tools` to inspect the running catalog. The CLI and MCP share the project, task, search, artifact and flow operations. For example, `ori task show ORI-T-1` corresponds to `task_show` with `{"project":"/absolute/project","task":"ORI-T-1"}`. For paginated results, pass each non-null `next_cursor` with the original scope and filters, even after an empty page. For a bounded task field or event, call `task_read` using the owning task and its continuation. Stop when `eof` is true and `next_cursor` is null. Offsets and limits count UTF-8 bytes.
 
-MCP requires an explicit `author` on task and flow writes and artifact publication or removal. Registration and upload staging have no author field. Supply the publishing actor to `artifact_upload_finish`. An agent acting in its own capacity supplies `{"kind":"agent","agent":"reviewer","session":"release-17"}`. Use `{"kind":"owner"}` for an action by the owner. A write returns a compact receipt. Use `task_show` for the full task. [Ledger skill](skills/ori-ledger/SKILL.md) · [Decision skill](skills/ori-decisions/SKILL.md) · [Import skill](skills/ori-import/SKILL.md)
+MCP requires an explicit `author` on task and flow writes and artifact publication or removal. Project registration, removal and upload staging have no author field. Supply the publishing actor to `artifact_upload_finish`. An agent acting in its own capacity supplies `{"kind":"agent","agent":"reviewer","session":"release-17"}`. Use `{"kind":"owner"}` for an action by the owner. A write returns a compact receipt. Use `task_show` for the full task. [Ledger skill](skills/ori-ledger/SKILL.md) · [Decision skill](skills/ori-decisions/SKILL.md) · [Import skill](skills/ori-import/SKILL.md)
 
 A flow tracks work on a task across sessions. Start with `ori flow start ORI-T-1`. Pause to leave a checkpoint, or use `flow await` with a wait key when the next action depends on a particular reply. A pass records one assigned round of work and its outcome. Its budget tracks rounds used across the owning task and its descendants, with an optional cap and deadline. `flow_status` includes `budget_revision` and the root `budget` with `adopted`, `used`, `cap` and `deadline`. Before adoption, the budget is null and its revision is zero. Adopt once on the root. Retries must use identical terms. Deadlines use UTC `YYYY-MM-DDTHH:MM:SSZ`. For `if_revision`, use the flow revision on state changes and `budget_revision` on budget or pass writes.
+
+`ori flow pass finish` can append `--note TEXT` and set `--next TEXT` (or clear with `--next ''`) in the same transaction. Use `--if-task-revision` for a separate task guard. The receipt includes `task_revision`. Finishing the same pass again with the same outcome does not repeat the edits.
 
 ```sh
 ori flow start ORI-T-1

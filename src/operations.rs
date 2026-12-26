@@ -74,6 +74,7 @@ pub(crate) enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Handler {
     Register,
+    Unregister,
     Projects,
     Status,
     Timeline,
@@ -131,6 +132,10 @@ impl Field {
         self.required = false;
         self
     }
+    const fn change(mut self) -> Self {
+        self.kind = Kind::Nullable;
+        self.optional()
+    }
     const fn form(mut self, form: Form) -> Self {
         self.cli = form;
         self
@@ -178,6 +183,9 @@ impl Field {
         let mut p = match self.kind {
             String => json!({"type":"string"}),
             Text | Path => json!({"type":"string","minLength":1}),
+            Nullable if self.name == "verdict" => {
+                json!({"anyOf":[{"enum":crate::vocabulary::REVIEW_VERDICTS},{"type":"null"}]})
+            }
             Nullable => json!({"type":["string","null"]}),
             Bool => json!({"type":"boolean"}),
             Range(min, max) => json!({"type":"integer","minimum":min,"maximum":max}),
@@ -207,6 +215,11 @@ impl Field {
             Path => v
                 .as_str()
                 .is_some_and(|p| std::path::Path::new(p).is_absolute()),
+            Nullable if self.name == "verdict" => {
+                v.is_null()
+                    || v.as_str()
+                        .is_some_and(|s| crate::vocabulary::REVIEW_VERDICTS.contains(&s))
+            }
             Nullable => v.is_null() || v.is_string(),
             Bool => v.is_boolean(),
             Range(lo, hi) => v.as_u64().is_some_and(|n| (lo..=hi).contains(&n)),
@@ -244,6 +257,7 @@ impl Field {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Output {
     Project,
+    RemovedProject,
     Projects,
     Dashboard,
     Item,
@@ -270,6 +284,9 @@ fn flow_schema(name: &str) -> Value {
     match name {
         "flow_pass_assert_idle" => fields["idle"] = json!({"const":true}),
         "flow_budget_adopt" | "flow_pass_reserve" | "flow_pass_finish" => {
+            if name == "flow_pass_finish" {
+                fields["task_revision"] = integer.clone();
+            }
             fields["revision"] = integer;
             fields["receipt"] = text.clone();
             fields["key"] = if name == "flow_budget_adopt" {
@@ -320,6 +337,7 @@ impl Output {
     pub(crate) fn schema(self, name: &str) -> Value {
         use Output::*;
         let fields: &[(&str, &str)] = match self {
+            RemovedProject => &[("project", "string"), ("removed", "boolean")],
             Project => &[("project", "string"), ("key", "string")],
             Projects => &[("projects", "array")],
             Dashboard => &[
@@ -399,6 +417,7 @@ impl Output {
             .map(|&(k, t)| (k.into(), json!({"type":t})))
             .collect();
         let required: &[&str] = match self {
+            RemovedProject => &["project", "removed"],
             Project => &["key", "project"],
             Projects => &["projects"],
             Dashboard => &[
@@ -490,6 +509,10 @@ impl Output {
                 json!({"type":"object","properties":{"author":{"type":"object"}}});
         }
         if matches!(self, Dashboard) {
+            props.insert(
+                "reviews".into(),
+                json!({"type":"array","items":{"type":"object"}}),
+            );
             props.insert("last_activity_at".into(), json!({"type":["string","null"]}));
         }
         if name == "task_move" {
@@ -515,7 +538,16 @@ impl Output {
             props.insert("tags".into(), tags);
             props.insert("status".into(), json!({"enum":fields::STATUS_VALUES}));
             props.insert("needs_input".into(), json!({"type":"boolean"}));
-            for field in ["next", "acceptance", "position", "working_revision", "desc"] {
+            for field in [
+                "next",
+                "acceptance",
+                "position",
+                "working_revision",
+                "desc",
+                "lens",
+                "verdict",
+                "revision_reviewed",
+            ] {
                 props.insert(field.into(), json!({"type":["string","null"]}));
             }
             for field in ["parent_title", "updated_at"] {
@@ -653,6 +685,11 @@ impl Operation {
         if self.has("all") {
             input["oneOf"] = json!([{"required":["project"]},{"required":["all"],"properties":{"all":{"const":true}}}]);
         }
+        if self.name == "artifact_add" {
+            input["oneOf"] = json!([{"required":["file"]},{"required":["bytes_base64"]}]);
+            input["anyOf"] =
+                json!([{"required":["file"]},{"required":["name"]},{"required":["filename"]}]);
+        }
         let Value::Object(schema) = input else {
             unreachable!("operation input schema must be an object")
         };
@@ -709,7 +746,13 @@ impl Operation {
         }
         if self.name == "artifact_add" {
             ensure!(
-                args.contains_key("name") || args.contains_key("filename"),
+                args.contains_key("file") != args.contains_key("bytes_base64"),
+                "supply exactly one of file or bytes_base64"
+            );
+            ensure!(
+                args.contains_key("file")
+                    || args.contains_key("name")
+                    || args.contains_key("filename"),
                 "supply name or filename for inline bytes"
             );
         }

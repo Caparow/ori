@@ -4,7 +4,7 @@ macro_rules! declare {
     ($bind:ident) => {
         $bind! {
             StatusService { getVersionInfo, settings, streams }
-            ProjectService { projectAdd, projectList, projectStatus }
+            ProjectService { projectAdd, projectRemove, projectList, projectStatus }
             ActivityService { recap, timeline }
             TaskService {
                 taskAdd, taskShow, taskList, taskTags, taskUpdate, taskNote, taskLog, taskHistory,

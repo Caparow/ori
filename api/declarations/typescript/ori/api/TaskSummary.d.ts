@@ -2,6 +2,9 @@ import { type BaboonGeneratedLatest } from '../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../BaboonSharedRuntime';
 import { Continuation } from './Continuation';
 export declare class TaskSummary implements BaboonGeneratedLatest {
+    private readonly _lens;
+    private readonly _verdict;
+    private readonly _revisionReviewed;
     private readonly _project;
     private readonly _id;
     private readonly _parent;
@@ -29,7 +32,10 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     private readonly _continuations;
     private readonly _flowState;
     private readonly _waitKey;
-    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined);
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined);
+    get lens(): string | undefined;
+    get verdict(): string | undefined;
+    get revisionReviewed(): string | undefined;
     get project(): string;
     get id(): string;
     get parent(): string | undefined;
@@ -59,6 +65,9 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     get waitKey(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        lens?: string | undefined;
+        verdict?: string | undefined;
+        revisionReviewed?: string | undefined;
         project?: string;
         id?: string;
         parent?: string | undefined;
@@ -88,6 +97,9 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         waitKey?: string | undefined;
     }): TaskSummary;
     static fromPlain(obj: {
+        lens: string | undefined;
+        verdict: string | undefined;
+        revisionReviewed: string | undefined;
         project: string;
         id: string;
         parent: string | undefined;

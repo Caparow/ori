@@ -247,7 +247,15 @@ static ASSETS: [(&str, &str, &str); 19] = [
     ),
 ];
 
-pub async fn serve(port: u16, search: crate::search::SearchOptions) -> Result<()> {
+pub async fn serve(
+    port: u16,
+    search: crate::search::SearchOptions,
+    mut artifact_roots: Vec<std::path::PathBuf>,
+) -> Result<()> {
+    if let Some(roots) = std::env::var_os("ORI_ARTIFACT_ROOTS") {
+        artifact_roots
+            .extend(std::env::split_paths(&roots).filter(|path| !path.as_os_str().is_empty()));
+    }
     let semantic = search.semantic();
     let factory = search.factory();
     // SAFETY: serve starts once, before opening any SQLite connection or starting ledger workers.
@@ -263,7 +271,10 @@ pub async fn serve(port: u16, search: crate::search::SearchOptions) -> Result<()
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let port = listener.local_addr()?.port();
-    let store = Store::with_search(Ledger::open(state_dir()?)?, factory);
+    let store = Store::with_search(
+        Ledger::open(state_dir()?)?.with_artifact_roots(artifact_roots)?,
+        factory,
+    );
     store.start_search()?;
     let server = Server::new(store.clone());
     let config = StreamableHttpServerConfig::default()

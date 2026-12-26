@@ -29,7 +29,7 @@ pub(super) fn mutate(db: &Connection, project: &str, tool: &str, args: &Value) -
             [owner],
             |row| row.get(0),
         )?;
-        check_task_rev(db, owner, args, current)?;
+        check_task_rev(db, owner, args["if_revision"].as_i64(), current)?;
     }
     let author = Author::read(&args["author"])?;
     let relation = req(args, "relation")?;

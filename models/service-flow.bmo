@@ -144,7 +144,10 @@ root service FlowService {
     data in {
       author: Author
       ifRevision: opt[i64]
+      ifTaskRevision: opt[i64]
       key: str
+      note: opt[str]
+      next: opt[TextChange]
       outcome: str
       project: str
       requestKey: opt[str]

@@ -48,6 +48,7 @@ pub trait SourceReader {
 
 pub trait ChangeListener: Send + Sync {
     fn changed(&self, project: &str);
+    fn registry_changed(&self);
 }
 
 pub trait SearchSource: SourceReader + Send + Sync {
