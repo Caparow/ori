@@ -1073,6 +1073,68 @@ code.inline-code {
 .tag-picker:not(:popover-open) { display: none; }
 @position-try --above { position-area: top; }
 .tag-picker:popover-open { position-area: bottom; position-try-fallbacks: --above; margin: 6px; }
+.bulk-bar, .bulk-scope, .file-tools, .bulk-check, .bulk-scope label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.file-tools { margin-bottom: 10px; }
+.file-tools p { margin: 0; flex: 1; font-size: 12.5px; }
+.bulk-select { height: 32px; padding-inline: 12px; font-size: 12.5px; }
+.bulk-bar {
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 8px;
+  margin-bottom: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.bulk-scope { flex-wrap: wrap; }
+.bulk-info { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
+.bulk-count { font-weight: 600; }
+.bulk-project { color: var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 2px 6px; overflow-wrap: anywhere; font-size: 12px; }
+.bulk-project:empty { display: none; }
+.bulk-hint { font-size: 12px; color: var(--ink-muted); }
+.bulk-bar [hidden], .file-tools:has(+ .bulk-bar), .bulk-hint:empty, .bulk-error:empty { display: none; }
+.bulk-check { justify-content: center; align-self: stretch; cursor: pointer; flex: none; min-width: 28px; min-height: 28px; }
+.bulk-check input, .bulk-scope input { accent-color: var(--owner); width: 16px; height: 16px; margin: 0; }
+.bulk-body { display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+.bulk-body > * { flex: none; }
+.bulk-body label { display: flex; align-items: center; gap: 8px; }
+.bulk-body :is(.ctrl-select, .inline-input) { min-width: 0; flex: 1; }
+.bulk-targets { display: grid; gap: 8px; font-size: 12px; max-height: 32dvh; overflow: auto; }
+.bulk-record { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bulk-latest { color: var(--ink-muted); }
+.bulk-latest.changed { color: var(--st-blocked); }
+.bulk-preview { padding: 10px; border-radius: 6px; color: var(--st-blocked); background: var(--st-blocked-bg); }
+.bulk-check:has(:checked) { border-radius: 4px; background: var(--owner-soft); }
+[data-dialog^="bulk-"] .dlg-foot { gap: 8px; flex-wrap: wrap; }
+[data-bulk="refresh"] { margin-right: auto; }
+.bulk-targets > div { padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.bulk-error { color: var(--st-blocked); }
+.file-pick { display: flex; align-items: center; }
+.file-pick .file-row { flex: 1; min-width: 0; }
+.file-pick .bulk-check { padding-inline: 4px; }
+@media (max-width: 520px) {
+  :has(> .bulk-bar) { display: flex; flex-direction: column; }
+  :has(> .bulk-bar) > * { flex: none; }
+  .bulk-bar { order: 1; top: auto; bottom: 0; max-height: 42dvh; overflow: auto; }
+  .bulk-info { flex-basis: 100%; }
+  .bulk-bar button { padding-inline: 8px; min-width: 40px; }
+  .bulk-check, .bulk-select { min-width: 40px; min-height: 40px; }
+  #modal-scrim:has([data-dialog^="bulk-"]) { padding: 0; }
+  #modal-host[data-dialog^="bulk-"] { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+  .bulk-body .bulk-scope { display: grid; }
+  .bulk-check input { width: 18px; height: 18px; }
+  .tree-row:has(.bulk-check) .tree-cell { min-height: 40px; }
+  .bulk-bar button, .bulk-scope label, .file-tools button, [data-dialog^="bulk-"] :is(button, .ctrl-select, .inline-input) { min-height: 40px; }
+  .bulk-body > label, .bulk-targets label { flex-direction: column; align-items: stretch; }
+  .bulk-body > label > :is(.ctrl-select,.inline-input), .bulk-targets input { width: 100%; }
+}
+
 .task-toolbar {
   container: task-tools / inline-size;
   display: flex;
@@ -1617,6 +1679,7 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   font-weight: 600;
 }
 .swim-narrow-btn .seg-count { color: inherit; opacity: 0.85; }
+.swim-narrow-btn.active .seg-count { opacity: 1; }
 
 .swim-lane + .swim-lane { border-top: 1px solid var(--border); }
 .swim-lane-head {
@@ -1963,10 +2026,14 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   .file-cell-main { gap: 6px; }
   .file-ico { width: 18px; height: 18px; }
 }
+@container (min-width: 500px) {
+  .file-row:not(.no-task) .file-owner { display: none; }
+}
 @container (max-width: 499px) {
   .file-table-head { display: none; }
   .file-row, .file-row.no-task { display: flex; flex-wrap: wrap; gap: 6px 10px; }
   .file-cell-main { flex-basis: 100%; }
+  .file-pick .file-row:not(.no-task) .file-cell-main + .file-cell { display: none; }
   .file-size { margin-left: auto; }
 }
 .file-table-head {
@@ -1975,7 +2042,6 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--ink-faint);
-  border-bottom: 1px solid var(--border);
   background: var(--bg-app);
   padding-top: 8px;
   padding-bottom: 8px;
@@ -1985,12 +2051,11 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   text-align: left;
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--border);
   cursor: pointer;
   color: inherit;
   transition: background 0.12s;
 }
-.file-row:last-child { border-bottom: none; }
+.file-table > :is(.file-row, .file-pick) { border-top: 1px solid var(--border); }
 .file-row:hover { background: var(--bg-hover); }
 .file-cell-main {
   display: flex;
@@ -2722,6 +2787,7 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
 }
 
 .scrim[hidden] { display: none; }
+#modal-scrim:has([data-dialog^="bulk-"]) { z-index: 100; }
 
 .drawer {
   width: min(760px, 96vw);
@@ -3951,6 +4017,8 @@ const store = {
   taskTags: [],
   taskRootsOnly: false,
   taskView: "tree",
+  bulk: null,
+  retired: [],
   taskSorts: new Map(),
   swimNarrowStatus: "",
   flowSegment: "active",
@@ -4421,10 +4489,10 @@ function mutateAddNote(project, id, text) {
   render();
 }
 
-function mutateAddLog(project, id, text, file) {
+function mutateAddLog(project, id, text, file, pin) {
   const t = findTask(project, id);
   if (!t || !text.trim()) return;
-  t.logs.unshift({ text: text.trim(), file, author: { kind: "owner" }, recordedAt: new Date().toISOString() });
+  t.logs.unshift({ text: text.trim(), file, pin, author: { kind: "owner" }, recordedAt: new Date().toISOString() });
   t.revision += 1;
   t.updatedAt = new Date().toISOString();
   pushEvent({ type: "log", project, taskId: id, taskTitle: t.title, taskType: t.type, text: text.trim(), revision: t.revision });
@@ -4463,11 +4531,15 @@ function tagList(text, limit) {
   return tags;
 }
 
+function lastTaskNumber(project) {
+  const nums = store.data.tasks.filter(t => t.project === project).map(t => Number(t.id.split("-").pop()) || 0);
+  return Math.max(projByPath(project).lastDeleted || 0, ...nums);
+}
+
 function mutateCreateTask({ project, parent, type, title, status, desc, options, tags }) {
   const key = projKey(project);
   const code = VOCAB.kindCode[type] || "T";
-  const nums = store.data.tasks.filter((t) => t.project === project).map((t) => Number(t.id.split("-").pop()) || 0);
-  const nextNum = (nums.length ? Math.max(...nums) : 0) + 1;
+  const nextNum = lastTaskNumber(project) + 1;
   const id = `${key}-${code}-${nextNum}`;
   const isDec = type === "decision";
   const rec = {
@@ -4577,7 +4649,7 @@ function mutateMoveTask(project, id, toProject, newParent) {
     return { project, id };
   }
   const destKey = projKey(toProject);
-  let maxN = Math.max(0, ...store.data.tasks.filter((t) => t.project === toProject).map((t) => Number(t.id.split("-").pop()) || 0));
+  let maxN = lastTaskNumber(toProject);
   const idMap = new Map();
   for (const t of branch) {
     maxN += 1;
@@ -4621,6 +4693,7 @@ function setMobileMenu(open) {
 }
 
 function navigate(view, project = null, projectTab = "tasks") {
+  store.bulk = null;
   store.historyStack.push({ view: store.view, project: store.project, projectTab: store.projectTab });
   if (store.view === "needs" && view !== "needs") store.keptDecisions.clear();
   store.view = view;
@@ -4688,11 +4761,20 @@ function openModal(modalObj) {
 }
 
 function closeModal() {
+  const m = store.modal;
   store.modal = null;
   render();
+  if (m?.kind === "bulk") {
+    const root = $(m.owner === store ? "web-main" : "drawer-host");
+    const trigger = root.querySelector(m.deleting ? "[data-bulk=delete]" : "[data-bulk=edit]");
+    (trigger?.disabled ? root.querySelector("[data-pick]:enabled, [data-bulk=done]") : trigger)?.focus();
+  }
 }
 
 function setMode(mode) {
+  if (store.modal?.kind === "bulk") store.modal = null;
+  if (store.inspector) store.inspector.bulk = null;
+  store.bulk = null;
   store.mode = mode;
   if (store.modal?.kind === "search") store.modal.facet = null;
   if (mode === "tui") {
@@ -5467,6 +5549,383 @@ function treeFlowText(fl) {
   return fl.state === "waiting" && fl.wait?.key ? `${label} · await: ${fl.wait.key}` : label;
 }
 
+// Web Select keeps its own checked records. Inspection and keyboard navigation keep their single focus.
+function quantity(count, noun) {
+  return count + " " + noun + (count === 1 ? "" : "s");
+}
+
+function bulkKey(row) {
+  return JSON.stringify(row.id ? [row.project, row.id] : [row.project, row.taskId, row.name]);
+}
+
+function bulkLabel(row) {
+  return row.id ? projName(row.project) + " · " + row.id : (row.taskId || "Project") + " · " + row.name;
+}
+
+function bulkCheck(owner, row) {
+  if (!owner.bulk) return "";
+  const key = bulkKey(row);
+  return `<label class="bulk-check"><input type="checkbox" data-pick="${esc(key)}" aria-label="Select ${esc(bulkLabel(row))}" ${owner.bulk.picks.has(key) ? "checked" : ""}></label>`;
+}
+
+function bulkTools(owner, files) {
+  if (!owner.bulk) return `<button type="button" class="ctrl-btn bulk-select" data-bulk="select" data-kind="${files ? "files" : "tasks"}">Select</button>`;
+  return "";
+}
+
+function bulkBar(owner) {
+  if (!owner.bulk) return "";
+  const { files, retired } = owner.bulk;
+  return `<div class="bulk-bar" role="group" aria-label="${files ? "File" : "Task"} selection">
+    ${files ? `<form><div role="radiogroup" aria-label="File history" class="bulk-scope">
+      <label><input type="radio" name="fileScope" value="current" ${!retired ? "checked" : ""}>Current</label>
+      <label><input type="radio" name="fileScope" value="retired" ${retired ? "checked" : ""}>Retired</label>
+    </div></form>` : ""}
+    <div class="bulk-info" role="status" aria-live="polite" aria-atomic="true"><strong class="bulk-count"></strong><span class="bulk-project"></span><span class="bulk-hint"></span></div>
+    <button type="button" class="ctrl-btn" data-bulk="visible" title="Select loaded, expanded matches in visible columns of one project.">Select visible</button>
+    <button type="button" class="ctrl-btn" data-bulk="drop" hidden>Drop hidden/stale</button>
+    <button type="button" class="ctrl-btn" data-bulk="archived" hidden>Deselect archived</button>
+    ${!retired ? `<button type="button" class="ctrl-btn" data-bulk="edit">${files ? "Rename" : "Edit"}</button>` : ""}
+    <button type="button" class="ctrl-btn danger" data-bulk="delete">Delete</button>
+    <button type="button" class="ctrl-btn" data-bulk="clear">Clear</button>
+    <button type="button" class="ctrl-btn" data-bulk="done">Done</button>
+  </div>`;
+}
+
+function bulkRows(bulk) {
+  return bulk.retired ? store.retired : bulk.files ? store.data.artifacts : store.data.tasks;
+}
+
+function bulkChanged(row, saved) {
+  return row.revision !== saved?.revision || row.versions?.length !== saved.versions?.length;
+}
+
+function bulkSelection(bulk, visible) {
+  const rows = new Map(bulkRows(bulk).map(row => [bulkKey(row), row]));
+  const project = bulk.picks.values().next().value?.project;
+  const available = [];
+  const stale = [];
+  const archived = [];
+  for (const [key, item] of bulk.picks) {
+    const row = rows.get(key);
+    if (!visible.has(key) || bulkChanged(item, row)) stale.push(key);
+    if (row && (bulk.files ? row.taskId && findTask(row.project, row.taskId)?.archived !== false : row.archived)) archived.push(key);
+  }
+  for (const key of visible) {
+    const row = rows.get(key);
+    if (row && (!project || row.project === project)) available.push(row);
+  }
+  const ambiguous = new Set(available.map(row => row.project)).size > 1;
+  return { available, project, stale, archived, ambiguous };
+}
+
+function syncBulk(owner) {
+  if (!owner?.bulk) return;
+  const root = $(owner === store ? "web-main" : "drawer-host");
+  const bar = root.querySelector(".bulk-bar");
+  if (!bar) return;
+  const inputs = [...root.querySelectorAll("[data-pick]")];
+  const visible = new Set(inputs.filter(input => input.checkVisibility()).map(input => input.dataset.pick));
+  const { picks, files, retired } = owner.bulk;
+  const state = bulkSelection(owner.bulk, visible);
+  const { project, stale, archived, available, ambiguous } = state;
+  for (const input of inputs) {
+    input.disabled = Boolean(project && JSON.parse(input.dataset.pick)[0] !== project);
+    input.setAttribute("aria-description", input.disabled ? "Clear the selection to choose another project." : "");
+    input.checked = picks.has(input.dataset.pick);
+  }
+  const button = action => bar.querySelector(`[data-bulk="${action}"]`);
+  bar.querySelector(".bulk-count").textContent = picks.size + " selected";
+  bar.querySelector(".bulk-project").textContent = project ? projName(project) : "";
+  button("visible").disabled = ambiguous || !available.some(row => !picks.has(bulkKey(row)));
+  button("drop").hidden = !stale.length;
+  button("archived").hidden = !archived.length;
+  button("delete").disabled = !picks.size || stale.length > 0;
+  if (button("edit")) button("edit").disabled = button("delete").disabled || archived.length > 0;
+  button("clear").disabled = !picks.size;
+  bar.querySelector(".bulk-hint").textContent = [
+    ambiguous ? "Check a task to choose one project." : project && !files && owner.view === "tasks" ? "Other projects are disabled." : "",
+    stale.length ? stale.length + " hidden or stale. Resolve before saving." : "",
+    retired ? "Retired history only. Linked targets stay untouched." : archived.length ? "Archived items cannot be edited." : "",
+  ].filter(Boolean).join(" ");
+  return state;
+}
+
+function changePicks(owner, action) {
+  const bulk = owner.bulk;
+  const { available, archived, stale, ambiguous } = syncBulk(owner);
+  if (action === "visible" && !ambiguous) {
+    for (const row of available) if (!bulk.picks.has(bulkKey(row))) bulk.picks.set(bulkKey(row), { ...row });
+  }
+  if (action === "clear") bulk.picks.clear();
+  if (action === "archived" || action === "drop") {
+    for (const key of action === "drop" ? stale : archived) bulk.picks.delete(key);
+  }
+  if (action === "done") {
+    owner.bulk = null;
+    render();
+  } else syncBulk(owner);
+  const root = $(owner === store ? "web-main" : "drawer-host");
+  if (action !== "visible") root.querySelector(action === "done" ? ".bulk-select" : "[data-bulk=done]").focus();
+}
+
+function bulkPreview(items, files, keepCurrent) {
+  const project = items[0].project;
+  const tasks = new Set(files ? [] : items.flatMap(branchTasks));
+  const ids = new Set([...tasks].map(task => task.id));
+  const targets = files ? items : [...store.data.artifacts, ...store.retired].filter(row => row.project === project && ids.has(row.taskId));
+  const versions = new Set();
+  let names = 0;
+  let error = "";
+  const pins = new Set(store.data.tasks.filter(t => t.project === project && !tasks.has(t)).flatMap(t => t.logs.map(log => log.pin)));
+  for (const row of targets) {
+    const before = versions.size;
+    for (const version of row.versions) {
+      const pinned = pins.has(filePin(row, version.revision));
+      if (keepCurrent && (pinned || version.revision === row.revision)) continue;
+      if (pinned) error = "A surviving log pins this file. Keep the pinned revision.";
+      versions.add(version);
+    }
+    if (versions.size > before) names++;
+  }
+  if (store.data.links.some(l => l.project === project && ids.has(l.source) !== ids.has(l.target))) error = "Remove links across this branch first.";
+  if (store.data.flows.some(f => f.project === project && ids.has(f.taskId) && (f.state !== "closed" || f.openPasses.length))) error = "Finish passes and close active flows first.";
+  return { tasks, targets, names, versions, error };
+}
+
+function filePin(row, revision) {
+  return JSON.stringify([row.taskId, row.name, revision]);
+}
+
+function applyDeletion(preview) {
+  const { tasks, targets, versions } = preview;
+  const removed = row => tasks.has(findTask(row.project, row.taskId));
+  store.data.links = store.data.links.filter(l => !tasks.has(findTask(l.project, l.source)));
+  store.data.flows = store.data.flows.filter(row => !removed(row));
+  store.data.events = store.data.events.filter(row => !removed(row));
+  for (const task of tasks) {
+    const project = projByPath(task.project);
+    project.lastDeleted = Math.max(project.lastDeleted || 0, Number(task.id.split("-").pop()));
+  }
+  store.data.tasks = store.data.tasks.filter(row => !tasks.has(row));
+  for (const file of targets) file.versions = file.versions.filter(v => !versions.has(v));
+  store.data.artifacts = store.data.artifacts.filter(row => row.versions.length);
+  store.retired = store.retired.filter(row => row.versions.length);
+}
+
+function proposedEdits(items, draft) {
+  if (draft.names) {
+    const names = draft.names.map(name => name.trim());
+    const keys = items.map((row, i) => bulkKey({ ...row, name: names[i] }));
+    if (names.every((name, i) => name === items[i].name)) return [];
+    if (names.some(name => !name || name.split("/").some(piece => !piece || piece === "." || piece === "..")) ||
+      new Set(keys).size !== keys.length || [...store.data.artifacts, ...store.retired].some(row => keys.includes(bulkKey(row)))) {
+      throw new RangeError("Choose a new, unused name for each file.");
+    }
+    return names.map(name => ({ name }));
+  }
+  const { status, reason, disposition, assignee, value } = draft;
+  const add = tagList(draft.addTags, true);
+  const remove = tagList(draft.removeTags, true);
+  if (!status && !add.length && !remove.length && !assignee || assignee === "set" && !value.trim() || status === "closed" && !disposition) return [];
+  if (add.some(tag => remove.includes(tag))) throw new RangeError("A tag cannot be added and removed together.");
+  return items.map(row => {
+    const patch = {};
+    if (add.length || remove.length) patch.tags = tagList([...(row.tags || []).filter(tag => !remove.includes(tag)), ...add].join(" "), true);
+    if (assignee) patch.assignee = assignee === "set" ? value.trim() : "";
+    if (status) {
+      patch.status = status;
+      patch.disposition = status === "closed" ? disposition : null;
+      if (status === "blocked") patch.blockReason = reason.trim();
+    }
+    return patch;
+  });
+}
+
+function applyBulkEdits(items, changes, draft) {
+  const recordedAt = new Date().toISOString();
+  items.forEach((row, i) => {
+    const patch = changes[i];
+    if (draft.names) {
+      store.retired.push({ ...row });
+      const revision = row.revision + 1;
+      const version = { ...row.versions[0], revision, recordedAt, author: { kind: "owner" } };
+      Object.assign(row, patch, version, { versions: [version] });
+      return;
+    }
+    const previousStatus = row.status;
+    const previousDisposition = row.disposition;
+    Object.assign(row, patch, { updatedAt: recordedAt });
+    row.revision++;
+    const changed = row.status !== previousStatus || row.disposition !== previousDisposition;
+    pushEvent({ type: changed ? "status" : "updated", project: row.project, taskId: row.id, taskTitle: row.title,
+      taskType: row.type, previousStatus, previousDisposition, newStatus: row.status, reason: draft.reason.trim(),
+      disposition: row.disposition, revision: row.revision });
+  });
+}
+
+function openBulk(owner, deleting) {
+  const { files, retired, picks } = owner.bulk;
+  const items = [...picks.values()];
+  const older = files && !retired && items.some(row => row.versions.length > 1);
+  const draft = files ? { names: items.map(row => row.name) } :
+    { assignee: "", value: "", addTags: "", removeTags: "", status: "", reason: "", disposition: "" };
+  openModal({ kind: "bulk", owner, deleting, items, draft, older, keepCurrent: older });
+}
+
+function bulkTaskFields(draft) {
+  const { status, assignee } = draft;
+  return `<label>Assignee<select class="ctrl-select" name="assignee">
+    <option value="">Unchanged</option><option value="set" ${assignee === "set" ? "selected" : ""}>Set</option>
+    <option value="clear" ${assignee === "clear" ? "selected" : ""}>Clear</option></select></label>
+    ${assignee === "set" ? `<label>Assign to<input class="inline-input" name="value" value="${esc(draft.value)}"></label>` : ""}
+    <label>Add tags<input class="inline-input" name="addTags" value="${esc(draft.addTags)}"></label>
+    <label>Remove tags<input class="inline-input" name="removeTags" value="${esc(draft.removeTags)}"></label>
+    <label>Status<select class="ctrl-select" name="status"><option value="">Unchanged</option>
+      ${TASK_STATUSES.map(s => `<option value="${s}" ${s === status ? "selected" : ""}>${VOCAB.status[s].label}</option>`).join("")}
+    </select></label>
+    ${status === "closed" ? `<div role="radiogroup" aria-label="Closed as" class="bulk-scope">
+      ${["completed","rejected"].map(d => `<label><input type="radio" name="disposition" value="${d}" ${draft.disposition === d ? "checked" : ""}>${d === "completed" ? "Completed" : "Rejected"}</label>`).join("")}
+    </div>` : ""}
+    ${status ? `<label>Reason (optional)<input class="inline-input" name="reason" value="${esc(draft.reason)}"></label>` : ""}`;
+}
+
+function bulkReview(m) {
+  const { items, owner, deleting, draft, keepCurrent } = m;
+  const { files } = owner.bulk;
+  const current = new Map(bulkRows(owner.bulk).map(row => [bulkKey(row), row]));
+  const rows = items.map(row => current.get(bulkKey(row)));
+  const stale = items.some((row, i) => bulkChanged(row, rows[i]));
+  const preview = deleting && !stale ? bulkPreview(rows, files, keepCurrent) : null;
+  let changes = [];
+  let error = preview?.error || "";
+  if (!deleting && !stale) {
+    try { changes = proposedEdits(rows, draft); }
+    catch (e) { if (!(e instanceof RangeError)) throw e; error = e.message; }
+    if (rows.some(row => files ? row.taskId && findTask(row.project, row.taskId)?.archived !== false : row.archived)) error = "Deselect archived items to continue.";
+    if (draft.status === "closed" && draft.disposition === "completed" &&
+      rows.some(row => branchDecisions(row).some(q => q.resolution === "open"))) error = "Resolve open decisions before completing this work.";
+  }
+  const count = deleting ? (files ? preview?.versions.size : preview?.tasks.size) : changes.length;
+  return { rows, changes, stale, preview, error, count: count || 0 };
+}
+
+function renderBulkDialog(host, m) {
+  const { owner, deleting, items, draft, keepCurrent } = m;
+  const { files, retired } = owner.bulk;
+  const { rows, stale, preview, error, count } = bulkReview(m);
+  const title = deleting ? retired ? "Delete retired history" : files ? "Delete files" : "Delete tasks" : files ? "Rename files" : "Edit tasks";
+  const unit = files ? "revision" : "task";
+  const action = deleting ? "Delete " + quantity(count, unit) : "Save";
+  host.dataset.dialog = "bulk-" + (deleting ? "delete" : files ? "rename" : "edit");
+  host.setAttribute("role", deleting ? "alertdialog" : "dialog");
+  host.setAttribute("aria-label", title);
+  host.innerHTML = `<div class="dlg-head"><div><h3 style="margin:0">${title}</h3><div class="muted" style="overflow-wrap:anywhere">${esc(items[0].project)}</div></div>
+      <button type="button" class="ctrl-btn" aria-label="Close dialog" data-close-modal>✕</button></div>
+    <div class="dlg-body bulk-body">
+      ${stale || m.conflict ? `<div role="alert" class="banner">The selection changed. Review saved values before continuing.</div>` : ""}
+      <div class="bulk-targets">${items.map((row, i) => {
+        const saved = rows[i];
+        const changed = bulkChanged(row, saved);
+        return `<div><div class="bulk-record"><span>${esc(bulkLabel(row))} · r${row.revision} ${row.id ? esc(row.title) : ""}</span>
+          ${deleting ? "" : `<button type="button" class="ctrl-btn" data-bulk="deselect" data-index="${i}" ${items.length === 1 ? "disabled" : ""}>Deselect</button>`}</div>
+          ${changed || m.conflict || m.reviewed ? `<div class="bulk-latest ${changed ? "changed" : ""}">Saved ${saved ? "r" + saved.revision + " · " + esc(files ? saved.name : [saved.title, saved.status, saved.assignee || "Unassigned", ...(saved.tags || [])].join(" · ")) : "record missing"}</div>` : ""}
+          ${files && !deleting ? `<label>New name<input class="inline-input" name="newName" data-index="${i}" value="${esc(draft.names[i])}"></label>` : ""}
+        </div>`;
+      }).join("")}</div>
+      ${!deleting ? files ? "Each file keeps its owner. The old name and its history stay in Retired." : bulkTaskFields(draft) : `
+        ${m.older ? `<div class="bulk-scope" role="radiogroup" aria-label="Deletion scope">
+          <label><input type="radio" name="keepCurrent" value="true" ${keepCurrent ? "checked" : ""}>Keep current, delete older</label>
+          <label><input type="radio" name="keepCurrent" value="false" ${!keepCurrent ? "checked" : ""}>Delete file and history</label>
+        </div>` : files && !retired ? "Delete file and history" : ""}
+        ${preview ? `<strong class="bulk-preview" role="status">${files ? "" : `${quantity(preview.tasks.size, "task")} (${quantity(preview.tasks.size - items.length, "additional descendant")}) · `}${quantity(preview.names, "file name")} · ${quantity(preview.versions.size, "revision")}${count ? "" : " · Nothing eligible to delete."}</strong>` : ""}
+        <div>Permanent deletion. Linked targets stay untouched. ${keepCurrent ? "Current and pinned revisions stay. Shared content may remain on disk." : "Surviving pins prevent deletion."}</div>`}
+      <div role="alert" class="bulk-error">${esc(error)}</div>
+    </div>
+    <div class="dlg-foot">
+      ${!deleting || stale || m.conflict || error ? `<button type="button" class="ctrl-btn" data-bulk="refresh">${deleting ? "Refresh preview" : "Refresh"}</button>` : ""}
+      <button type="button" class="ctrl-btn" data-close-modal>Cancel</button>
+      <button type="button" data-bulk="apply" class="ctrl-btn ${deleting ? "danger" : "primary"}" ${!count || error || stale || m.conflict ? "disabled" : ""}>${action}</button>
+    </div>`;
+  host.querySelector(".dlg-foot [data-close-modal]").focus();
+}
+
+function finishBulk(m, refresh) {
+  const { owner, deleting } = m;
+  const { rows, preview, changes, count, stale, error } = bulkReview(m);
+  if (refresh) {
+    if (rows.some(row => !row)) { toast("Cancel and drop missing items."); return; }
+    m.items = rows.map(row => ({ ...row }));
+    m.older = owner.bulk.files && !owner.bulk.retired && rows.some(row => row.versions.length > 1);
+    m.keepCurrent = m.older;
+    m.conflict = false;
+    m.reviewed = true;
+    renderModal();
+    $("modal-host").querySelector("[data-bulk=refresh]")?.focus();
+    return;
+  }
+  if (store.simState === "conflict" && !m.reviewed && !m.conflict && !stale) {
+    // The simulator represents a concurrent edit to the last selected record.
+    const latest = rows.at(-1);
+    if (!deleting && !owner.bulk.files) applyBulkEdits([latest], [{ assignee: "reviewer" }], { reason: "" });
+    if (!deleting && owner.bulk.files) {
+      latest.revision++;
+      latest.versions = [{ ...latest.versions[0], revision: latest.revision }, ...latest.versions];
+    }
+    m.conflict = true;
+    renderModal();
+    return;
+  }
+  if (stale || !count || error || m.conflict) { renderModal(); return; }
+  if (deleting) applyDeletion(preview);
+  else applyBulkEdits(rows, changes, m.draft);
+  owner.bulk.picks.clear();
+  closeModal();
+  const unit = owner.bulk.files ? deleting ? "revision" : "file" : "task";
+  toast((deleting ? "Deleted " : owner.bulk.files ? "Renamed " : "Updated ") + quantity(count, unit) + ".");
+}
+
+function handleBulkClick(btn) {
+  const action = btn.dataset.bulk;
+  if (action === "deselect") {
+    const { items, draft } = store.modal;
+    const index = Number(btn.dataset.index);
+    items.splice(index, 1);
+    if (draft.names) draft.names.splice(index, 1);
+    renderModal();
+    $("modal-host").querySelector("[data-bulk=refresh]").focus();
+    return;
+  }
+  if (action === "apply" || action === "refresh") return finishBulk(store.modal, action === "refresh");
+  const owner = btn.closest("#drawer-host") ? store.inspector : store;
+  if (action === "select" || action === "retired") {
+    owner.bulk = { files: btn.dataset.kind === "files", retired: action === "retired", picks: new Map() };
+    render();
+    const root = $(owner === store ? "web-main" : "drawer-host");
+    root.querySelector(".bulk-bar :is(input:checked, button:enabled)").focus();
+  } else if (action === "edit" || action === "delete") openBulk(owner, action === "delete");
+  else changePicks(owner, action);
+}
+
+function bulkInput(el) {
+  const m = store.modal;
+  if (el.name === "newName") m.draft.names[Number(el.dataset.index)] = el.value;
+  else if (el.name === "keepCurrent") m.keepCurrent = el.value === "true";
+  else m.draft[el.name] = el.value;
+  if (el.name === "status") {
+    m.draft.disposition = "";
+    m.draft.reason = "";
+  }
+  if (el.tagName === "SELECT" || el.type === "radio") {
+    renderModal();
+    $("modal-host").querySelector(`[name="${el.name}"]${el.type === "radio" ? ":checked" : ""}`).focus();
+  } else {
+    const { count, stale, error } = bulkReview(m);
+    $("modal-host").querySelector(".bulk-error").textContent = error;
+    $("modal-host").querySelector("[data-bulk=apply]").disabled = !count || stale || error || m.conflict;
+  }
+}
+
 function treeRowsHTML(rows, label, focusKey) {
   const idCh = rows.reduce((n, r) => Math.max(n, r.task.id.length), 0);
   const out = [`<div class="tree-rows" role="tree" aria-label="${esc(label)}" style="--id-col:${idCh}ch">`];
@@ -5482,6 +5941,7 @@ function treeRowsHTML(rows, label, focusKey) {
       <div class="tree-branch" style="--d:${depth}">
         <div class="tree-row ${context ? "context " : ""}${i === rows.length - 1 ? "tree-last" : ""}" role="treeitem" aria-level="${depth + 1}" aria-selected="${store.treeSelection === k}" ${hasChildren ? `aria-expanded="${exp}"` : ""} tabindex="${focusKey === k ? 0 : -1}" data-tree-key="${esc(k)}" data-open-task="${esc(t.project)}::${esc(t.id)}">
           <div class="tree-cell">
+            ${context ? "" : bulkCheck(store, t)}
             ${hasChildren ? `<button type="button" class="tree-disc" tabindex="-1" data-toggle-exp="${esc(k)}" aria-label="${exp ? "Collapse" : "Expand"} branch">${exp ? "▾" : "▸"}</button>` : `<span class="tree-disc leaf" aria-hidden="true">·</span>`}
             <div class="tree-main">
               <span class="task-id">${esc(t.id)}</span>
@@ -5621,7 +6081,7 @@ function renderTaskTable(projectPath) {
           const selected = store.treeSelection === k;
           return `<tr class="task-item" data-tree-key="${esc(k)}" data-selected="${selected}">
             <td>
-              <div class="swim-card-top"><span class="task-id">${esc(t.id)}</span>${taskFlowButton(t)}<span class="muted">${esc(VOCAB.kinds[t.type])}</span></div>
+              <div class="swim-card-top">${bulkCheck(store, t)}<span class="task-id">${esc(t.id)}</span>${taskFlowButton(t)}<span class="muted">${esc(VOCAB.kinds[t.type])}</span></div>
               <button type="button" class="task-open" tabindex="${focusKey === k ? 0 : -1}" data-tree-key="${esc(k)}" data-open-task="${esc(k)}" ${selected ? 'aria-current="true"' : ""} aria-label="${esc(taskOpenLabel(t, name))}">${esc(t.title)}</button>
               ${taskParentButton(t, focusKey === k)}
             </td>
@@ -5705,7 +6165,7 @@ function swimCardHTML(t, laneIdx, focusKey, showProject) {
     <article class="swim-card task-item" data-selected="${store.treeSelection === k}" data-tree-key="${esc(k)}" data-swim-lane="${laneIdx}" data-swim-col="${esc(t.status)}">
       <div class="swim-card-top">
         <span class="swim-card-id">
-          <span class="task-id">${esc(t.id)}</span>
+          ${bulkCheck(store, t)}<span class="task-id">${esc(t.id)}</span>
           ${taskFlowButton(t)}
         </span>
         ${name ? `<span class="swim-project-name">${esc(name)}</span>` : ""}
@@ -5963,12 +6423,14 @@ function renderWebTaskTree(projectPath = null) {
       ${taskTagPicker(projectPath)}
       <button type="button" class="filter-toggle-btn ${store.taskRootsOnly ? "active" : ""}" aria-pressed="${store.taskRootsOnly}" id="btn-task-roots">Top-level only</button>
       ${treeFiltered ? `<button type="button" class="filter-toggle-btn" id="btn-task-clear">Clear</button>` : ""}
+      ${bulkTools(store, false)}
       <div class="seg-group task-view-seg" role="group" aria-label="Task view">
         ${[["tree","Tree"],["table","Table"],["kanban","Kanban"],["swimlanes","Swimlanes"]].map(([k, lbl]) => `
           <button type="button" class="seg-btn ${store.taskView === k ? "active" : ""}" aria-pressed="${store.taskView === k}" data-task-view="${k}">${lbl}</button>
         `).join("")}
       </div>
     </div>
+    ${bulkBar(store)}
     ${!projectPath && store.simState !== "empty" && (flat ? unreadableProjects().length : unreadableProjects().length >= UNAVAILABLE_LINE_FROM) ? `<div class="tree-read-errors">${readErrorBannersHTML(getEffectiveProjects())}</div>` : ""}
     ${store.taskView === "table" ? renderTaskTable(projectPath) : store.taskView !== "tree" ? renderTaskBoard(projectPath) : `
     <div class="panel tree-panel">
@@ -6077,9 +6539,16 @@ function renderWebProjects() {
 
 function renderWebFiles(projectPath, files = null) {
   const hideTask = files !== null;
-  if (!files) files = store.data.artifacts.filter((a) => a.project === projectPath);
+  const owner = hideTask ? store.inspector : store;
+  const data = owner.bulk?.retired ? store.retired : store.data.artifacts;
+  if (!files) files = data.filter(a => a.project === projectPath);
+  else if (owner.bulk?.retired) {
+    const ids = new Set(branchTasks(findTask(projectPath, owner.id)).map(row => row.id));
+    files = data.filter(a => a.project === projectPath && ids.has(a.taskId));
+  }
   return `
-    <div class="faint" style="font-size:12px;margin-bottom:10px">Read-only ledger view · Agents store and link artifacts over MCP or the CLI.</div>
+    <div class="file-tools"><p class="muted">Files are read-only here. Use Select to rename or permanently delete.</p>${bulkTools(owner, true)}</div>
+    ${bulkBar(owner)}
     <div class="panel file-table">
       ${files.length ? `
         <div class="file-table-head ${hideTask ? "no-task" : ""}">
@@ -6091,11 +6560,13 @@ function renderWebFiles(projectPath, files = null) {
           <span style="text-align:right">Size</span>
         </div>
         ${files.map((f) => `
-          <button type="button" class="file-row ${hideTask ? "no-task" : ""}" data-open-artifact="${esc(f.project)}::${esc(f.name)}::${esc(f.taskId || "")}">
+          ${owner.bulk ? '<div class="file-pick">' + bulkCheck(owner, f) : ""}
+          <button type="button" data-file-scope="${owner.bulk?.retired ? "retired" : "current"}" class="file-row ${hideTask ? "no-task" : ""}" data-open-artifact="${esc(f.project)}::${esc(f.name)}::${esc(f.taskId || "")}">
             <div class="file-cell-main">
               <span class="file-ico ${f.source === "stored" ? "" : "linked"}" aria-hidden="true">${f.source === "stored" ? "▤" : "↗"}</span>
               <div class="file-name-wrap">
-                <div class="file-name">${esc(f.name)}${hideTask ? ` <span class="muted">${esc(f.taskId)}</span>` : ""}</div>
+                <div class="file-name">${esc(f.name)}${hideTask && !owner.bulk ? ` <span class="muted">${esc(f.taskId)}</span>` : ""}</div>
+                ${owner.bulk ? `<div class="muted file-owner">${esc(f.taskId || "Project")} · ${quantity(f.versions.length, "revision")}</div>` : ""}
                 <div class="file-sub">
                   <span>${esc(actorLabel(f.author))}</span>
                   ${f.sha256 ? `<span class="mono">· sha256:${esc(f.sha256.slice(0, FILE_HASH_DIGITS))}</span>` : (f.location ? `<span class="mono truncate">· ${esc(f.location)}</span>` : "")}
@@ -6108,8 +6579,9 @@ function renderWebFiles(projectPath, files = null) {
             <div class="file-cell faint mono" style="font-size:11.5px">${relTime(f.recordedAt)}</div>
             <div class="file-size">${fmtSize(f.size)}</div>
           </button>
+          ${owner.bulk ? "</div>" : ""}
         `).join("")}
-      ` : `<div class="empty-state"><h3>No stored or linked files</h3><p class="muted">Use <code>ori artifact add</code> or <code>ori artifact link</code> to attach evidence.</p></div>`}
+      ` : owner.bulk?.retired ? '<div class="empty-state">No retired history</div>' : `<div class="empty-state"><h3>No stored or linked files</h3><button class="ctrl-btn" type="button" data-bulk="retired" data-kind="files">Review retired</button><p class="muted">Use <code>ori artifact add</code> or <code>ori artifact link</code> to attach evidence.</p></div>`}
     </div>
   `;
 }
@@ -6125,7 +6597,7 @@ function renderWebProjectPage() {
     ["files", "Files", store.data.artifacts.filter((a) => a.project === p.path).length],
   ];
 
-  const emptyLedger = !p.error && !store.data.tasks.some((t) => t.project === p.path) && !store.data.artifacts.some((a) => a.project === p.path);
+  const emptyLedger = store.projectTab !== "files" && !p.error && !store.data.tasks.some((t) => t.project === p.path) && !store.data.artifacts.some((a) => a.project === p.path);
   let tabContent = "";
   if (emptyLedger) {
     tabContent = `
@@ -6135,6 +6607,7 @@ function renderWebProjectPage() {
         <div class="project-empty-actions">
           <button type="button" class="ctrl-btn primary" data-open-form="new-task" data-form-proj="${esc(p.path)}">Create the first task</button>
           <button type="button" class="ctrl-btn">Copy import command</button>
+          <button type="button" class="ctrl-btn" data-proj-tab="files">Files</button>
         </div>
         <p class="faint project-empty-note">Ori keeps this ledger in <span class="mono">${esc(p.path)}/.ori/</span>. Git ignores it.</p>
       </div>
@@ -6192,6 +6665,7 @@ function renderWebMain() {
   $("web-main").innerHTML = `<div class="web-inner">${html}</div>`;
   syncTableSize();
   syncTabBars();
+  syncBulk(store);
 }
 
 /* =========================================================
@@ -6359,17 +6833,25 @@ function renderInspector() {
   } else if (tab === "files") {
     bodyHTML = renderWebFiles(project, files);
   } else if (tab === "log") {
+    const pin = store.inspector.pin;
+    const missing = pin && !files.some(f => filePin(f, f.revision) === pin);
     bodyHTML = `
       ${isRoot && !t.archived ? `
         <div style="display:flex;gap:8px;margin-bottom:12px">
-          <textarea rows="1" class="inline-input" id="inp-log-text" placeholder="Append progress log entry to top-level task (Enter to save)…"></textarea>
-          <button type="button" class="ctrl-btn primary" id="btn-log-add">Append log</button>
+          <textarea rows="1" class="inline-input" id="inp-log-text" placeholder="Append progress log entry to top-level task (Enter to save)…">${esc(store.inspector.logDraft)}</textarea>
+          <button type="button" class="ctrl-btn primary" id="btn-log-add" ${missing ? "disabled" : ""}>Append log</button>
         </div>
+        <label>Pin a file <select id="log-pin" class="ctrl-select" style="max-width:100%;margin-bottom:12px">
+          <option value="">No file</option>
+          ${missing ? `<option selected disabled>Missing revision</option>` : ""}
+          ${files.map(f => `<option value="${esc(filePin(f, f.revision))}" ${pin === filePin(f, f.revision) ? "selected" : ""}>${esc(bulkLabel(f))} · r${f.revision}</option>`).join("")}
+        </select></label>
+        ${missing ? '<p id="missing-pin" role="alert">This revision is unavailable. Remove or replace the pin.</p>' : ""}
       ` : `<div class="faint" style="margin-bottom:10px">Logs are recorded on active top-level tasks.</div>`}
       <div class="panel">
         ${t.logs && t.logs.length ? t.logs.map((lg) => `
           <div style="padding:10px 14px;border-bottom:1px solid var(--border)">
-            <div>${esc(lg.text)}</div>
+            <div>${esc(lg.text)}</div>${lg.file ? `<div class="muted">Pinned file ${esc(lg.file)}</div>` : ""}
             <div class="faint" style="font-size:11.5px;margin-top:3px">${esc(actorLabel(lg.author))} · ${relTime(lg.recordedAt)}</div>
           </div>
         `).join("") : `<div class="empty-state"><h3>No log entries</h3></div>`}
@@ -6548,12 +7030,16 @@ function wireTags(editor) {
 function renderModal() {
   const scrim = $("modal-scrim");
   const host = $("modal-host");
+  host.removeAttribute("data-dialog");
+  host.setAttribute("role", "dialog");
+  host.setAttribute("aria-label", "Dialog");
   if (!store.modal) { scrim.hidden = true; return; }
   scrim.hidden = false;
   host.className = "modal-box" + (["search", "artifact", "help"].includes(store.modal.kind) ? " wide" : "")
     + (store.modal.kind === "artifact" ? " artifact" : "");
 
   const m = store.modal;
+  if (m.kind === "bulk") return renderBulkDialog(host, m);
   if (m.kind === "register") {
     host.innerHTML = `
       <form id="frm-register">
@@ -6875,7 +7361,7 @@ function renderModal() {
       </div>
     `;
   } else if (m.kind === "artifact") {
-    const f = store.data.artifacts.find((a) => a.project === m.project && a.name === m.name && (a.taskId || "") === (m.taskId || ""));
+    const f = (m.retired ? store.retired : store.data.artifacts).find((a) => a.project === m.project && a.name === m.name && (a.taskId || "") === (m.taskId || ""));
     host.innerHTML = `
       <div class="dlg-head">
         <div>
@@ -9011,6 +9497,7 @@ function cycleInspectorTab(delta) {
 }
 
 function selectInspectorTab(tab) {
+  if (tab !== store.inspector.tab) store.inspector.bulk = null;
   store.inspector.tab = tab;
   store.inspector.flowDetail = null;
   store.tuiCursor = 0;
@@ -9079,6 +9566,7 @@ function render() {
   renderModal();
   renderTUI();
   syncTabBars();
+  syncBulk(store.inspector);
   if (index >= 0) {
     const visible = new Set([...document.querySelectorAll(".task-open")].filter(el => el.offsetParent !== null).map(el => el.dataset.treeKey));
     if (!visible.has(restoreKey)) {
@@ -9150,6 +9638,9 @@ function render() {
    EVENT DELEGATION (CLICKS, INPUTS, FORMS, KEYBOARD)
    ========================================================= */
 document.addEventListener("click", (e) => {
+  if (e.target.closest(".bulk-check")) return;
+  const action = e.target.closest("[data-bulk]");
+  if (action) return handleBulkClick(action);
   const flowInfo = e.target.closest(".tree-flow");
   if (flowInfo) {
     if (treeHint.pinned === flowInfo) hideTreeHint(); else showTreeHint(flowInfo, true);
@@ -9237,7 +9728,7 @@ document.addEventListener("click", (e) => {
     store.inspector = null; navigate(btn.dataset.nav); return;
   }
   if (btn.hasAttribute("data-open-proj")) { store.inspector = null; navigate("project", btn.dataset.openProj, "tasks"); return; }
-  if (btn.hasAttribute("data-proj-tab")) { store.projectTab = btn.dataset.projTab; store.tuiCursor = 0; render(); return; }
+  if (btn.hasAttribute("data-proj-tab")) { store.bulk = null; store.projectTab = btn.dataset.projTab; store.tuiCursor = 0; render(); return; }
   if (btn.hasAttribute("data-insp-tab")) { if (store.inspector) selectInspectorTab(btn.dataset.inspTab); return; }
   if (btn.hasAttribute("data-toggle-exp")) {
     e.stopPropagation();
@@ -9323,8 +9814,10 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (btn.hasAttribute("data-open-artifact")) {
-    const [project, name, taskId] = btn.dataset.openArtifact.split("::");
-    openModal({ kind: "artifact", project, name, taskId });
+    const [project, ...parts] = btn.dataset.openArtifact.split("::");
+    const taskId = parts.pop();
+    const name = parts.join("::");
+    openModal({ kind: "artifact", project, name, taskId, retired: btn.dataset.fileScope === "retired" });
     return;
   }
   if (btn.hasAttribute("data-remove-link")) { openModal({ kind: "unlink", link: Number(btn.dataset.removeLink) }); return; }
@@ -9451,7 +9944,12 @@ document.addEventListener("click", (e) => {
   }
   if (btn.id === "btn-log-add" && store.inspector) {
     const inp = $("inp-log-text");
-    if (inp && inp.value.trim()) mutateAddLog(store.inspector.project, store.inspector.id, inp.value);
+    if (inp && inp.value.trim()) {
+      const { project, id, pin } = store.inspector;
+      store.inspector.logDraft = "";
+      store.inspector.pin = "";
+      mutateAddLog(project, id, inp.value, pin ? $("log-pin").selectedOptions[0].textContent : null, pin);
+    }
     return;
   }
   if (btn.hasAttribute("data-do-unlink")) {
@@ -9571,6 +10069,13 @@ function restoreFocus(id, pos) {
 
 document.addEventListener("input", (e) => {
   const el = e.target;
+  if (store.modal?.kind === "bulk" && el.closest("#modal-host")) return bulkInput(el);
+  if (el.id === "inp-log-text") store.inspector.logDraft = el.value;
+  if (el.id === "log-pin") {
+    store.inspector.pin = el.value;
+    $("btn-log-add").disabled = false;
+    $("missing-pin")?.remove();
+  }
   const pos = el.selectionStart ?? el.value.length;
   if (el.id === "tag-query" || el.id === "task-tag-query") {
     const filter = el.value.trim().toLowerCase().replace(/^#/, "");
@@ -9616,6 +10121,23 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("change", (e) => {
   const el = e.target;
+  if (el.dataset.pick || el.name === "fileScope") {
+    const owner = el.closest("#drawer-host") ? store.inspector : store;
+    const bulk = owner.bulk;
+    if (el.name === "fileScope") {
+      bulk.retired = el.value === "retired";
+      bulk.picks.clear();
+      render();
+      $(owner === store ? "web-main" : "drawer-host").querySelector("[name=fileScope]:checked").focus();
+    } else {
+      const key = el.dataset.pick;
+      const row = bulkRows(bulk).find(row => bulkKey(row) === key);
+      if (el.checked) bulk.picks.set(key, { ...row });
+      else bulk.picks.delete(key);
+      syncBulk(owner);
+    }
+    return;
+  }
   if (el.id === "sim-state") {
     store.simState = el.value;
     store.simRetried.clear();
@@ -9907,6 +10429,7 @@ function syncSwimViewport() {
     store.swimNarrowStatus = "";
     if (board.contains(document.activeElement)) render();
     else board.outerHTML = renderTaskBoard(scopeProj);
+    syncBulk(store);
   }
   const active = document.activeElement;
   if (active.closest(".task-item")) revealSwimFocus(active);
@@ -10175,6 +10698,25 @@ document.addEventListener("keyup", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (store.modal?.kind === "bulk") {
+    if (e.key === "Escape") { e.preventDefault(); closeModal(); }
+    if (e.key === "Tab") {
+      const controls = [...$("modal-host").querySelectorAll("button:enabled, input:enabled, select:enabled")];
+      if (e.target === (e.shiftKey ? controls[0] : controls.at(-1))) {
+        e.preventDefault();
+        (e.shiftKey ? controls.at(-1) : controls[0]).focus();
+      }
+    }
+    if ((e.metaKey || e.ctrlKey) && ["s", "Enter"].includes(e.key) || e.repeat && e.key === "Enter") e.preventDefault();
+    return;
+  }
+  const owner = store.inspector || store;
+  if (e.key === "Escape" && !store.modal && owner.bulk) {
+    e.preventDefault();
+    changePicks(owner, owner.bulk.picks.size ? "clear" : "done");
+    return;
+  }
+  if (e.target.dataset?.pick) return;
   const tag = (e.target.tagName || "").toLowerCase();
   const inInput = tag === "input" || tag === "textarea" || tag === "select";
   if (e.key === "Enter" && !e.isComposing && ["tag-query", "task-tag-query"].includes(e.target.id)) {
@@ -10215,7 +10757,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && !e.shiftKey && e.target.id === "inp-log-text" && store.inspector) {
     e.preventDefault();
-    if (e.target.value.trim()) mutateAddLog(store.inspector.project, store.inspector.id, e.target.value);
+    $("btn-log-add").click();
     return;
   }
 

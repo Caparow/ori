@@ -18,10 +18,10 @@ Only one daemon may use a state directory. SIGINT and SIGTERM stop new requests,
 
 Project creation installs `project_events` for project artifact changes and `project_import` for the snapshot receipt. Registration verifies the columns of both tables and compares the stored definitions of `project_events` and `work_events`, including their author `CHECK` constraints, with the creation SQL. The timeline reads task events with their linked status transitions and project events. An imported initial status without supplied history can lack a linked event. Original log bytes stay in `task_log_messages`. Reading logs requires explicit selection, for example `ori timeline --event log`. Transfers carry task history and event identities to the destination. Restart pagination when a move or restore invalidates the cursor.
 
-Ori recognizes project databases at version 2 with the application ID `0x4F525031` and the registry at version 1 with `0x4F524831`. The file's role determines the expected pair. Opening a version 1 project database upgrades it in place: Ori adds `task_tags`, sets version 2 and rewrites `ledger.meta`. Earlier releases reject version 2, so back up before upgrading. Registration reports the path and header values when a file needs separate manual conversion. The project sidecar `.ori/ledger.meta` derives from the committed database. For key `ORI` its fields look like this.
+Ori recognizes project databases at version 3 with the application ID `0x4F525031` and the registry at version 1 with `0x4F524831`. The file's role determines the expected pair. Back up before opening a version 1 or 2 project. Ori upgrades version 1 through version 2 (adding `task_tags`) and installs the persistent cleanup queue in version 3. It checks the database identity and existing metadata before migration and publishes `ledger.meta` after commit. Earlier releases reject version 3. Registration reports the path and header values when a file needs separate manual conversion. The project sidecar `.ori/ledger.meta` derives from the committed database. For key `ORI` its fields look like this.
 
 ```json
-{"meta_version":1,"ori_version":"0.3.0","application_id":1330794545,"database_format":2,"project_key":"ORI"}
+{"meta_version":1,"ori_version":"0.3.0","application_id":1330794545,"database_format":3,"project_key":"ORI"}
 ```
 
 Registration checks the committed header, including changes in an active WAL. It leaves unsupported database files and their sidecars intact. A WAL containing only its header has no committed pages. If SQLite needs to recover a rollback journal or rebuild missing shared memory for a WAL containing frames, Ori checks a private copy. A concurrent change to those files interrupts that check. Retry registration after the writer finishes.
@@ -150,6 +150,18 @@ ori timeline --event log
 4. To resume an unfinished upload in place, retain its staging bytes and handle. Start a fresh upload for unfinished evidence after relocation. The portal discards interrupted private uploads. To resume an MCP upload in place, use `artifact_upload_status` and continue at `next_offset`.
 
 After restoring a different task history, search withholds that project's old passages while it indexes the restored history. The backup and registration checks exercise fresh projects, relocated databases, immutable bytes and interruption recovery. [Backup test](../tests/check-backup-restore.py) · [Registration test](../tests/check-registration.py)
+
+## Permanent cleanup
+
+Archive and file retirement retain history. Rename binds the same managed content or external location to an unused name on the same owner and retires the old name. It preserves prior versions and pins without copying bytes. Active and retired destinations, overlapping renames, archived owners and pending uploads can prevent a rename. Use [explicit cleanup commands](../README.md#edit-and-clean-up-a-project) to remove data.
+
+Deleting a branch removes its history and its current and retired files. Finish outstanding passes and close active flows first. Links crossing the boundary in either direction, surviving references to affected tasks, viable uploads and surviving local log or finding pins can block deletion. A branch may remove its own evidence holders. After moving a holder to another project, a description pointing back to the original project has no reverse constraint there. That evidence can become unavailable. Keep a separate backup when it must survive.
+
+Deleting an entire file removes all its revisions or fails as a unit. With `keep_current`, Ori retains current and pinned versions and skips names without eligible older versions. All names must be current. For example, with r3 pinned, r4 unpinned and r5 current, pruning removes only r4. If nothing qualifies, the preview reports zero and applying it fails.
+
+The database transaction commits the logical deletion, keyed receipt and pending cleanup records together. After commit Ori checks remaining references and file identities before unlinking unreferenced managed files or abandoned staging data. Publication or a move can temporarily hold the storage lock. On contention or I/O failure, `cleanup_pending` reports outstanding work. An identical keyed retry checks the receipt and retries cleanup. Startup recovers moves before retrying queued work on available registered projects. Registration also retries pending work.
+
+Different names and revisions can share the same bytes, so revision sizes cannot predict freed space. Ori never prunes history automatically, removes linked targets or deletes backups. Deletion does not guarantee secure erasure.
 
 ## Search cache
 

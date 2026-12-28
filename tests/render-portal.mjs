@@ -95,6 +95,9 @@ const MEASURE = `(()=>{
     if(!e.checkVisibility())return false;
     const tab=e.closest('[role=tab]');
     if(tab&&tab.ariaSelected==='false'&&getComputedStyle(tab.parentElement).overflowX==='auto')return false;
+    const pill=e.closest('.swim-narrow-bar > .swim-narrow-btn[aria-pressed=false]');
+    if(pill && pill.parentElement.scrollWidth>pill.parentElement.clientWidth &&
+        getComputedStyle(pill.parentElement).overflowX==="auto")return false;
     const box=e.getBoundingClientRect();
     if(tab?.ariaSelected==='true'){
       const strip=tab.parentElement.getBoundingClientRect();
@@ -792,6 +795,175 @@ async function referenceMutations(r) {
     if (button) await click(button);
     await toast(name, name === "edit-use-saved" ? "Reloaded latest saved revision" : "Saved changes to BCN-T-1");
   }
+}
+
+async function checkBoardStatusBar() {
+  const result = await evaluate(`(()=>{
+    const bar = document.querySelector(".swim-narrow-bar");
+    if (!bar.checkVisibility()) return true;
+    const before = bar.scrollLeft;
+    const clip = bar.getBoundingClientRect();
+    if (clip.left < 0 || clip.right > innerWidth || document.documentElement.scrollWidth > innerWidth) return false;
+    const active = bar.querySelector('[aria-pressed=true]');
+    for (const [i, button] of [active, bar.firstElementChild, bar.lastElementChild].entries()) {
+      if (i) bar.scrollLeft = i === 1 ? 0 : bar.scrollWidth;
+      const box = button.getBoundingClientRect();
+      if (box.left < clip.left - 1 || box.right > clip.right + 1 || box.top < clip.top - 1 || box.bottom > clip.bottom + 1 ||
+          button.scrollWidth > button.clientWidth || button.scrollHeight > button.clientHeight ||
+          !button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) return button.innerText;
+    }
+    bar.scrollLeft = before;
+    return true;
+  })()`);
+  assert.equal(result, true, "The selected, last and first board status controls must fit and accept pointer input");
+}
+
+/** Exercise the same selection, approval and recovery states in the served portal and the reference. */
+async function bulkCaptures(width, scheme, fixture) {
+  const mock = fixture === null;
+  const ref = mock ? await referenceContext(width, scheme) : null;
+  const page = mock ? "#web-main" : "#view";
+  const drawer = mock ? "#drawer-host" : TASK;
+  const root = mock ? "BCN-T-1" : fixture.ids.BCN.root;
+  const second = mock ? "BCN-M-5" : fixture.ids.BCN.paused;
+  const project = mock ? null : fixture.projects.BCN;
+  const api = mock ? null : adminApi(fixture.port);
+  const show = async params => {
+    await navigate("http://127.0.0.1:" + fixture.port + "/?" + new URLSearchParams(params));
+    await resetPortalTheme();
+  };
+  const pick = (where, label) => click(where + " .bulk-check input:enabled[aria-label$=" + js(" · " + label) + "]");
+  const act = (where, key) => click(where + " [data-bulk=" + key + "]:enabled");
+  const dialog = '[data-dialog^="bulk-"]';
+  const save = dialog + (mock ? " [data-bulk=apply]" : " [data-write]");
+  const cancel = async () => {
+    if (mock) await ref.close("modal");
+    else await leavePortal();
+  };
+  const shot = async name => {
+    await capture(`bulk-${name}-${width}-${scheme}-${mock ? "mock" : "portal"}.png`);
+    if (!mock) {
+      await measurePortal("bulk-" + name, width, scheme);
+      await measureFocus("bulk-" + name, width, scheme);
+    }
+  };
+  for (const scope of ["all", "project"]) {
+    if (!mock) await show(scope === "all" ? { view: "tasks" } : { project, tab: "tasks" });
+    else if (scope === "all") await ref.view("tasks");
+    else await ref.project();
+    await click(page + " [data-task-view=tree]");
+    await click(page + " .bulk-select");
+    await pick(page, root);
+    assert(!await visible(page + " [data-bulk=drop]"));
+    assert(!await visible(page + " [data-bulk=archived]"));
+    for (const mode of ["tree", "table", "kanban", "swimlanes"]) {
+      if (mode !== "tree") await click(page + " [data-task-view=" + mode + "]");
+      await contents(page + " .bulk-count", "1 selected");
+      const selected = page + " .bulk-check input:checked";
+      await ready(selected);
+      await evaluate(query(selected) + ".scrollIntoView({block:'center',inline:'nearest'})");
+      if (mode === "kanban" || mode === "swimlanes") await checkBoardStatusBar();
+      await shot(scope + "-" + mode);
+    }
+    await click(page + " [data-task-view=tree]");
+    if (scope === "all") await act(page, "done");
+  }
+  await act(page, "delete");
+  await ready(dialog + (mock ? " .bulk-error:not(:empty)" : " .bulk-problem:not(:empty)"));
+  assert(await visible(save + ":disabled"));
+  await shot("blocked");
+  await cancel();
+  await pick(page, second);
+  if (mock) await fill("#sim-state", "conflict", "change");
+  await act(page, "edit");
+  await fill(dialog + " [name=status]", "closed", "change");
+  await click(dialog + " [name=disposition][value=rejected]");
+  await fill(dialog + " [name=reason]", "Superseded", "input");
+  await ready(save + ":enabled");
+  await shot("edit");
+  if (!mock) await api("task_update", { project, task: second, title: "Survey the new pier " + width, author: AGENT });
+  await click(save + ":enabled");
+  await ready(dialog + " .bulk-latest.changed:not(:empty)");
+  assert(await visible(save + ":disabled"));
+  await shot("stale");
+  await named(dialog, "button:enabled", "Refresh");
+  await ready(save + ":enabled");
+  assert.equal(await evaluate(query(dialog + " [name=reason]") + ".value"), "Superseded");
+  await shot("review");
+  await cancel();
+  if (mock) await fill("#sim-state", "live", "change");
+  await act(page, "clear");
+  await named(page, "button", "Archived");
+  await ready(page + " [data-task-view=tree][aria-pressed=true]");
+  await click(page + " .bulk-check input:enabled");
+  await ready(page + " [data-bulk=archived]");
+  assert(await visible(page + " [data-bulk=edit]:disabled"));
+  await shot("archived");
+  await act(page, "delete");
+  await ready(save + ":enabled");
+  await shot("delete-tasks");
+  await cancel();
+  await act(page, "done");
+
+  if (mock) await click(page + " [data-proj-tab=files]");
+  else await show({ project, tab: "files" });
+  await click(page + " .bulk-select");
+  await click(page + " [name=fileScope][value=retired]");
+  await ready(page + " [data-bulk=visible]:disabled");
+  await contents(page, "No retired");
+  await shot("empty-retired");
+  await click(page + " [name=fileScope][value=current]");
+  const report = mock ? "reviews/report.md" : fixture.artifacts.stored.name;
+  await pick(page, report);
+  await ready(page + " [data-bulk=edit]:enabled");
+  await shot("project-files");
+  await act(page, "delete");
+  await ready(save + ":enabled");
+  await shot("prune");
+  await click(dialog + " [name=keepCurrent][value=false]");
+  await ready(save + ":enabled");
+  await shot("whole-file");
+  await cancel();
+  await act(page, "clear");
+  const oldName = mock ? "envoy-502-trace" : (width === PHONE[0] ? fixture.artifacts.url : fixture.artifacts.path).name;
+  await pick(page, oldName);
+  await act(page, "edit");
+  await fill(dialog + " [name=newName]", width === PHONE[0] ? "Lantern charts" : "Lantern survey", "input");
+  await shot("rename");
+  await click(save + ":enabled");
+  await contents(page + " .bulk-count", "0 selected");
+  await wait(async () => !await visible(TOAST), "Rename toast dismissed");
+  await click(page + " [name=fileScope][value=retired]");
+  await pick(page, oldName);
+  await shot("retired");
+  await act(page, "delete");
+  await ready(save + ":enabled");
+  await shot("delete-retired");
+  await click(save + ":enabled");
+  await contents(page, "No retired");
+  await wait(async () => !await visible(TOAST), "Deletion toast dismissed");
+  await click(page + " [name=fileScope][value=current]");
+  if (mock) {
+    await click("#btn-palette");
+    await fill("#inp-palette", root, "input");
+    await click("#modal-host [data-pal-idx='0']");
+    await ref.tab("files");
+  } else {
+    await click(page + " " + file(report) + " .file-owner button");
+    await click("#task-tab-files");
+  }
+  await click(drawer + " .bulk-select");
+  await click(drawer + " [name=fileScope][value=retired]");
+  await contents(drawer, "No retired");
+  assert(await evaluate(query(page + " [name=fileScope][value=current]") + ".checked"), "The project retains Current");
+  await click(drawer + " [name=fileScope][value=current]");
+  await pick(drawer, report);
+  await ready(drawer + " [data-bulk=edit]:enabled");
+  await shot("drawer-files");
+  await act(drawer, "delete");
+  await ready(save + ":enabled");
+  await shot("drawer-prune");
+  await cancel();
 }
 
 async function reference(width, scheme) {
@@ -1596,7 +1768,10 @@ try {
           await click(".top .browse");
           await ready("#sidebar[data-sheet]");
           await portalShot("sheet", PHONE[0], scheme);
+          await bulkCaptures(PHONE[0], scheme, started.fixture);
+          await layout(width, height, scheme);
         }
+        await bulkCaptures(width, scheme, started.fixture);
       } finally {
         await started.stop();
       }
@@ -1682,6 +1857,7 @@ try {
     for (const scheme of SCHEMES) {
       await layout(width, height, scheme);
       await reference(width, scheme);
+      await bulkCaptures(width, scheme, null);
       verifyInventory(width, scheme);
     }
   }

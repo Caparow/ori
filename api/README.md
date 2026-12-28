@@ -77,6 +77,69 @@ send a `TextChange` without a value to clear it and supply its value to set it.
 `new Answer_Choice(1n)` selects the first option in TypeScript.
 `new Answer_Literal("1")` records the literal text.
 
+## Batch changes and permanent deletion
+
+Use one project and one or more distinct items. Read current revisions from
+`taskList`, `taskShow` or `artifactList`. For a retired name use the last public
+revision from `artifactList` with `retired:true`. Include the actual owning
+`task` on file targets, even in a branch listing. Omit it for a project file.
+Unknown JSON fields on these four writes cause refusal, including nested
+`taskId` in place of `task`. Always check the generated wire payload because
+a client decoder can drop misspelled fields before transmission.
+
+These independent TypeScript examples assume configured transports and
+illustrative revisions. The two edits write immediately. The two deletions
+only preview.
+
+```ts
+import { ArtifactService, ArtifactTarget, ArtifactUpdate, Author,
+  TaskService, TaskTarget, TextChange } from "@ori/api";
+
+const tasks = new TaskService.TaskServiceClient(transportUeba, transportJson);
+const files = new ArtifactService.ArtifactServiceClient(transportUeba, transportJson);
+const project = "/work/app";
+const author = new Author("agent", "reviewer", "s3");
+const edits = [new TaskTarget("APP-T-1", 7n), new TaskTarget("APP-T-2", 9n)];
+await tasks.taskUpdateBulkJson(new TaskService.methods.taskupdatebulk.In(
+  ["release"], new TextChange("Pat"), author, undefined, edits, project,
+  "Waiting for tests", undefined, undefined, "blocked"));
+await files.artifactUpdateJson(new ArtifactService.methods.artifactupdate.In(
+  author, [new ArtifactUpdate("APP-T-1", "report", 4n, "report.md")], project, undefined));
+const retired = await files.artifactListJson(new ArtifactService.methods.artifactlist.In(
+  undefined, undefined, 50n, project, true, undefined));
+const branch = await tasks.taskDeleteJson(new TaskService.methods.taskdelete.In(
+  author, true, [new TaskTarget("APP-T-3", 12n)], project, true, undefined, undefined));
+const prune = new ArtifactService.methods.artifactdelete.In(
+  author, true, [new ArtifactTarget(undefined, "trace", 5n)], true, project, undefined, undefined);
+const preview = await files.artifactDeleteJson(prune);
+```
+
+- `taskUpdateBulk` applies a common patch in item order. Supply `addTags`,
+  `removeTags`, `assignee` or `status`. The same tag cannot occur in both lists.
+  Omit a JSON assignee or pass null to keep it. `{}` or `{"value":null}`
+  clears it. `{"value":"Pat"}` assigns Pat. A reason requires a status.
+  Only `closed` accepts a disposition of `completed` or `rejected`.
+- `artifactUpdate` binds the same content to an unused `newName` on the same
+  owner and retires the old name. Both edits return `project` and `updated`,
+  counting every accepted target, including unchanged values.
+- Both deletes require an explicit `dryRun` boolean. `taskDelete` requires
+  `recursive:true` for parents. `artifactDelete` also requires `keepCurrent`.
+  True selects older unpinned versions of current names. False selects whole
+  names, including retired history. See the [guards](../docs/storage.md#permanent-cleanup).
+- The response contains `project`, `dryRun`, unique counts `tasks`, `artifacts`
+  (owner/name pairs), `versions`, and `cleanupPending`. A preview also returns
+  `snapshot`. Omit the request key and snapshot from previews.
+
+**With dryRun false, deletion executes directly.** Web confirmation belongs
+to the portal. A client can guard an apply against intervening changes with
+`prune.with({dryRun:false, snapshot:preview.snapshot, requestKey:key})`
+after checking a nonempty preview and its snapshot. Submit it through
+`files.artifactDeleteJson`. Keep ordered items and modes identical. An
+expired snapshot requires a new preview. Reuse a key only to retry the exact
+request. A pending cleanup flag means the logical deletion committed and
+disk reclamation remains outstanding. Deploy the daemon and clients together,
+including UEBA consumers whose positional records changed.
+
 ## Implementation
 
 The Rust crate re-exports the generated module through `lib.rs`.

@@ -6,7 +6,7 @@ Ori opens inline. Stock Pi shows 🧙 and `/ori` in the status line. On hosts wi
 
 ## Start
 
-Use Node 24 and Pi 1.10.0. Build the [daemon](../README.md#start) and extension from the same Ori checkout. The v1 wire model changes in place, so a version string alone cannot verify compatibility. Upgrade or roll back both together.
+Use Node 24 and Pi 1.10.0. Build the [daemon](../README.md#start) and extension from the same Ori checkout. The v1 wire model changes in place, so a version string alone cannot verify compatibility. Upgrade or roll back both together. [Back up](../docs/storage.md#back-up-and-restore) before opening older projects. A rollback to a daemon that cannot read format 3 also requires a compatible project backup.
 
 From the repository root, start `ori serve` once. In a second terminal run
 
@@ -136,6 +136,8 @@ In Search, **Filters** sets Mode (Best match, Exact text, Pattern, Similar meani
 The newest page updates automatically at the top. If more changes arrive during a background refresh or while you read older events or expanded detail, **New activity** appears. Press `r` to return to the newest page. When a cursor expires, Ori reads the loaded pages again from the start and includes the requested page.
 
 ## Change a record
+
+For bulk edits, file renames or permanent deletion, use [Select in the web portal or the cleanup commands](../README.md#edit-and-clean-up-a-project). The portal asks for approval before deleting. In Pi, `x` archives a task branch and `R` restores it.
 
 * In Tasks, `v` and `V` cycle Open, All and Archived. In a project tab, use `N` to create a root task. From All Projects, choose a project with `p` first. Select an active task and use `n` for a child, `e` to edit, `c` for a note, `s` for status, `l` to link, `u` to remove a link, `x` to archive the branch and `L` to append a root log entry. New task and New child let you choose type and status and add comma-separated tags. In the menu, New decision takes a question, options, description and tags. Enter one option per line or leave options empty for a written response. The edit form covers title, description, next step, assignee, tags, acceptance, finding severity, evidence and blocking, PR URL, position and working revision.
 * The Actions menu (`a` or F1) lists every action that applies, including those the footer does not name. On a top-level task: Archive branch (`x`), Append root log (`L`). On any editable task: Link to another task (`l`), and Remove a link… (`u`) when the task has links. On an archived top-level task: Restore branch (`R`). Project files and Task files are menu entries. In Tasks the menu also has Filters, a sheet for type, status, flow state, tags (all must match) and top-level only (Ctrl+S applies it, F2 or Ctrl+G leaves it), and Clear filters; Timeline and Search have their own Filters sheet. Archived descendants show "Read only"; open the top-level task to restore the branch. Links read as Blocks, Blocked by, Duplicates, Duplicated by or Relates to. For a Blocked by or Duplicated by link, enter the one source task ID.

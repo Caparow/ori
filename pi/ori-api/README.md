@@ -45,6 +45,8 @@ try {
 
 `projectResolve` takes an absolute directory and returns the nearest registered or ledger root and its `registered` flag. Outside a project, `root` is absent and `registered` is false. The call leaves registration unchanged. Identify a task by its canonical project and public ID. `input` lets you omit optional generated input fields. `pages` follows cursors through empty pages and restarts once after a stale cursor. A second stale cursor returns the daemon error to the caller. Use `complete` for a truncated field and `remainder` for a continuation token. The Ori source tree includes a TypeScript example at `pi/ori-api/tests/consumer.mts`.
 
+For [bulk changes and permanent deletion](../../api/README.md#batch-changes-and-permanent-deletion), use `client.tasks.taskUpdateBulkJson` and `client.tasks.taskDeleteJson`, or `client.artifacts.artifactUpdateJson` and `client.artifacts.artifactDeleteJson`. Both deletes require `dryRun`. Use `true` to preview and `false` to delete directly. File deletion also requires `keepCurrent`. Set it to `true` to prune only older unpinned revisions of current files.
+
 ## Subscribe to changes
 
 ```ts

@@ -118,6 +118,28 @@ With `--versions`, the CLI prints one `Revision N` line per revision, newest fir
 
 Managed artifacts have immutable revisions, SHA-256 digests and a logical name. Omit `--task` for project evidence. `ori artifact link LOCATION` stores an external reference. Search reads individual fields and text extracted from files. URL artifacts contribute their reference text only.
 
+## Edit and clean up a project
+
+**Deletion is permanent.** In the web portal, choose **Select** in any Tasks view or in Files. Check one or more rows, then choose **Edit**, **Rename** or **Delete**. Only Delete asks for approval. Check the project, owners, included descendants and revision counts before confirming. The CLI, MCP and generated clients execute directly unless you request a preview.
+
+For automation, list the tasks or files first. Keep the project, task ID and public revision from each row. For files, use the actual owning task, even in a subtree, and omit `task` for project files. Each command below illustrates a separate operation with example revisions. Repeat `--item` for each target in one project. A refusal leaves the whole batch unchanged.
+
+```sh
+ori task update-bulk --item '{"task":"APP-T-1","if_revision":7}' --item '{"task":"APP-T-2","if_revision":9}' --status blocked --reason "Waiting for tests" --add-tag release --assignee Pat
+ori task delete --item '{"task":"APP-T-3","if_revision":12}' --recursive --dry-run --json
+ori artifact update --item '{"task":"APP-T-1","name":"report","if_revision":4,"new_name":"report.md"}'
+ori artifact list --retired --json
+ori artifact delete --item '{"task":"APP-T-1","name":"trace","if_revision":5}' --keep-current --dry-run --json
+ori artifact delete --item '{"name":"draft","if_revision":6}' --dry-run --json
+```
+
+- Use `--remove-tag` to drop a tag and `--assignee=` to clear the assignee. A status change records the transition and optional reason in task history. Only `--status closed` accepts `--disposition completed` or `--disposition rejected`. Use the ordinary `task update` for other fields on one task.
+- Task deletion includes history and owned files. Parents require `--recursive`. Overlapping branches count once. Finish active passes, close flows and resolve links crossing the selection, surviving references and pinned evidence first. Archive instead if you may need to restore the work.
+- `ori artifact remove NAME --if-revision N` retires a name. Rename also retires the original and preserves its revisions. Read retired evidence with `ori artifact show NAME --revision N` and the same owner. Use `--retired` to list retired names only.
+- **Keep current, delete older** (`--keep-current`) deletes only older unpinned revisions of current files. If nothing qualifies, the preview reports zero and deletion is refused. Without this switch, deletion removes the whole current or retired name and history, subject to evidence and upload guards. Linked targets remain untouched.
+
+To apply a preview, repeat the same command with the same ordered items and switches, replacing `--dry-run` with `--snapshot "$snapshot" --request-key "$key"`. Use the returned snapshot and a fresh unique key. If the project changed, read the latest rows and preview again. After a lost reply, reuse the key only with the identical request. A successful result with `cleanup_pending: true` means the records are gone and disk cleanup is pending. See [storage and recovery](docs/storage.md#permanent-cleanup).
+
 ## Search
 
 `ori serve` defaults to `ori serve --search-engine sqlite --search-vectors off`. To enable semantic queries, restart the daemon with `ori serve --search-vectors usearch`. Changing the vector setting rebuilds the index and invalidates search cursors and hits. [Storage and recovery](docs/storage.md#search-cache) covers retained private data and indexing delays.
@@ -173,6 +195,8 @@ Press `1` through `6` for the numbered workspace views or `p` for All projects. 
 
 In a task drawer, press `a` to see available actions. Use `j` and `k` or the arrows to move through the menu and Enter to choose. Outside the menu use `e` to edit, `s` for status, `c` for a note, `L` for a root log, `n` for a subtask, `l` to link, `u` to unlink, `m` to move and `x` to archive a root. Use `w` for a written decision answer. On an answered decision or archived root, `R` reopens or restores it. With a link focused, `x` requests removal of that link. `R` stays within a drawer or focused decision card even when reopening and restoring are unavailable. In filters `x` clears the active filters. With a stored file focused, `s` saves a copy. Editors retain normal typing. Submit a form with Ctrl-S or Cmd-Enter. If an edit conflicts, Ctrl-R loads the saved version and Ctrl-O submits your changes against the latest revision.
 
+In **Select**, Space toggles the focused checkbox. The first checked row locks the project. **Select visible** picks only loaded, expanded matches. Resolve hidden or stale picks before writing. **Clear** keeps selection mode open and **Done** exits it. In Files, switch between **Current** and **Retired** to review history. If there are no current files, use **Review retired**. Use the explicit action buttons in bulk dialogs. After an edit conflict, compare saved values with your draft before saving again.
+
 In the Note and Log composers, press Enter to save or Shift+Enter to insert a line break. In Log, choose **Pin a file** to attach a specific revision. After a move to another project, the portal shows the mapping between old and new task IDs.
 
 ### Terminal
@@ -207,7 +231,7 @@ For your own Node.js plugin, use [ori-api](pi/ori-api/README.md). It packages th
 
 ## Baboon services
 
-Use the [generated Rust or TypeScript clients](api/README.md) from the same revision as your daemon. The [Baboon contract](models/current.baboon) stays at version `1.0.0` and changes in place. It exposes the 48 ledger operations with camelCase names, plus `getVersionInfo`, `settings` and `streams`.
+Use the [generated Rust or TypeScript clients](api/README.md) from the same revision as your daemon. The [Baboon contract](models/current.baboon) stays at version `1.0.0` and changes in place. It exposes the 52 ledger operations with camelCase names, plus `getVersionInfo`, `settings` and `streams`.
 
 The HTTP base is `/api/`. POST to `/api/{service}/{method}` using the [service for that method](api/README.md#ori-service-bindings). For a JSON request, replace the project path and task ID with your own.
 
@@ -227,11 +251,13 @@ The default Streamable HTTP endpoint is `http://127.0.0.1:7319/mcp`. Configure t
 
 Use `ori mcp tools` to inspect the running catalog. `ori mcp call task_show -` reads its JSON arguments from stdin. The CLI and MCP share the project, task, search, artifact and flow operations. For example, `ori task show ORI-T-1` corresponds to `task_show` with `{"project":"/absolute/project","task":"ORI-T-1"}`. For paginated results, pass each non-null `next_cursor` with the original scope and filters, even after an empty page. For workspace task, decision and flow lists, a commit in any project invalidates the cursor, including a write that repairs an unreadable project. On `cursor_stale`, restart from the first page. For a bounded task field or event, call `task_read` using the owning task and its continuation. Stop when `eof` is true and `next_cursor` is null. Offsets and limits count UTF-8 bytes.
 
+MCP `task_update_bulk`, `task_delete`, `artifact_update` and `artifact_delete` take a nonempty `items` array of the same objects as the [CLI examples](#edit-and-clean-up-a-project). For example, preview a branch deletion with `{"project":"/work/app","author":{"kind":"agent","agent":"reviewer","session":"s3"},"items":[{"task":"APP-T-3","if_revision":12}],"recursive":true,"dry_run":true}`. Omit `request_key` and `snapshot` during preview. Use `keep_current:true` to prune file history. Use `artifact_list` with `retired:true` to find retired names. Bulk edits accept `add_tags`, `remove_tags`, `assignee` (null clears), `status`, `reason` and `disposition`.
+
 By default, a project task list or task history page holds up to 64 rows. Workspace task lists, decisions, links, artifacts and flows default to 50. Project status defaults to 25 per list. A page can end earlier when the response reaches its byte limit. The CLI follows task, history, decision, link and artifact list cursors automatically unless you pass `--json`, `--limit` or `--cursor`. For `task_read`, the default is 4096 bytes for a field or 8192 for a Timeline event. The CLI writes the text to stdout and the next cursor to stderr.
 
 For `task_list` or `task_decisions` with `all:true`, `project_order` lists distinct canonical registered paths to visit first. Remaining projects follow in registry order. Repeat `--project-order PATH` on the CLI. An explicit order disables root merging for `task_list`. Use `--project-order=` alone for registry order. To interleave decisions, pass `all:true`, `state:"open"` and `interleave:true` without `task` or `project_order`. Sequential continuations identify the next project in `next_project`. Check `unavailable` on every page. Both sequential and merged lists report a project when its rows first fail to load and skip its rows for the rest of the traversal.
 
-MCP requires an explicit `author` on task and flow writes and artifact publication or removal. Project registration, removal and upload staging have no author field. Supply the publishing actor to `artifact_upload_finish`. An agent acting in its own capacity supplies `{"kind":"agent","agent":"reviewer","session":"release-17"}`. Use `{"kind":"owner"}` for an action by the owner. A write returns a compact receipt. Use `task_show` for the full task. [Ledger skill](skills/ori-ledger/SKILL.md) · [Decision skill](skills/ori-decisions/SKILL.md) · [Import skill](skills/ori-import/SKILL.md)
+MCP requires an explicit `author` on task and flow writes and artifact publication, updates or removal. Project registration, removal and upload staging have no author field. Supply the publishing actor to `artifact_upload_finish`. An agent acting in its own capacity supplies `{"kind":"agent","agent":"reviewer","session":"release-17"}`. Use `{"kind":"owner"}` for an action by the owner. A write returns a compact receipt. Use `task_show` for the full task. [Ledger skill](skills/ori-ledger/SKILL.md) · [Decision skill](skills/ori-decisions/SKILL.md) · [Import skill](skills/ori-import/SKILL.md)
 
 A flow tracks work on a task across sessions. Start with `ori flow start ORI-T-1`. Pause to leave a checkpoint, or use `flow await` with a wait key when the next action depends on a particular reply. A pass records one assigned round of work and its outcome. Its budget tracks rounds used across the owning task and its descendants, with an optional cap and deadline. `flow_status` includes `budget_revision` and the root `budget` with `adopted`, `used`, `cap` and `deadline`. Before adoption, the budget is null and its revision is zero. Adopt once on the root. Retries must use identical terms. Deadlines use UTC `YYYY-MM-DDTHH:MM:SSZ`. For `if_revision`, use the flow revision on state changes and `budget_revision` on budget or pass writes.
 
@@ -252,4 +278,4 @@ ori flow close ORI-T-1 --outcome "Release verified"
 
 Set `ORI_WORKERS` to an integer from 1 to 16 when starting the daemon to limit parallel bulk work. An invalid value prevents startup. The default is the smaller of four and the available CPU parallelism.
 
-The daemon binds to IPv4 loopback and runs with the local user's permissions. Use `--port` to select another port. The daemon stores its registry and search data under `$XDG_STATE_HOME/ori` or `$HOME/.local/state/ori`. An absolute `ORI_HOME` overrides that directory. Registration creates or opens a v2 project database at `.ori/ledger.db`. Ori upgrades a v1 database in place when it first opens it; back up first, because earlier releases cannot open it afterwards. Ori writes `*` to `.ori/.gitignore` and leaves existing Markdown files untouched. To migrate existing work, convert it to the [static snapshot format](docs/storage.md#import-a-static-project-snapshot), register an empty project and run `ori project import SNAPSHOT`. This CLI-only command documents its input with `--help`. The database and managed files together form a complete backup. [Storage and recovery](docs/storage.md) · [Development and measurements](docs/development.md)
+The daemon binds to IPv4 loopback and runs with the local user's permissions. Use `--port` to select another port. The daemon stores its registry and search data under `$XDG_STATE_HOME/ori` or `$HOME/.local/state/ori`. An absolute `ORI_HOME` overrides that directory. Registration creates or opens a v3 project database at `.ori/ledger.db`. Back up before opening v1 or v2 projects. Ori upgrades them in place and earlier releases cannot open the upgraded database. Ori writes `*` to `.ori/.gitignore` and leaves existing Markdown files untouched. To migrate existing work, convert it to the [static snapshot format](docs/storage.md#import-a-static-project-snapshot), register an empty project and run `ori project import SNAPSHOT`. This CLI-only command documents its input with `--help`. The database and managed files together form a complete backup. [Storage and recovery](docs/storage.md) · [Development and measurements](docs/development.md)

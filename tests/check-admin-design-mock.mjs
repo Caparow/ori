@@ -19,12 +19,152 @@ function loadMock() {
     addEventListener(type, fn) { handlers[type] = fn; },
   };
   const mock = runInNewContext(script.replace("// Boot!\nrender();",
-    "render = renderTUI; toast = () => {}; return { store, renderTUI, renderInspector, renderWebTimeline, renderWebTaskTree, fmtSize, tagList, getFilteredTasks, mutateCreateTask };"), {
+    "render = renderTUI; toast = () => {}; return { store, renderTUI, renderInspector, renderWebTimeline, renderWebTaskTree, fmtSize, tagList, getFilteredTasks, mutateCreateTask, mutateMoveTask, renderWebFiles, " +
+    "bulkKey, bulkSelection, bulkReview, applyBulkEdits, bulkPreview, applyDeletion, filePin };"), {
     document, window: { addEventListener() {} }, getComputedStyle: el => el.style,
     setInterval() {}, matchMedia: () => ({ matches: true, addEventListener() {} }),
   });
   return { ...mock, handlers, pane };
 }
+
+test("Select isolates task checks from inspection, filtered context and other projects", () => {
+  const { store, renderWebTaskTree, bulkKey, bulkSelection } = loadMock();
+  const task = store.data.tasks.find(t => t.id === "BCN-D-3");
+  const other = store.data.tasks.find(t => t.id === "ORI-T-1");
+  store.view = "tasks";
+  assert.doesNotMatch(renderWebTaskTree(), /data-pick=/);
+  store.bulk = { files: false, retired: false, picks: new Map() };
+  const visible = new Set([bulkKey(task), bulkKey(other)]);
+  assert(bulkSelection(store.bulk, visible).ambiguous);
+  store.bulk.picks.set(bulkKey(task), { ...task });
+  const locked = bulkSelection(store.bulk, visible);
+  assert.equal(locked.project, task.project);
+  assert.deepEqual(Array.from(locked.available), [task]);
+  store.taskQuery = "502 burst";
+  for (const taskView of ["tree", "table", "kanban", "swimlanes"]) {
+    store.taskView = taskView;
+    const page = renderWebTaskTree();
+    assert.match(page, /aria-label="Select beacon · BCN-D-3" checked/);
+    assert.doesNotMatch(page, /aria-label="Select beacon · BCN-T-1"/);
+    assert.match(page, /data-bulk="visible"/);
+  }
+  assert.deepEqual(Array.from(bulkSelection(store.bulk, new Set()).stale), [bulkKey(task)]);
+  task.revision++;
+  task.archived = true;
+  const refreshed = bulkSelection(store.bulk, visible);
+  assert.deepEqual(Array.from(refreshed.stale), [bulkKey(task)]);
+  assert.deepEqual(Array.from(refreshed.archived), [bulkKey(task)]);
+});
+
+test("Edit retains the common patch when the second task changes and requires a fresh review", () => {
+  const { store, bulkReview, applyBulkEdits } = loadMock();
+  const rows = store.data.tasks.filter(t => ["BCN-D-3", "BCN-M-5"].includes(t.id));
+  const draft = { assignee: "", value: "", addTags: "", removeTags: "", status: "", reason: "", disposition: "" };
+  store.bulk = { files: false, retired: false };
+  const edit = { owner: store, items: rows.map(t => ({ ...t })), deleting: false, draft };
+  assert.equal(bulkReview(edit).count, 0);
+  draft.status = "closed";
+  assert.equal(bulkReview(edit).count, 0);
+  Object.assign(draft, { disposition: "rejected", reason: "Superseded", assignee: "clear", addTags: "#Release", removeTags: "release" });
+  assert.match(bulkReview(edit).error, /cannot be added and removed/);
+  draft.removeTags = "";
+  const first = rows[0].revision;
+  rows[1].revision++;
+  assert(bulkReview(edit).stale);
+  assert.equal(bulkReview(edit).count, 0);
+  assert.equal(rows[0].revision, first);
+  assert.equal(draft.reason, "Superseded");
+  edit.items = rows.map(t => ({ ...t }));
+  const result = bulkReview(edit);
+  assert.equal(result.error, "");
+  assert.equal(result.count, 2);
+  applyBulkEdits(result.rows, result.changes, draft);
+  assert.equal(rows[0].revision, first + 1);
+  for (const row of rows) {
+    assert.equal(row.assignee, "");
+    assert(row.tags.includes("release"));
+    assert.equal(row.status, "closed");
+    assert.equal(row.disposition, "rejected");
+  }
+  assert(store.data.events.slice(0, 2).every(e => e.type === "status" && e.reason === draft.reason));
+});
+
+test("Rename keeps old history, actual owners and retired scope separate", () => {
+  const { store, bulkReview, applyBulkEdits, renderWebFiles, bulkKey } = loadMock();
+  const [file, projectFile, child] = store.data.artifacts;
+  const rows = [file, child];
+  const before = file.versions;
+  store.inspector = { project: file.project, id: file.taskId, bulk: { files: true, retired: false, picks: new Map() } };
+  const draft = { names: ["final.md", "trace"] };
+  const edit = { owner: store.inspector, items: rows.map(t => ({ ...t })), deleting: false, draft };
+  assert.notEqual(bulkKey(file), bulkKey({ ...file, taskId: null }));
+  child.revision++;
+  assert(bulkReview(edit).stale);
+  edit.items = rows.map(t => ({ ...t }));
+  const result = bulkReview(edit);
+  assert.equal(result.count, 2);
+  applyBulkEdits(result.rows, result.changes, draft);
+  assert.equal(file.name, "final.md");
+  assert.equal(store.retired[0].versions, before);
+  assert.equal(store.retired[1].taskId, child.taskId);
+  edit.items = rows.map(t => ({ ...t }));
+  draft.names = ["reviews/report.md", "second"];
+  assert.match(bulkReview(edit).error, /unused name/);
+  store.inspector.bulk.retired = true;
+  const retired = renderWebFiles(file.project, rows);
+  assert(retired.includes("BCN-D-3 · envoy-502-trace"));
+  assert(!retired.includes(projectFile.name));
+  assert(!retired.includes("final.md"));
+  assert.doesNotMatch(retired, /data-bulk="edit"/);
+});
+
+test("Prune skips pins and current, counts only eligible names and invalidates an unchanged file revision", () => {
+  const { store, bulkKey, bulkSelection, bulkPreview, applyDeletion, filePin } = loadMock();
+  const [file, other] = store.data.artifacts;
+  file.revision = 5;
+  file.versions = [5, 4, 3].map(revision => ({ ...file.versions[0], revision }));
+  const key = bulkKey(file);
+  const bulk = { files: true, retired: false, picks: new Map([[key, { ...file }]]) };
+  store.data.tasks[0].logs.push({ pin: filePin(file, 3) });
+  assert.match(bulkPreview([file], true, false).error, /pins/);
+  const preview = bulkPreview([file, other], true, true);
+  assert.equal(preview.names, 1);
+  assert.deepEqual(Array.from(preview.versions, v => v.revision), [4]);
+  assert.equal(file.versions.length, 3);
+  applyDeletion(preview);
+  assert.equal(file.revision, 5);
+  assert.deepEqual(Array.from(file.versions, v => v.revision), [5, 3]);
+  assert.equal(bulkPreview([file], true, true).versions.size, 0);
+  assert.deepEqual(Array.from(bulkSelection(bulk, new Set([key])).stale), [key]);
+});
+
+test("Delete counts overlapping descendants once and checks boundary links and active flows", () => {
+  const { store, bulkPreview, applyDeletion, mutateCreateTask } = loadMock();
+  const root = store.data.tasks.find(t => t.id === "BCN-T-1");
+  const child = store.data.tasks.find(t => t.id === "BCN-D-3");
+  assert.match(bulkPreview([child], false, false).error, /links/);
+  const preview = bulkPreview([root, child], false, false);
+  assert.match(preview.error, /flows/);
+  assert.equal(preview.tasks.size, 4);
+  assert.equal(preview.names, 2);
+  assert.equal(preview.versions.size, 3);
+  const archived = store.data.tasks.find(t => t.id === "BCN-T-6");
+  const allowed = bulkPreview([archived], false, false);
+  assert.equal(allowed.error, "");
+  applyDeletion(allowed);
+  assert(!store.data.tasks.includes(archived));
+  mutateCreateTask({ project: root.project, type: "task", title: "Replacement", tags: [] });
+  assert(!store.data.tasks.some(t => t.id === archived.id), "Never reuse a deleted task ID");
+});
+
+test("Moving a task into a project cannot reuse the last deleted ID", () => {
+  const { store, bulkPreview, applyDeletion, mutateMoveTask } = loadMock();
+  const archived = store.data.tasks.find(t => t.id === "BCN-T-6");
+  const incoming = store.data.tasks.find(t => t.id === "ORI-T-1");
+  applyDeletion(bulkPreview([archived], false, false));
+  const moved = mutateMoveTask(incoming.project, incoming.id, archived.project, null);
+  assert.equal(moved.id, "BCN-T-7");
+});
 
 function needsYou(blocked) {
   const { store, renderTUI, handlers, pane } = loadMock();
