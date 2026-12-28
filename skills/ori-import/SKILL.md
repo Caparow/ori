@@ -1,24 +1,37 @@
 ---
 name: ori-import
-description: Migrate a text ledger (Markdown task, defect and backlog files with their documents) into an Ori project through a snapshot and `ori project import`.
+description: Import text ledgers into Ori or restore native backups.
 ---
 
 # Ori import
 
-Ori reads no Markdown. A text ledger reaches Ori as a version 1 snapshot that you build and the CLI imports into an empty registered project. `ori project import --help` and `docs/storage.md` hold the authoritative schema.
+## Prepare
 
-1. Inventory the source before converting. List the index files (`tasks.md`, `defects.md`, `backlog.md`), per-task directories, the archive, and project folders such as drafts, logs, research and reviews. Record each file's size, modification time and SHA-256. Identify copies, frozen backups and generated files. Treat the source as read-only for the whole migration.
-2. Agree the scope with the owner: which ledgers migrate, how old a closed task may be, which project key to register, and whether copies and frozen archives stay out. Open work always migrates with its ancestors so the tree stays valid.
-3. Map records to entries. Use the types task, milestone, pull_request, sub_task, decision, defect and backlog_item, and the statuses planned, in-progress, blocked, paused and closed. Follow the source hierarchy and order. Give every entry a real title. Omit `parent` on roots and name one earlier parent on each child. Place findings with no identifiable task under one named top-level task. Defects and backlog items need `finding`. Map source labels to the optional `tags`. Decisions need `decision` with ordered options, and a closed decision needs its answer.
-4. Keep the old identifiers as text. Ori assigns new public IDs from the project key and entry order in one sequence across all types, so the old IDs cannot be reproduced. Write the old ID at the start of the title as `OLD-ID: title` and add a note `Imported from OLD-ID`.
-5. Attribute and date every record. Tasks, descriptions, requirements, notes and answers that the owner wrote or dictated carry `{"kind":"owner"}`. Agent reports, logs, findings and status changes carry the agent that made them. Use `{"kind":"owner"}` or `{"kind":"agent","agent":"name","session":"id"}`. Times are RFC3339 instants. Where the source has no author or time, use the owner and the best dated evidence nearby, and say so in a note on the entry. Count the inferred values.
-6. Attach documents as managed files. Copy each plan, research report, log, handoff, review, test result and image under `files/` and list it as an artifact owned by its entry, with its size and lowercase SHA-256. Put project-level documents on the task they belong to, otherwise on one top-level entry per kind. Deduplicate by hash. List every skipped file with its reason. No source file stays unaccounted for.
-7. Carry history where it exists. Supplied `history` must be nonempty, in nondecreasing time order, with distinct adjacent statuses and the current status last. For an answered decision, match the final time and author to the answer and either match its reason or omit the reason. Logs require a top-level entry of type `task`. Only roots can set `archived`. An archived root must be a closed `task` with disposition `completed`, `cancelled` or `superseded`. Only `completed` requires every descendant to be closed. Every archived branch requires closed flows and finished passes.
-8. Write the snapshot directory: `snapshot.jsonl` starting with `{"version":1}`, one JSON object per line, parents before children, unique local ids, no extra fields, and nothing in the directory beyond `snapshot.jsonl` and the listed files. Validate it offline against these rules before any import. Compare the source inventory again to prove the source did not change.
-9. Report to the owner before importing: counts by type and status in the source and in the snapshot, the tree shape, attached and skipped files, dropped roots with their closing dates, inferred authors and dates, and anything the format cannot hold. Wait for the owner's approval.
-10. Import. Run `ori project add . --key KEY` in the project, then `ori project import SNAPSHOT`. The destination must be empty. Importing the same bytes again returns the original counts and SHA-256. A different snapshot needs a pristine destination.
-11. Verify. Compare the imported counts with the report. Open a sample of entries with `ori task show`, a file with `ori artifact show`, and the log with `ori timeline --event log`. Search for several old IDs.
-12. Handle errors by their code. `invalid_argument` names the line and field to correct. `unregistered_project` needs `project add` on the selected daemon. `conflict` means the destination has data or a source changed. `integrity_error` means damaged managed bytes.
-13. Leave the old ledger in place until the owner confirms the import. Then follow the owner's instruction for the old files. Continue the work with the `ori-ledger` and `ori-decisions` skills.
+1. Inventory indexes, tasks, archives, copies, generated files and documents read-only. Record paths, sizes, mtimes and SHA-256. Confirm scope, closure cutoff, exclusions, daemon, destination and key with owner. Include open work and ancestors. Never create/claim destination tasks before import.
+2. Write separate UTF-8 `snapshot.jsonl`, one object per line. Minimal snapshot
 
-For a native Ori project in format 1, 2 or 3, follow [Back up and restore](../../docs/storage.md#back-up-and-restore). Keep the database and its managed files together. Back up before opening a format 1 or 2 project. Ori upgrades format 1 through 2 to 3 and format 2 directly to 3. Older releases cannot open format 3. For an unsupported database format, use a compatible exporter to produce the static version 1 snapshot described above.
+```jsonl
+{"version":1}
+{"record":"entry","id":"a","type":"task","title":"T7: Bound retries","status":"planned","author":{"kind":"owner"}}
+```
+
+3. Preserve order, hierarchy, descriptions, requirements and tags. Assign unique local IDs, parents first. Roots omit `parent`. Ori renumbers entries. Prefix titles with old IDs. Note “Imported from T7”.
+4. Map `task`, `milestone`, `pull_request`, `sub_task`, `decision`, `defect` or `backlog_item` to `planned`, `in-progress`, `blocked`, `paused` or `closed`. Preserve ordered `decision.options` (`[]` for written replies). Closed decisions require `decision.answer` with text or one-based `value`, author, recorded_at and optional reason. Set `finding.kind` to defect or, for backlog items, `proposal` or `improvement`. Group orphan findings under one task.
+5. Preserve authors (`{"kind":"owner"}` or `{"kind":"agent","agent":"sam","session":"s3"}`) and RFC3339 timestamps. Note and count inferred authors (owner) or dates (nearest evidence). Supplied history needs nonempty chronological transitions, distinct adjacent statuses, current last. Match answer timestamp, author and any supplied reason. Logs require top-level tasks.
+6. Preserve budgets, flows and passes. Archives require closed task roots, finished passes, closed flows and disposition cancelled, superseded or completed (all descendants closed).
+7. Copy evidence into `files/`. List artifacts by ID, owner (omit for project files), name, relative path, byte size, lowercase SHA-256 and author. Preserve revision order and pins. Reject links, unlisted files and extra fields.
+
+## Approve and import
+
+1. Validate offline against `ori project import --help`. Recheck inventory and hashes. Report source/snapshot counts by type and status, tree, attachments, skipped paths with reasons, dropped roots with closing dates, inferences and losses. Wait for owner approval.
+2. `ori project list` returns paths. Confirm approved path/key even if registered via `ori project add /work/app --key APP --json`. Stop on mismatch. Require pristine destination for initial `ori project import /work/snapshot --project /work/app --json`.
+3. Retry only identical bytes there. Compare receipt counts against report and SHA-256 against `snapshot.jsonl`. On `conflict` recheck source/destination. Correct `invalid_argument` fields. Changes require reapproval and pristine destination. For `unregistered_project` recheck daemon/registration. Stop on `integrity_error`.
+4. Verify counts, IDs and digests from exact registered destination. Sample `ori task show APP-T-1`, `ori search query T7`, `ori artifact show proof --task APP-T-1` and `ori timeline --event log` as applicable. Report mismatches and stop. Retain originals pending disposal instructions.
+
+## Native restore
+
+1. Back up before replacement or format 1/2 upgrade to 3. Suspend reclamation before snapshotting until file copying finishes.
+2. Use the SQLite backup API. For raw copies, close all source connections first. Copy `ledger.db` and matching WAL if present. Omit `-shm`.
+3. Copy every managed file referenced by any artifact revision.
+4. Quiesce the destination before authorized replacement. Restore `ledger.db`, any copied WAL and managed files at original relative paths in fresh `.ori/` without stale sidecars.
+5. Register the exact root. Verify history and earlier and current revisions. Unsupported formats require a compatible exporter.
