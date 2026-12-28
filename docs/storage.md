@@ -51,8 +51,8 @@ can be attached as opaque evidence. A native database needs backup restore.
 
 Each subsequent line has a record field. Required fields follow each name.
 Fields in brackets are optional. Every local id is a unique nonblank string.
-List parents before children. Other references can point forward. Ori assigns
-public IDs using the registered project key and entry order.
+Omit parent on roots. List parents before children. Other references can
+point forward. Ori assigns public IDs using the project key and entry order.
 
 ```text
 entry     id type title status author [parent desc requirements tags archived
@@ -76,19 +76,21 @@ or digit. Omit the # prefix.
 Use {"kind":"owner"} or
 {"kind":"agent","agent":"name","session":"id"} for author. Agent and
 session must both be nonblank. Event times are RFC3339 instants with at most
-nine fractional digits. Log records belong to top-level tasks and can also
+nine fractional digits. Log records require a top-level entry of type task and can
 use YYYY-MM-DD or omit recorded_at. Date-only logs sort at UTC midnight,
 undated logs last.
 
-Only root tasks set archived. An archived root is closed with disposition
-completed, cancelled or superseded. All descendants inherit the archive flag.
-Completion requires closed children. Reopening an imported archive leaves
-the root closed until its status changes. Other closed entries can specify
-completed or rejected.
+Only roots can set archived. An archived root must be a closed entry of
+type task with disposition completed, cancelled or superseded. Descendants
+inherit the archive flag. Only completed requires every descendant to be
+closed. Restoring an archived branch leaves the root closed until its
+status changes. Other closed entries can specify completed or rejected.
 
-History is an ordered array of {status, recorded_at, author, [reason]} ending
-at the current status. Decision entries require decision with options (an
-ordered string array, empty for free response). A closed decision includes
+History is optional. If supplied, it is a nonempty array of {status,
+recorded_at, author, [reason]} in nondecreasing time order with distinct
+adjacent statuses, ending at the current status. Decision entries require
+decision with options (an ordered string array, empty for free response).
+A closed decision includes
 answer inside decision with value (text or a one-based option number), author,
 recorded_at and optional reason. Its final history row must match the answer
 time and author. Its reason must match if supplied and otherwise inherits the

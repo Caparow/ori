@@ -20,15 +20,14 @@ With an Ori flake input use `inputs.ori.packages.${system}.ori-api`. From a chec
 ## Read a project
 
 ```ts
-import { Daemon, input, ProjectService, TaskService, pages, Refusal, suggestedProject } from "ori-api";
+import { Daemon, input, ProjectService, TaskService, pages, Refusal } from "ori-api";
 
 const daemon = new Daemon(process.env.ORI_PORT, fetch);
 const stop = new AbortController();
 const client = daemon.client(stop.signal);
-const { projects } = await client.projects.projectListJson(input(ProjectService.methods.projectlist.In, {}));
-const found = suggestedProject(process.cwd(), projects);
-if (!found || !("project" in found)) throw new Error("Choose a registered Ori project");
-const { project } = found;
+const { root: project, registered } = await client.projects.projectResolveJson(
+  input(ProjectService.methods.projectresolve.In, { directory: process.cwd() }));
+if (!registered || !project) throw new Error("Choose a registered Ori project");
 
 try {
   const results = await pages(cursor =>
@@ -42,9 +41,9 @@ try {
 }
 ```
 
-`Daemon` uses IPv4 loopback on port 7319 by default. Pass an explicit port string to override it. Call `stop.abort()` to cancel outstanding requests. The named clients share one transport and preserve bigint revisions. Use `client.tasks` for task edits and `client.decisions` for listing and answering decisions. `Refusal` carries a decoded ledger failure and HTTP status. Transport and protocol errors remain separate.
+`Daemon` uses IPv4 loopback. An `undefined` port selects 7319. An explicit string must specify an integer from 1 to 65535. An empty string fails validation. Call `stop.abort()` to cancel outstanding requests. The named clients share one transport and preserve bigint revisions. Use `client.tasks` for task edits and `client.decisions` for listing and answering decisions. `Refusal` carries a decoded ledger failure and HTTP status. Transport and protocol errors remain separate. `Clients` describes the service clients. For reads, `transient(error)` identifies failures eligible for retry and `READ_RETRY_MS` provides delays in milliseconds.
 
-`suggestedProject` applies the daemon's rule without registering anything: the nearest ancestor of a directory that is registered or holds a ledger decides. It returns `{ project }` for a registered directory, `{ unregistered }` for a ledger that is not registered, and nothing when no ancestor qualifies. Identify a task by its canonical project and public ID. `input` lets you omit optional generated input fields. `pages` follows cursors through empty pages and restarts once after a stale cursor. A second stale cursor returns the daemon error to the caller. Use `complete` for a truncated field and `remainder` for a continuation token. The Ori source tree includes a TypeScript example at `pi/ori-api/tests/consumer.mts`.
+`projectResolve` takes an absolute directory and returns the nearest registered or ledger root and its `registered` flag. Outside a project, `root` is absent and `registered` is false. The call leaves registration unchanged. Identify a task by its canonical project and public ID. `input` lets you omit optional generated input fields. `pages` follows cursors through empty pages and restarts once after a stale cursor. A second stale cursor returns the daemon error to the caller. Use `complete` for a truncated field and `remainder` for a continuation token. The Ori source tree includes a TypeScript example at `pi/ori-api/tests/consumer.mts`.
 
 ## Subscribe to changes
 
@@ -61,4 +60,4 @@ subscription.setActive(true);
 subscription.setActive(false);
 ```
 
-Share one subscription among callers. `online` reports snapshots and disconnections. The `Changes.projects` getter returns the latest known project paths as a read-only array, or an empty array while disconnected. Read it again in `changed` to pick up new registrations. `invalidate` runs immediately on a changed generation, then `changed` coalesces refreshes. Deactivation cancels the stream and reconnect timers. The caller decides which records to read again.
+Share one subscription among callers. The `Observer.online` callback reports snapshots and disconnections. Read `subscription.online` for the current connection state. The `Changes.projects` getter returns the latest known project paths as a read-only array, or an empty array while disconnected. Read it again in `changed` to pick up new registrations. `invalidate` runs immediately on a changed generation, then `changed` coalesces refreshes. Deactivation cancels the stream and reconnect timers. The caller decides which records to read again.

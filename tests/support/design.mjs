@@ -40,6 +40,19 @@ export const PHONE_CELL_TALL = 41;
 export const PHONE_SIDE_TALL = 24;
 export const FLOW_PULSE_MS = Object.freeze({ inactive: 0, running: 1600, waiting: 1600, paused: 1600, closed: 0 });
 export const FLOW_STATES = Object.freeze(Object.keys(FLOW_PULSE_MS));
+
+export const FLOW_MOTION_SOURCE = `function flowMotion(dot) {
+  const style=getComputedStyle(dot), animation=dot.getAnimations()[0], snapshots=[];
+  if(!animation) return {duration:0,snapshots};
+  const duration=animation.effect.getTiming().duration;
+  animation.pause();
+  for(const fraction of [.1,.4,.7]) {
+    animation.currentTime=duration*fraction;
+    snapshots.push(dot.dataset.state==="running"?style.boxShadow:style.opacity);
+  }
+  animation.play();
+  return {duration,snapshots};
+}`;
 const WCAG_SRGB_LINEAR_THRESHOLD = 0.04045;
 
 /** WCAG relative luminance of a colour whose first three entries are the 0-255 red, green and blue channels. */

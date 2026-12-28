@@ -11,13 +11,23 @@ The service and method together identify a call.
 | Service | Operations |
 | --- | --- |
 | [StatusService](../models/service-status.bmo) | Model version, search settings and stream URLs |
-| [ProjectService](../models/service-project.bmo) | Register, unregister, list and summarize projects |
+| [ProjectService](../models/service-project.bmo) | Register, unregister, resolve, list and summarize projects |
 | [ActivityService](../models/service-activity.bmo) | Recap and timeline |
 | [TaskService](../models/service-task.bmo) | Tasks, tags, history, links and reopening |
 | [DecisionService](../models/service-decision.bmo) | `taskDecisions` and `taskAnswer` |
 | [SearchService](../models/service-search.bmo) | Queries and source reads |
 | [ArtifactService](../models/service-artifact.bmo) | Artifact metadata, bytes and uploads |
 | [FlowService](../models/service-flow.bmo) | Flow state, budgets and passes |
+
+## Reading project work
+
+- `ProjectService.projectResolve({directory:"/work/app/src"})` returns the nearest canonical `root` and `registered` flag without writing to the project. Outside a project it returns null and false.
+- `TaskService.taskProjects({task:"APP-T-1",all:true})` finds exact IDs in registry order. Check `unavailable` for failures. For `taskList` and `taskDecisions`, `all:true, projectOrder:["/work/app"]` visits that project first. An empty prefix follows registry order, including for roots. Keep the same order on continuation. Sequential pages with a cursor name `nextProject`. Omit the order with `interleave:true`.
+- `taskList` accepts `treeContext:true` with text alone. Each summary has a boolean `context` for ancestors added solely to display matches. `taskLinks` pairs each `edge` with a `peer` including status, resolution, disposition and up to 512 title characters.
+- `taskShow` exposes `branchCounts.tasks` including the selected task. Archived roots include `archive.previousStatus`, disposition and available author and time. Decision detail uses `author`, `answeredAt`, `optionsTotal` and full `options` subject to field continuations. Summary and pending decision records retain `asker`.
+- Decision summaries expose `descTruncated` and at most 20 `optionPreviews` with `label` and `truncated`. Both flags indicate more than 512 Unicode scalars. Compare the preview count with `optionsTotal` to detect omitted choices.
+- `timeline({project:"/work/app",groups:["decisions","flows"]})` selects groups before paging. Use either `event` or `groups`. Empty groups select nothing. Omission of both excludes logs. Recap accepts only exact events.
+- Artifact search hits identify `source` as `stored` or `linked`. Verbose task hits include `ancestors` and `ancestorsOmitted`, including an empty array and zero at a root. Artifact hits omit both.
 
 ## Generation
 
