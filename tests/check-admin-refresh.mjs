@@ -907,6 +907,7 @@ for (const [name, mount, project, filters, limit, focus] of [
     let refresh;
     const change = { overview: { status: projectStatus([]) }, canApply: () => true };
     const ui = {
+      taskView: { mode: "tree" },
       api, projects: { name: () => "Ledger" }, clock: { zone: "UTC" }, storage: { read: () => null },
       vocabulary: { kinds: {}, flows: {}, status: { planned: "Planned" } },
       router: { memory: () => ({ pages: 2 }) }, live: { reloadView: () => refresh = view.refresh(change) },
@@ -949,6 +950,7 @@ for (const [name, mount, operation, heading] of [
     const change = { overview, reload: true, canApply: () => true };
     let refresh;
     const ui = {
+      taskView: { mode: "tree" },
       api: {
         isError: (error, code) => error === failure && (code === null || code === error.code),
         isUnreachable: () => false,
@@ -1257,6 +1259,7 @@ function workspaceList(t, mount, filters, call) {
   let refresh;
   const reload = () => refresh = view.refresh({ overview, canApply: () => true }).then(() => true);
   const ui = {
+    taskView: { mode: "tree" },
     api: { call, isError: (error, code) => error.code != null && (code === null || error.code === code),
       isNotFound: error => error.code === "not_found", isUnreachable: () => false },
     projects: { name: path => path.slice(1), mark: () => "L", key: () => "BCN" },
@@ -3639,7 +3642,7 @@ test("Workspace toolbar and empty-state Clear filters restore distinct focus tar
   doc.getElementById = id => ({ querySelectorAll: () => id === "main" ? after : [] });
   for (const button of after) button.checkVisibility = () => true;
   for (const [index, focus] of keys.entries()) {
-    const state = shellState({ mounted: { loading: false }, restore: { focus, scroll: null } });
+    const state = shellState({ mounted: { loading: false, view: {} }, restore: { focus, scroll: null } });
     createQueue(state, { window: { document: doc } }).applyRestore();
     assert.equal(doc.activeElement, after[index]);
   }

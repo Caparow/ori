@@ -1558,7 +1558,7 @@ async function taskToolbar(base, fixture) {
       assert.deepEqual(controls.map(c => c.label), [allTasks ? "Filter tasks in all projects" : "Filter tasks",
         "Open", "All", "Archived", "All statusesPlannedIn progressBlockedPausedClosed",
         "All typesBacklog itemDefectMilestonePull requestSubtaskTask", "Any flowClosedPausedRunningWaiting", "Tag",
-        "Top-level only", allTasks ? "Clear filters" : "Clear"]);
+        "Top-level only", allTasks ? "Clear filters" : "Clear", "Tree", "Table", "Kanban", "Swimlanes"]);
       for (const control of controls) assert(control.height >= TOUCH_HEIGHT, name + " control is 40px high at " + width + js(control));
       assert(await evaluate("document.documentElement.scrollWidth<=innerWidth"), name + " has no page overflow at " + width);
     }

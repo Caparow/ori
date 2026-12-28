@@ -2,7 +2,7 @@
 import { listKeys, activeFlows, budgetSummary, el, flowPill, focusControl, ico, pageHead, plural, queueRow, relativeTime, stateCounts, waitLabel, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
 import { projectReadErrors, listReadErrors, groupProjects, reconcileProjects, unavailableMark, unavailableProjects, collapsesReadErrors } from "/admin/read_errors.js";
 import { listPaging, readListPages } from "/admin/paging.js";
-import { expandedBranches, taskTreeControls, forcedOpen, phoneTags, maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
+import { expandedBranches, taskRows, taskTreeControls, forcedOpen, phoneTags, maxIdWidth, readExpansion, treeRows, writeExpansion } from "/admin/tree.js";
 
 export const WORKSPACE_TASK_FILTERS = Object.freeze({ prefix: "w", segment: "wfilter", search: "wq" });
 export const FLOW_FILTER = "fstate";
@@ -75,18 +75,10 @@ function groupCountText(filters, count, incomplete) {
   return count === 1 ? "1 task" : count + " tasks";
 }
 
-function taskRows(items) {
-  const rows = new Map();
-  for (const row of items) {
-    const key = row.project + "\n" + row.id;
-    if (!rows.has(key) || !row.context) rows.set(key, row);
-  }
-  return [...rows.values()];
-}
-
 export function mountTasks(ui, root, route) {
   const win = root.ownerDocument.defaultView;
   const controls = taskTreeControls(ui, root, route, {
+    render, activate: (row, action) => onActivate(row.project, expandedByProject.get(row.project), row, action),
     scope: { all: true }, limit: PAGE_LIMIT, class: "workspace-task-filters",
     ...WORKSPACE_TASK_FILTERS, currentRoute: () => ui.router.route(), skipEmptyClear: true,
     target: root, textFocus: "workspace-task-text", segmentFocus: FOCUS_PREFIX + "wfilter:", focusWithTagsOpen: false,
@@ -97,6 +89,7 @@ export function mountTasks(ui, root, route) {
   let selection = null;
   let remembered = null;
   let projects = [];
+  let loaded;
   const expandedByProject = new Map();
   const overridesByProject = new Map();
 
@@ -167,7 +160,13 @@ export function mountTasks(ui, root, route) {
     button.textContent = collapsed ? COLLAPSED_GLYPH : EXPANDED_GLYPH;
   }
 
-  function render(loaded) {
+  function emptyText() {
+    return !(filters.text || filters.type || filters.status || filters.flow || filters.tags.length || filters.roots) ?
+      [el("div", { class: "empty-title" }, NO_TASKS), el("div", { class: "empty-hint" }, NO_TASKS_HINT)] :
+      [NO_MATCHES, " ", clearButton(FOCUS_PREFIX + "clear-empty")];
+  }
+
+  function render(returningToTree) {
     const active = groups.contains(root.ownerDocument.activeElement) ? root.ownerDocument.activeElement.dataset.focus : null;
     const idCol = maxIdWidth(loaded.rows);
     if (idCol) panel.style.setProperty("--id-col", idCol);
@@ -178,8 +177,29 @@ export function mountTasks(ui, root, route) {
     const lastLoaded = loaded.rows.length ? loaded.rows.at(-1).project : null;
     let matches = 0;
     expandedByProject.clear();
+    for (const { project, rows } of projects) {
+      if (!rows.length) continue;
+      const overrides = overridesByProject.get(project) ?? new Map();
+      overridesByProject.set(project, overrides);
+      expandedByProject.set(project, expandedBranches(rows, project, filters, { remembered, overrides, saved: saved[project] ?? {} }));
+    }
+    remembered = null;
     const collapsed = collapsesReadErrors(projects);
     treeErrors.replaceChildren(...(collapsed ? projectReadErrors(ui.readErrors, projects, () => projects) : []));
+    const swim = ui.taskView.mode === "swimlanes";
+    const more = loaded.cursor !== null;
+    if (!swim && ui.taskView.mode !== "tree") {
+      if (!collapsed) {
+        for (const entry of projects.filter(entry => entry.error)) {
+          const { project } = entry;
+          treeErrors.append(groupHead(project, ui.projects.name(project), el("span", { class: "disc leaf", "aria-hidden": "true" }, "!"),
+            el("span", { class: "workspace-group-count", "data-error": "true" }, "Unreadable"), openProject(project)),
+            el("div", { class: "workspace-read-error" }, projectReadErrors(ui.readErrors, [entry], () => projects)));
+        }
+      }
+      controls.renderFlat(groups, footer, projects.flatMap(entry => entry.rows), selection, more, emptyText);
+      return;
+    }
     const parts = projects.flatMap((entry, index) => {
       const { project, rows } = entry;
       if (!rows.length && (!entry.error || collapsed)) return [];
@@ -187,37 +207,42 @@ export function mountTasks(ui, root, route) {
       const count = filters.text.trim() ? rows.length : rows.filter((row) => !row.context).length;
       const warning = entry.error && !collapsed
         ? el("div", { class: "workspace-read-error" }, projectReadErrors(ui.readErrors, [entry], () => projects)) : null;
-      if (!rows.length) return [el("section", { class: "workspace-task-group", "data-project": project, "aria-label": name },
-        groupHead(project, name, el("span", { class: "disc leaf", "aria-hidden": "true" }, "!"),
-          el("span", { class: "workspace-group-count", "data-error": "true" }, "Unreadable"), openProject(project)),
-        warning)];
+      if (!rows.length) {
+        const head = groupHead(project, name, el("span", { class: "disc leaf", "aria-hidden": "true" }, "!"),
+          el("span", { class: "workspace-group-count", "data-error": "true" }, "Unreadable"), openProject(project));
+        if (swim) return [{ project, name, rows, header: () => head, warning }];
+        return [el("section", { class: "workspace-task-group", "data-project": project, "aria-label": name }, head, warning)];
+      }
 
       matches += count;
-      const overrides = overridesByProject.get(project) ?? new Map();
-      overridesByProject.set(project, overrides);
-      const expanded = expandedBranches(rows, project, filters, { remembered, overrides, saved: saved[project] ?? {} });
-      expandedByProject.set(project, expanded);
+      const expanded = expandedByProject.get(project);
+      function header(body, label) {
+        const toggle = groupToggle(project, name, body.id, body);
+        showGroup(toggle, name, body, collapsedGroups.has(project));
+        return groupHead(project, name, toggle, el("span", { class: "workspace-group-count" }, label), openProject(project));
+      }
+      if (swim) return [{ project, name, rows, header, warning }];
       const treeEl = el("div", { class: "tree", role: "tree", id: GROUP_ID_PREFIX + index, "aria-label": name + " tasks" },
         treeRows(ui, rows.map((row) => ({
           ...row, has_children: !filters.roots && row.has_children, parent: filters.roots ? null : row.parent,
         })), {
           project, expanded, selection: selection && selection.project === project ? selection.id : null,
+          returningToTree: returningToTree && !collapsedGroups.has(project),
           phone: phoneTags(win).matches,
           tagFilterOpen: controls.tagFilterOpen,
           onTagClick: controls.onTagClick,
           onActivate: (row, action) => onActivate(project, expanded, row, action),
         }));
-      const toggle = groupToggle(project, name, treeEl.id, treeEl);
-      showGroup(toggle, name, treeEl, collapsedGroups.has(project));
       const incomplete = loaded.cursor !== null && (filters.roots || project === lastLoaded);
       return [el("section", { class: "workspace-task-group", "data-project": project, "aria-label": name },
-        groupHead(project, name, toggle, el("span", { class: "workspace-group-count" }, groupCountText(filters, count, incomplete)),
-          openProject(project)), warning, treeEl)];
+        header(treeEl, groupCountText(filters, count, incomplete)), warning, treeEl)];
     });
-    const more = loaded.cursor !== null;
+    if (swim) {
+      controls.board.render(groups, footer, parts, selection, more, emptyText);
+      return;
+    }
     if (!matches && !more) {
-      parts.push(el("div", { class: "empty-tree" }, !(filters.text || filters.type || filters.status || filters.flow || filters.tags.length || filters.roots) ?
-        [el("div", { class: "empty-title" }, NO_TASKS), el("div", { class: "empty-hint" }, NO_TASKS_HINT)] : [NO_MATCHES, " ", clearButton(FOCUS_PREFIX + "clear-empty")]));
+      parts.push(el("div", { class: "empty-tree" }, emptyText()));
     }
     groups.replaceChildren(...parts);
     footer.hidden = !more && !matches;
@@ -234,11 +259,11 @@ export function mountTasks(ui, root, route) {
     remembered = forcedOpen(filters) ? null : memory?.expanded ?? null;
     if (!typing) selection = memory?.selection ?? null;
     overridesByProject.clear();
-  }, (loaded, change) => {
-    const rows = taskRows(loaded.items);
-    projects = groupProjects(change.overview.status.projects, loaded.unavailable, rows);
-    render({ rows, cursor: loaded.cursor });
-    remembered = null;
+  }, (page, change) => {
+    const rows = taskRows(page.items);
+    projects = groupProjects(change.overview.status.projects, page.unavailable, rows);
+    loaded = { rows, cursor: page.cursor };
+    render(false);
   });
 }
 

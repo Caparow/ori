@@ -447,6 +447,67 @@ export function childProgress({ child_done: done, child_total: total }) {
     el("progress", { value: done, max: total, "aria-label": "Closed subtasks" }), label);
 }
 
+export function flowHints(group, itemSelector, focusSelector, tagFilterOpen) {
+  const hint = el("div", { class: "flow-hint", popover: "auto", role: "tooltip" });
+  const hide = () => { if (hint.matches(":popover-open")) hint.hidePopover(); };
+  let hovering = false;
+  function describe(item, hover) {
+    hovering = hover;
+    const button = item.querySelector(".flow-info");
+    hide();
+    hint.textContent = button.getAttribute("aria-label");
+    button.after(hint);
+    hint.showPopover({ source: button });
+    positionFlowHint(hint, false);
+    hint.scrollTop = 0;
+  }
+  group.addEventListener("focusin", (event) => {
+    if (event.target.matches(focusSelector + ":focus-visible") && !tagFilterOpen()) describe(event.target.closest(itemSelector), false);
+  });
+  group.addEventListener("focusout", hide);
+  group.addEventListener("pointerover", (event) => {
+    const button = event.target.closest(".flow-info");
+    if (event.pointerType === "mouse" && button && !button.contains(event.relatedTarget) && !tagFilterOpen() &&
+      !(button === hint.previousElementSibling && hint.matches(":popover-open"))) describe(button.closest(itemSelector), true);
+  });
+  group.addEventListener("pointerout", (event) => {
+    if (event.pointerType !== "mouse" || !hovering || !hint.matches(":popover-open")) return;
+    const button = hint.previousElementSibling;
+    const inside = target => hint.contains(target) || button.contains(target);
+    if (inside(event.target) && !inside(event.relatedTarget)) hide();
+  });
+  hint.addEventListener("mousedown", event => event.preventDefault());
+  return { hint, describe, hide };
+}
+
+function placeCardHint(hint, card) {
+  const viewport = hint.ownerDocument.documentElement;
+  const box = card.getBoundingClientRect();
+  const margin = 8;
+  const room = viewport.clientHeight - margin;
+  const right = viewport.clientWidth - margin;
+  hint.style.maxHeight = "";
+  hint.style.maxWidth = "";
+  const below = room - box.bottom;
+  const above = box.top - margin;
+  const horizontal = Math.max(box.left - margin, right - box.right);
+  let left = Math.min(box.left, right - hint.offsetWidth);
+  let y;
+  if (Math.max(above, below) < hint.offsetHeight && horizontal >= hint.offsetWidth) {
+    left = right - box.right >= hint.offsetWidth ? box.right : box.left - hint.offsetWidth;
+    hint.style.maxHeight = Math.max(0, room - margin) + "px";
+    y = Math.min(box.top, room - hint.offsetHeight);
+  } else {
+    const anchor = Math.max(above, below) < hint.offsetHeight ? card.querySelector(".swim-card-open,.task-table-open").getBoundingClientRect() : box;
+    const space = room - anchor.bottom;
+    const up = space < hint.offsetHeight && anchor.top - margin > space;
+    hint.style.maxHeight = Math.max(0, up ? anchor.top - margin : space) + "px";
+    y = up ? anchor.top - hint.offsetHeight : anchor.bottom;
+  }
+  hint.style.left = Math.max(margin, left) + "px";
+  hint.style.top = Math.max(margin, y) + "px";
+}
+
 export function positionFlowHint(hint, scrolling) {
   const button = hint.previousElementSibling;
   const bounds = button.getBoundingClientRect();
@@ -458,6 +519,8 @@ export function positionFlowHint(hint, scrolling) {
     return;
   }
   hint.dataset.anchor = anchor;
+  const card = button.closest(".swim-card,.task-table-main");
+  if (card) return placeCardHint(hint, card);
   const margin = 8;
   const roomBelow = doc.documentElement.clientHeight - bounds.bottom;
   hint.style.maxHeight = Math.max(0, Math.max(roomBelow, bounds.top) - margin) + "px";

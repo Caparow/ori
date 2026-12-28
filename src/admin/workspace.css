@@ -8,6 +8,7 @@
 .workspace-task-filters .link-btn{min-height:var(--ctrl-h);padding:0 6px;border-radius:var(--r-sm)}
 .workspace-task-filters .link-btn[hidden]{display:none}
 .workspace-tasks-panel .panel{overflow:hidden}
+.workspace-tasks-panel .panel:has(.swim-panel,.task-table-panel){overflow:clip}
 .workspace-task-group+.workspace-task-group{border-top:1px solid var(--line)}
 .workspace-group-head{--head-band:35px;display:flex;align-items:flex-start;gap:8px;min-height:calc(var(--head-band) + 1px);padding:0 12px;border-bottom:1px solid transparent;background:var(--tree-head);font-size:var(--text-detail)}
 .workspace-group-head:has(+ :not([hidden])){border-bottom-color:var(--tree-sep)}

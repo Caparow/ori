@@ -35,9 +35,9 @@ from support.rpc import client, post
 
 ADMIN = Path(__file__).resolve().parents[1] / "src/admin"
 # Plan 3.5: /admin/portal.css concatenates these files in this order.
-CSS_ORDER = ("tokens", "base", "shell", "tree", "project", "needs", "workspace", "decision", "timeline", "dialog",
+CSS_ORDER = ("tokens", "base", "shell", "tree", "task_table", "swimlanes", "project", "needs", "workspace", "decision", "timeline", "dialog",
              "forms", "files", "search")
-MODULES = ("app", "commands", "api", "dom", "rail", "tree", "project", "decision", "needs", "workspace", "timeline",
+MODULES = ("app", "commands", "api", "dom", "rail", "tree", "task_items", "task_table", "swimlanes", "project", "decision", "needs", "workspace", "timeline",
            "task", "forms", "files", "search", "refresh", "paging", "read_errors", "shell", "tags", "layers",
            "live", "router", "decision_card")
 # Plan 3.3 import graph; vocabulary is the daemon's /admin/vocabulary.js.
@@ -48,7 +48,10 @@ IMPORTS = {
     "api": {"../../api/browser.mjs"},
     "dom": set(),
     "rail": {"dom", "timeline"},
-    "tree": {"tags", "dom", "paging"},
+    "tree": {"tags", "dom", "paging", "swimlanes", "task_table"},
+    "task_items": {"dom"},
+    "task_table": {"dom", "task_items"},
+    "swimlanes": {"dom", "task_items"},
     "project": {"dom", "read_errors", "rail", "tree", "timeline", "decision", "files"},
     "decision": {"dom", "read_errors", "paging", "decision_card"},
     "needs": {"dom", "paging", "read_errors", "decision_card", "rail"},
@@ -108,7 +111,7 @@ HOMES = {
                                      ".decision-conflict", ".decision-disclosure", ".decision-entry", ".decision-errors",
                                      ".decision-form", ".decision-head", ".decision-history", ".decision-open",
                                      ".decision-state", ".decision-unsent", ".opt", ".opt-state", ".opts")},
-    ".disc": "tree",
+    ".disc": "tree", ".flow-info": "tree", ".flow-hint": "tree",
     ".search-input-wrap": "search",
     ".metric": "needs", ".metrics": "needs",
     ".toast": "shell",

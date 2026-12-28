@@ -155,6 +155,7 @@ export function boot(window) {
   const ui = {
     api,
     vocabulary,
+    taskView: { mode: "tree" },
     clock,
     storage,
     readErrors: Object.freeze({ storage, name, toast, refresh: refreshAll, refocus: refocusReadErrors }),
@@ -799,14 +800,14 @@ export function createShellRefresh(window, state, shell) {
     }
     if (restore.heading) focusHeading(window.document);
     if (restore.focus === null) return;
+    let target;
     for (const region of [byId("top"), byId("sidebar"), byId("main")]) {
-      const target = [...region.querySelectorAll("[data-focus]")].find((e) => e.getAttribute("data-focus") === restore.focus &&
+      target = [...region.querySelectorAll("[data-focus]")].find((e) => e.getAttribute("data-focus") === restore.focus &&
         e.checkVisibility());
-      if (target) {
-        target.focus({ preventScroll: true });
-        return;
-      }
+      if (target) break;
     }
+    if (state.mounted.view.restoreFocus?.(restore.focus, target)) return;
+    if (target) target.focus({ preventScroll: true });
   }
 
   /**

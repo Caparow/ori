@@ -227,6 +227,10 @@ a.btn:hover{text-decoration:none}
 .tree-tools input{font-size:var(--text-sm)}
 .tree-tools .ctrl-select{max-width:116px;padding-inline:8px 23px}
 .tree-tools .seg button{padding-inline:9px}
+.tree-tools .task-view{margin-inline-start:auto;flex-wrap:wrap}
+@container tree (max-width:340px){
+  .tree-tools .task-view button{padding-inline:6px;min-width:var(--ctrl-h-touch);justify-content:center}
+}
 .tree-tools .filter-chip{border-radius:var(--r-md)}
 .tree-tools .tag-filter{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 @media (max-width:520px){

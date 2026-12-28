@@ -734,6 +734,7 @@ async function coveredText(kind) {
     assert(!await visible(BODY + " .task-pin"));
     await contains(TASK + " .task-evidence", "Evidence Report");
   } else {
+    await contains(TASK + " [data-note]", message);
     await type(input, message);
     const calls = await captureRequests(() => named(BODY, "Add note"));
     const repeated = calls.filter(r => r.url.endsWith(methodPath("task_note")));

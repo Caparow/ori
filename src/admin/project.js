@@ -194,6 +194,7 @@ export function mountProject(ui, root, route) {
 
   return {
     shortcut: (key) => state.part?.shortcut?.(key),
+    restoreFocus: (key, target) => state.part?.restoreFocus?.(key, target),
     update(next) {
       if (next.tab !== state.route.tab) return false;
       updateName();
