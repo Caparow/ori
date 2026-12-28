@@ -2,6 +2,7 @@
 
 export * as taskadd from './taskadd/index';
 export * as taskarchive from './taskarchive/index';
+export * as taskdelete from './taskdelete/index';
 export * as taskhistory from './taskhistory/index';
 export * as tasklink from './tasklink/index';
 export * as tasklinks from './tasklinks/index';
@@ -16,3 +17,4 @@ export * as taskshow from './taskshow/index';
 export * as tasktags from './tasktags/index';
 export * as taskunlink from './taskunlink/index';
 export * as taskupdate from './taskupdate/index';
+export * as taskupdatebulk from './taskupdatebulk/index';

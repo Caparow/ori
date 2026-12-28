@@ -259,6 +259,62 @@
           }
         }
       },
+      "ori_api_ArtifactTarget" : {
+        "type" : "object",
+        "required" : [
+          "name",
+          "ifRevision"
+        ],
+        "properties" : {
+          "task" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "ifRevision" : {
+            "type" : "string",
+            "format" : "int64"
+          }
+        }
+      },
+      "ori_api_ArtifactUpdate" : {
+        "type" : "object",
+        "required" : [
+          "name",
+          "ifRevision",
+          "newName"
+        ],
+        "properties" : {
+          "task" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "ifRevision" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "newName" : {
+            "type" : "string"
+          }
+        }
+      },
       "ori_api_ArtifactVersion" : {
         "type" : "object",
         "required" : [
@@ -4681,6 +4737,22 @@
           }
         }
       },
+      "ori_api_TaskTarget" : {
+        "type" : "object",
+        "required" : [
+          "task",
+          "ifRevision"
+        ],
+        "properties" : {
+          "task" : {
+            "type" : "string"
+          },
+          "ifRevision" : {
+            "type" : "string",
+            "format" : "int64"
+          }
+        }
+      },
       "ori_api_TextChange" : {
         "type" : "object",
         "properties" : {
@@ -5220,6 +5292,111 @@
           }
         }
       },
+      "ori_api_ArtifactService_artifactDelete_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_ArtifactService_artifactDelete_in" : {
+        "type" : "object",
+        "required" : [
+          "author",
+          "dryRun",
+          "items",
+          "keepCurrent",
+          "project"
+        ],
+        "properties" : {
+          "author" : {
+            "$ref" : "#/components/schemas/ori_api_Author"
+          },
+          "dryRun" : {
+            "type" : "boolean"
+          },
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_ArtifactTarget"
+            }
+          },
+          "keepCurrent" : {
+            "type" : "boolean"
+          },
+          "project" : {
+            "type" : "string"
+          },
+          "requestKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "snapshot" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
+      "ori_api_ArtifactService_artifactDelete_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "dryRun",
+          "tasks",
+          "artifacts",
+          "versions",
+          "cleanupPending"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "dryRun" : {
+            "type" : "boolean"
+          },
+          "tasks" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "artifacts" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "versions" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "snapshot" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "cleanupPending" : {
+            "type" : "boolean"
+          }
+        }
+      },
       "ori_api_ArtifactService_artifactLink_err" : {
         "type" : "object",
         "required" : [
@@ -5352,6 +5529,16 @@
           },
           "project" : {
             "type" : "string"
+          },
+          "retired" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           },
           "task" : {
             "oneOf" : [
@@ -5671,6 +5858,65 @@
                 "type" : "null"
               }
             ]
+          }
+        }
+      },
+      "ori_api_ArtifactService_artifactUpdate_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_ArtifactService_artifactUpdate_in" : {
+        "type" : "object",
+        "required" : [
+          "author",
+          "items",
+          "project"
+        ],
+        "properties" : {
+          "author" : {
+            "$ref" : "#/components/schemas/ori_api_Author"
+          },
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_ArtifactUpdate"
+            }
+          },
+          "project" : {
+            "type" : "string"
+          },
+          "requestKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
+      "ori_api_ArtifactService_artifactUpdate_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "updated"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "updated" : {
+            "type" : "string",
+            "format" : "int64"
           }
         }
       },
@@ -8418,6 +8664,117 @@
           }
         }
       },
+      "ori_api_TaskService_taskDelete_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_TaskService_taskDelete_in" : {
+        "type" : "object",
+        "required" : [
+          "author",
+          "dryRun",
+          "items",
+          "project"
+        ],
+        "properties" : {
+          "author" : {
+            "$ref" : "#/components/schemas/ori_api_Author"
+          },
+          "dryRun" : {
+            "type" : "boolean"
+          },
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_TaskTarget"
+            }
+          },
+          "project" : {
+            "type" : "string"
+          },
+          "recursive" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "requestKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "snapshot" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
+      "ori_api_TaskService_taskDelete_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "dryRun",
+          "tasks",
+          "artifacts",
+          "versions",
+          "cleanupPending"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "dryRun" : {
+            "type" : "boolean"
+          },
+          "tasks" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "artifacts" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "versions" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "snapshot" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "cleanupPending" : {
+            "type" : "boolean"
+          }
+        }
+      },
       "ori_api_TaskService_taskHistory_err" : {
         "type" : "object",
         "required" : [
@@ -10146,6 +10503,131 @@
         "properties" : {
           "task" : {
             "$ref" : "#/components/schemas/ori_api_TaskReceipt"
+          }
+        }
+      },
+      "ori_api_TaskService_taskUpdateBulk_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_TaskService_taskUpdateBulk_in" : {
+        "type" : "object",
+        "required" : [
+          "author",
+          "items",
+          "project"
+        ],
+        "properties" : {
+          "addTags" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "type" : "string"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "assignee" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "author" : {
+            "$ref" : "#/components/schemas/ori_api_Author"
+          },
+          "disposition" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_TaskTarget"
+            }
+          },
+          "project" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "removeTags" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "type" : "string"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "requestKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "status" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
+      "ori_api_TaskService_taskUpdateBulk_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "updated"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "updated" : {
+            "type" : "string",
+            "format" : "int64"
           }
         }
       }

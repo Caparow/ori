@@ -233,7 +233,11 @@ impl Ledger {
                 work::transfer::validate_destination(&tx, args)?;
                 tx.commit()?;
 
-                work::transfer::objects(&source, &target, &staged)?;
+                let _publication = work::transfer::objects(&source, &target, &staged)?;
+                #[cfg(test)]
+                if let Some(action) = self.after_copy.lock().unwrap().take() {
+                    action(self, dst)?;
+                }
                 for (conn, project) in if src < dst {
                     [(&mut a, src), (&mut b, dst)]
                 } else {

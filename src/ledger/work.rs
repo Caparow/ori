@@ -1,3 +1,4 @@
+pub(super) mod batch;
 pub(super) mod decisions;
 pub(super) mod evidence;
 pub(super) mod flow;

@@ -7,14 +7,15 @@ macro_rules! declare {
             ProjectService { projectAdd, projectRemove, projectResolve, projectList, projectStatus }
             ActivityService { recap, timeline }
             TaskService {
-                taskAdd, taskShow, taskList, taskProjects, taskTags, taskUpdate, taskNote, taskLog, taskHistory,
+                taskAdd, taskShow, taskList, taskProjects, taskTags, taskUpdate, taskUpdateBulk,
+                taskDelete, taskNote, taskLog, taskHistory,
                 taskMove, taskArchive, taskReopen, taskLink, taskUnlink, taskLinks, taskRead
             }
             DecisionService { taskAnswer, taskDecisions }
             SearchService { searchQuery, searchRead }
             ArtifactService {
-                artifactAdd, artifactLink, artifactShow, artifactList, artifactRead,
-                artifactRemove, artifactUploadBegin, artifactUploadChunk,
+                artifactAdd, artifactLink, artifactUpdate, artifactList, artifactShow, artifactRead,
+                artifactDelete, artifactRemove, artifactUploadBegin, artifactUploadChunk,
                 artifactUploadStatus, artifactUploadFinish
             }
             FlowService {

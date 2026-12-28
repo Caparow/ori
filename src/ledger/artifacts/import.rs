@@ -25,6 +25,7 @@ pub(in crate::ledger) struct Imported {
 impl ImportFiles {
     pub(in crate::ledger) fn open(base: &Path) -> Result<Self> {
         let files = Files::open(base, true)?;
+        files.root.lock_shared()?;
         let stage = directory(&files.root, ".staging", true)?;
         Ok(Self { files, stage })
     }

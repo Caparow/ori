@@ -33,6 +33,7 @@ impl Field {
             Bool => json!({"type":"boolean"}),
             Range(min, max) => json!({"type":"integer","minimum":min,"maximum":max}),
             List => json!({"type":"array","items":{"type":"string"}}),
+            Records(fields) => json!({"type":"array","items":Self::object_schema(fields)}),
             EnumList(v) => json!({"type":"array","items":{"enum":v}}),
             Enum(v) => json!({"enum":v}),
             Answer => {
@@ -119,6 +120,16 @@ impl Output {
             Project => &[("project", "string"), ("key", "string")],
             Resolution => &[("registered", "boolean")],
             Projects => &[("projects", "array")],
+            Updated => &[("project", "string"), ("updated", "integer")],
+            Deletion => &[
+                ("project", "string"),
+                ("dry_run", "boolean"),
+                ("tasks", "integer"),
+                ("artifacts", "integer"),
+                ("versions", "integer"),
+                ("snapshot", "string"),
+                ("cleanup_pending", "boolean"),
+            ],
             Dashboard => &[
                 ("counts", "object"),
                 ("counts_complete", "boolean"),
@@ -214,6 +225,15 @@ impl Output {
             }
             Projects if name == "task_projects" => &["projects", "unavailable"],
             Projects => &["projects"],
+            Updated => &["project", "updated"],
+            Deletion => &[
+                "project",
+                "dry_run",
+                "tasks",
+                "artifacts",
+                "versions",
+                "cleanup_pending",
+            ],
             Dashboard => &[
                 "counts",
                 "counts_complete",
@@ -503,15 +523,13 @@ impl Output {
     }
 }
 
-impl Operation {
-    pub fn input_schema(&self) -> Map<String, Value> {
-        let props: Map<_, _> = self
-            .fields
+impl Field {
+    fn object_schema(fields: &[Field]) -> Value {
+        let props: Map<_, _> = fields
             .iter()
             .map(|f| (f.name.into(), f.property()))
             .collect();
-        let required = self
-            .fields
+        let required = fields
             .iter()
             .filter(|f| f.required)
             .map(|f| f.name)
@@ -519,6 +537,24 @@ impl Operation {
         let mut input = json!({"type":"object","properties":props,"additionalProperties":false});
         if !required.is_empty() {
             input["required"] = json!(required);
+        }
+        input
+    }
+}
+
+impl Operation {
+    pub fn input_schema(&self) -> Map<String, Value> {
+        let mut input = Field::object_schema(self.fields);
+        if self.name == "task_update_bulk" {
+            input["anyOf"] = json!([{"required":["add_tags"]},{"required":["remove_tags"]},{"required":["assignee"]},{"required":["status"]}]);
+            input["dependentRequired"] = json!({"reason":["status"]});
+            input["if"] = json!({"required":["disposition"]});
+            input["then"] =
+                json!({"required":["status"],"properties":{"status":{"const":"closed"}}});
+        }
+        if self.has("dry_run") {
+            input["if"] = json!({"required":["dry_run"],"properties":{"dry_run":{"const":true}}});
+            input["then"] = json!({"properties":{"snapshot":false,"request_key":false}});
         }
         if self.has("all") {
             input["oneOf"] = json!([{"required":["project"]},{"required":["all"],"properties":{"all":{"const":true}}}]);

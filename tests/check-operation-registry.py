@@ -41,7 +41,7 @@ def check_source_contract():
 
 def schema(binary, tools):
     assert "task_reconcile" not in tools
-    assert len(tools) == 48
+    assert len(tools) == 52
     for name in ("task_list", "search_query"):
         assert "conflicted" not in tools[name]["inputSchema"]["properties"]
     assert subprocess.run([binary, "task", "reconcile", "--help"], capture_output=True, timeout=15).returncode
@@ -70,13 +70,36 @@ def schema(binary, tools):
     task_receipts = 2_226  # Nine fields on seven task writes.
     child_progress = 195  # Task summaries in task_list, project_status and priority_items.
     task_read_fields = 111  # Project, task ID and byte positions.
+    cleanup = 8_264  # Four batch operations and artifact_list.retired.
     assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
                             + flow_outputs + artifact_outputs + navigation_and_detail
                             + portal_read_fields + recap_tool + branch_counts
                             + search_hit_flow_fields + search_hit_disposition + task_tags + ergonomics
                             + status_and_file_contract + paged_lists + attention_and_words + daemon_read_fields
                             + flow_list_unavailable + answer_truncated
-                            + task_receipts + child_progress + task_read_fields), len(encoded)
+                            + task_receipts + child_progress + task_read_fields + cleanup), len(encoded)
+    assert tools["artifact_list"]["inputSchema"]["properties"]["retired"]["type"] == "boolean"
+    for name in ("task_update_bulk", "task_delete", "artifact_update", "artifact_delete"):
+        tool = tools[name]
+        schema = tool["inputSchema"]
+        assert set(schema["required"]) == {"author", "project", "items"}
+        items = schema["properties"]["items"]
+        assert items["type"] == "array" and items["minItems"] == 1
+        row = items["items"]
+        assert row["type"] == "object" and not row["additionalProperties"]
+        required = {"task", "if_revision"} if name.startswith("task_") else {"name", "if_revision"}
+        if name == "artifact_update":
+            required.add("new_name")
+        assert set(row["required"]) == required
+        assert set(row["properties"]) == required | {"task"}
+        revision = row["properties"]["if_revision"]
+        assert (revision["type"], revision["minimum"], revision["maximum"]) == ("integer", 0, 2**63 - 1)
+        result = tool["outputSchema"]
+        if name.endswith("_delete"):
+            assert set(result["required"]) == {"project","dry_run","tasks","artifacts","versions","cleanup_pending"}
+            assert result["properties"]["snapshot"]["type"] == "string"
+        else:
+            assert set(result["required"]) == {"project","updated"}
     hit = tools["search_query"]["outputSchema"]["properties"]["items"]["items"]["properties"]
     assert hit["ancestors"]["items"]["required"] == ["id", "title"]
     assert hit["ancestors_omitted"]["type"] == "integer"
@@ -200,6 +223,7 @@ def schema(binary, tools):
             "flow_pass_assert_idle","artifact_upload_status","artifact_list","artifact_show","artifact_read",
         }), name
         assert t["annotations"]["destructiveHint"] == (name in {
+            "task_update_bulk", "task_delete", "artifact_update", "artifact_delete",
             "project_remove", "task_update", "task_answer", "task_move", "task_archive", "task_reopen",
             "task_unlink", "artifact_add", "artifact_upload_finish",
             "artifact_link", "artifact_remove", "flow_start", "flow_pause", "flow_await",
@@ -218,7 +242,7 @@ def schema(binary, tools):
             if k=="author": expected=["--owner","--author","--session"]
             elif k=="relation": expected=["--relation","--blocks","--duplicates","--relates"]
             elif k=="state" and name=="task_decisions": expected=["--state","--open","--answered","--any"]
-            elif k in ("options","targets","tags","add_tags","remove_tags"): expected=[flag[:-1]]
+            elif k in ("options","targets","tags","add_tags","remove_tags","items"): expected=[flag[:-1]]
             else: expected=[flag]
             assert set(expected) <= flags,(name,k,expected,help_text)
             if k=="cursor":assert v.get("type")=="string",(name,k,v)

@@ -1,6 +1,52 @@
-use crate::operations::{Kind, Operation};
+use crate::error::OriError;
+use crate::operations::{Field, Kind, Operation};
 use crate::services::camel;
+use ori_api::ori::api::{Author, TextChange};
 use serde_json::{Map, Value, json};
+
+// Baboon ignores unknown keys. A misspelled owner would select a project file.
+pub(super) fn check_fields(fields: &[Field], input: &Value, path: &str) -> Result<(), OriError> {
+    let Some(object) = input.as_object() else {
+        return Ok(());
+    };
+    let unknown = |field: &str| {
+        OriError::invalid_input(
+            format!("unknown field {path}.{field}"),
+            "Use the camelCase fields from the generated service input.",
+        )
+    };
+    for (key, value) in object {
+        let field = fields
+            .iter()
+            .find(|f| camel(f.name) == *key)
+            .ok_or_else(|| unknown(key))?;
+        let shape = match field.kind {
+            Kind::Records(nested) => {
+                if let Some(items) = value.as_array() {
+                    for (i, item) in items.iter().enumerate() {
+                        check_fields(nested, item, &format!("{path}.{key}[{i}]"))?;
+                    }
+                }
+                continue;
+            }
+            Kind::Author => Author {
+                kind: String::new(),
+                agent: None,
+                session: None,
+            }
+            .to_json_value(),
+            _ if field.is_text_change() => TextChange { value: None }.to_json_value(),
+            _ => continue,
+        }
+        .expect("generated record shape");
+        if let Some(record) = value.as_object()
+            && let Some(extra) = record.keys().find(|name| shape.get(name).is_none())
+        {
+            return Err(unknown(&format!("{key}.{extra}")));
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn camel_keys(value: Value) -> Value {
     match value {
@@ -30,15 +76,24 @@ fn number(v: &Value) -> Value {
         .into()
 }
 
-pub(super) fn arguments(op: &Operation, mut input: Value) -> Map<String, Value> {
+pub(super) fn arguments(op: &Operation, input: Value) -> Map<String, Value> {
+    project_fields(op.fields, input)
+}
+
+fn project_fields(fields: &[Field], mut input: Value) -> Map<String, Value> {
     let mut args = Map::new();
-    for field in op.fields {
+    for field in fields {
         let mut value = input[camel(field.name)].take();
         if value.is_null() {
             continue;
         }
         match field.kind {
             Kind::Range(_, _) => value = number(&value),
+            Kind::Records(fields) => {
+                for item in value.as_array_mut().expect("Baboon record list") {
+                    *item = Value::Object(project_fields(fields, item.take()));
+                }
+            }
             _ if field.is_text_change() => value = value["value"].take(),
             Kind::Author => value.as_object_mut().unwrap().retain(|_, v| !v.is_null()),
             Kind::Answer => {
@@ -173,6 +228,22 @@ pub(super) fn response(name: &str, mut value: Value) -> Value {
         _ => {}
     }
     camel_keys(value)
+}
+
+#[test]
+fn batch_targets_preserve_owners_and_integer_revisions() {
+    let op = crate::operations::lookup("artifact_update").unwrap();
+    let input = json!({"items":[
+        {"task":null,"name":"a","newName":"b","ifRevision":"9223372036854775807"},
+        {"task":"T","name":"a","newName":"b","ifRevision":"2"}
+    ]});
+    assert_eq!(
+        arguments(op, input)["items"],
+        json!([
+            {"name":"a","new_name":"b","if_revision":i64::MAX},
+            {"task":"T","name":"a","new_name":"b","if_revision":2}
+        ])
+    );
 }
 
 #[test]

@@ -178,7 +178,48 @@ def verify(call, invalid, cli, root):
     moved = guarded("task_move", author=OWNER, task=branch, to_project=str(beta), root=True, if_revision=show(branch)["revision"])
     assert call("task_show", project=str(beta), task=moved["id"])["title"] == "Transfer branch"
     invalid("task_show", "not_found", project=str(alpha), task=branch)
+    cleanup(on, cli, alpha)
 
+
+def cleanup(on, cli, project):
+    from support.harness import invoke
+
+    tasks = [on("task_add", type="task", title=title, author=OWNER)["id"] for title in ("Draft", "Notes")]
+    def targets():
+        return [dict(task=task, if_revision=on("task_show", task=task)["revision"]) for task in tasks]
+
+    def items(rows):
+        return [part for row in rows for part in ("--item", json.dumps(row))]
+
+    def run(*args):
+        return json.loads(invoke(cli, project, *args, "--json"))
+
+    assert on("task_update_bulk", items=targets(), assignee="Pat", author=AGENT)["updated"] == 2
+    assert run("task", "update-bulk", *items(targets()), "--assignee=", "--add-tag", "done",
+               "--status", "blocked", "--reason", "Waiting")["updated"] == 2
+    for task in tasks:
+        row = on("task_show", task=task)
+        assert row["assignee"] is None and row["tags"] == ["done"] and row["status"] == "blocked"
+        assert on("task_history", task=task)["events"][0]["description"] == "Waiting"
+    files = []
+    for owner in ({}, {"task": tasks[0]}):
+        source = dict(name="notes.txt", **owner)
+        first = on("artifact_add", **source, bytes_base64="YQ==", author=OWNER)
+        latest = on("artifact_add", **source, bytes_base64="Yg==", if_revision=first["revision"], author=OWNER)
+        files.append(dict(**source, if_revision=latest["revision"]))
+    assert run("artifact", "delete", *items(files), "--keep-current")["versions"] == 2
+    rename = [dict(**file, new_name="draft.txt") for file in files]
+    assert on("artifact_update", items=rename, author=AGENT)["updated"] == 2
+    retired = run("artifact", "list", "--retired")
+    assert any(item["name"] == "notes.txt" for item in retired["items"])
+    preview = run("artifact", "delete", *items(files), "--dry-run")
+    assert preview["dry_run"] and preview["artifacts"] == 2
+    result = on("artifact_delete", items=files, snapshot=preview["snapshot"], author=OWNER)
+    assert result["versions"] == 2 and not result["dry_run"]
+    selected = targets()
+    preview = on("task_delete", items=selected, author=OWNER, dry_run=True)
+    assert preview["tasks"] == 2 and preview["artifacts"] == 1
+    assert run("task", "delete", *items(selected), "--snapshot", preview["snapshot"])["tasks"] == 2
 
 
 def flows(on, invalid, guarded, project, task, other):

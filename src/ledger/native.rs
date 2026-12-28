@@ -1,3 +1,4 @@
+mod cleanup;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -27,7 +28,9 @@ impl Ledger {
             return self.move_project(project, dest, args);
         }
 
-        let mut result = if op.handler == Handler::Flows {
+        let mut result = if matches!(op.name, "task_delete" | "artifact_delete") {
+            cleanup::delete(self, project, op.name, args)?
+        } else if op.handler == Handler::Flows {
             self.project_flows(project, args)?
         } else if op.handler == Handler::ArtifactTransfer {
             let base = self.transfer_base(project)?;
@@ -35,6 +38,12 @@ impl Ledger {
         } else {
             let dispatch = |db: &Connection| -> Result<Value> {
                 let mut out = match op.handler {
+                    Handler::Work if op.name == "task_update_bulk" => {
+                        json!({"updated":work::batch::update(db, project, args)?})
+                    }
+                    Handler::Artifact if op.name == "artifact_update" => {
+                        json!({"updated":artifacts::cleanup::rename(db, project, args)?})
+                    }
                     Handler::Artifact => artifacts::call(
                         db,
                         &super::project_data(std::path::Path::new(project)),

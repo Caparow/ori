@@ -9,7 +9,7 @@ fn admission_requires_author_checks() -> Result<()> {
     let mut db = Connection::open(f.base.join("ledger.db"))?;
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        2
+        3
     );
     database::validate(&db, Role::Project)?;
     for table in ["work_events", "project_events"] {
@@ -78,7 +78,7 @@ fn event_tables_require_an_author() -> Result<()> {
 
 #[test]
 fn registration_rejects_unsupported_project_formats() -> Result<()> {
-    for version in [3, 5, 6] {
+    for version in [4, 5, 6] {
         let f = Fixture::new()?;
         let store = f.start()?;
         f.add(&store)?;
@@ -3404,7 +3404,7 @@ fn workspace_decisions_use_instants_instead_of_allocation_or_fraction_width() ->
     Ok(())
 }
 
-pub(crate) type AfterRead = Box<dyn FnOnce(&Ledger, &str) -> Result<()> + Send>;
+pub(crate) type ProjectAction = Box<dyn FnOnce(&Ledger, &str) -> Result<()> + Send>;
 
 #[test]
 fn workspace_transfer_between_participants_does_not_duplicate_or_omit_rows() -> Result<()> {
@@ -4356,7 +4356,65 @@ fn workspace_cursor_errors() -> Result<()> {
 }
 
 #[test]
+fn concurrent_first_reads_admit_consistent_project_formats() -> Result<()> {
+    const MAX_CHECKS: usize = 32;
+    let (f, store) = fixture_with_dirs(&[])?;
+    added(&store, &f.project, "Existing task")?;
+    drop(store);
+    let path = f.base.join(database::NAME);
+    let metadata = f.base.join("ledger.meta");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&metadata)?)?;
+    old["database_format"] = 2.into();
+    for live_wal in [false, true] {
+        let db = Connection::open(&path)?;
+        db.execute_batch("DROP TABLE artifact_reclamation; DROP INDEX artifact_versions_stored; PRAGMA user_version=2")?;
+        let _writer = live_wal.then_some(db);
+        fs::write(&metadata, old.to_string())?;
+        let store = f.start()?;
+        let ready = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| -> Result<()> {
+            let admission = scope.spawn(|| -> Result<()> {
+                ready.wait();
+                for _ in 0..MAX_CHECKS {
+                    if database::validate_path_migratable(&path, Role::Project)? == 3 {
+                        break;
+                    }
+                }
+                Ok(())
+            });
+            let reader = scope.spawn(|| {
+                ready.wait();
+                task_count(&store, &f.project)
+            });
+            ready.wait();
+            for _ in 0..MAX_CHECKS {
+                if store
+                    .current_registration(&f.project, &f.base, None)?
+                    .is_some()
+                {
+                    break;
+                }
+            }
+            admission.join().unwrap()?;
+            assert_eq!(reader.join().unwrap()?, 1);
+            Ok(())
+        })?;
+        assert_eq!(database::validate_path_migratable(&path, Role::Project)?, 3);
+    }
+    Ok(())
+}
+
+#[test]
 fn upgrade_recovers_only_recognized_v1_metadata_publications() -> Result<()> {
+    recover_previous_metadata(1)
+}
+
+#[test]
+fn upgrade_recovers_only_recognized_v2_metadata_publications() -> Result<()> {
+    recover_previous_metadata(2)
+}
+
+fn recover_previous_metadata(version: i64) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     for phase in ["before", "after", "missing", "foreign", "unknown"] {
         let f = Fixture::new()?;
@@ -4367,13 +4425,20 @@ fn upgrade_recovers_only_recognized_v1_metadata_publications() -> Result<()> {
         let path = f.base.join("ledger.db");
         let meta = f.base.join("ledger.meta");
         let db = Connection::open(&path)?;
-        db.execute_batch("DROP TABLE task_tags; PRAGMA user_version=1")?;
+        db.execute_batch("DROP TABLE artifact_reclamation; DROP INDEX artifact_versions_stored")?;
+        if version == 1 {
+            db.execute_batch("DROP TABLE task_tags")?;
+        }
+        db.pragma_update(None, "user_version", version)?;
         let token: String = db.query_row("SELECT token FROM project_state", [], |r| r.get(0))?;
         drop(db);
         let dir = f.base.join(format!(".ori-ledger-meta-{token}"));
         fs::create_dir(&dir)?;
         let document = fs::read_to_string(&meta)?
-            .replace("\"database_format\":2", "\"database_format\":1")
+            .replace(
+                "\"database_format\":3",
+                &format!("\"database_format\":{version}"),
+            )
             .replace(env!("CARGO_PKG_VERSION"), "0.2.0");
         let prior = document.replace("0.2.0", "0.1.0");
         fs::write(&meta, &prior)?;
@@ -4407,13 +4472,13 @@ fn upgrade_recovers_only_recognized_v1_metadata_publications() -> Result<()> {
             assert_eq!(
                 Connection::open(&path)?
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-                1
+                version
             );
         } else {
             assert_eq!(task_count(&store, &f.project)?, 1);
             assert!(!dir.exists());
             let healed: serde_json::Value = serde_json::from_slice(&fs::read(&meta)?)?;
-            assert_eq!(healed["database_format"], 2);
+            assert_eq!(healed["database_format"], 3);
             assert_eq!(healed["ori_version"], env!("CARGO_PKG_VERSION"));
         }
     }
@@ -4434,6 +4499,7 @@ fn task_tags_migrate_on_open_and_heal_metadata() -> Result<()> {
         let meta = f.base.join("ledger.meta");
         let db = Connection::open(&path)?;
         let generation = database::project_generation(&db)?;
+        db.execute_batch("DROP TABLE artifact_reclamation; DROP INDEX artifact_versions_stored")?;
         db.pragma_update(None, "user_version", 1)?;
         assert!(database::validate_path_migratable(&path, Role::Project).is_err());
         db.execute_batch("DROP TABLE task_tags")?;
@@ -4449,12 +4515,12 @@ fn task_tags_migrate_on_open_and_heal_metadata() -> Result<()> {
             assert_eq!(database::project_generation(&db)?, generation);
             assert_eq!(
                 db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-                2
+                3
             );
             assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'corpus_tag_%'",[],|r|r.get::<_,i64>(0))?,3);
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&fs::read(&meta)?)?["database_format"],
-                2
+                3
             );
         }
         if !populated {
@@ -5074,7 +5140,8 @@ fn tag_migration_rolls_back_on_trigger_conflict() -> Result<()> {
     let mut db = Connection::open(f.base.join("ledger.db"))?;
     let generation = database::project_generation(&db)?;
     db.execute_batch(
-        "DROP TABLE task_tags; PRAGMA user_version=1;
+        "DROP TABLE artifact_reclamation; DROP INDEX artifact_versions_stored;
+        DROP TABLE task_tags; PRAGMA user_version=1;
         CREATE TRIGGER corpus_tag_UPDATE AFTER UPDATE ON work_nodes BEGIN SELECT 1; END;",
     )?;
     let tx = db.transaction()?;

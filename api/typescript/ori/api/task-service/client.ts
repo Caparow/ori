@@ -3,6 +3,8 @@ import {In as taskadd_In, In_JsonCodec as taskadd_In_JsonCodec, In_UEBACodec as 
 import {Out as taskadd_Out, Out_JsonCodec as taskadd_Out_JsonCodec, Out_UEBACodec as taskadd_Out_UEBACodec} from './taskadd/out'
 import {In as taskarchive_In, In_JsonCodec as taskarchive_In_JsonCodec, In_UEBACodec as taskarchive_In_UEBACodec} from './taskarchive/in'
 import {Out as taskarchive_Out, Out_JsonCodec as taskarchive_Out_JsonCodec, Out_UEBACodec as taskarchive_Out_UEBACodec} from './taskarchive/out'
+import {In as taskdelete_In, In_JsonCodec as taskdelete_In_JsonCodec, In_UEBACodec as taskdelete_In_UEBACodec} from './taskdelete/in'
+import {Out as taskdelete_Out, Out_JsonCodec as taskdelete_Out_JsonCodec, Out_UEBACodec as taskdelete_Out_UEBACodec} from './taskdelete/out'
 import {In as taskhistory_In, In_JsonCodec as taskhistory_In_JsonCodec, In_UEBACodec as taskhistory_In_UEBACodec} from './taskhistory/in'
 import {Out as taskhistory_Out, Out_JsonCodec as taskhistory_Out_JsonCodec, Out_UEBACodec as taskhistory_Out_UEBACodec} from './taskhistory/out'
 import {In as tasklink_In, In_JsonCodec as tasklink_In_JsonCodec, In_UEBACodec as tasklink_In_UEBACodec} from './tasklink/in'
@@ -31,6 +33,8 @@ import {In as taskunlink_In, In_JsonCodec as taskunlink_In_JsonCodec, In_UEBACod
 import {Out as taskunlink_Out, Out_JsonCodec as taskunlink_Out_JsonCodec, Out_UEBACodec as taskunlink_Out_UEBACodec} from './taskunlink/out'
 import {In as taskupdate_In, In_JsonCodec as taskupdate_In_JsonCodec, In_UEBACodec as taskupdate_In_UEBACodec} from './taskupdate/in'
 import {Out as taskupdate_Out, Out_JsonCodec as taskupdate_Out_JsonCodec, Out_UEBACodec as taskupdate_Out_UEBACodec} from './taskupdate/out'
+import {In as taskupdatebulk_In, In_JsonCodec as taskupdatebulk_In_JsonCodec, In_UEBACodec as taskupdatebulk_In_UEBACodec} from './taskupdatebulk/in'
+import {Out as taskupdatebulk_Out, Out_JsonCodec as taskupdatebulk_Out_JsonCodec, Out_UEBACodec as taskupdatebulk_Out_UEBACodec} from './taskupdatebulk/out'
 
 export class TaskServiceClient {
     private readonly transportUeba: (service: string, method: string, data: Uint8Array) => Promise<Uint8Array>
@@ -117,6 +121,32 @@ export class TaskServiceClient {
         const encoded = JSON.stringify(taskupdate_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
         const resp = await this.transportJson("TaskService", "taskUpdate", encoded);
         return taskupdate_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as taskupdate_Out;
+    }
+    
+    public async taskUpdateBulk(arg: taskupdatebulk_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<taskupdatebulk_Out> {
+        const writer = new BaboonBinWriter();
+        taskupdatebulk_In_UEBACodec.instance.encode(ctx, arg, writer);;
+        const resp = await this.transportUeba("TaskService", "taskUpdateBulk", writer.toBytes());
+        return taskupdatebulk_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
+    }
+    
+    public async taskUpdateBulkJson(arg: taskupdatebulk_In): Promise<taskupdatebulk_Out> {
+        const encoded = JSON.stringify(taskupdatebulk_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
+        const resp = await this.transportJson("TaskService", "taskUpdateBulk", encoded);
+        return taskupdatebulk_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as taskupdatebulk_Out;
+    }
+    
+    public async taskDelete(arg: taskdelete_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<taskdelete_Out> {
+        const writer = new BaboonBinWriter();
+        taskdelete_In_UEBACodec.instance.encode(ctx, arg, writer);;
+        const resp = await this.transportUeba("TaskService", "taskDelete", writer.toBytes());
+        return taskdelete_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
+    }
+    
+    public async taskDeleteJson(arg: taskdelete_In): Promise<taskdelete_Out> {
+        const encoded = JSON.stringify(taskdelete_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
+        const resp = await this.transportJson("TaskService", "taskDelete", encoded);
+        return taskdelete_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as taskdelete_Out;
     }
     
     public async taskNote(arg: tasknote_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<tasknote_Out> {

@@ -1,6 +1,6 @@
 use super::super::{
     reader::{Indexed, Reader},
-    source_read::Pin,
+    source_read::{Pin, PinSource},
 };
 use crate::search::{Highlight, Hit, HitDetails, SearchQuery};
 use anyhow::{Context, Result, ensure};
@@ -165,14 +165,15 @@ impl Source {
             source: self.id,
             span,
         }
-        .encode(
-            &self.project,
-            &self.epoch,
-            &self.part,
-            &self.revision,
-            &self.digest,
-            &self.fingerprint,
-        );
+        .encode(&PinSource {
+            project: &self.project,
+            task: self.task_id.as_deref(),
+            epoch: &self.epoch,
+            part: &self.part,
+            revision: &self.revision,
+            digest: &self.digest,
+            fingerprint: &self.fingerprint,
+        });
         let page = (!self.pages.is_empty()).then(|| self.pages.partition_point(|p| *p <= start));
         let semantic_only = via == ["semantic"];
         let details = q.verbose.then(|| {

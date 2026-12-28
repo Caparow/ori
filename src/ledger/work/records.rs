@@ -203,7 +203,7 @@ fn page<'a>(
         cursor,
     })
 }
-const STATUS_HISTORY: &str = "SELECT h.id,n.origin,json_object(
+const STATUS_HISTORY: &str = "SELECT h.id,coalesce(e.address,n.origin),json_object(
     'type','status','previous_status',h.previous_status,'new_status',h.new_status,
     'description',h.description,'recorded_at',h.recorded_at,
     'previous_disposition',json_extract(e.event,'$.previous_disposition'),

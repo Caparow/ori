@@ -6,6 +6,7 @@ pub struct In {
     pub direct: Option<bool>,
     pub limit: Option<i64>,
     pub project: String,
+    pub retired: Option<bool>,
     pub task: Option<String>,
 }
 
@@ -59,6 +60,10 @@ impl In {
             Some(v) => serde_json::Value::String(((*v)).to_string()),
         });
         obj.insert("project".to_string(), serde_json::to_value(&self.project).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+        obj.insert("retired".to_string(), match &self.retired {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
         obj.insert("task".to_string(), match &self.task {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
@@ -83,6 +88,10 @@ impl In {
                 Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "In")?),
             },
             project: serde_json::from_value::<String>(crate::baboon_runtime::json_tools::field(obj, "project", "In")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("In: {}", e)))?,
+            retired: match obj.get("retired") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<bool>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("In: {}", e)))?),
+            },
             task: match obj.get("task") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("In: {}", e)))?),
@@ -93,7 +102,7 @@ impl In {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for In {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        5
+        6
     }
 }
 
@@ -164,6 +173,22 @@ impl crate::baboon_runtime::BaboonBinEncode for In {
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.retired {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([2, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
                 match &value.task {
                 None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
                 Some(v) => {
@@ -202,6 +227,13 @@ impl crate::baboon_runtime::BaboonBinEncode for In {
                 }
             }
             value.project.encode_ueba(ctx, writer)?;
+            match &value.retired {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
             match &value.task {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
                 Some(v) => {
@@ -233,6 +265,10 @@ impl crate::baboon_runtime::BaboonBinDecode for In {
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
         };
         let project = crate::baboon_runtime::bin_tools::read_string(reader)?;
+        let retired = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_bool(reader)?) }
+        };
         let task = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
@@ -242,6 +278,7 @@ impl crate::baboon_runtime::BaboonBinDecode for In {
             direct,
             limit,
             project,
+            retired,
             task,
         })
     }

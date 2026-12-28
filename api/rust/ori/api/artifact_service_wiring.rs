@@ -123,6 +123,24 @@ pub async fn invoke_json_artifact_service<Rt: IBaboonServiceRt>(
                 }
             }).await
         }
+        "artifactUpdate" => {
+            let input: Result<crate::ori::api::artifactservice::artifactupdate::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+                .and_then(|parsed| <crate::ori::api::artifactservice::artifactupdate::input::In>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed).map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)) {
+                Ok(v) => rt.pure(v),
+                Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.artifact_update(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                match v.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact).map(|j| j.to_string()) {
+                    Ok(s) => rt.pure(s),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
         "artifactList" => {
             let input: Result<crate::ori::api::artifactservice::artifactlist::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
@@ -168,6 +186,24 @@ pub async fn invoke_json_artifact_service<Rt: IBaboonServiceRt>(
             };
             let output = rt.flat_map(input, |v| async move {
                 let call_result = impl_.artifact_read(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                match v.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact).map(|j| j.to_string()) {
+                    Ok(s) => rt.pure(s),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
+        "artifactDelete" => {
+            let input: Result<crate::ori::api::artifactservice::artifactdelete::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+                .and_then(|parsed| <crate::ori::api::artifactservice::artifactdelete::input::In>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed).map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)) {
+                Ok(v) => rt.pure(v),
+                Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.artifact_delete(v).await;
                 rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
             }).await;
             rt.flat_map(output, |v| async move {
@@ -327,6 +363,26 @@ pub async fn invoke_ueba_artifact_service<Rt: IBaboonServiceRt>(
                 }
             }).await
         }
+        "artifactUpdate" => {
+            let input: Result<crate::ori::api::artifactservice::artifactupdate::input::In, crate::baboon_service_wiring::BaboonWiringError> = {
+                let mut cursor = std::io::Cursor::new(data);
+                match BaboonBinDecode::decode_ueba(ctx, &mut cursor) {
+                    Ok(v) => rt.pure(v),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+                }
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.artifact_update(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                let mut out_buf = Vec::new();
+                match BaboonBinEncode::encode_ueba(&v, ctx, &mut out_buf) {
+                    Ok(()) => rt.pure(out_buf),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
         "artifactList" => {
             let input: Result<crate::ori::api::artifactservice::artifactlist::input::In, crate::baboon_service_wiring::BaboonWiringError> = {
                 let mut cursor = std::io::Cursor::new(data);
@@ -377,6 +433,26 @@ pub async fn invoke_ueba_artifact_service<Rt: IBaboonServiceRt>(
             };
             let output = rt.flat_map(input, |v| async move {
                 let call_result = impl_.artifact_read(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                let mut out_buf = Vec::new();
+                match BaboonBinEncode::encode_ueba(&v, ctx, &mut out_buf) {
+                    Ok(()) => rt.pure(out_buf),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
+        "artifactDelete" => {
+            let input: Result<crate::ori::api::artifactservice::artifactdelete::input::In, crate::baboon_service_wiring::BaboonWiringError> = {
+                let mut cursor = std::io::Cursor::new(data);
+                match BaboonBinDecode::decode_ueba(ctx, &mut cursor) {
+                    Ok(v) => rt.pure(v),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+                }
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.artifact_delete(v).await;
                 rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
             }).await;
             rt.flat_map(output, |v| async move {

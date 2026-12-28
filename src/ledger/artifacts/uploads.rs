@@ -15,7 +15,7 @@ pub(in crate::ledger) fn sweep_completed(db: &Connection, base: &Path) -> Result
     Ok(())
 }
 
-const SUPERSEDED: &str = "SELECT u.upload FROM artifact_uploads u
+pub(super) const SUPERSEDED: &str = "SELECT u.upload FROM artifact_uploads u
     LEFT JOIN artifact_names a ON a.owner=u.owner AND a.name=u.name
     LEFT JOIN artifact_move_ids m ON m.revision=a.revision
     WHERE u.finished IS NULL AND u.expected_revision>0

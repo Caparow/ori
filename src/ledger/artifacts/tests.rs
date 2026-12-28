@@ -2,11 +2,69 @@ use super::*;
 use crate::ledger::{Ledger, tests::registered_project};
 use std::{fs, io::Seek, os::unix::fs::symlink, sync::mpsc};
 
+#[test]
+fn discard_rejects_invalid_upload_handles() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let files = Files::open(&base, true)?;
+    files.stage(&crate::records::random_token(), true)?;
+    let sentinel = base.join("storage/sentinel");
+    fs::write(&sentinel, b"keep")?;
+    assert!(files.discard("../sentinel").is_err());
+    assert_eq!(fs::read(sentinel)?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn retired_list_groups_versions_before_paging() -> Result<()> {
+    let (_tmp, ledger, project) = registered_project("project")?;
+    let author = json!({"kind":"owner"});
+    let mut revisions = Vec::new();
+    for name in ["b", "a", "active"] {
+        let mut args = json!({"name":name,"location":"file","author":author});
+        let link = || ledger.native_call(&project, "artifact_link", &args);
+        args["if_revision"] = link()?["revision"].take();
+        if name == "active" {
+            continue;
+        }
+        args["if_revision"] =
+            ledger.native_call(&project, "artifact_link", &args)?["revision"].take();
+        revisions.push(args["if_revision"].clone());
+        ledger.native_call(&project, "artifact_remove", &args)?;
+    }
+    let list = |args: Value| {
+        ledger.read_native(&project, |db| {
+            call(db, Path::new(&project), &project, "artifact_list", &args)
+        })
+    };
+    let page = list(json!({"retired":true,"limit":1}))?;
+    let first = &page["items"][0];
+    assert_eq!(first["name"], "a");
+    assert_eq!(first["revision"], revisions[1]);
+    assert_eq!(first["version_count"], 2);
+    assert_eq!(first["author"], author);
+    assert!(first["recorded_at"].is_string());
+    let cursor = &page["next_cursor"];
+    assert!(cursor.is_object());
+    assert!(list(json!({"cursor":cursor})).is_err());
+    let second = list(json!({"retired":true,"cursor":cursor}))?;
+    assert_eq!(second["items"][0]["revision"], revisions[0]);
+    assert!(second["next_cursor"].is_null());
+    assert_eq!(
+        list(json!({"retired":false}))?["items"][0]["name"],
+        "active"
+    );
+    Ok(())
+}
+
 #[derive(PartialEq)]
 pub(super) enum SourceStep {
     Opened,
     Sized,
+    Indexed,
 }
+
+mod cleanup_tests;
 
 pub(in crate::ledger) struct SourceChange {
     step: SourceStep,

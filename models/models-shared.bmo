@@ -14,6 +14,24 @@ data TextChange {
   value: opt[str]
 }
 
+data TaskTarget {
+  task: str
+  ifRevision: i64
+}
+
+data ArtifactTarget {
+  task: opt[str]
+  name: str
+  ifRevision: i64
+}
+
+data ArtifactUpdate {
+  task: opt[str]
+  name: str
+  ifRevision: i64
+  newName: str
+}
+
 data Failure {
   code: str
   message: str

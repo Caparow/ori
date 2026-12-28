@@ -178,6 +178,12 @@ macro_rules! serve {
                             $(stringify!($method) => {
                                 use api::[<$service:lower>]::[<$method:lower>]::input::In;
                                 let input = match payload {
+                                    Payload::Json(bytes) if matches!(method, "taskUpdateBulk" | "taskDelete" | "artifactUpdate" | "artifactDelete") => {
+                                        let op = operations::lookup(stringify!([<$method:snake>])).expect("batch operation");
+                                        let raw = serde_json::from_slice(bytes).map_err(invalid)?;
+                                        projection::check_fields(op.fields, &raw, method).map_err(|e| refusal(e.into()))?;
+                                        In::from_json_value(raw).map_err(invalid)?
+                                    }
                                     Payload::Json(bytes) => In::from_json(std::str::from_utf8(bytes).map_err(invalid)?).map_err(invalid)?,
                                     Payload::Ueba(bytes) => decode_binary(bytes)?,
                                 };
@@ -224,6 +230,59 @@ impl Executor for TestExecutor {
             .execute_operation(op, args, &search)
             .map_err(OriError::classify)
     }
+}
+
+#[tokio::test]
+async fn unknown_batch_fields_never_reach_the_executor() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = TestExecutor {
+        ledger: std::sync::Arc::new(crate::ledger::Ledger::open(temp.path().join("registry"))?),
+        calls: Default::default(),
+    };
+    let services = Services::new(store.clone(), None);
+    let task = json!({"task":"APP-T-1","ifRevision":"7"});
+    let file = json!({"taskId":"APP-T-1","name":"proof","ifRevision":"7"});
+    for (service, method, mut request) in [
+        (
+            "ArtifactService",
+            "artifactDelete",
+            json!({"items":[file],"dryRun":false,"keepCurrent":false}),
+        ),
+        (
+            "ArtifactService",
+            "artifactUpdate",
+            json!({"items":[{"name":"a","newName":"b","ifRevision":"7","taskId":"APP-T-1"}]}),
+        ),
+        (
+            "TaskService",
+            "taskUpdateBulk",
+            json!({"items":[task],"assignee":{"text":"Pat"}}),
+        ),
+        (
+            "TaskService",
+            "taskDelete",
+            json!({"items":[task],"dryRun":false,"author":{"kind":"owner","sessionId":"s"}}),
+        ),
+        (
+            "TaskService",
+            "taskDelete",
+            json!({"items":[task],"dryRun":false,"dry_run":true}),
+        ),
+    ] {
+        request["project"] = json!(temp.path());
+        if request["author"].is_null() {
+            request["author"] = json!({"kind":"owner"});
+        }
+        let body = serde_json::to_vec(&request)?;
+        let reply = services.invoke(service, method, Payload::Json(&body)).await;
+        assert_eq!(
+            store.calls.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "{request}"
+        );
+        assert!(reply.is_err(), "{request}");
+    }
+    Ok(())
 }
 
 #[tokio::test]

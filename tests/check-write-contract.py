@@ -24,7 +24,7 @@ def raw(mcp, tool, project, **args):
 def contracts(cli, mcp, project):
     tools = {t["name"]: t["inputSchema"] for t in mcp.send("tools/list", {})["tools"]}
     writes = {name for name, schema in tools.items() if "author" in schema["properties"]}
-    assert len(writes) == 22
+    assert len(writes) == 26
     for name in sorted(writes):
         schema = tools[name]
         args = {}
@@ -32,11 +32,16 @@ def contracts(cli, mcp, project):
             if key in ("project", "author"):
                 continue
             field = schema["properties"][key]
+            if key == "items":
+                args[key] = [{k: 1 if k == "if_revision" else "probe" for k in field["items"]["required"]}]
+                continue
             args[key] = (field["enum"][0] if "enum" in field else
                          ["target"] if field.get("type") == "array" else
                          1 if field.get("type") == "integer" else "probe")
         if name == "artifact_add":
             args.update(name="example", bytes_base64="YQ==")
+        if name == "task_update_bulk":
+            args.update(assignee=None)
         for actor in ({}, {"author": {"kind": "agent", "agent": "probe"}}):
             result = raw(mcp, name, project, **args, **actor)
             assert result.get("code") == "invalid_argument" and "author" in result["message"], (name, result)
@@ -109,6 +114,8 @@ def pins(cli, mcp, project):
         ("flow_budget_adopt", dict(task=task, used=maximum + 1, author=owner)),
         ("artifact_upload_begin", dict(task=task, name="proof", if_revision=maximum + 1)),
         ("flow_budget_adopt", dict(task=task, used=0, cap=maximum + 1, author=owner)),
+        ("task_delete", dict(items=[dict(task=task, if_revision=maximum + 1)], author=owner)),
+        ("artifact_delete", dict(items=[dict(task=task, name="proof", if_revision=maximum + 1)], author=owner)),
     ):
         result = raw(mcp, name, project, **args)
         if result.get("code") != "invalid_argument":

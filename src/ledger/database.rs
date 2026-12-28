@@ -8,7 +8,9 @@ const WAL_HEADER_BYTES: u64 = 32;
 const HOME_ID: i64 = 0x4f524831;
 const HOME_FORMAT: i64 = 1;
 pub(super) const MIN_PROJECT_FORMAT: i64 = 1;
-pub(super) const PROJECT_FORMAT: i64 = 2;
+pub(super) const PROJECT_FORMAT: i64 = 3;
+const RECLAMATION: &str =
+    "CREATE TABLE artifact_reclamation(location TEXT PRIMARY KEY NOT NULL,digest TEXT)";
 pub(super) const PROJECT_ID: i64 = 0x4f525031;
 const REGISTRY: &str = "CREATE TABLE projects(project TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT 0); CREATE TABLE project_files(project TEXT PRIMARY KEY REFERENCES projects(project), identity TEXT NOT NULL)";
 pub(super) const PROJECT: &str = "CREATE TABLE project_state(project TEXT PRIMARY KEY,generation INTEGER NOT NULL CHECK(generation>=1),token TEXT NOT NULL)";
@@ -133,6 +135,17 @@ fn validate_admission(db: &Connection, role: Role, path: &str, migratable: bool)
         ensure!(
             tables == 10 + i64::from(has_tags) && has_tags == (version >= 2),
             "invalid_argument: unsupported project schema at {path}"
+        );
+        let queue: Option<String> = db
+            .query_row(
+                "SELECT sql FROM main.sqlite_schema WHERE name='artifact_reclamation'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        ensure!(
+            queue.as_deref() == (version >= 3).then_some(RECLAMATION),
+            "invalid_argument: unsupported project schema at {path}: artifact_reclamation"
         );
         if has_tags {
             let tags: bool = db.query_row(
@@ -303,7 +316,7 @@ fn verify_open_path(db: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_wal_header(db: &Connection, role: Role, path: &str, migratable: bool) -> Result<i64> {
+fn inspect_wal<T>(db: &Connection, inspect: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     use rusqlite::ffi;
     use std::ffi::{c_int, c_void};
     #[repr(C)]
@@ -368,7 +381,7 @@ fn validate_wal_header(db: &Connection, role: Role, path: &str, migratable: bool
         file,
         original: view.original,
     };
-    validate_admission(db, role, path, migratable)
+    inspect(db)
 }
 
 pub(super) fn validate_path_migratable(path: &Path, role: Role) -> Result<i64> {
@@ -378,6 +391,34 @@ pub(super) fn validate_path_migratable(path: &Path, role: Role) -> Result<i64> {
 }
 
 fn validate_guarded_path(path: &Path, role: Role, migratable: bool) -> Result<i64> {
+    inspect_guarded_path(path, |db| {
+        validate_admission(db, role, &path.display().to_string(), migratable)
+    })
+}
+
+pub(super) fn pending_reclamation(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM artifact_reclamation)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+// Probe without admitting the project. Only a pending queue warrants repair or a writer.
+pub(super) fn probe_reclamation(base: &Path) -> Result<bool> {
+    let directory = fs::File::open(base)?;
+    directory.try_lock()?;
+    let path = base.join(NAME);
+    inspect_guarded_path(&path, |db| {
+        let version = validate_header(db, Role::Project, &path.display().to_string(), true)?;
+        Ok(version == PROJECT_FORMAT && pending_reclamation(db)?)
+    })
+}
+
+fn inspect_guarded_path<T>(
+    path: &Path,
+    inspect: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
     let main = HeaderFile::inspect(path)?.context("database disappeared before validation")?;
     let wal = HeaderFile::inspect(&path.with_file_name("ledger.db-wal"))?;
     let shm = HeaderFile::inspect(&path.with_file_name("ledger.db-shm"))?;
@@ -419,11 +460,10 @@ fn validate_guarded_path(path: &Path, role: Role, migratable: bool) -> Result<i6
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?
     };
-    let label = path.display().to_string();
     let result = if has_wal && !private {
-        validate_wal_header(&db, role, &label, migratable)
+        inspect_wal(&db, inspect)
     } else {
-        validate_admission(&db, role, &label, migratable)
+        inspect(&db)
     };
     if !private {
         verify_open_path(&db, path)?;
@@ -528,6 +568,12 @@ pub(super) fn migrate_v1_to_v2(tx: &Connection) -> Result<()> {
     schema::init_tags(tx)?;
     schema::install_tag_triggers(tx)?;
     tx.pragma_update(None, "user_version", 2)?;
+    Ok(())
+}
+
+pub(super) fn init_reclamation(tx: &Connection) -> Result<()> {
+    tx.execute(RECLAMATION, [])?;
+    tx.execute("CREATE INDEX artifact_versions_stored ON artifact_versions(sha256,location) WHERE source='stored'", [])?;
     Ok(())
 }
 

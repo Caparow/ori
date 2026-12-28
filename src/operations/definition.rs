@@ -61,6 +61,7 @@ pub(crate) enum Kind {
     Range(u64, u64),
     Bool,
     List,
+    Records(&'static [Field]),
     EnumList(&'static [&'static str]),
     Author,
     Answer,
@@ -115,7 +116,7 @@ impl Field {
     pub fn flag(&self) -> String {
         let key = if matches!(
             self.name,
-            "options" | "targets" | "tags" | "add_tags" | "remove_tags"
+            "options" | "targets" | "tags" | "add_tags" | "remove_tags" | "items"
         ) {
             self.name.strip_suffix('s').unwrap_or(self.name)
         } else {
@@ -148,6 +149,8 @@ pub(crate) enum Output {
     Projects,
     Dashboard,
     Item,
+    Updated,
+    Deletion,
     Detail,
     Items,
     Tags,

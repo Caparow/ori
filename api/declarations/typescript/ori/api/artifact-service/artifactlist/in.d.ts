@@ -5,12 +5,14 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _direct;
     private readonly _limit;
     private readonly _project;
+    private readonly _retired;
     private readonly _task;
-    constructor(cursor: string | undefined, direct: boolean | undefined, limit: bigint | undefined, project: string, task: string | undefined);
+    constructor(cursor: string | undefined, direct: boolean | undefined, limit: bigint | undefined, project: string, retired: boolean | undefined, task: string | undefined);
     get cursor(): string | undefined;
     get direct(): boolean | undefined;
     get limit(): bigint | undefined;
     get project(): string;
+    get retired(): boolean | undefined;
     get task(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
@@ -18,6 +20,7 @@ export declare class In implements BaboonGeneratedLatest {
         direct?: boolean | undefined;
         limit?: bigint | undefined;
         project?: string;
+        retired?: boolean | undefined;
         task?: string | undefined;
     }): In;
     static fromPlain(obj: {
@@ -25,6 +28,7 @@ export declare class In implements BaboonGeneratedLatest {
         direct: boolean | undefined;
         limit: bigint | undefined;
         project: string;
+        retired: boolean | undefined;
         task: string | undefined;
     }): In;
     static readonly BaboonDomainVersion = "1.0.0";

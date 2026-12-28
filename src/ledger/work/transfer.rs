@@ -63,9 +63,14 @@ pub(in crate::ledger) fn source(db: &Connection, args: &Value) -> Result<Branch>
     })
 }
 
+pub(super) fn reset_selection(db: &Connection) -> Result<()> {
+    db.execute_batch("DROP TABLE IF EXISTS temp.moving_nodes; CREATE TEMP TABLE moving_nodes(id INTEGER PRIMARY KEY)")?;
+    Ok(())
+}
+
 fn select_subtree(db: &Connection, root: i64) -> Result<Vec<i64>> {
     let ids = subtree(db, root)?;
-    db.execute_batch("DROP TABLE IF EXISTS temp.moving_nodes; CREATE TEMP TABLE moving_nodes(id INTEGER PRIMARY KEY)")?;
+    reset_selection(db)?;
     for id in &ids {
         db.execute("INSERT INTO moving_nodes VALUES(?)", [id])?;
     }
@@ -81,7 +86,11 @@ pub(in crate::ledger) fn validate_destination(db: &Connection, args: &Value) -> 
     active(db, tasks::parent(db, args)?)
 }
 
-pub(in crate::ledger) fn objects(from: &Path, to: &Path, b: &Branch) -> Result<()> {
+pub(in crate::ledger) fn objects(
+    from: &Path,
+    to: &Path,
+    b: &Branch,
+) -> Result<Option<artifacts::import::ImportFiles>> {
     artifacts::copy_objects(from, to, &b.objects)
 }
 

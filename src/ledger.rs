@@ -93,7 +93,9 @@ pub struct Ledger {
     #[cfg(test)]
     source_change: std::sync::Mutex<Option<artifacts::tests::SourceChange>>,
     #[cfg(test)]
-    pub(crate) after_read: std::sync::Mutex<Option<tests::AfterRead>>,
+    pub(crate) after_read: std::sync::Mutex<Option<tests::ProjectAction>>,
+    #[cfg(test)]
+    after_copy: std::sync::Mutex<Option<tests::ProjectAction>>,
 }
 
 pub fn state_dir() -> Result<PathBuf> {
@@ -124,6 +126,7 @@ fn init_project(tx: &Connection, id: &str, key: Option<&str>) -> Result<()> {
     tx.execute_batch(&database::project_events())?;
     tx.execute_batch(database::PROJECT_IMPORT)?;
     artifacts::init(tx)?;
+    database::init_reclamation(tx)?;
     receipts::init(tx)?;
     work::init(tx)?;
     work::tasks::init(tx, id, key)?;
@@ -168,8 +171,13 @@ impl Ledger {
             source_change: Default::default(),
             #[cfg(test)]
             after_read: Default::default(),
+            #[cfg(test)]
+            after_copy: Default::default(),
         };
         ledger.recover_moves()?;
+        for project in ledger.projects()? {
+            ledger.recover_artifacts(&project);
+        }
         Ok(ledger)
     }
     fn home(&self, write: bool) -> Result<Connection> {
@@ -558,7 +566,35 @@ impl Ledger {
         self.register_project(root, None)
     }
     pub(crate) fn register_project(&self, root: &str, key: Option<&str>) -> Result<String> {
-        self.prepare_project(root, key, Registration::Explicit)
+        let project = self.prepare_project(root, key, Registration::Explicit)?;
+        self.recover_artifacts(&project);
+        Ok(project)
+    }
+    fn recover_artifacts(&self, project: &str) {
+        let pending = self.registration_path(project).and_then(|(id, base)| {
+            ensure!(id == project, "registered project path has been redirected");
+            database::probe_reclamation(&base)
+        });
+        match pending {
+            Ok(true) => {
+                self.drain_artifacts(project);
+            }
+            Ok(false) => (),
+            Err(error) => {
+                eprintln!("Cannot check pending artifact cleanup in {project}: {error:#}")
+            }
+        }
+    }
+    // A committed deletion remains successful even if the project goes offline before cleanup.
+    fn drain_artifacts(&self, project: &str) -> bool {
+        let base = project_data(Path::new(project));
+        match self.stage_native(project, |db| artifacts::cleanup::drain(db, &base)) {
+            Ok(pending) => pending,
+            Err(error) => {
+                eprintln!("Artifact cleanup pending in {project}: {error:#}");
+                true
+            }
+        }
     }
     fn repair_project(&self, id: &str) -> Result<()> {
         self.known(id)?;
@@ -661,16 +697,28 @@ impl Ledger {
             owner == id || minimum == 0,
             "cannot rebind a registered project"
         );
-        if migrate {
+        let migration_guard = if migrate {
+            // Admission checks the header and schema separately under this directory lock.
+            // Keep them and ledger.meta consistent for concurrent first reads.
+            let directory = physical_directory(&base)?;
+            directory.lock()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1 {
+            let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+            if version < database::PROJECT_FORMAT {
                 check_root()?;
-                meta.reconcile_v1(&tx)?;
-                database::migrate_v1_to_v2(&tx)?;
+                meta.reconcile_previous(&tx, version)?;
+                if version == 1 {
+                    database::migrate_v1_to_v2(&tx)?;
+                }
+                database::init_reclamation(&tx)?;
+                tx.pragma_update(None, "user_version", database::PROJECT_FORMAT)?;
             }
             database::validate(&tx, Role::Project)?;
             tx.commit()?;
-        }
+            Some(directory)
+        } else {
+            None
+        };
         if owner != id {
             artifacts::verify_objects(&db, &base)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -684,6 +732,7 @@ impl Ledger {
         artifacts::uploads::sweep_completed(&db, &base)?;
         check_root()?;
         meta.publish(&db)?;
+        drop(migration_guard);
         let generation = database::state(&db, &id)?.context("missing project identity")?;
         let mut home = self.home(true)?;
         let tx = home.transaction_with_behavior(TransactionBehavior::Immediate)?;

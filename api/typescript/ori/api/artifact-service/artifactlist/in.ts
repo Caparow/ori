@@ -6,13 +6,15 @@ export class In implements BaboonGeneratedLatest {
     private readonly _direct: boolean | undefined;
     private readonly _limit: bigint | undefined;
     private readonly _project: string;
+    private readonly _retired: boolean | undefined;
     private readonly _task: string | undefined;
 
-    constructor(cursor: string | undefined, direct: boolean | undefined, limit: bigint | undefined, project: string, task: string | undefined) {
+    constructor(cursor: string | undefined, direct: boolean | undefined, limit: bigint | undefined, project: string, retired: boolean | undefined, task: string | undefined) {
         this._cursor = cursor
         this._direct = direct
         this._limit = limit
         this._project = project
+        this._retired = retired
         this._task = task
     }
 
@@ -28,6 +30,9 @@ export class In implements BaboonGeneratedLatest {
     public get project(): string {
         return this._project;
     }
+    public get retired(): boolean | undefined {
+        return this._retired;
+    }
     public get task(): string | undefined {
         return this._task;
     }
@@ -38,26 +43,29 @@ export class In implements BaboonGeneratedLatest {
             direct: this._direct !== undefined ? this._direct : undefined,
             limit: this._limit !== undefined ? this._limit : undefined,
             project: this._project,
+            retired: this._retired !== undefined ? this._retired : undefined,
             task: this._task !== undefined ? this._task : undefined
         };
     }
 
-    public with(overrides: {cursor?: string | undefined; direct?: boolean | undefined; limit?: bigint | undefined; project?: string; task?: string | undefined}): In {
+    public with(overrides: {cursor?: string | undefined; direct?: boolean | undefined; limit?: bigint | undefined; project?: string; retired?: boolean | undefined; task?: string | undefined}): In {
         return new In(
             'cursor' in overrides ? overrides.cursor! : this._cursor,
             'direct' in overrides ? overrides.direct! : this._direct,
             'limit' in overrides ? overrides.limit! : this._limit,
             'project' in overrides ? overrides.project! : this._project,
+            'retired' in overrides ? overrides.retired! : this._retired,
             'task' in overrides ? overrides.task! : this._task
         );
     }
 
-    public static fromPlain(obj: {cursor: string | undefined; direct: boolean | undefined; limit: bigint | undefined; project: string; task: string | undefined}): In {
+    public static fromPlain(obj: {cursor: string | undefined; direct: boolean | undefined; limit: bigint | undefined; project: string; retired: boolean | undefined; task: string | undefined}): In {
         return new In(
             obj.cursor,
             obj.direct,
             obj.limit,
             obj.project,
+            obj.retired,
             obj.task
         );
     }
@@ -105,6 +113,7 @@ export class In_JsonCodec {
             "direct": value.direct === undefined ? null : value.direct,
             "limit": value.limit === undefined ? null : value.limit.toString(),
             "project": value.project,
+            "retired": value.retired === undefined ? null : value.retired,
             "task": value.task === undefined ? null : value.task,
         }
     }
@@ -119,6 +128,7 @@ export class In_JsonCodec {
             obj["direct"] === undefined || obj["direct"] === null ? undefined : obj["direct"] === undefined || obj["direct"] === null ? undefined : obj["direct"] as boolean,
             obj["limit"] === undefined || obj["limit"] === null ? undefined : obj["limit"] === undefined || obj["limit"] === null ? undefined : BaboonInt64.read(obj["limit"], "i64/u64"),
             obj["project"] as string,
+            obj["retired"] === undefined || obj["retired"] === null ? undefined : obj["retired"] === undefined || obj["retired"] === null ? undefined : obj["retired"] as boolean,
             obj["task"] === undefined || obj["task"] === null ? undefined : obj["task"] === undefined || obj["task"] === null ? undefined : obj["task"] as string,
         )
     }
@@ -214,6 +224,22 @@ export class In_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.retired === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeBool(buffer, value.retired);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([2, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 if (value.task === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
@@ -248,6 +274,12 @@ export class In_UEBACodec {
                 BinTools.writeI64(writer, value.limit);
             }
             BinTools.writeString(writer, value.project);
+            if (value.retired === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeBool(writer, value.retired);
+            }
             if (value.task === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -262,18 +294,20 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 5);
-        if (ctx.useIndices && indexCount !== 5) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 6);
+        if (ctx.useIndices && indexCount !== 6) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const cursor = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const direct = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const limit = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const project = BinTools.readString(reader);
+        const retired = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const task = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new In(
             cursor,
             direct,
             limit,
             project,
+            retired,
             task,
         );
     }

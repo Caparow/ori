@@ -7,6 +7,8 @@ import { Answer, Answer_JsonCodec, Answer_UEBACodec } from './Answer';
 import { ArchiveInfo, ArchiveInfo_JsonCodec, ArchiveInfo_UEBACodec } from './ArchiveInfo';
 import { Artifact, Artifact_JsonCodec, Artifact_UEBACodec } from './Artifact';
 import { ArtifactChange, ArtifactChange_JsonCodec, ArtifactChange_UEBACodec } from './ArtifactChange';
+import { ArtifactTarget, ArtifactTarget_JsonCodec, ArtifactTarget_UEBACodec } from './ArtifactTarget';
+import { ArtifactUpdate, ArtifactUpdate_JsonCodec, ArtifactUpdate_UEBACodec } from './ArtifactUpdate';
 import { ArtifactVersion, ArtifactVersion_JsonCodec, ArtifactVersion_UEBACodec } from './ArtifactVersion';
 import { AttentionItem, AttentionItem_JsonCodec, AttentionItem_UEBACodec } from './AttentionItem';
 import { Author, Author_JsonCodec, Author_UEBACodec } from './Author';
@@ -47,6 +49,7 @@ import { TaskPatch, TaskPatch_JsonCodec, TaskPatch_UEBACodec } from './TaskPatch
 import { TaskReceipt, TaskReceipt_JsonCodec, TaskReceipt_UEBACodec } from './TaskReceipt';
 import { TaskRef, TaskRef_JsonCodec, TaskRef_UEBACodec } from './TaskRef';
 import { TaskSummary, TaskSummary_JsonCodec, TaskSummary_UEBACodec } from './TaskSummary';
+import { TaskTarget, TaskTarget_JsonCodec, TaskTarget_UEBACodec } from './TaskTarget';
 import { TextChange, TextChange_JsonCodec, TextChange_UEBACodec } from './TextChange';
 import { UnavailableProject, UnavailableProject_JsonCodec, UnavailableProject_UEBACodec } from './UnavailableProject';
 import { UnavailableSource, UnavailableSource_JsonCodec, UnavailableSource_UEBACodec } from './UnavailableSource';
@@ -61,6 +64,9 @@ import { Out as ActivityserviceTimelineOut, Out_JsonCodec as ActivityserviceTime
 import { Err as ArtifactserviceArtifactaddErr, Err_JsonCodec as ArtifactserviceArtifactaddErr_JsonCodec, Err_UEBACodec as ArtifactserviceArtifactaddErr_UEBACodec } from './artifact-service/artifactadd/err';
 import { In as ArtifactserviceArtifactaddIn, In_JsonCodec as ArtifactserviceArtifactaddIn_JsonCodec, In_UEBACodec as ArtifactserviceArtifactaddIn_UEBACodec } from './artifact-service/artifactadd/in';
 import { Out as ArtifactserviceArtifactaddOut, Out_JsonCodec as ArtifactserviceArtifactaddOut_JsonCodec, Out_UEBACodec as ArtifactserviceArtifactaddOut_UEBACodec } from './artifact-service/artifactadd/out';
+import { Err as ArtifactserviceArtifactdeleteErr, Err_JsonCodec as ArtifactserviceArtifactdeleteErr_JsonCodec, Err_UEBACodec as ArtifactserviceArtifactdeleteErr_UEBACodec } from './artifact-service/artifactdelete/err';
+import { In as ArtifactserviceArtifactdeleteIn, In_JsonCodec as ArtifactserviceArtifactdeleteIn_JsonCodec, In_UEBACodec as ArtifactserviceArtifactdeleteIn_UEBACodec } from './artifact-service/artifactdelete/in';
+import { Out as ArtifactserviceArtifactdeleteOut, Out_JsonCodec as ArtifactserviceArtifactdeleteOut_JsonCodec, Out_UEBACodec as ArtifactserviceArtifactdeleteOut_UEBACodec } from './artifact-service/artifactdelete/out';
 import { Err as ArtifactserviceArtifactlinkErr, Err_JsonCodec as ArtifactserviceArtifactlinkErr_JsonCodec, Err_UEBACodec as ArtifactserviceArtifactlinkErr_UEBACodec } from './artifact-service/artifactlink/err';
 import { In as ArtifactserviceArtifactlinkIn, In_JsonCodec as ArtifactserviceArtifactlinkIn_JsonCodec, In_UEBACodec as ArtifactserviceArtifactlinkIn_UEBACodec } from './artifact-service/artifactlink/in';
 import { Out as ArtifactserviceArtifactlinkOut, Out_JsonCodec as ArtifactserviceArtifactlinkOut_JsonCodec, Out_UEBACodec as ArtifactserviceArtifactlinkOut_UEBACodec } from './artifact-service/artifactlink/out';
@@ -76,6 +82,9 @@ import { Out as ArtifactserviceArtifactremoveOut, Out_JsonCodec as Artifactservi
 import { Err as ArtifactserviceArtifactshowErr, Err_JsonCodec as ArtifactserviceArtifactshowErr_JsonCodec, Err_UEBACodec as ArtifactserviceArtifactshowErr_UEBACodec } from './artifact-service/artifactshow/err';
 import { In as ArtifactserviceArtifactshowIn, In_JsonCodec as ArtifactserviceArtifactshowIn_JsonCodec, In_UEBACodec as ArtifactserviceArtifactshowIn_UEBACodec } from './artifact-service/artifactshow/in';
 import { Out as ArtifactserviceArtifactshowOut, Out_JsonCodec as ArtifactserviceArtifactshowOut_JsonCodec, Out_UEBACodec as ArtifactserviceArtifactshowOut_UEBACodec } from './artifact-service/artifactshow/out';
+import { Err as ArtifactserviceArtifactupdateErr, Err_JsonCodec as ArtifactserviceArtifactupdateErr_JsonCodec, Err_UEBACodec as ArtifactserviceArtifactupdateErr_UEBACodec } from './artifact-service/artifactupdate/err';
+import { In as ArtifactserviceArtifactupdateIn, In_JsonCodec as ArtifactserviceArtifactupdateIn_JsonCodec, In_UEBACodec as ArtifactserviceArtifactupdateIn_UEBACodec } from './artifact-service/artifactupdate/in';
+import { Out as ArtifactserviceArtifactupdateOut, Out_JsonCodec as ArtifactserviceArtifactupdateOut_JsonCodec, Out_UEBACodec as ArtifactserviceArtifactupdateOut_UEBACodec } from './artifact-service/artifactupdate/out';
 import { Err as ArtifactserviceArtifactuploadbeginErr, Err_JsonCodec as ArtifactserviceArtifactuploadbeginErr_JsonCodec, Err_UEBACodec as ArtifactserviceArtifactuploadbeginErr_UEBACodec } from './artifact-service/artifactuploadbegin/err';
 import { In as ArtifactserviceArtifactuploadbeginIn, In_JsonCodec as ArtifactserviceArtifactuploadbeginIn_JsonCodec, In_UEBACodec as ArtifactserviceArtifactuploadbeginIn_UEBACodec } from './artifact-service/artifactuploadbegin/in';
 import { Out as ArtifactserviceArtifactuploadbeginOut, Out_JsonCodec as ArtifactserviceArtifactuploadbeginOut_JsonCodec, Out_UEBACodec as ArtifactserviceArtifactuploadbeginOut_UEBACodec } from './artifact-service/artifactuploadbegin/out';
@@ -163,6 +172,9 @@ import { Out as TaskserviceTaskaddOut, Out_JsonCodec as TaskserviceTaskaddOut_Js
 import { Err as TaskserviceTaskarchiveErr, Err_JsonCodec as TaskserviceTaskarchiveErr_JsonCodec, Err_UEBACodec as TaskserviceTaskarchiveErr_UEBACodec } from './task-service/taskarchive/err';
 import { In as TaskserviceTaskarchiveIn, In_JsonCodec as TaskserviceTaskarchiveIn_JsonCodec, In_UEBACodec as TaskserviceTaskarchiveIn_UEBACodec } from './task-service/taskarchive/in';
 import { Out as TaskserviceTaskarchiveOut, Out_JsonCodec as TaskserviceTaskarchiveOut_JsonCodec, Out_UEBACodec as TaskserviceTaskarchiveOut_UEBACodec } from './task-service/taskarchive/out';
+import { Err as TaskserviceTaskdeleteErr, Err_JsonCodec as TaskserviceTaskdeleteErr_JsonCodec, Err_UEBACodec as TaskserviceTaskdeleteErr_UEBACodec } from './task-service/taskdelete/err';
+import { In as TaskserviceTaskdeleteIn, In_JsonCodec as TaskserviceTaskdeleteIn_JsonCodec, In_UEBACodec as TaskserviceTaskdeleteIn_UEBACodec } from './task-service/taskdelete/in';
+import { Out as TaskserviceTaskdeleteOut, Out_JsonCodec as TaskserviceTaskdeleteOut_JsonCodec, Out_UEBACodec as TaskserviceTaskdeleteOut_UEBACodec } from './task-service/taskdelete/out';
 import { Err as TaskserviceTaskhistoryErr, Err_JsonCodec as TaskserviceTaskhistoryErr_JsonCodec, Err_UEBACodec as TaskserviceTaskhistoryErr_UEBACodec } from './task-service/taskhistory/err';
 import { In as TaskserviceTaskhistoryIn, In_JsonCodec as TaskserviceTaskhistoryIn_JsonCodec, In_UEBACodec as TaskserviceTaskhistoryIn_UEBACodec } from './task-service/taskhistory/in';
 import { Out as TaskserviceTaskhistoryOut, Out_JsonCodec as TaskserviceTaskhistoryOut_JsonCodec, Out_UEBACodec as TaskserviceTaskhistoryOut_UEBACodec } from './task-service/taskhistory/out';
@@ -205,6 +217,9 @@ import { Out as TaskserviceTaskunlinkOut, Out_JsonCodec as TaskserviceTaskunlink
 import { Err as TaskserviceTaskupdateErr, Err_JsonCodec as TaskserviceTaskupdateErr_JsonCodec, Err_UEBACodec as TaskserviceTaskupdateErr_UEBACodec } from './task-service/taskupdate/err';
 import { In as TaskserviceTaskupdateIn, In_JsonCodec as TaskserviceTaskupdateIn_JsonCodec, In_UEBACodec as TaskserviceTaskupdateIn_UEBACodec } from './task-service/taskupdate/in';
 import { Out as TaskserviceTaskupdateOut, Out_JsonCodec as TaskserviceTaskupdateOut_JsonCodec, Out_UEBACodec as TaskserviceTaskupdateOut_UEBACodec } from './task-service/taskupdate/out';
+import { Err as TaskserviceTaskupdatebulkErr, Err_JsonCodec as TaskserviceTaskupdatebulkErr_JsonCodec, Err_UEBACodec as TaskserviceTaskupdatebulkErr_UEBACodec } from './task-service/taskupdatebulk/err';
+import { In as TaskserviceTaskupdatebulkIn, In_JsonCodec as TaskserviceTaskupdatebulkIn_JsonCodec, In_UEBACodec as TaskserviceTaskupdatebulkIn_UEBACodec } from './task-service/taskupdatebulk/in';
+import { Out as TaskserviceTaskupdatebulkOut, Out_JsonCodec as TaskserviceTaskupdatebulkOut_JsonCodec, Out_UEBACodec as TaskserviceTaskupdatebulkOut_UEBACodec } from './task-service/taskupdatebulk/out';
 
 class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
     constructor() {
@@ -213,6 +228,8 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(ArchiveInfo_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArchiveInfo_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(Artifact_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => Artifact_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactChange_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactChange_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactTarget_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactTarget_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactUpdate_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactUpdate_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactVersion_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactVersion_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(AttentionItem_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => AttentionItem_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(Author_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => Author_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -253,6 +270,7 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(TaskReceipt_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskReceipt_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskRef_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskRef_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskSummary_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskSummary_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskTarget_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskTarget_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TextChange_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TextChange_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(UnavailableProject_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => UnavailableProject_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(UnavailableSource_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => UnavailableSource_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -267,6 +285,9 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(ArtifactserviceArtifactaddErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactaddErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactaddIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactaddIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactaddOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactaddOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactserviceArtifactdeleteErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactdeleteErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactserviceArtifactdeleteIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactdeleteIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactserviceArtifactdeleteOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactdeleteOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactlinkErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactlinkErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactlinkIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactlinkIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactlinkOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactlinkOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -282,6 +303,9 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(ArtifactserviceArtifactshowErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactshowErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactshowIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactshowIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactshowOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactshowOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactserviceArtifactupdateErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactupdateErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactserviceArtifactupdateIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactupdateIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(ArtifactserviceArtifactupdateOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactupdateOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactuploadbeginErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactuploadbeginErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactuploadbeginIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactuploadbeginIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(ArtifactserviceArtifactuploadbeginOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => ArtifactserviceArtifactuploadbeginOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -369,6 +393,9 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(TaskserviceTaskarchiveErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskarchiveErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskserviceTaskarchiveIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskarchiveIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskserviceTaskarchiveOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskarchiveOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskserviceTaskdeleteErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskdeleteErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskserviceTaskdeleteIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskdeleteIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskserviceTaskdeleteOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskdeleteOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskserviceTaskhistoryErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskhistoryErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskserviceTaskhistoryIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskhistoryIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskserviceTaskhistoryOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskhistoryOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -411,6 +438,9 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(TaskserviceTaskupdateErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskupdateErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskserviceTaskupdateIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskupdateIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskserviceTaskupdateOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskupdateOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskserviceTaskupdatebulkErr_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskupdatebulkErr_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskserviceTaskupdatebulkIn_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskupdatebulkIn_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskserviceTaskupdatebulkOut_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskserviceTaskupdatebulkOut_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
     }
 }
 
@@ -421,6 +451,8 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(ArchiveInfo_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArchiveInfo_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(Artifact_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => Artifact_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactChange_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactChange_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactTarget_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactTarget_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactUpdate_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactUpdate_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactVersion_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactVersion_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(AttentionItem_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => AttentionItem_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(Author_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => Author_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -461,6 +493,7 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(TaskReceipt_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskReceipt_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskRef_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskRef_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskSummary_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskSummary_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskTarget_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskTarget_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TextChange_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TextChange_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(UnavailableProject_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => UnavailableProject_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(UnavailableSource_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => UnavailableSource_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -475,6 +508,9 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(ArtifactserviceArtifactaddErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactaddErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactaddIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactaddIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactaddOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactaddOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactserviceArtifactdeleteErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactdeleteErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactserviceArtifactdeleteIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactdeleteIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactserviceArtifactdeleteOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactdeleteOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactlinkErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactlinkErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactlinkIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactlinkIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactlinkOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactlinkOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -490,6 +526,9 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(ArtifactserviceArtifactshowErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactshowErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactshowIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactshowIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactshowOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactshowOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactserviceArtifactupdateErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactupdateErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactserviceArtifactupdateIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactupdateIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(ArtifactserviceArtifactupdateOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactupdateOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactuploadbeginErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactuploadbeginErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactuploadbeginIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactuploadbeginIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(ArtifactserviceArtifactuploadbeginOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => ArtifactserviceArtifactuploadbeginOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -577,6 +616,9 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(TaskserviceTaskarchiveErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskarchiveErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskserviceTaskarchiveIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskarchiveIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskserviceTaskarchiveOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskarchiveOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskserviceTaskdeleteErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskdeleteErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskserviceTaskdeleteIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskdeleteIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskserviceTaskdeleteOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskdeleteOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskserviceTaskhistoryErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskhistoryErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskserviceTaskhistoryIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskhistoryIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskserviceTaskhistoryOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskhistoryOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -619,6 +661,9 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(TaskserviceTaskupdateErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskupdateErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskserviceTaskupdateIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskupdateIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskserviceTaskupdateOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskupdateOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskserviceTaskupdatebulkErr_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskupdatebulkErr_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskserviceTaskupdatebulkIn_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskupdatebulkIn_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskserviceTaskupdatebulkOut_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskserviceTaskupdatebulkOut_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
     }
 }
 
@@ -635,6 +680,8 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#Artifact": ['1.0.0'],
         "ori.api/:#ArtifactChange": ['1.0.0'],
         "ori.api/:#ArtifactService": ['1.0.0'],
+        "ori.api/:#ArtifactTarget": ['1.0.0'],
+        "ori.api/:#ArtifactUpdate": ['1.0.0'],
         "ori.api/:#ArtifactVersion": ['1.0.0'],
         "ori.api/:#AttentionItem": ['1.0.0'],
         "ori.api/:#Author": ['1.0.0'],
@@ -681,6 +728,7 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#TaskRef": ['1.0.0'],
         "ori.api/:#TaskService": ['1.0.0'],
         "ori.api/:#TaskSummary": ['1.0.0'],
+        "ori.api/:#TaskTarget": ['1.0.0'],
         "ori.api/:#TextChange": ['1.0.0'],
         "ori.api/:#UnavailableProject": ['1.0.0'],
         "ori.api/:#UnavailableSource": ['1.0.0'],
@@ -695,6 +743,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/ArtifactService/artifactAdd#err": ['1.0.0'],
         "ori.api/ArtifactService/artifactAdd#in": ['1.0.0'],
         "ori.api/ArtifactService/artifactAdd#out": ['1.0.0'],
+        "ori.api/ArtifactService/artifactDelete#err": ['1.0.0'],
+        "ori.api/ArtifactService/artifactDelete#in": ['1.0.0'],
+        "ori.api/ArtifactService/artifactDelete#out": ['1.0.0'],
         "ori.api/ArtifactService/artifactLink#err": ['1.0.0'],
         "ori.api/ArtifactService/artifactLink#in": ['1.0.0'],
         "ori.api/ArtifactService/artifactLink#out": ['1.0.0'],
@@ -710,6 +761,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/ArtifactService/artifactShow#err": ['1.0.0'],
         "ori.api/ArtifactService/artifactShow#in": ['1.0.0'],
         "ori.api/ArtifactService/artifactShow#out": ['1.0.0'],
+        "ori.api/ArtifactService/artifactUpdate#err": ['1.0.0'],
+        "ori.api/ArtifactService/artifactUpdate#in": ['1.0.0'],
+        "ori.api/ArtifactService/artifactUpdate#out": ['1.0.0'],
         "ori.api/ArtifactService/artifactUploadBegin#err": ['1.0.0'],
         "ori.api/ArtifactService/artifactUploadBegin#in": ['1.0.0'],
         "ori.api/ArtifactService/artifactUploadBegin#out": ['1.0.0'],
@@ -797,6 +851,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/TaskService/taskArchive#err": ['1.0.0'],
         "ori.api/TaskService/taskArchive#in": ['1.0.0'],
         "ori.api/TaskService/taskArchive#out": ['1.0.0'],
+        "ori.api/TaskService/taskDelete#err": ['1.0.0'],
+        "ori.api/TaskService/taskDelete#in": ['1.0.0'],
+        "ori.api/TaskService/taskDelete#out": ['1.0.0'],
         "ori.api/TaskService/taskHistory#err": ['1.0.0'],
         "ori.api/TaskService/taskHistory#in": ['1.0.0'],
         "ori.api/TaskService/taskHistory#out": ['1.0.0'],
@@ -839,6 +896,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/TaskService/taskUpdate#err": ['1.0.0'],
         "ori.api/TaskService/taskUpdate#in": ['1.0.0'],
         "ori.api/TaskService/taskUpdate#out": ['1.0.0'],
+        "ori.api/TaskService/taskUpdateBulk#err": ['1.0.0'],
+        "ori.api/TaskService/taskUpdateBulk#in": ['1.0.0'],
+        "ori.api/TaskService/taskUpdateBulk#out": ['1.0.0'],
         "ori.api/[ori.api/:#Answer]#Choice": ['1.0.0'],
         "ori.api/[ori.api/:#Answer]#Literal": ['1.0.0'],
         "ori.api/[ori.api/:#EventData]#Adoption": ['1.0.0'],
@@ -863,6 +923,8 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#Artifact": { '1.0.0': 'identical' },
         "ori.api/:#ArtifactChange": { '1.0.0': 'identical' },
         "ori.api/:#ArtifactService": { '1.0.0': 'identical' },
+        "ori.api/:#ArtifactTarget": { '1.0.0': 'identical' },
+        "ori.api/:#ArtifactUpdate": { '1.0.0': 'identical' },
         "ori.api/:#ArtifactVersion": { '1.0.0': 'identical' },
         "ori.api/:#AttentionItem": { '1.0.0': 'identical' },
         "ori.api/:#Author": { '1.0.0': 'identical' },
@@ -909,6 +971,7 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#TaskRef": { '1.0.0': 'identical' },
         "ori.api/:#TaskService": { '1.0.0': 'identical' },
         "ori.api/:#TaskSummary": { '1.0.0': 'identical' },
+        "ori.api/:#TaskTarget": { '1.0.0': 'identical' },
         "ori.api/:#TextChange": { '1.0.0': 'identical' },
         "ori.api/:#UnavailableProject": { '1.0.0': 'identical' },
         "ori.api/:#UnavailableSource": { '1.0.0': 'identical' },
@@ -923,6 +986,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/ArtifactService/artifactAdd#err": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactAdd#in": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactAdd#out": { '1.0.0': 'identical' },
+        "ori.api/ArtifactService/artifactDelete#err": { '1.0.0': 'identical' },
+        "ori.api/ArtifactService/artifactDelete#in": { '1.0.0': 'identical' },
+        "ori.api/ArtifactService/artifactDelete#out": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactLink#err": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactLink#in": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactLink#out": { '1.0.0': 'identical' },
@@ -938,6 +1004,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/ArtifactService/artifactShow#err": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactShow#in": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactShow#out": { '1.0.0': 'identical' },
+        "ori.api/ArtifactService/artifactUpdate#err": { '1.0.0': 'identical' },
+        "ori.api/ArtifactService/artifactUpdate#in": { '1.0.0': 'identical' },
+        "ori.api/ArtifactService/artifactUpdate#out": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactUploadBegin#err": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactUploadBegin#in": { '1.0.0': 'identical' },
         "ori.api/ArtifactService/artifactUploadBegin#out": { '1.0.0': 'identical' },
@@ -1025,6 +1094,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/TaskService/taskArchive#err": { '1.0.0': 'identical' },
         "ori.api/TaskService/taskArchive#in": { '1.0.0': 'identical' },
         "ori.api/TaskService/taskArchive#out": { '1.0.0': 'identical' },
+        "ori.api/TaskService/taskDelete#err": { '1.0.0': 'identical' },
+        "ori.api/TaskService/taskDelete#in": { '1.0.0': 'identical' },
+        "ori.api/TaskService/taskDelete#out": { '1.0.0': 'identical' },
         "ori.api/TaskService/taskHistory#err": { '1.0.0': 'identical' },
         "ori.api/TaskService/taskHistory#in": { '1.0.0': 'identical' },
         "ori.api/TaskService/taskHistory#out": { '1.0.0': 'identical' },
@@ -1067,6 +1139,9 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/TaskService/taskUpdate#err": { '1.0.0': 'identical' },
         "ori.api/TaskService/taskUpdate#in": { '1.0.0': 'identical' },
         "ori.api/TaskService/taskUpdate#out": { '1.0.0': 'identical' },
+        "ori.api/TaskService/taskUpdateBulk#err": { '1.0.0': 'identical' },
+        "ori.api/TaskService/taskUpdateBulk#in": { '1.0.0': 'identical' },
+        "ori.api/TaskService/taskUpdateBulk#out": { '1.0.0': 'identical' },
         "ori.api/[ori.api/:#Answer]#Choice": { '1.0.0': 'identical' },
         "ori.api/[ori.api/:#Answer]#Literal": { '1.0.0': 'identical' },
         "ori.api/[ori.api/:#EventData]#Adoption": { '1.0.0': 'identical' },

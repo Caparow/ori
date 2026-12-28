@@ -769,6 +769,24 @@ pub(crate) fn render(
         }
         Output::Dashboard => dashboard(out, value)?,
         Output::Item => task(out, value)?,
+        Output::Updated => fields(
+            out,
+            value,
+            &[("project", "Project"), ("updated", "Updated")],
+        )?,
+        Output::Deletion => fields(
+            out,
+            value,
+            &[
+                ("project", "Project"),
+                ("dry_run", "Dry run"),
+                ("tasks", "Tasks"),
+                ("artifacts", "Artifacts"),
+                ("versions", "Versions"),
+                ("snapshot", "Snapshot"),
+                ("cleanup_pending", "Cleanup pending"),
+            ],
+        )?,
         Output::Detail => {
             details(out, value)?;
             continuations(out, value, value, port)?;

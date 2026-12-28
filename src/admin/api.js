@@ -11,7 +11,8 @@ const DAEMON_UNREACHABLE_FIX = "Start it with ori serve; this page reconnects on
 /** The status of an error raised before any HTTP response exists. */
 const NO_RESPONSE_STATUS = 0;
 const WRITE_TOOLS = Object.freeze(["task_add", "task_update", "task_answer", "task_note", "task_log", "task_archive",
-  "task_move", "task_link", "task_unlink", "task_reopen", "project_add", "artifact_add", "artifact_remove"]);
+  "task_move", "task_link", "task_unlink", "task_reopen", "project_add", "artifact_add", "artifact_remove",
+  "task_update_bulk", "task_delete", "artifact_update", "artifact_delete"]);
 const INTERNAL = "internal";
 const SERVICE_UNAVAILABLE = 503;
 const NOT_FOUND = "not_found";
@@ -24,6 +25,7 @@ const WORKSPACE_READS = Object.freeze(["project_status", "flow_list", "task_list
 const TEXT_CHANGES = Object.freeze({
   taskAdd: "next assignee position prUrl",
   taskUpdate: "lens verdict revisionReviewed assignee next position prUrl",
+  taskUpdateBulk: "assignee",
   taskReopen: "next",
   flowPause: "next",
   flowAwait: "next",
@@ -69,6 +71,8 @@ function requestBody(method, args, In) {
       input.answer = typeof value === "string" ? { Literal: { text: value } } : { Choice: { option: value } };
     } else if (changes?.includes(field)) {
       input[field] = { value };
+    } else if (field === "items") {
+      input.items = value.map(item => Object.fromEntries(Object.entries(item).map(([key, field]) => [camel(key), field])));
     } else {
       input[field] = value;
     }

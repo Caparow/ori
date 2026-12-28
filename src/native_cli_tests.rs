@@ -9,6 +9,58 @@ fn command(args: &[&str]) -> Result<Native> {
 }
 
 #[test]
+fn repeated_items_preserve_revisions_and_owner_scope() -> Result<()> {
+    let task = r#"{"task":"A","if_revision":9007199254740993}"#;
+    let edit = command(&[
+        "task",
+        "update-bulk",
+        "--item",
+        task,
+        "--item",
+        r#"{"task":"B","if_revision":2}"#,
+        "--assignee=",
+        "--add-tag",
+        "red",
+    ])?;
+    assert_eq!(
+        edit.args["items"],
+        json!([
+            {"task":"A","if_revision":9007199254740993_i64}, {"task":"B","if_revision":2}
+        ])
+    );
+    assert_eq!(edit.args.get("assignee"), Some(&Value::Null));
+    assert_eq!(edit.args["add_tags"], json!(["red"]));
+    let delete = command(&[
+        "artifact",
+        "delete",
+        "--item",
+        r#"{"name":"file","if_revision":1}"#,
+        "--keep-current",
+        "--dry-run",
+    ])?;
+    assert_eq!(
+        delete.args["items"],
+        json!([{"name":"file","if_revision":1}])
+    );
+    assert_eq!(delete.args["keep_current"], true);
+    assert_eq!(delete.args["dry_run"], true);
+    for item in [
+        "{",
+        "[]",
+        "null",
+        r#"{"task":"A"}"#,
+        r#"{"task":"A","if_revision":"1"}"#,
+        r#"{"task":"A","if_revision":1,"name":"x"}"#,
+    ] {
+        assert!(
+            command(&["task", "delete", "--item", item]).is_err(),
+            "{item}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn save_uses_download_options() -> Result<()> {
     for field in ["--versions", "--limit=1", "--cursor=x"] {
         let Err(error) = command(&["artifact", "save", "plan", field]) else {

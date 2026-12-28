@@ -48,6 +48,7 @@ fn help(op: &Operation) -> String {
                 .join(" | "),
             Form::File => format!("FILE or {}", f.flag()),
             Form::Rest => format!("TARGET... or {}", f.flag()),
+            Form::Repeat if matches!(f.kind, Kind::Records(_)) => format!("{} JSON", f.flag()),
             _ => f.flag(),
         };
         let description = match f.name {
@@ -61,6 +62,9 @@ fn help(op: &Operation) -> String {
             }
             "project" => "Project directory or a subdirectory, relative or absolute.",
             "file" => "Local file to upload (or - for stdin).",
+            "assignee" if op.name == "task_update_bulk" => {
+                "Set the assignee or use --assignee= to clear it."
+            }
             "bytes_base64" if f.cli == Form::File => {
                 "FILE reads raw bytes from a local file or - for stdin. --bytes-base64 accepts encoded bytes."
             }
@@ -120,6 +124,8 @@ fn input(f: &Field, raw: &str, positional: bool) -> Result<Value> {
             raw.parse::<u64>()
                 .with_context(|| format!("{} expects a nonnegative integer", f.flag()))?
         ),
+        Kind::Records(_) => serde_json::from_str(raw)
+            .with_context(|| format!("{} expects a JSON object. {}", f.flag(), f.description))?,
         Kind::Answer
             if positional && !raw.is_empty() && raw.bytes().all(|c| c.is_ascii_digit()) =>
         {

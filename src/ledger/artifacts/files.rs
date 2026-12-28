@@ -57,12 +57,53 @@ pub(super) struct ManagedKey<'a> {
 impl<'a> ManagedKey<'a> {
     pub(super) fn parse(key: &'a str, digest: &'a str) -> Option<Self> {
         let filename = key.strip_prefix(&format!("storage/{digest}/"))?;
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return None;
+        }
+        label(filename).ok()?;
         Some(Self { digest, filename })
     }
 
     pub(super) fn open(&self, files: &Files) -> Result<File> {
         files.content(self.digest, self.filename)
     }
+
+    pub(super) fn remove(
+        &self,
+        files: &Files,
+        live: &std::collections::HashSet<(u64, u64)>,
+    ) -> Result<()> {
+        let dir = files.object_dir(self.digest, false)?;
+        match Files::open_content(&dir, self.filename) {
+            Ok(file) => {
+                let metadata = file.metadata()?;
+                if !live.contains(&(metadata.dev(), metadata.ino())) {
+                    unlink(&dir, self.filename)?;
+                }
+            }
+            Err(error)
+                if error.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) =>
+            {
+                dir.sync_all()?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+}
+
+fn unlink(dir: &File, name: &str) -> Result<()> {
+    match fs::unlinkat(dir, name, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => (),
+        Err(error) => return Err(error.into()),
+    }
+    // A previous unlink may have succeeded before directory sync failed.
+    dir.sync_all()?;
+    Ok(())
 }
 
 pub(in crate::ledger) struct Files {
@@ -75,11 +116,15 @@ impl Files {
         let root = directory(&base, "storage", create)?;
         Ok(Self { root })
     }
-    pub(in crate::ledger) fn stage(&self, id: &str, create: bool) -> Result<File> {
+    fn validate_handle(id: &str) -> Result<()> {
         ensure!(
             id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()),
             "invalid_argument: invalid upload handle"
         );
+        Ok(())
+    }
+    pub(in crate::ledger) fn stage(&self, id: &str, create: bool) -> Result<File> {
+        Self::validate_handle(id)?;
         let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         if create {
             flags |= OFlags::CREATE | OFlags::EXCL;
@@ -155,13 +200,9 @@ impl Files {
         }
     }
     pub(in crate::ledger) fn discard(&self, id: &str) -> Result<()> {
+        Self::validate_handle(id)?;
         let stage = directory(&self.root, ".staging", false)?;
-        match fs::unlinkat(&stage, id, AtFlags::empty()) {
-            Ok(()) => stage.sync_all()?,
-            Err(e) if e == rustix::io::Errno::NOENT => (),
-            Err(e) => return Err(e.into()),
-        }
-        Ok(())
+        unlink(&stage, id)
     }
     fn object_dir(&self, digest: &str, create: bool) -> Result<File> {
         ensure!(
@@ -172,10 +213,13 @@ impl Files {
     }
     pub(super) fn content(&self, digest: &str, filename: &str) -> Result<File> {
         let dir = self.object_dir(digest, false)?;
+        Self::open_content(&dir, filename)
+    }
+    fn open_content(dir: &File, filename: &str) -> Result<File> {
         let file: File = fs::openat(
-            &dir,
+            dir,
             label(filename)?,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         )?
         .into();

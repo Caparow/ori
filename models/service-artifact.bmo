@@ -92,12 +92,27 @@ root service ArtifactService {
     data err { error: Failure }
   )
 
+  def artifactUpdate (
+    data in {
+      author: Author
+      items: lst[ArtifactUpdate]
+      project: str
+      requestKey: opt[str]
+    }
+    data out {
+      project: str
+      updated: i64
+    }
+    data err { error: Failure }
+  )
+
   def artifactList (
     data in {
       cursor: opt[str]
       direct: opt[bit]
       limit: opt[i64]
       project: str
+      retired: opt[bit]
       task: opt[str]
     }
     data out {
@@ -144,6 +159,28 @@ root service ArtifactService {
       nextOffset: i64
       size: i64
       sha256: str
+    }
+    data err { error: Failure }
+  )
+
+  def artifactDelete (
+    data in {
+      author: Author
+      dryRun: bit
+      items: lst[ArtifactTarget]
+      keepCurrent: bit
+      project: str
+      requestKey: opt[str]
+      snapshot: opt[str]
+    }
+    data out {
+      project: str
+      dryRun: bit
+      tasks: i64
+      artifacts: i64
+      versions: i64
+      snapshot: opt[str]
+      cleanupPending: bit
     }
     data err { error: Failure }
   )

@@ -151,13 +151,16 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value
     Ok(paging::project_page(project, generation, items, next))
 }
 
-pub(super) fn guard_move(db: &Connection) -> Result<()> {
-    let crossing = db.query_row("SELECT s.public_id,t.public_id,e.relation FROM (
+pub(super) fn crossing(db: &Connection) -> Result<Option<(String, String, String)>> {
+    Ok(db.query_row("SELECT s.public_id,t.public_id,e.relation FROM (
             SELECT l.* FROM moving_nodes n CROSS JOIN task_links l ON l.source=n.id WHERE l.target NOT IN moving_nodes
             UNION ALL SELECT l.* FROM moving_nodes n CROSS JOIN task_links l ON l.target=n.id WHERE l.source NOT IN moving_nodes
         ) e JOIN task_ids s ON s.owner=e.source JOIN task_ids t ON t.owner=e.target LIMIT 1",
-        [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()?;
-    if let Some((source, target, relation)) = crossing {
+        [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
+}
+
+pub(super) fn guard_move(db: &Connection) -> Result<()> {
+    if let Some((source, target, relation)) = crossing(db)? {
         bail!("conflict: task link crosses transfer boundary: {source} {relation} {target}");
     }
     Ok(())

@@ -46,7 +46,7 @@ fn schema_and_validation_agree_on_empty_arrays() -> Result<()> {
         for field in op
             .fields
             .iter()
-            .filter(|f| matches!(f.kind, Kind::List | Kind::EnumList(_)))
+            .filter(|f| matches!(f.kind, Kind::List | Kind::EnumList(_) | Kind::Records(_)))
         {
             let args = into_arguments(json!({(field.name):[]}));
             let message = op.validate(&args).err().map(|e| e.to_string());

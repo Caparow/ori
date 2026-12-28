@@ -79,7 +79,9 @@ function inputs(name, args) {
   for (const [k, v] of Object.entries(args)) {
     if (name === "task_answer" && k === "answer")
       wire.answer = typeof v === "string" ? { Literal: { text: v } } : { Choice: { option: v } };
+    else if (k === "items") wire.items = v.map(item => inputs(name, item));
     else if (
+      (name === "task_update_bulk" && k === "assignee") ||
       (["task_add", "task_update"].includes(name) && ["assignee", "position", "next", "pr_url"].includes(k)) ||
       (name === "task_update" && ["lens", "verdict", "revision_reviewed"].includes(k)) ||
       (name === "flow_pass_finish" && k === "next")
@@ -159,6 +161,7 @@ function normalize(value, dir, key, mcp) {
       "upload",
       "cursor",
       "next_cursor",
+      "snapshot",
       "hit",
     ].includes(key)
   ) {
@@ -260,6 +263,82 @@ async function rejectWrites(peer, format, control, scope, target, decision, orig
     await reject("taskAnswer", bad);
   }
   assert.deepEqual(await snapshot(), before);
+}
+
+async function cleanup(run, project, peer, format) {
+  const write = {project, author: agent};
+  const task = (await run("task_add", {...write, type: "task", title: "Temporary"})).id;
+  const targets = async () => [{task, if_revision: (await run("task_show", {project, task})).revision}];
+  for (const patch of [
+    {assignee: "Pat"}, {add_tags: ["checked"], status: "blocked", reason: "Waiting"},
+    {assignee: null}, {status: "closed", disposition: "rejected"}, {status: "planned"},
+  ]) {
+    const receipt = await run("task_update_bulk", {...write, items: await targets(), ...patch});
+    assert.equal(receipt.updated, 1);
+    const result = await run("task_show", {project, task});
+    if (patch.status) assert.equal(result.status, patch.status);
+    if (patch.disposition) assert.equal(result.disposition, patch.disposition);
+    if (patch.status === "blocked") assert.equal(result.assignee, "Pat");
+    if (Object.hasOwn(patch, "assignee")) assert.equal(result.assignee, patch.assignee);
+  }
+  const file = {...write, name: "draft", bytes_base64: "YQ=="};
+  const first = await run("artifact_add", file);
+  const last = await run("artifact_add", {...file, bytes_base64: "Yg==", if_revision: first.revision});
+  const items = [{name: file.name, if_revision: last.revision}];
+  const prune = {...write, items, keep_current: true};
+  const removeTask = {...write, items: await targets(), recursive: true};
+  const generation = async () => (await run("project_status", {project})).generation;
+  const before = await generation();
+  if (format === "json") {
+    const taskItems = inputs("task_delete", removeTask).items;
+    const fileItems = [{name: file.name, ifRevision: last.revision, taskId: task}];
+    for (const [method, field, fields] of [
+      ["taskUpdateBulk", "assignee.text", {items: taskItems, assignee: {text: "Pat"}}],
+      ["taskDelete", "author.user", {items: taskItems, dryRun: false, author: {...agent, user: "Pat"}}],
+      ["artifactDelete", "items[0].taskId", {items: fileItems, dryRun: false, keepCurrent: false}],
+      ["artifactUpdate", "items[0].taskId", {items: [{...fileItems[0], newName: "final"}]}],
+    ]) {
+      const body = JSON.stringify({...write, ...fields});
+      await assert.rejects(peer.json(binding(method).service, method, body), e =>
+        e.failure.code === "invalid_argument" && e.failure.fix.includes("camelCase") &&
+        e.failure.message === `unknown field ${method}.${field}`);
+    }
+    for (const [method, args, key] of [
+      ["taskDelete", removeTask, "dryRun"],
+      ["artifactDelete", prune, "dryRun"],
+      ["artifactDelete", prune, "keepCurrent"],
+    ]) {
+      const request = {...inputs(method, args), dryRun: false};
+      const snakeKey = snake(key);
+      for (const invalid of [{}, {[snakeKey]: true}, {[key]: null}, {[key]: "true"}]) {
+        const body = JSON.stringify({...request, [key]: undefined, ...invalid});
+        await assert.rejects(peer.json(binding(method).service, method, body), e =>
+          e.failure.code === "invalid_argument" && e.status === (peer.protocol === "http" ? 400 : undefined));
+      }
+    }
+  }
+  assert.equal(await generation(), before);
+  for (const version of [first, last]) {
+    const bytes = await run("artifact_read", {project, name: file.name, revision: version.revision});
+    assert.equal(bytes.bytes_base64, version === first ? "YQ==" : "Yg==");
+  }
+  async function remove(name, args, tasks, artifacts, versions) {
+    const preview = await run(name, {...args, dry_run: true});
+    assert(preview.dry_run && preview.snapshot);
+    assert.deepEqual([preview.tasks, preview.artifacts, preview.versions], [tasks, artifacts, versions]);
+    const apply = {...args, dry_run: false, snapshot: preview.snapshot, request_key: args.keep_current ? "prune" : name};
+    const result = await run(name, apply);
+    assert(!result.dry_run && !result.snapshot && !result.cleanup_pending);
+    assert.deepEqual([result.tasks, result.artifacts, result.versions], [tasks, artifacts, versions]);
+    assert.deepEqual(await run(name, apply), result);
+  }
+  await remove("artifact_delete", prune, 0, 1, 1);
+  const renamed = await run("artifact_update", {...write, items: [{...items[0], new_name: "final"}]});
+  assert.equal(renamed.updated, 1);
+  const retired = await run("artifact_list", {project, retired: true});
+  assert(retired.items.some(row => row.name === file.name && row.revision === last.revision));
+  await remove("artifact_delete", {...write, items, keep_current: false}, 0, 1, 1);
+  await remove("task_delete", removeTask, 1, 0, 0);
 }
 
 async function rejectAuthors(peer, mcp, name, args) {
@@ -577,9 +656,10 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const historyByStatus = await run("task_history", { ...taggedScope, status: ["planned", "closed"] });
     assert.equal(historyByStatus.events[0].previous_disposition, "rejected");
     assert.equal(historyByStatus.events[1].patch.disposition, "rejected");
+    await cleanup(run, project, peer, format);
     assert.equal((await run("project_remove", { project: other })).removed, true);
     assert.deepEqual(checked, new Set(mcp.catalog));
-    if (checkAuthors) assert.equal(authored.size, 22);
+    if (checkAuthors) assert.equal(authored.size, 26);
     if (peer) assert.equal(index, baseline.length);
     console.log(protocol || "MCP", format, checked.size, "operations", index, "calls");
   } finally {

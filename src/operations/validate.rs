@@ -22,6 +22,19 @@ impl Field {
             Range(lo, hi) => v.as_u64().is_some_and(|n| (lo..=hi).contains(&n)),
             Enum(values) | NullableEnum(values) => v.as_str().is_some_and(|s| values.contains(&s)),
             List => v.as_array().is_some_and(|a| a.iter().all(text)),
+            Records(fields) => {
+                let rows = v
+                    .as_array()
+                    .with_context(|| format!("{} must be an array", self.name))?;
+                for (i, row) in rows.iter().enumerate() {
+                    let item = row
+                        .as_object()
+                        .with_context(|| format!("{}[{i}] must be an object", self.name))?;
+                    Self::check_fields(fields, item)
+                        .map_err(|error| anyhow::anyhow!("{}[{i}]: {error}", self.name))?;
+                }
+                true
+            }
             EnumList(values) => v.as_array().is_some_and(|a| {
                 a.iter()
                     .all(|v| v.as_str().is_some_and(|s| values.contains(&s)))
@@ -50,13 +63,12 @@ impl Field {
         }
         Ok(())
     }
-}
 
-impl Operation {
-    pub fn validate(&self, args: &Map<String, Value>) -> Result<()> {
+    fn check_fields(fields: &[Field], args: &Map<String, Value>) -> Result<()> {
         for (k, v) in args {
-            let field = self
-                .field(k)
+            let field = fields
+                .iter()
+                .find(|f| f.name == k)
                 .with_context(|| format!("unknown field {k}"))?;
             field.check(v)?;
             if field.nonempty && v.as_array().is_some_and(Vec::is_empty) {
@@ -66,8 +78,7 @@ impl Operation {
                 bail!("{k} must not be empty");
             }
         }
-        if let Some(f) = self
-            .fields
+        if let Some(f) = fields
             .iter()
             .find(|f| f.required && !args.contains_key(f.name))
         {
@@ -76,6 +87,13 @@ impl Operation {
             }
             bail!("missing {}", f.name);
         }
+        Ok(())
+    }
+}
+
+impl Operation {
+    pub fn validate(&self, args: &Map<String, Value>) -> Result<()> {
+        Field::check_fields(self.fields, args)?;
         if self.has("all") {
             ensure!(
                 args.contains_key("project") != (args.get("all") == Some(&Value::Bool(true))),
@@ -143,8 +161,31 @@ impl Operation {
         if self.handler == Handler::TaskTags {
             vocabulary::tag_scope(args)?;
         }
-        if self.name == "task_update" {
+        if matches!(self.name, "task_update" | "task_update_bulk") {
             vocabulary::tag_edit(args)?;
+        }
+        if self.name == "task_update_bulk" {
+            ensure!(
+                !args.contains_key("reason") || args.contains_key("status"),
+                "reason requires status"
+            );
+            ensure!(
+                !args.contains_key("disposition")
+                    || args.get("status").is_some_and(|value| value == "closed"),
+                "disposition requires status=closed"
+            );
+            ensure!(
+                ["add_tags", "remove_tags", "assignee", "status"]
+                    .iter()
+                    .any(|key| args.contains_key(*key)),
+                "supply add_tags, remove_tags, assignee or status"
+            );
+        }
+        if args.get("dry_run") == Some(&Value::Bool(true)) {
+            ensure!(
+                !args.contains_key("snapshot") && !args.contains_key("request_key"),
+                "omit snapshot and request_key for a dry run"
+            );
         }
         if self.name == "task_list" {
             vocabulary::task_filters(args)?;

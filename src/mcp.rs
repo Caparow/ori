@@ -65,7 +65,11 @@ impl ServerHandler for Server {
         };
         let result = if matches!(
             op.result,
-            Output::Events | Output::Dashboard | Output::Timeline
+            Output::Events
+                | Output::Dashboard
+                | Output::Timeline
+                | Output::Updated
+                | Output::Deletion
         ) {
             let mut bytes = Vec::new();
             if matches!(op.result, Output::Timeline) {

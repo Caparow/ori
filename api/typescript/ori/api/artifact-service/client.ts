@@ -1,6 +1,8 @@
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext} from '../../../BaboonSharedRuntime'
 import {In as artifactadd_In, In_JsonCodec as artifactadd_In_JsonCodec, In_UEBACodec as artifactadd_In_UEBACodec} from './artifactadd/in'
 import {Out as artifactadd_Out, Out_JsonCodec as artifactadd_Out_JsonCodec, Out_UEBACodec as artifactadd_Out_UEBACodec} from './artifactadd/out'
+import {In as artifactdelete_In, In_JsonCodec as artifactdelete_In_JsonCodec, In_UEBACodec as artifactdelete_In_UEBACodec} from './artifactdelete/in'
+import {Out as artifactdelete_Out, Out_JsonCodec as artifactdelete_Out_JsonCodec, Out_UEBACodec as artifactdelete_Out_UEBACodec} from './artifactdelete/out'
 import {In as artifactlink_In, In_JsonCodec as artifactlink_In_JsonCodec, In_UEBACodec as artifactlink_In_UEBACodec} from './artifactlink/in'
 import {Out as artifactlink_Out, Out_JsonCodec as artifactlink_Out_JsonCodec, Out_UEBACodec as artifactlink_Out_UEBACodec} from './artifactlink/out'
 import {In as artifactlist_In, In_JsonCodec as artifactlist_In_JsonCodec, In_UEBACodec as artifactlist_In_UEBACodec} from './artifactlist/in'
@@ -11,6 +13,8 @@ import {In as artifactremove_In, In_JsonCodec as artifactremove_In_JsonCodec, In
 import {Out as artifactremove_Out, Out_JsonCodec as artifactremove_Out_JsonCodec, Out_UEBACodec as artifactremove_Out_UEBACodec} from './artifactremove/out'
 import {In as artifactshow_In, In_JsonCodec as artifactshow_In_JsonCodec, In_UEBACodec as artifactshow_In_UEBACodec} from './artifactshow/in'
 import {Out as artifactshow_Out, Out_JsonCodec as artifactshow_Out_JsonCodec, Out_UEBACodec as artifactshow_Out_UEBACodec} from './artifactshow/out'
+import {In as artifactupdate_In, In_JsonCodec as artifactupdate_In_JsonCodec, In_UEBACodec as artifactupdate_In_UEBACodec} from './artifactupdate/in'
+import {Out as artifactupdate_Out, Out_JsonCodec as artifactupdate_Out_JsonCodec, Out_UEBACodec as artifactupdate_Out_UEBACodec} from './artifactupdate/out'
 import {In as artifactuploadbegin_In, In_JsonCodec as artifactuploadbegin_In_JsonCodec, In_UEBACodec as artifactuploadbegin_In_UEBACodec} from './artifactuploadbegin/in'
 import {Out as artifactuploadbegin_Out, Out_JsonCodec as artifactuploadbegin_Out_JsonCodec, Out_UEBACodec as artifactuploadbegin_Out_UEBACodec} from './artifactuploadbegin/out'
 import {In as artifactuploadchunk_In, In_JsonCodec as artifactuploadchunk_In_JsonCodec, In_UEBACodec as artifactuploadchunk_In_UEBACodec} from './artifactuploadchunk/in'
@@ -107,6 +111,19 @@ export class ArtifactServiceClient {
         return artifactlink_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as artifactlink_Out;
     }
     
+    public async artifactUpdate(arg: artifactupdate_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<artifactupdate_Out> {
+        const writer = new BaboonBinWriter();
+        artifactupdate_In_UEBACodec.instance.encode(ctx, arg, writer);;
+        const resp = await this.transportUeba("ArtifactService", "artifactUpdate", writer.toBytes());
+        return artifactupdate_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
+    }
+    
+    public async artifactUpdateJson(arg: artifactupdate_In): Promise<artifactupdate_Out> {
+        const encoded = JSON.stringify(artifactupdate_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
+        const resp = await this.transportJson("ArtifactService", "artifactUpdate", encoded);
+        return artifactupdate_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as artifactupdate_Out;
+    }
+    
     public async artifactList(arg: artifactlist_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<artifactlist_Out> {
         const writer = new BaboonBinWriter();
         artifactlist_In_UEBACodec.instance.encode(ctx, arg, writer);;
@@ -144,6 +161,19 @@ export class ArtifactServiceClient {
         const encoded = JSON.stringify(artifactread_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
         const resp = await this.transportJson("ArtifactService", "artifactRead", encoded);
         return artifactread_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as artifactread_Out;
+    }
+    
+    public async artifactDelete(arg: artifactdelete_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<artifactdelete_Out> {
+        const writer = new BaboonBinWriter();
+        artifactdelete_In_UEBACodec.instance.encode(ctx, arg, writer);;
+        const resp = await this.transportUeba("ArtifactService", "artifactDelete", writer.toBytes());
+        return artifactdelete_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
+    }
+    
+    public async artifactDeleteJson(arg: artifactdelete_In): Promise<artifactdelete_Out> {
+        const encoded = JSON.stringify(artifactdelete_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
+        const resp = await this.transportJson("ArtifactService", "artifactDelete", encoded);
+        return artifactdelete_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as artifactdelete_Out;
     }
     
     public async artifactRemove(arg: artifactremove_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<artifactremove_Out> {

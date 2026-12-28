@@ -77,6 +77,15 @@ operations! {
         ARTIFACT.optional(), ARTIFACT_OWNER.optional(), ARTIFACT_REV.optional(),
         AUTHOR.form(Form::AuthorFlags), IF_REV.optional(), REQUEST.optional()
     ]),
+    (task update_bulk, Work, Mutation, Updated, "Edit tasks atomically. Change status, add or remove tags, set assignee or clear it with null.", [
+        PROJECT, TASK_ITEMS.nonempty().form(Form::Repeat), ADD_TAGS.filter(), REMOVE_TAGS.filter(),
+        ASSIGNEE.optional(), STATUS.optional(), REASON.optional(), DISPOSITION.optional(),
+        AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+    ]),
+    (task delete, Work, Mutation, Deletion, "Permanently delete tasks, history and owned artifacts. Linked targets are untouched.", [
+        PROJECT, TASK_ITEMS.nonempty().form(Form::Repeat), RECURSIVE.optional(), DRY_RUN.optional(),
+        SNAPSHOT.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+    ]),
     (task note, Work, Mutation, Item, "Append an attributed note.", [
         PROJECT, TASK.form(Form::Positional), TEXT.form(Form::Positional),
         AUTHOR.form(Form::AuthorFlags), IF_REV.optional(), REQUEST.optional()
@@ -154,8 +163,11 @@ operations! {
         PROJECT, LOCATION.form(Form::Positional), TASK.optional(), NAME.optional(),
         IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
+    (artifact update, Artifact, Mutation, Updated, "Rename artifacts atomically. Retire old names and preserve their revisions.", [
+        PROJECT, FILE_UPDATES.nonempty().form(Form::Repeat), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+    ]),
     (artifact list, Artifact, Read, Items, "List artifacts by owner or subtree.", [
-        PROJECT, TASK.optional(), DIRECT.optional(), LIMIT.optional(), CURSOR.optional()
+        PROJECT, TASK.optional(), DIRECT.optional(), RETIRED.optional(), LIMIT.optional(), CURSOR.optional()
     ]),
     (artifact show, Artifact, Read, Artifact, "Read artifact metadata at a revision.", [
         PROJECT, NAME.form(Form::Positional), TASK.optional(), REVISION.optional(), VERSIONS.optional(),
@@ -164,6 +176,10 @@ operations! {
     (artifact read, Artifact, Read, Bytes, "Read a verified range of stored bytes.", [
         PROJECT, NAME.form(Form::Positional), TASK.optional(), OFFSET.optional(), LENGTH.optional(),
         REVISION.optional()
+    ]),
+    (artifact delete, Artifact, Mutation, Deletion, "Permanently delete current or retired names and their revisions, or only older versions. Linked targets are untouched.", [
+        PROJECT, FILE_ITEMS.nonempty().form(Form::Repeat), KEEP_CURRENT.optional(), DRY_RUN.optional(),
+        SNAPSHOT.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (artifact remove, Artifact, Mutation, Artifact, "Retire an artifact name and retain its revisions.", [
         PROJECT, NAME.form(Form::Positional), TASK.optional(), IF_REV, AUTHOR.form(Form::AuthorFlags), REQUEST.optional()

@@ -117,6 +117,22 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         Ok(decoded)
     }
     
+    pub async fn artifact_update(&self, arg: crate::ori::api::artifactservice::artifactupdate::input::In) -> Result<crate::ori::api::artifactservice::artifactupdate::out::Out, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
+        let resp = (self.transport_ueba)("ArtifactService", "artifactUpdate", &buf).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut cursor = std::io::Cursor::new(resp);
+        Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
+    }
+    
+    pub async fn artifact_update_json(&self, arg: crate::ori::api::artifactservice::artifactupdate::input::In) -> Result<crate::ori::api::artifactservice::artifactupdate::out::Out, Box<dyn std::error::Error>> {
+        let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
+        let resp = (self.transport_json)("ArtifactService", "artifactUpdate", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp)?;
+        let decoded: crate::ori::api::artifactservice::artifactupdate::out::Out = <crate::ori::api::artifactservice::artifactupdate::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
+        Ok(decoded)
+    }
+    
     pub async fn artifact_list(&self, arg: crate::ori::api::artifactservice::artifactlist::input::In) -> Result<crate::ori::api::artifactservice::artifactlist::out::Out, Box<dyn std::error::Error>> {
         let mut buf = Vec::new();
         BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
@@ -162,6 +178,22 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         let resp = (self.transport_json)("ArtifactService", "artifactRead", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
         let parsed: serde_json::Value = serde_json::from_str(&resp)?;
         let decoded: crate::ori::api::artifactservice::artifactread::out::Out = <crate::ori::api::artifactservice::artifactread::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
+        Ok(decoded)
+    }
+    
+    pub async fn artifact_delete(&self, arg: crate::ori::api::artifactservice::artifactdelete::input::In) -> Result<crate::ori::api::artifactservice::artifactdelete::out::Out, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
+        let resp = (self.transport_ueba)("ArtifactService", "artifactDelete", &buf).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut cursor = std::io::Cursor::new(resp);
+        Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
+    }
+    
+    pub async fn artifact_delete_json(&self, arg: crate::ori::api::artifactservice::artifactdelete::input::In) -> Result<crate::ori::api::artifactservice::artifactdelete::out::Out, Box<dyn std::error::Error>> {
+        let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
+        let resp = (self.transport_json)("ArtifactService", "artifactDelete", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp)?;
+        let decoded: crate::ori::api::artifactservice::artifactdelete::out::Out = <crate::ori::api::artifactservice::artifactdelete::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
         Ok(decoded)
     }
     

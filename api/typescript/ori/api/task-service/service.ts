@@ -2,6 +2,8 @@ import {In as taskadd_In} from './taskadd/in'
 import {Out as taskadd_Out} from './taskadd/out'
 import {In as taskarchive_In} from './taskarchive/in'
 import {Out as taskarchive_Out} from './taskarchive/out'
+import {In as taskdelete_In} from './taskdelete/in'
+import {Out as taskdelete_Out} from './taskdelete/out'
 import {In as taskhistory_In} from './taskhistory/in'
 import {Out as taskhistory_Out} from './taskhistory/out'
 import {In as tasklink_In} from './tasklink/in'
@@ -30,6 +32,8 @@ import {In as taskunlink_In} from './taskunlink/in'
 import {Out as taskunlink_Out} from './taskunlink/out'
 import {In as taskupdate_In} from './taskupdate/in'
 import {Out as taskupdate_Out} from './taskupdate/out'
+import {In as taskupdatebulk_In} from './taskupdatebulk/in'
+import {Out as taskupdatebulk_Out} from './taskupdatebulk/out'
 
 export interface TaskService {
     taskAdd(arg: taskadd_In): Promise<taskadd_Out>;
@@ -38,6 +42,8 @@ export interface TaskService {
     taskProjects(arg: taskprojects_In): Promise<taskprojects_Out>;
     taskTags(arg: tasktags_In): Promise<tasktags_Out>;
     taskUpdate(arg: taskupdate_In): Promise<taskupdate_Out>;
+    taskUpdateBulk(arg: taskupdatebulk_In): Promise<taskupdatebulk_Out>;
+    taskDelete(arg: taskdelete_In): Promise<taskdelete_Out>;
     taskNote(arg: tasknote_In): Promise<tasknote_Out>;
     taskLog(arg: tasklog_In): Promise<tasklog_Out>;
     taskHistory(arg: taskhistory_In): Promise<taskhistory_Out>;

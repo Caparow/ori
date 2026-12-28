@@ -1,4 +1,5 @@
 mod binding;
+pub(in crate::ledger) mod cleanup;
 mod arguments {
     use anyhow::{Context, Result};
     use serde_json::Value;
@@ -59,9 +60,9 @@ pub(super) fn copy_objects(
     from: &Path,
     to: &Path,
     objects: &[(String, u64, String)],
-) -> Result<()> {
+) -> Result<Option<import::ImportFiles>> {
     if objects.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let files = Files::open(from, false)?;
     let into = import::ImportFiles::open(to)?;
@@ -81,7 +82,8 @@ pub(super) fn copy_objects(
             "integrity_error: source managed object changed"
         );
     }
-    into.sync()
+    into.sync()?;
+    Ok(Some(into))
 }
 
 pub(super) fn verify_object(base: &Path, key: &str, expected_size: u64, sha: &str) -> Result<()> {
@@ -256,7 +258,18 @@ pub(super) fn call(
     if tool == "artifact_list" {
         let owner = owners::resolve_owner(db, address)?;
         let page = paging::page(db, project, tool, args)?;
-        let mut stmt=db.prepare("WITH RECURSIVE owners(id) AS(SELECT ?1 UNION ALL SELECT n.id FROM work_nodes n JOIN owners o ON o.id=n.parent WHERE NOT ?2) SELECT a.revision,a.name,a.owner FROM artifact_names a JOIN owners o ON o.id=a.owner ORDER BY a.owner,a.name LIMIT ?3 OFFSET ?4")?;
+        let names = if args["retired"] == true {
+            "SELECT max(a.revision),a.name,a.owner FROM owners o JOIN artifact_versions a ON a.owner=o.id
+             WHERE NOT EXISTS(SELECT 1 FROM artifact_names n WHERE n.owner=a.owner AND n.name=a.name)
+             GROUP BY a.owner,a.name"
+        } else {
+            "SELECT a.revision,a.name,a.owner FROM artifact_names a JOIN owners o ON o.id=a.owner"
+        };
+        let mut stmt = db.prepare(&format!(
+            "WITH RECURSIVE owners(id) AS(SELECT ?1 UNION ALL
+             SELECT n.id FROM work_nodes n JOIN owners o ON o.id=n.parent WHERE NOT ?2)
+             {names} ORDER BY a.owner,a.name LIMIT ?3 OFFSET ?4"
+        ))?;
         let mut items = Vec::new();
         let mut rows = stmt.query(params![
             owner,
@@ -595,6 +608,10 @@ fn write_chunk(
         return ledger.read_native(project, ack);
     }
     let files = Files::open(base, next == 0)?;
+    files.root.lock_shared()?;
+    if next == 0 {
+        status()?;
+    }
     let mut file = files.upload_stage(id, next == 0)?;
     file.lock()?;
     let state = status()?;
@@ -913,6 +930,11 @@ pub(in crate::ledger) fn transfer(
         return finish(None);
     }
     let files = Files::open(base, size == 0)?;
+    // Protect the staged link and the hash index until the binding commits.
+    files.root.lock_shared()?;
+    if size == 0 && ledger.read_native(project, binding)?.finished.is_some() {
+        return finish(None);
+    }
     let file = match files.upload_stage(id, size == 0) {
         Ok(f) => f,
         Err(e) => {
@@ -927,6 +949,8 @@ pub(in crate::ledger) fn transfer(
         return finish(None);
     }
     let location = freeze_and_index(ledger, project, &files, id, &filename, size, sha)?;
+    #[cfg(test)]
+    tests::change_source(ledger, tests::SourceStep::Indexed, &file);
     let v = finish(Some(&location))?;
     if expected.is_some() {
         ledger.retire_replaced_uploads(project, &name);

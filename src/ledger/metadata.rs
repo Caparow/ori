@@ -259,10 +259,10 @@ impl Location {
         Ok(previous)
     }
 
-    // A v1 publisher may have stopped just before or after exchanging ledger.meta.
+    // A previous publisher may have stopped just before or after exchanging ledger.meta.
     // Discard only its verified staging file; leave the observed destination pinned
-    // for the v2 publication, and never commit the upgrade on an ambiguous stage.
-    fn reconcile_v1(&self, expected: &Metadata, token: &str) -> Result<()> {
+    // for the new publication, and never commit the upgrade on an ambiguous stage.
+    fn reconcile_previous(&self, expected: &Metadata, token: &str) -> Result<()> {
         let dir = self.stage(token);
         match fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -277,7 +277,7 @@ impl Location {
         if let Some(path) = Self::pending_file(&dir)? {
             let file = Observed::read(&path)?.context("metadata working file disappeared")?;
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // The v1 daemon can be a different release. Observed::metadata validates
+            // The previous daemon can be a different release. Observed::metadata validates
             // the application, release and key syntax before this identity check.
             let matches = |m: &Metadata| {
                 m.database_format == expected.database_format
@@ -377,11 +377,15 @@ impl Preflight {
         })
     }
 
-    pub(super) fn reconcile_v1(&self, db: &Connection) -> Result<()> {
-        let (expected, token) = Metadata::for_format(db, 1)?;
+    pub(super) fn reconcile_previous(&self, db: &Connection, version: i64) -> Result<()> {
+        let (expected, token) = Metadata::for_format(db, version)?;
         self.destination
-            .reconcile_v1(&expected, &token)
-            .context("conflict: resolve pending v1 metadata before upgrading the project")
+            .reconcile_previous(&expected, &token)
+            .with_context(|| {
+                format!(
+                    "conflict: resolve pending v{version} metadata before upgrading the project"
+                )
+            })
     }
 
     pub(super) fn current(&self, db: &Connection) -> Result<bool> {

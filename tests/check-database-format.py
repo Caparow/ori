@@ -13,11 +13,11 @@ from support.daemon import start_daemon
 PROJECT_ID = 0x4F525031
 HOME_ID = 0x4F524831
 HOME_VERSION = 1
-PROJECT_VERSION = 2
+PROJECT_VERSION = 3
 
 
 PROJECT_TABLES = set("""
-artifact_bindings artifact_hashes artifact_move_ids artifact_names artifact_pending_hash artifact_upload_chunks
+artifact_bindings artifact_hashes artifact_move_ids artifact_names artifact_pending_hash artifact_reclamation artifact_upload_chunks
 artifact_uploads artifact_versions corpus_changes corpus_origin entry_status_history entry_text event_artifacts
 finding_artifacts moved_event_pins moved_pass_keys native_clock native_receipts pass_budget_origin
 project_state search_commits subtree_move subtree_move_receipts task_affected task_ids
@@ -146,6 +146,7 @@ def rejected_project_schema(binary, root):
                                  "ALTER TABLE project_import ADD COLUMN unexpected TEXT",
                                  "ALTER TABLE task_questions ADD COLUMN unexpected INTEGER NOT NULL",
                                  "DROP TABLE task_tags", "ALTER TABLE task_tags ADD COLUMN unexpected TEXT",
+                                 "DROP TABLE artifact_reclamation", "ALTER TABLE artifact_reclamation ADD COLUMN unexpected TEXT",
                                  "DROP TABLE work_events", "DROP TABLE entry_status_history",
                                  "DROP TABLE task_log_messages", "DROP TABLE moved_event_pins",
                                  "ALTER TABLE project_events RENAME COLUMN event TO payload")):
@@ -176,7 +177,7 @@ def rejected_headers(binary, directory):
                     (role_id, version + 1), (0, 0), (123456, 1)]
         cases = [(header, "rollback") for header in rollback]
         cases.extend([((0, 0), "empty"), ((123456, 2), "checkpointed-wal"),
-                      ((role_id, 3), "wal-only"), ((role_id, 4), "wal-and-shm")])
+                      ((role_id, version + 2), "wal-only"), ((role_id, version + 3), "wal-and-shm")])
         for case, (found, mode) in enumerate(cases):
             project = directory / f"case-{role_id}-{case}"
             target = project / "ledger.db" if role_id == HOME_ID else project / ".ori/ledger.db"

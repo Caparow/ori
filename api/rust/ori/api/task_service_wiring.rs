@@ -123,6 +123,42 @@ pub async fn invoke_json_task_service<Rt: IBaboonServiceRt>(
                 }
             }).await
         }
+        "taskUpdateBulk" => {
+            let input: Result<crate::ori::api::taskservice::taskupdatebulk::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+                .and_then(|parsed| <crate::ori::api::taskservice::taskupdatebulk::input::In>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed).map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)) {
+                Ok(v) => rt.pure(v),
+                Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.task_update_bulk(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                match v.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact).map(|j| j.to_string()) {
+                    Ok(s) => rt.pure(s),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
+        "taskDelete" => {
+            let input: Result<crate::ori::api::taskservice::taskdelete::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+                .and_then(|parsed| <crate::ori::api::taskservice::taskdelete::input::In>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed).map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)) {
+                Ok(v) => rt.pure(v),
+                Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.task_delete(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                match v.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact).map(|j| j.to_string()) {
+                    Ok(s) => rt.pure(s),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
         "taskNote" => {
             let input: Result<crate::ori::api::taskservice::tasknote::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
@@ -425,6 +461,46 @@ pub async fn invoke_ueba_task_service<Rt: IBaboonServiceRt>(
             };
             let output = rt.flat_map(input, |v| async move {
                 let call_result = impl_.task_update(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                let mut out_buf = Vec::new();
+                match BaboonBinEncode::encode_ueba(&v, ctx, &mut out_buf) {
+                    Ok(()) => rt.pure(out_buf),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
+        "taskUpdateBulk" => {
+            let input: Result<crate::ori::api::taskservice::taskupdatebulk::input::In, crate::baboon_service_wiring::BaboonWiringError> = {
+                let mut cursor = std::io::Cursor::new(data);
+                match BaboonBinDecode::decode_ueba(ctx, &mut cursor) {
+                    Ok(v) => rt.pure(v),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+                }
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.task_update_bulk(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                let mut out_buf = Vec::new();
+                match BaboonBinEncode::encode_ueba(&v, ctx, &mut out_buf) {
+                    Ok(()) => rt.pure(out_buf),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
+        "taskDelete" => {
+            let input: Result<crate::ori::api::taskservice::taskdelete::input::In, crate::baboon_service_wiring::BaboonWiringError> = {
+                let mut cursor = std::io::Cursor::new(data);
+                match BaboonBinDecode::decode_ueba(ctx, &mut cursor) {
+                    Ok(v) => rt.pure(v),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+                }
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.task_delete(v).await;
                 rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
             }).await;
             rt.flat_map(output, |v| async move {

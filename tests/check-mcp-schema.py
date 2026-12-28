@@ -5,6 +5,7 @@ from pathlib import Path
 from support.fixture import seed
 import sys
 import tempfile
+from jsonschema import Draft202012Validator
 
 from support.daemon import start_daemon as start
 from support.harness import Mcp
@@ -22,6 +23,32 @@ def verify(binary, directory):
         owner = {"kind":"owner"}
         mcp.call("task_link", project, author=owner, task=rows["root"], targets=[rows["phase"]], relation="relate")
         root = mcp.add_task(project, "Active root", "", status="in-progress")
+        target = {"task": root, "if_revision": mcp.call("task_show", project, task=root)["revision"]}
+        for name, args in [
+            ("task_update_bulk", {"items": [target]}),
+            ("task_update_bulk", {"items": [target], "assignee": "Pat", "reason": "Waiting"}),
+            ("task_update_bulk", {"items": [target], "status": "blocked", "disposition": "completed"}),
+            ("task_delete", {"items": []}),
+            ("task_delete", {"items": [target], "dry_run": True, "snapshot": "old"}),
+            ("task_delete", {"items": [target], "dry_run": True, "request_key": "ignored"}),
+            ("task_delete", {"items": [{**target, "task_id": root}]}),
+            ("task_delete", {"items": [{**target, "if_revision": "1"}]}),
+            ("artifact_update", {"items": [{**target, "name": "notes"}]}),
+            ("artifact_delete", {"items": [{"task": None, "name": "notes", "if_revision": 1}]}),
+            ("artifact_delete", {"items": [{"name": "notes", "if_revision": 1}], "keep_current": "true"}),
+        ]:
+            schema = tools[name]["inputSchema"]
+            Draft202012Validator.check_schema(schema)
+            assert not Draft202012Validator(schema).is_valid({"project": project, "author": owner, **args})
+            error = mcp.call(name, project, author=owner, error="invalid_argument", **args)
+            assert error["fix"] and error["message"], (name, error)
+            if args["items"] and "task_id" in args["items"][0]:
+                assert "items[0]: unknown field task_id" in error["message"], error
+        preview = mcp.send("tools/call", {"name": "task_delete", "arguments": {
+            "project": project, "items": [target], "author": owner, "dry_run": True}})
+        assert_conforms(tools["task_delete"], preview)
+        assert preview["structuredContent"]["snapshot"] in preview["content"][0]["text"]
+        assert "Dry run: true" in preview["content"][0]["text"]
         waiting = mcp.add_task(project, "Waiting", "")
         mcp.call("flow_start", project, task=waiting, author=owner)
         mcp.call("flow_await", project, task=waiting, reason="Review", author=owner)

@@ -1,7 +1,8 @@
 pub(super) mod collect;
 use super::{Ledger, database, owners, work};
 use crate::search::{
-    Batch, Checkpoint, Live, Position, Record, SearchSource, SourceReader, StaleSource, TaskSummary,
+    Batch, Change, Checkpoint, Live, Position, Record, SearchSource, SourceReader, StaleSource,
+    TaskSummary,
 };
 use anyhow::{Context, Result, ensure};
 use collect::{FAMILIES, INDEPENDENT_EVENTS};
@@ -122,7 +123,15 @@ fn collect_batch(db: &Connection, project: &str, cp: Checkpoint) -> Result<Batch
                 bytes += change.sources.iter().map(|s| s.text.len()).sum::<usize>();
                 changes.push(change);
             }
-            if family == "artifact" || (family == "event" && independent != Some(false)) {
+            if family == "event" && independent == Some(false) {
+                // SQLite may reuse an indexed log's rowid before its deletion is collected.
+                changes.push(Change {
+                    family: family.into(),
+                    key: key.into(),
+                    entry: None,
+                    sources: vec![],
+                });
+            } else if family == "artifact" || family == "event" {
                 let change = collect::read(db, project, family, key)?;
                 bytes += change.sources.iter().map(|s| s.text.len()).sum::<usize>();
                 changes.push(change);
@@ -283,6 +292,57 @@ impl SourceReader for Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reused_event_id_removes_indexed_log() -> Result<()> {
+        let (temp, ledger, project) = crate::ledger::tests::registered_project("project")?;
+        let dir = temp.path().join("destination");
+        fs::create_dir(&dir)?;
+        let destination = ledger.register(dir.to_str().unwrap())?;
+        let call = |op, mut args: serde_json::Value| {
+            args["author"] = json!({"kind":"owner"});
+            ledger.native_call(&project, op, &args)
+        };
+        let first = call("task_add", json!({"type":"task","title":"Moved"}))?;
+        call("task_log", json!({"task":first["id"],"text":"Private log"}))?;
+        let initial = ledger.collect(&project, Checkpoint::default())?;
+        assert!(initial.done);
+        let log = initial
+            .changes
+            .iter()
+            .find(|c| c.family == "event")
+            .unwrap();
+        assert!(log.sources.iter().any(|s| s.text == "Private log"));
+
+        call(
+            "task_move",
+            json!({"task":first["id"],"to_project":destination}),
+        )?;
+        let next = call("task_add", json!({"type":"task","title":"Replacement"}))?;
+        call("task_note", json!({"task":next["id"],"text":"New note"}))?;
+        ledger.read_native(&project, |db| {
+            let event: String = db.query_row(
+                "SELECT json_extract(event,'$.type') FROM work_events WHERE id=?",
+                [&log.key],
+                |r| r.get(0),
+            )?;
+            assert_eq!(event, "note");
+            Ok(())
+        })?;
+        let update = ledger.collect(&project, initial.next)?;
+        assert!(update.done && !update.reset);
+        assert!(
+            update
+                .changes
+                .iter()
+                .any(|c| c.family == "event" && c.key == log.key && c.sources.is_empty()),
+            "missing deletion for indexed log {}",
+            log.key
+        );
+        Ok(())
+    }
+
     #[test]
     fn local_linked_artifacts_require_physical_files_and_directories() -> Result<()> {
         let tmp = tempfile::tempdir()?;

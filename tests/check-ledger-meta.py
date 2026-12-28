@@ -16,7 +16,7 @@ from support.registration import launch, pause_rename, wait_until
 binary = str(Path(sys.argv[1]).resolve(strict=True))
 version = subprocess.check_output([binary, "--version"], text=True, timeout=15).strip().split()[-1]
 expected = dict(meta_version=1, ori_version=version, application_id=0x4F525031,
-                database_format=2, project_key="ORI")
+                database_format=3, project_key="ORI")
 
 
 def fingerprint(path):

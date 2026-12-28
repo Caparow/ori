@@ -154,6 +154,48 @@ root service TaskService {
     data err { error: Failure }
   )
 
+  def taskUpdateBulk (
+    data in {
+      addTags: opt[lst[str]]
+      assignee: opt[TextChange]
+      author: Author
+      disposition: opt[str]
+      items: lst[TaskTarget]
+      project: str
+      reason: opt[str]
+      removeTags: opt[lst[str]]
+      requestKey: opt[str]
+      status: opt[str]
+    }
+    data out {
+      project: str
+      updated: i64
+    }
+    data err { error: Failure }
+  )
+
+  def taskDelete (
+    data in {
+      author: Author
+      dryRun: bit
+      items: lst[TaskTarget]
+      project: str
+      recursive: opt[bit]
+      requestKey: opt[str]
+      snapshot: opt[str]
+    }
+    data out {
+      project: str
+      dryRun: bit
+      tasks: i64
+      artifacts: i64
+      versions: i64
+      snapshot: opt[str]
+      cleanupPending: bit
+    }
+    data err { error: Failure }
+  )
+
   def taskNote (
     data in {
       author: Author

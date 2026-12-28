@@ -117,6 +117,38 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         Ok(decoded)
     }
     
+    pub async fn task_update_bulk(&self, arg: crate::ori::api::taskservice::taskupdatebulk::input::In) -> Result<crate::ori::api::taskservice::taskupdatebulk::out::Out, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
+        let resp = (self.transport_ueba)("TaskService", "taskUpdateBulk", &buf).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut cursor = std::io::Cursor::new(resp);
+        Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
+    }
+    
+    pub async fn task_update_bulk_json(&self, arg: crate::ori::api::taskservice::taskupdatebulk::input::In) -> Result<crate::ori::api::taskservice::taskupdatebulk::out::Out, Box<dyn std::error::Error>> {
+        let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
+        let resp = (self.transport_json)("TaskService", "taskUpdateBulk", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp)?;
+        let decoded: crate::ori::api::taskservice::taskupdatebulk::out::Out = <crate::ori::api::taskservice::taskupdatebulk::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
+        Ok(decoded)
+    }
+    
+    pub async fn task_delete(&self, arg: crate::ori::api::taskservice::taskdelete::input::In) -> Result<crate::ori::api::taskservice::taskdelete::out::Out, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
+        let resp = (self.transport_ueba)("TaskService", "taskDelete", &buf).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut cursor = std::io::Cursor::new(resp);
+        Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
+    }
+    
+    pub async fn task_delete_json(&self, arg: crate::ori::api::taskservice::taskdelete::input::In) -> Result<crate::ori::api::taskservice::taskdelete::out::Out, Box<dyn std::error::Error>> {
+        let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
+        let resp = (self.transport_json)("TaskService", "taskDelete", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp)?;
+        let decoded: crate::ori::api::taskservice::taskdelete::out::Out = <crate::ori::api::taskservice::taskdelete::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
+        Ok(decoded)
+    }
+    
     pub async fn task_note(&self, arg: crate::ori::api::taskservice::tasknote::input::In) -> Result<crate::ori::api::taskservice::tasknote::out::Out, Box<dyn std::error::Error>> {
         let mut buf = Vec::new();
         BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
