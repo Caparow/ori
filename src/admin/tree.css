@@ -19,7 +19,13 @@
 .row.context .title,.row.context .id{color:var(--faint);font-weight:var(--w-medium)}
 .cell{font:var(--text-compact) var(--mono);flex:1 0 var(--min-cell);max-width:100%;padding-left:var(--indent);position:relative;display:flex;align-items:center;min-width:0;height:var(--line-height)}
 .disc{width:var(--step);height:20px;flex:none;display:inline-grid;place-content:center;color:var(--muted);font-size:var(--text-base);border-radius:var(--r-sm);transition:background-color .12s,color .12s}
-@media (max-width:520px){.disc{min-height:0}}
+@media (max-width:520px){
+  .tree-rows{--line-height:var(--ctrl-h-touch);--row-pad:0px;--disc-column:calc(var(--step) + 12px)}
+  .row .disc{position:relative;z-index:1;height:var(--line-height)}
+  .row button.disc::after{content:"";position:absolute;inset:0 -12px}
+  .flow-info::after{content:"";position:absolute;inset:0 -8px}
+  .row .rowmain{padding-left:12px}
+}
 .disc:not(.leaf):hover{background:var(--raised);color:var(--ink)}
 .disc.leaf{pointer-events:none;color:var(--faint)}
 .rowmain{display:flex;align-items:center;min-width:0;padding-left:4px;width:100%;text-align:left}

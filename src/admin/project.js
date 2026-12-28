@@ -1,17 +1,21 @@
-import { button, copyText, el, retryRead, tabs, tabVisibility, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
+import { button, copyText, el, tabs, tabVisibility, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
+import { retryRead } from "/admin/read_errors.js";
 import { mountRail } from "/admin/rail.js";
 import { mountTree } from "/admin/tree.js";
-import { timelinePanel } from "/admin/timeline.js";
+import { timelinePanel, TIMELINE_FILTERS } from "/admin/timeline.js";
 import { mountDecisions } from "/admin/decision.js";
 import { fileList } from "/admin/files.js";
 
 const TAB_PREFIX = "project";
 const TIMELINE_TAB = "timeline";
-const TIMELINE_FILTERS = Object.freeze(["types", "period", "since", "until", "tl_task", "tl_project"]);
 const PANEL_ID = "project-panel";
 const TAB_FOCUS = "project-tab:";
-const TAB_LABELS = Object.freeze({ tasks: "Tasks", decisions: "Decisions", timeline: "Timeline", files: "Files" });
+export const PROJECT_TABS = Object.freeze({ tasks: "Tasks", decisions: "Decisions", timeline: "Timeline", files: "Files" });
 const IMPORT_COMMAND = "ori project import SNAPSHOT";
+
+export function projectIsEmpty(counts) {
+  return counts.all_tasks === 0 && counts.archived_tasks === 0 && counts.artifacts === 0;
+}
 
 /** A tab's content with the view contract: update(route) -> boolean, refresh(change), dispose(). */
 function staticPart(holder, handle) {
@@ -20,6 +24,7 @@ function staticPart(holder, handle) {
     update(next) {
       return handle.update ? handle.update(next) : true;
     },
+    shortcut: handle.shortcut,
     refresh: handle.refresh,
     dispose() {
       handle.dispose();
@@ -30,19 +35,29 @@ function staticPart(holder, handle) {
 
 export function mountProject(ui, root, route) {
   const project = route.project;
-  const name = ui.projects.name(project);
+  const heading = el("h1", {});
+  const crumb = el("span", {});
+  function updateName() {
+    const name = ui.projects.name(project);
+    heading.textContent = name;
+    const key = ui.projects.key(project);
+    if (key === null) heading.removeAttribute("data-key");
+    else heading.dataset.key = key;
+    crumb.textContent = " / " + name;
+  }
+  updateName();
   const path = () => el("span", { class: "id project-path", title: project }, project);
   const sub = el("div", { class: "sub" }, path(), zoneLabel(ui.clock));
-  const head = el("div", { class: "page-head project-head" }, el("div", {}, el("h1", { "data-key": ui.projects.key(project) }, name), sub));
+  const head = el("div", { class: "page-head project-head" }, el("div", {}, heading, sub));
   const body = el("div", { class: "project-body" });
   root.replaceChildren(el("section", { "data-view": "project", "data-project": project },
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
-      el("a", { href: ui.router.href(ui.router.page("projects", null, null, Object.freeze({}))) }, VIEW_TITLES.projects), " / " + name),
+      el("a", { href: ui.router.href(ui.router.page("projects", null, null, Object.freeze({}))) }, VIEW_TITLES.projects), crumb),
     head,
     body));
   const state = { route, mode: null, bar: null, counts: null, overview: null, part: null, rail: null, disposed: false };
 
-  const tabSize = tabVisibility();
+  const tabSize = tabVisibility(root.ownerDocument.defaultView);
 
   function chooseTab(key) {
     if (key === state.route.tab) return;
@@ -57,9 +72,9 @@ export function mountProject(ui, root, route) {
   }
 
   function tabBar(counts) {
-    const list = Object.keys(TAB_LABELS).map((key) => ({
+    const list = Object.keys(PROJECT_TABS).map((key) => ({
       key,
-      label: TAB_LABELS[key],
+      label: PROJECT_TABS[key],
       count: counts === null || !Object.hasOwn(counts, key) || counts[key] === 0 ? null : counts[key],
       controls: PANEL_ID,
     }));
@@ -123,7 +138,7 @@ export function mountProject(ui, root, route) {
       el("p", { class: "muted" }, error.message),
       error.fix ? el("p", {}, error.fix) : null,
       el("div", { class: "project-actions" },
-        button("Retry", (event) => retryRead(ui, event.currentTarget, project, () => !state.disposed && state.mode !== "error"), "btn primary"))));
+        button("Retry", (event) => retryRead(ui.readErrors, event.currentTarget, project, () => !state.disposed && state.mode !== "error"), "btn primary"))));
   }
 
   function showEmpty() {
@@ -163,7 +178,7 @@ export function mountProject(ui, root, route) {
     const status = await ui.api.call("project_status", { project });
     if (state.disposed || !change.canApply()) return;
     state.overview = change.overview;
-    if (status.counts.all_tasks === 0 && status.counts.archived_tasks === 0) {
+    if (projectIsEmpty(status.counts)) {
       showEmpty();
       return;
     }
@@ -178,8 +193,10 @@ export function mountProject(ui, root, route) {
   showTabs();
 
   return {
+    shortcut: (key) => state.part?.shortcut?.(key),
     update(next) {
       if (next.tab !== state.route.tab) return false;
+      updateName();
       state.route = next;
       return state.part === null || state.part.update(next);
     },
@@ -187,6 +204,7 @@ export function mountProject(ui, root, route) {
       const row = change.overview.status.projects.find((entry) => entry.project === project);
       // An unregistered project is routed away by the shell.
       if (row === undefined) return;
+      updateName();
       if (row.error) {
         showError(row.error);
         return;

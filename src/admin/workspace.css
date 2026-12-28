@@ -65,7 +65,11 @@
   .workspace-project-facts{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;grid-column:2/-1;order:2;margin-top:4px}
 }
 @media (max-width:520px){
-  .workspace-open-project{min-height:0}
+  .workspace-group-head{--head-band:var(--ctrl-h-touch)}
+  .workspace-group-head .disc{height:var(--head-band);top:0}
+  .workspace-group-head .mark{margin-inline-start:4px}
+  .workspace-group-head button.disc::after{content:"";position:absolute;inset:0 -12px}
+  .workspace-read-error:not(:empty){padding-left:calc(12px + var(--step) + 12px)}
   .workspace-page:is([data-view=flows],[data-view=projects])>.seg{display:flex;flex-wrap:nowrap}
   .workspace-page:is([data-view=flows],[data-view=projects])>.seg button{flex:1 1 auto;justify-content:center;min-width:32px;min-height:var(--ctrl-h-touch);padding:3px 2px;font-size:var(--text-xs)}
   .workspace-project-link{grid-template-columns:var(--row-mark) minmax(0,1fr)}

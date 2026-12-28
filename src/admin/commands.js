@@ -1,7 +1,7 @@
-import { dialogHead, el, operationError } from "/admin/dom.js";
+import { dialogHead, el, INPUT_DEBOUNCE_MS, operationError } from "/admin/dom.js";
+import { readErrorBanners } from "/admin/read_errors.js";
 
 const LIMIT = 10;
-const TASK_PAGE = 100;
 
 const VIEW_KEYS = /^[1-6]$/;
 const TASK_KEY_GROUPS = Object.freeze(["es", "cL", "n", "lu", "mx", "w"]);
@@ -56,23 +56,41 @@ export function openCommands(ui, host, kind, commands, projects, taskActions) {
     "aria-label": "Filter commands", autocomplete: "off", autofocus: true, role: "combobox",
     "aria-expanded": "true", "aria-controls": "command-list" });
   const list = el("div", { id: "command-list", class: "panel", role: "listbox", "aria-label": "Commands" });
-  const notice = el("div", { role: "status" });
+  const notice = el("div", {});
   body.append(input, list, notice);
   host.show(root, { size: "commands" });
   const choices = [...commands, ...projects.map((project) => ({
     label: ui.projects.name(project) + " · " + project,
     run: () => ui.router.go(ui.router.projectPage(project), { replace: false }),
   }))];
-  let loaded = false;
+  const view = root.ownerDocument.defaultView;
+  let timer;
+  let generation = 0;
   let selection = 0;
+  let following = true;
+  let height = null;
   let visible = [];
+  function reveal(active) {
+    active.scrollIntoView({ block: "nearest" });
+  }
+  function checkPosition() {
+    const active = list.children[selection];
+    if (!following || !active || height === null) return;
+    const row = active.getBoundingClientRect();
+    const area = body.getBoundingClientRect();
+    // A manual scroll can hide the selection before a resize or a pending reply.
+    following = row.top >= area.top - 0.5 && row.bottom <= area.top + height + 0.5;
+    if (following && area.height < height && row.bottom > area.bottom + 0.5 && root.ownerDocument.activeElement === input) {
+      reveal(active);
+    }
+  }
   function select(index) {
     selection = index;
     for (const [i, button] of [...list.children].entries()) button.setAttribute("aria-selected", String(i === index));
     const active = list.children[index];
     if (active) {
       input.setAttribute("aria-activedescendant", active.id);
-      active.scrollIntoView({ block: "nearest" });
+      if (following) reveal(active);
     } else input.removeAttribute("aria-activedescendant");
   }
   async function run(item) {
@@ -82,43 +100,64 @@ export function openCommands(ui, host, kind, commands, projects, taskActions) {
       else input.disabled = false;
     }
   }
-  function filter() {
-    const query = input.value.trim().toLocaleLowerCase();
-    visible = choices.filter((item) => item.label.toLocaleLowerCase().includes(query)).slice(0, LIMIT);
+  function render(index) {
     list.replaceChildren(...visible.map((item, i) => el("button", { type: "button", class: "command-item",
       role: "option", id: "command-" + i, tabindex: "-1", onClick: () => run(item) }, row(item))));
-    if (loaded) notice.textContent = visible.length ? "" : "No matching commands.";
-    select(0);
+    select(index);
+  }
+  function filter() {
+    view.clearTimeout(timer);
+    const request = ++generation;
+    const words = input.value.trim();
+    const terms = words.toLocaleLowerCase().split(/\s+/u);
+    visible = choices.filter((item) => {
+      const label = item.label.toLocaleLowerCase();
+      return terms.every((term) => label.includes(term));
+    }).slice(0, LIMIT);
+    notice.replaceChildren();
+    following = true;
+    render(0);
+    timer = view.setTimeout(async () => {
+      if (!root.isConnected) return;
+      try {
+        const page = await ui.api.call("task_list", { all: true, view: "current", limit: LIMIT, ...words ? { words } : {} });
+        if (!root.isConnected || request !== generation) return;
+        for (const task of page.items) {
+          if (visible.length === LIMIT) break;
+          visible.push({
+            label: task.id + " · " + task.title + " · " + ui.projects.name(task.project),
+            run: () => ui.dialogs.openTask(task),
+          });
+        }
+        checkPosition();
+        render(selection);
+        if (page.unavailable.length) {
+          notice.replaceChildren(...readErrorBanners({ storage: ui.storage, name: ui.projects.name }, page.unavailable, "command-readerr-list", () => {
+            input.focus();
+            filter();
+          }));
+        } else if (!visible.length) notice.replaceChildren(el("span", { role: "status" }, "No matching commands."));
+      } catch (error) {
+        if (!ui.api.isError(error, null)) throw error;
+        if (root.isConnected && request === generation) notice.replaceChildren(operationError("Could not load tasks", error));
+      }
+    }, INPUT_DEBOUNCE_MS);
   }
   input.addEventListener("input", filter);
   input.addEventListener("keydown", (event) => {
     if (!visible.length || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === "Enter") run(visible[selection]);
     else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      following = true;
       select((selection + (event.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length);
     } else return;
     event.preventDefault();
   });
   filter();
-  async function loadTasks() {
-    let cursor = null;
-    do {
-      const page = await ui.api.call("task_list", { all: true, view: "current",
-        limit: TASK_PAGE, ...cursor ? { cursor } : {} });
-      if (!root.isConnected) return;
-      for (const task of page.items) choices.push({
-        label: task.id + " · " + task.title + " · " + ui.projects.name(task.project),
-        run: () => task.type === "decision" ? ui.dialogs.openDecision(task) : ui.dialogs.openTask(task),
-      });
-      cursor = page.next_cursor;
-    } while (cursor);
-    loaded = true;
-    const index = selection;
-    filter();
-    if (index) select(index);
-  }
-  loadTasks().catch((error) => {
-    if (!ui.api.isError(error, null)) throw error;
-    notice.replaceChildren(operationError("Could not load tasks", error));
+  const size = new view.ResizeObserver(([entry]) => {
+    if (!root.isConnected) return size.disconnect();
+    checkPosition();
+    height = entry.borderBoxSize[0].blockSize;
   });
+  size.observe(body, { box: "border-box" });
 }

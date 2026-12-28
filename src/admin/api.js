@@ -1,5 +1,6 @@
 import * as api from "../../api/browser.mjs";
 
+const PREVIEW_BYTES = 65536;
 const TIMEOUT_MS = 30000;
 const DOWNLOAD = "/admin/api/artifacts/download";
 /** The one spelling of the code for a daemon that cannot be reached. */
@@ -15,6 +16,20 @@ const INTERNAL = "internal";
 const SERVICE_UNAVAILABLE = 503;
 const NOT_FOUND = "not_found";
 const NOT_FOUND_STATUS = 404;
+const CONFLICT = "conflict";
+const CONFLICT_STATUS = 409;
+const WORKSPACE_READS = Object.freeze(["project_status", "flow_list", "task_list", "task_decisions"]);
+
+// Generated from Operation.fields by portal_text_changes_follow_the_operation_catalog.
+const TEXT_CHANGES = Object.freeze({
+  taskAdd: "next assignee position prUrl",
+  taskUpdate: "lens verdict revisionReviewed assignee next position prUrl",
+  taskReopen: "next",
+  flowPause: "next",
+  flowAwait: "next",
+  flowBudgetAdopt: "deadline",
+  flowPassFinish: "next",
+});
 
 /** A refused or failed request: the daemon's envelope {code, message, fix, detail} and the HTTP status. */
 class ApiError extends Error {
@@ -28,10 +43,15 @@ class ApiError extends Error {
   }
 }
 
+export function isWorkspaceConflict(error) {
+  return error instanceof ApiError && error.workspaceConflict === true;
+}
+
 /**
  * @typedef {{call(name: string, args: object): Promise<object>, isError(value: unknown, code: string|null): boolean,
  *   isUnreachable(value: unknown): boolean, isNotFound(value: unknown): boolean, notFound(message: string): ApiError,
  *   blockWrites(blocked: boolean): void,
+ *   preview(url: string, size: number): Promise<{bytes: ArrayBuffer, truncated: boolean}>,
  *   downloadUrl(scope: {project: string, task: string|null}, name: string, revision: number): string,
  *   settings(): Promise<{semantic_search: boolean, semantic_fix: string|null}>}} Api
  */
@@ -42,12 +62,12 @@ function camel(name) {
 
 function requestBody(method, args, In) {
   const input = {};
+  const changes = TEXT_CHANGES[method]?.split(" ");
   for (const [key, value] of Object.entries(args)) {
     const field = camel(key);
     if (method === "taskAnswer" && field === "answer") {
       input.answer = typeof value === "string" ? { Literal: { text: value } } : { Choice: { option: value } };
-    } else if (["next", "deadline"].includes(field) || (["taskAdd", "taskUpdate"].includes(method)
-      && ["assignee", "position", "prUrl"].includes(field))) {
+    } else if (changes?.includes(field)) {
       input[field] = { value };
     } else {
       input[field] = value;
@@ -67,11 +87,12 @@ function view(value, field) {
   if (typeof value !== "object") return value;
   const row = {};
   const fields = typeof value.toJSON === "function" ? value.toJSON() : value;
+  const changes = field === "patch" ? TEXT_CHANGES.taskUpdate.split(" ") : null;
   for (const [key, item] of Object.entries(fields)) {
     if ((field === "patch" || field === "payload") && item === undefined) continue;
     const name = key.replace(/[A-Z]/g, c => "_" + c.toLowerCase());
     if (key === "payload") Object.assign(row, view(item, key));
-    else if (field === "patch" && ["assignee", "position", "prUrl", "next", "lens", "verdict", "revisionReviewed"].includes(key)) {
+    else if (changes?.includes(key)) {
       row[name] = item.value ?? null;
     } else row[name] = view(item, key);
   }
@@ -81,6 +102,7 @@ function view(value, field) {
 function result(output) {
   const row = view(output, "");
   if (row.mapping) return { ...row.task, mapping: row.mapping };
+  if (row.artifact && Object.hasOwn(row, "next_cursor")) return { ...row.artifact, next_cursor: row.next_cursor };
   for (const key of ["task", "upload", "artifact", "flow", "receipt"]) {
     if (row[key] && typeof row[key] === "object") return row[key];
   }
@@ -139,7 +161,15 @@ export function createApi(fetch) {
     const [domain, service] = Object.entries(api).find(([, ns]) => ns.methods?.[key]);
     const { In } = service.methods[key];
     const client = new service[domain + "Client"](async () => { throw new Error("The portal requests JSON"); }, request);
-    return result(await client[method + "Json"](requestBody(method, args, In)));
+    try {
+      return result(await client[method + "Json"](requestBody(method, args, In)));
+    } catch (error) {
+      if (args.all === true && WORKSPACE_READS.includes(name) && error instanceof ApiError &&
+          error.code === CONFLICT && error.status === CONFLICT_STATUS && error.detail == null) {
+        error.workspaceConflict = true;
+      }
+      throw error;
+    }
   }
   return {
     isError(value, code) {
@@ -157,6 +187,12 @@ export function createApi(fetch) {
     call,
     blockWrites(blocked) {
       writesBlocked = blocked;
+    },
+    async preview(url, size) {
+      const truncated = size > PREVIEW_BYTES;
+      const response = await fetch(url, truncated ? { headers: { Range: "bytes=0-" + (PREVIEW_BYTES - 1) } } : {});
+      if (response.status !== (truncated ? 206 : 200)) throw new Error("Preview unavailable");
+      return { bytes: await response.arrayBuffer(), truncated };
     },
     downloadUrl(scope, name, revision) {
       const query = new URLSearchParams({ project: scope.project, name, revision: String(revision) });

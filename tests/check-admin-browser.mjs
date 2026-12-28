@@ -2,14 +2,15 @@
 // Portal shell: empty workspace, registration, sidebar, views and history, phone sheet, notices, read errors, offline,
 // router memory, modal layers and the dialog return, zone labels, refused registrations.
 import assert from "node:assert/strict";
+import { httpFetch } from "./support/browser.mjs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startDaemon, stopProcess } from "./support/daemon.mjs";
 import { PHONE_DEVICE_WIDTH } from "./support/design.mjs";
-import { mouseClick, pressKey } from "./support/input.mjs";
-import { LAYOUTS, PHONE, adminApi, finishSuite, readRequest, portalSession, startFixture } from "./support/portal.mjs";
+import { mouseClick, mousePress, pressKey } from "./support/input.mjs";
+import { LAYOUTS, PHONE, adminApi, finishSuite, pageProgress, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const [DESKTOP, TABLET] = LAYOUTS;
@@ -46,11 +47,12 @@ async function checkListedKeys(sections) {
   const app = await source("app");
   const task = await source("task");
   const keys = (text, pattern) => [...text.matchAll(pattern)].map(match => match[1]);
-  const views = JSON.parse(app.match(/const VIEWS = Object.freeze\((\[.*\])\)/)[1]);
+  const shortcuts = await Promise.all(["dom", "files", "decision_card", "forms", "timeline"].map(source));
+  const views = JSON.parse((await source("router")).match(/const VIEWS = Object.freeze\((\[.*\])\)/)[1]);
   const handled = new Set([
     ...keys(app, /label: "[^"]+", key: "([^"]+)"/g),
     ...views.map((_, index) => String(index + 1)),
-    ...keys(app.slice(app.indexOf("const KEY_ACTIONS"), app.indexOf("document.addEventListener(\"keydown\"")), /\bkey: "([^"]+)"/g),
+    ...shortcuts.flatMap(text => keys(text, /\bbindShortcut\(\w+, "([^"]+)"/g)).map(key => ({ ArrowUp: "↑", ArrowDown: "↓" })[key] ?? key),
     ...keys(app.slice(app.indexOf("const key = event.key;")), /\bkey(?: === |: )"([^"]+)"/g),
     ...keys(task, /(?:item|form|shortcuts\.set)\("([^"]+)"/g),
     ...keys(app, /event.key.toLowerCase\(\) !== "(.)"/g).map(key => "Ctrl/⌘+" + key.toUpperCase()),
@@ -59,7 +61,7 @@ async function checkListedKeys(sections) {
     .filter((word) => !["Actions", "New task"].includes(word));
   for (const word of menuWords) assert(task.includes('"' + word + '"'), "The key list says '" + word + "' as the actions menu does");
   // Native navigation, the tree and tab handlers and the closing of layers are outside the global dispatcher.
-  const local = new Set(["↑", "↓", "←", "→", "Enter", "Alt+←", "Escape"]);
+  const local = new Set(["←", "→", "Enter", "Alt+←", "Escape"]);
   const listed = sections.flatMap(([, rows]) => rows.flatMap(([, label]) =>
     label.replace("1 – 6", "1 2 3 4 5 6").replace("Esc", "Escape").split(/ · | \/ | /)));
   assert.deepEqual(new Set(listed.filter(key => !local.has(key))), handled);
@@ -138,6 +140,7 @@ async function emptyWorkspace() {
       const text = await evaluate("document.querySelector('#view').innerText");
       assert(text.includes(view === "timeline" ? "No events yet." : "Register a project to start"), text);
       if (view !== "timeline") assert(await evaluate("document.querySelector('#view .empty-workspace .btn.you').checkVisibility()"));
+      if (view !== "timeline") assert(await evaluate("document.querySelector('#view .empty-workspace .btn.you').hasAttribute('data-write')"));
       assert.equal(await evaluate("document.querySelectorAll('#view [data-zone]').length"), 1, "Zone label on the empty workspace");
       await zonesAre(0, "No visible zone label without a visible time");
       assert(await evaluate("document.querySelector('#sidebar').innerText.includes('No projects yet. Register a directory to start its ledger.')"));
@@ -179,6 +182,8 @@ async function emptyWorkspace() {
   await toastShows("Registered " + alpha + ".");
   const toast = await evaluate("({width:document.querySelector('#toasts').getBoundingClientRect().width,limit:innerWidth-32})");
   assert(toast.width <= toast.limit, "Toast width " + js(toast));
+  assert(await evaluate(`(()=>{const b=document.querySelector("#toasts").getBoundingClientRect();
+    return b.left >= 16 && b.right <= innerWidth-16})()`), "The visible toast stays inside both margins");
   await viewport(DESKTOP);
   await modalClosed();
   // The page opens after the refresh that registers the project in the overview.
@@ -207,12 +212,86 @@ async function emptyWorkspace() {
   await zonesAre(1, "The banner time shows the zone label");
   await checkScreen(NO_DATA);
   assert.equal(await evaluate("document.querySelector('input[name=project]').value"), draft);
+  const disabled = () => evaluate("document.querySelector('[data-form=register] button[type=submit]').disabled");
+  assert.equal(await disabled(), true);
+  await evaluate("document.querySelector('[data-form=register]').requestSubmit()");
+  assert.equal(await evaluate("document.querySelector('[data-form=register] .form-errors').innerText.includes('Ori did not register this directory.')"), true);
   processes.daemon = (await serve(home, port)).daemon;
   await wait(() => evaluate("document.querySelector('#banner').hidden"), "Reconnected");
   assert.equal(await evaluate("document.querySelector('input[name=project]').value"), draft);
+  assert.equal(await disabled(), false);
   await prompted(true, () => clickByName("button", "Cancel"));
   await modalClosed();
+  await attentionAndPalette(base, adminApi(port));
   await stopProcess(processes.daemon, "SIGINT");
+}
+
+async function attentionAndPalette(base, api) {
+  const project = join(directory, "Harbour");
+  await mkdir(project);
+  await api("project_add", { project, key: "HRB" });
+  const author = { kind: "owner" };
+  const add = async (title, type, status) => (await api("task_add", { project, type, title, status, author })).id;
+  const blocked = await add("Blocked and waiting", "task", "blocked");
+  await navigate(base);
+  await viewIs("needs");
+  const badges = () => evaluate(`Object.fromEntries([...document.querySelectorAll('#sidebar .wsnav a')].map(a =>
+    [new URL(a.href).searchParams.get('view') ?? 'needs', a.querySelector('.count-you,.count-neutral,.n')?.textContent ?? null]))`);
+  const expected = { needs: "1", decisions: null, timeline: null, tasks: "1", flows: null, projects: "2" };
+  assert.deepEqual(await badges(), expected, "Desktop sidebar omits zero counts");
+  await viewport(PHONE);
+  await press(".top .browse");
+  await wait(() => evaluate("document.querySelector('#sidebar[data-sheet]')?.checkVisibility()"), "Sheet open");
+  assert.deepEqual(await badges(), expected, "Phone menu omits zero counts");
+  await escape();
+  await wait(() => evaluate("!document.querySelector('#sidebar[data-sheet]')"), "Sheet closed");
+  await viewport(DESKTOP);
+  const decision = await add("Which beacon?", "decision", "planned");
+  const waiting = await add("Inspect the lantern", "task", "in-progress");
+  const working = await add("Review tide tables", "task", "in-progress");
+  for (const task of [blocked, decision, waiting]) {
+    await api("flow_start", { project, task, author });
+    await api("flow_await", { project, task, reason: "Reply", wait_key: task, author });
+  }
+  await navigate(base);
+  await viewIs("needs");
+  await wait(() => evaluate("document.querySelector('.queue [data-group=in-progress]') !== null"), "All four sections");
+  const sections = await evaluate(`Object.fromEntries([...document.querySelectorAll(".queue [data-group]")].map(group =>
+    [group.dataset.group, [...group.querySelectorAll(".dcard,.qrow")].map(row => row.dataset.taskId)]))`);
+  assert.deepEqual(sections, { decisions: [decision], blocked: [blocked], waiting: [waiting], "in-progress": [working] });
+  assert.deepEqual(Object.keys(sections), ["decisions", "blocked", "waiting", "in-progress"]);
+  assert.equal(await badgeText(), "3");
+  const input = "dialog[open] [data-dialog=palette] input";
+  const requests = [];
+  const hold = await interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
+    const args = readRequest(postData);
+    if (!args.all || args.view !== "current") return;
+    requests.push(args);
+    if (args.words === "tide") return "hold";
+  });
+  try {
+    await press(".command-trigger");
+    await wait(() => focused(input), "Focus command filter");
+    await wait(() => requests.length > 0, "Blank palette request");
+    const blank = { all: true, view: "current", limit: 10 };
+    assert.deepEqual(requests[0], blank);
+    await type(input, "tide");
+    await wait(() => hold.held() === 1, "Earlier palette query held");
+    const results = () => evaluate("[...document.querySelectorAll('#command-list [role=option]')].map(row => row.innerText)");
+    for (const words of ["lantern inspect", "Harbour lantern"]) {
+      await evaluate(`document.querySelector(${js(input)}).select()`);
+      await type(input, words);
+      await wait(async () => requests.at(-1).words === words && (await results())[0]?.includes(waiting), words);
+      assert.deepEqual(requests.at(-1), { ...blank, words });
+    }
+    const current = await results();
+    await session.releaseResponse(hold, "text", "/api/TaskService/taskList");
+    assert.deepEqual(await results(), current, "A late answer cannot change the new matches");
+    await escape();
+    await modalClosed();
+  } finally {
+    await hold.remove();
+  }
 }
 
 /**
@@ -223,6 +302,7 @@ async function dirtyDiscard(plus) {
   await evaluate(`(()=>{const m=document.querySelector('dialog#modal');window.modalEvents=[];
     m.addEventListener('cancel',(e)=>modalEvents.push({type:'cancel',cancelable:e.cancelable}));
     m.addEventListener('close',()=>modalEvents.push({type:'close',open:m.open}));})()`);
+  const opener = (await stateOf()).id;
   await press(plus);
   await wait(() => modalRoot("form[data-form=register]"), "Register form");
   const length = await evaluate("history.length");
@@ -247,17 +327,20 @@ async function dirtyDiscard(plus) {
   await modalClosed();
   assert.equal((await query()).form, undefined);
   assert.equal(await evaluate("history.length"), length, "Closing adds no history entry");
+  assert.equal((await stateOf()).id, opener, "The same entry regains focus even at the history cap");
 }
 
 /** Expected sidebar and badge values, read from the daemon the way the plan defines them. */
 async function expected(api) {
   const status = await api("project_status", { all: true, limit: 100 });
   const flows = [];
+  const progress = pageProgress();
   let cursor = null;
   do {
     const page = await api("flow_list", cursor ? { all: true, cursor } : { all: true });
     flows.push(...page.items);
     cursor = page.next_cursor;
+    if (cursor) progress([cursor]);
   } while (cursor);
   return {
     badge: status.counts.attention,
@@ -278,7 +361,7 @@ async function sidebar(fixture, want) {
     assert.equal(total(entry.title), Number(entry.count), "The project tooltip adds up to its badge: " + entry.title);
   }
   const names = Object.fromEntries(Object.entries(fixture.projects).map(([name, path]) => [path, name]));
-  assert.deepEqual(entries.map((e) => e.project).sort(), want.projects.map((p) => p.project).sort());
+  assert.deepEqual(entries.map((e) => e.project), want.projects.map((p) => p.project));
   for (const row of want.projects) {
     const entry = entries.find((e) => e.project === row.project);
     assert.equal(entry.name, names[row.project]);
@@ -355,6 +438,7 @@ async function views(base, want) {
 async function search(base) {
   await navigate(base + "?view=decisions");
   await viewIs("decisions");
+  const before = await evaluate("[location.href, history.state.id, document.querySelector('dialog[open]')?.id]");
   assert(await evaluate(`(()=>{
     const send=(target,key,mods)=>target.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...mods}));
     for(const tag of ["input","textarea","select","div"]){
@@ -363,12 +447,15 @@ async function search(base) {
       document.body.append(field);
       try{
         field.focus();
-        if(document.activeElement!==field || !send(field,"/",{}) || !send(field,"k",{ctrlKey:true}))return false;
+        if(document.activeElement!==field || !send(field,"/",{}) || !send(field,"k",{ctrlKey:true}) || document.activeElement!==field)return false;
       }finally{field.remove()}
     }
     return ["altKey","shiftKey","ctrlKey","metaKey"].every(mod=>send(document.body,"/",{[mod]:true})) &&
       ["altKey","shiftKey","metaKey"].every(mod=>send(document.body,"k",{ctrlKey:true,[mod]:true}));
   })()`), "Editing and extra modifiers suppress Search");
+  await evaluate("new Promise(requestAnimationFrame)");
+  assert.deepEqual(await evaluate("[location.href, history.state.id, document.querySelector('dialog[open]')?.id]"), before);
+  assert(await evaluate("document.activeElement === document.body"));
   for (const modifier of ["ctrlKey", "metaKey"]) {
     assert.equal(await evaluate(`document.body.dispatchEvent(new KeyboardEvent("keydown",
       {key:"k",bubbles:true,cancelable:true,${modifier}:true}))`), false);
@@ -422,11 +509,13 @@ async function commands(base, fixture) {
   }
   await send("?");
   await expect("[data-dialog=help]");
-  const keyList = await evaluate(`(()=>{const root=document.querySelector("[data-dialog=help]");
+  const readKeys = () => evaluate(`(()=>{const root=document.querySelector("[data-dialog=help]");
     return {title:root.querySelector("h2").textContent,
       sections:[...root.querySelectorAll("section")].map((e)=>[e.querySelector("h3").textContent,
         [...e.querySelectorAll(".command-item")].map((r)=>[r.querySelector("span").textContent,r.querySelector("kbd").textContent])]),
       columns:getComputedStyle(root.querySelector(".shortcut-columns")).gridTemplateColumns.split(" ").length}})()`);
+  const keyList = await readKeys();
+  assert.deepEqual(keyList.sections, KEY_LIST);
   assert.equal(keyList.title, "Key list");
   await checkListedKeys(keyList.sections);
   await close();
@@ -436,8 +525,9 @@ async function commands(base, fixture) {
   await close();
   await send("?");
   await expect("[data-dialog=help]");
-  assert.deepEqual(keyList.sections, KEY_LIST, "Key list columns and rows");
-  assert.equal(keyList.columns, 2, "Two columns on a wide window");
+  const reopened = await readKeys();
+  assert.deepEqual(reopened.sections, KEY_LIST, "Key list columns and rows");
+  assert.equal(reopened.columns, 2, "Two columns on a wide window");
   await viewport(PHONE);
   await wait(async () => await evaluate(`getComputedStyle(document.querySelector("[data-dialog=help] .shortcut-columns")).gridTemplateColumns.split(" ").length`) === 1,
     "One column at 390");
@@ -449,6 +539,49 @@ async function commands(base, fixture) {
     await wait(() => evaluate(`document.querySelector("${selection}")?.innerText.includes(${js(term)})`), "Command " + term);
     await key("Enter");
   };
+  for (const view of VIEWS) {
+    await send(":");
+    await pick(TITLES[view]);
+    await modalClosed();
+    await viewIs(view);
+  }
+  for (const [label, selector] of [["Search", "[data-dialog=search]"], ["New task", "[data-form=new-task]"],
+    ["Register project", "[data-form=register]"], ["Keyboard shortcuts", "[data-dialog=help]"]]) {
+    await send(":");
+    await pick(label);
+    await expect(selector);
+    await close();
+  }
+  const theme = () => evaluate("document.documentElement.dataset.theme ?? null");
+  const previous = await theme();
+  await send(":");
+  await pick("Switch theme");
+  await modalClosed();
+  await wait(async () => await theme() !== previous, "Switch theme changes the active theme");
+
+  const page = await adminApi(fixture.port).wire("task_list", { all: true, view: "current", limit: 10 });
+  assert.equal(page.items.length, 10);
+  let matched = false;
+  const mixed = await interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
+    if (readRequest(postData).words !== "task") return "continue";
+    matched = true;
+    const items = page.items.map((row, i) => ({ ...row, title: "Palette task " + i }));
+    return { fulfill: { status: 200, headers: { "content-type": "application/json" }, body: js({ ...page, items }) } };
+  });
+  try {
+    await send(":");
+    await wait(() => focused(command), "Palette input");
+    await type(command, "task");
+    const labels = () => evaluate(`[...document.querySelectorAll("#command-list [role=option] > span")].map(e => e.textContent)`);
+    await wait(async () => matched && (await labels()).some(label => label.includes("Palette task")), "Mixed local and task results");
+    const choices = await labels();
+    assert.deepEqual(choices.slice(0, 2), ["All tasks", "New task"]);
+    assert.equal(choices.length, 10);
+    assert.deepEqual(choices.slice(2).map(label => label.split(" · ")[0]), page.items.slice(0, 8).map(item => item.id));
+    await close();
+  } finally {
+    await mixed.remove();
+  }
   await press(".command-trigger");
   await pick(fixture.projects.BCN);
   await wait(async () => (await query()).project === fixture.projects.BCN, "Palette opens project");
@@ -467,6 +600,7 @@ async function commands(base, fixture) {
   await expect("[data-dialog=task]");
   await wait(() => modalRoot("[data-focus=task-actions]"), "Task actions ready");
   assert.equal((await query()).task, fixture.ids.BCN.root);
+  assert.equal((await query()).tproject, fixture.projects.BCN);
   await openDecision();
   await expect("[data-dialog=task]");
   assert.equal((await query()).task, fixture.ids.BCN.root);
@@ -620,7 +754,7 @@ async function themeAndBadge(base, fixture, want) {
   await navigate(base);
   await viewIs("needs");
   assert.deepEqual(await evaluate(`(async()=>{
-    const {createStorage}=await import("/admin/dom.js");
+    const {createStorage}=await import("/admin/shell.js");
     const key="ori.portal", before=sessionStorage.getItem(key);
     try {
       sessionStorage.setItem(key,JSON.stringify({sentinel:true}));
@@ -753,8 +887,7 @@ async function pressDuringFirstLoad(base, fixture) {
     const down = { ...point, button: "left", buttons: 1, clickCount: 1 };
     await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
     await cdp("Input.dispatchMouseEvent", { type: "mousePressed", ...down });
-    await first.release();
-    await pause(HOLD_MS);
+    await session.releaseResponse(first, "text", "/api/ProjectService/projectStatus");
     assert.equal(await top(), before, "The first overview does not move the register button while it is pressed");
     await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...down, buttons: 0 });
     await wait(() => modalRoot("[data-form=register]"), "The register dialog opens from the press held across the first overview");
@@ -885,6 +1018,7 @@ async function dialogReturn(base, fixture) {
     await evaluate(`document.querySelector(${js(opener)}).focus()`);
     await key("Enter");
     await wait(async () => (await dialogRoot())?.decision === decision, "Decision dialog " + decision);
+    assert.equal((await query()).tproject, project);
     const state = await stateOf();
     assert.deepEqual(state.under, { kind: "task", project, id: task, tab });
     assert.equal(state.pushed.from, taskEntry);
@@ -893,6 +1027,7 @@ async function dialogReturn(base, fixture) {
     await wait(async () => (await dialogRoot())?.dialog === "task", "The task dialog returns");
     assert.deepEqual(await dialogRoot(), { dialog: "task", task, tab, decision: null });
     assert.equal((await query()).task, task);
+    assert.equal((await query()).tproject, project);
     assert.equal((await query()).decision, undefined);
     assert(await focused(opener), "Focus returns to the decision button after " + closing);
     await evaluate("history.forward()");
@@ -967,6 +1102,7 @@ async function routerMemory(base, fixture) {
   // R-M3a-2: an entry holding only the shell's fields has no view memory; the view shows its defaults.
   const rows = "#view [role=treeitem]";
   const treeShows = () => evaluate(`({rows:[...document.querySelectorAll(${js(rows)})].filter((e)=>!e.hidden).length,
+    records:[...document.querySelectorAll(${js(rows)})].filter(e=>!e.hidden).map(e=>[e.closest("[data-project]").dataset.project,e.dataset.taskId]),
     expanded:document.querySelectorAll(${js(rows + "[aria-expanded=true]")}).length,
     selected:document.querySelectorAll(${js(rows + "[aria-selected=true]")}).length})`);
   const treeReady = () => wait(() => evaluate(`document.querySelectorAll(${js(rows)}).length>0`), "Tree rows");
@@ -1009,14 +1145,55 @@ async function routerMemory(base, fixture) {
   const first = await treeShows();
   assert(first.rows <= TREE_PAGE, "A fresh entry loads one page: " + js(first));
   const { id, index: pageIndex } = await stateOf();
-  await evaluate(`history.replaceState({id:history.state.id,index:history.state.index,pages:2},'')`);
+  await mousePress(cdp, evaluate, wait, "#project-panel .more-row button");
+  await wait(async () => (await treeShows()).rows > first.rows, "One click loads the second project task page");
+  const clicked = await treeShows();
+  assert.deepEqual(await stateOf(), { id, index: pageIndex, pages: 2 });
+  await evaluate("window.scrollTo(0, 0)");
   await session.reload();
   await wait(async () => (await treeShows()).rows > first.rows, "pages: 2 loads the second page");
   // The unload writes the shell's scroll and focus into the entry; the view's own memory stays as it was.
   assert.deepEqual(await stateOf(), { id, index: pageIndex, pages: 2, scroll: 0, focus: null });
   const paged = await treeShows();
+  assert.equal(paged.rows, clicked.rows, "Reload restores the rows loaded by the click");
+  assert(clicked.records.every(([path, id]) => path === atl && id));
+  assert.deepEqual(paged.records, clicked.records);
   assert.equal(paged.selected, 0, "No remembered selection");
   assert.equal(paged.expanded, first.expanded, "Default expansion");
+}
+
+async function pointerPaging(base, fixture) {
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.spec;
+  const mouse = selector => mousePress(cdp, evaluate, wait, selector);
+  async function append(button, rows, before, after) {
+    const count = () => evaluate("document.querySelectorAll(" + js(rows) + ").length");
+    await wait(async () => await count() === before, "First page of " + rows);
+    await mouse(button);
+    await wait(async () => await count() === after, "One click appends the next page of " + rows);
+  }
+  for (const [dtab, row, size] of [["work", "note", 5], ["log", "log", 25]]) {
+    await navigate(base + "?" + new URLSearchParams({ project, tproject: project, task, dtab }));
+    await append(".task-dialog .task-load-older button", ".task-dialog [data-" + row + "]", size, size * 2);
+  }
+
+  const api = adminApi(fixture.port);
+  const name = "revisions.txt";
+  const page = 20;
+  let revision;
+  for (let n = 1; n <= page + 1; n += 1) {
+    const file = await api("artifact_add", { project, name, filename: name, author: { kind: "owner" },
+      bytes_base64: Buffer.from(String(n)).toString("base64"), if_revision: revision });
+    revision = file.revision;
+  }
+  await navigate(base + "?" + new URLSearchParams({ project, tab: "files" }));
+  const file = ".file-row[data-file=" + js(name) + "]";
+  await mouse(file + " [data-revision]");
+  await mouse(file + " summary");
+  await append(file + " .file-revisions button", file + " .file-revision", page, page + 1);
+  await mouse(file + " .file-name");
+  await mouse("[data-dialog=artifact] summary");
+  await append(".file-versions button", ".file-versions tbody tr", page, page + 1);
 }
 
 const OFFLINE_MESSAGE = "Ori daemon is not reachable.";
@@ -1058,15 +1235,27 @@ async function offlineWrites(base, fixture) {
   }
   await evaluate(edit + ".click()");
   assert.equal((await query()).form, undefined, "A disabled Edit opens nothing");
-  await unavailable.remove();
-  await evaluate("document.querySelector('#banner button').click()");
-  await wait(() => evaluate("document.querySelector('#banner').hidden"), "Banner hidden after reconnecting");
-  await wait(async () => (await evaluate(panel + `.querySelector("select[name=status]").disabled`)) === false, "Status select re-enabled");
-  assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), true, "Update stays disabled after reconnecting");
-  assert.equal(await evaluate(probe + ".disabled"), true, "A control its owner disabled while offline stays disabled");
-  await evaluate(`(()=>{const s=${panel}.querySelector("select[name=status]");
-    s.value=s.options[(s.selectedIndex+1)%s.options.length].value;s.dispatchEvent(new Event("change",{bubbles:true}))})()`);
-  assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), false, "A changed status enables its submit again");
+  const reconnect = await interceptRequests("*/api/TaskService/taskShow", () => "hold");
+  try {
+    await unavailable.remove();
+    await evaluate("document.querySelector('#banner button').click()");
+    await wait(() => evaluate("document.querySelector('#banner').hidden"), "Banner hidden after reconnecting");
+    await wait(async () => (await evaluate(panel + `.querySelector("select[name=status]").disabled`)) === false, "Status select re-enabled");
+    assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), true, "Update stays disabled after reconnecting");
+    await wait(() => reconnect.held() > 0, "Task read during reconnect");
+    assert.equal(await evaluate(probe + ".disabled"), true, "A control its owner disabled while offline stays disabled");
+    const choice = await evaluate(`(()=>{
+      const s=${panel}.querySelector("select[name=status]");
+      s.value=s.options[(s.selectedIndex+1)%s.options.length].value;
+      for (const type of ["input","change"]) s.dispatchEvent(new Event(type,{bubbles:true}));
+      return s.value;
+    })()`);
+    await session.releaseResponse(reconnect, "text", "/api/TaskService/taskShow");
+    assert.equal(await evaluate(panel + '.querySelector("select[name=status]").value'), choice);
+    assert.equal(await evaluate(panel + `.querySelector("button[type=submit]").disabled`), false, "A changed status enables its submit again");
+  } finally {
+    await reconnect.remove();
+  }
   await evaluate(panel + `.querySelector("[data-panel-cancel]").click()`);
   await evaluate(probe + ".remove()");
   await wait(async () => js(await evaluate(controls)) === js(before), "Write controls back to their state before the loss");
@@ -1087,6 +1276,7 @@ async function loading(base, fixture) {
   assert.equal(await evaluate("document.querySelectorAll('[data-view]').length"), 0, "No view before the first overview");
   await wait(() => evaluate("Boolean(document.querySelector('#view [role=status]'))"), "Connecting status while the first overview is held");
   assert.equal(await evaluate("document.querySelector('#view [role=status]')?.textContent"), "Connecting to Ori…");
+  assert.equal(await evaluate("document.querySelectorAll('#view .loading-queue .panel:has(.skel-line)').length"), 1);
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('#view .loading-queue .panel .skel-line')].map(e=>e.offsetHeight)`),
     [44, 44, 44, 44], "Four queue placeholders in one panel");
   assert.equal(await evaluate("document.querySelectorAll('#view .metrics .metric .skel').length"), 8);
@@ -1168,7 +1358,9 @@ async function loading(base, fixture) {
   await evaluate("document.querySelector('#view .tree-tools input').focus()");
   await cdp("Input.insertText", { text: "l" });
   await wait(() => failed.lists > 0, "The filtered task_list failed");
+  await wait(() => failed.overviews > 0, "The failed filtered list triggers an overview");
   await pause(LOOP_HOLD_MS);
+  assert.equal(failed.overviews, 1);
   assert(failed.lists <= 2, "Bounded task_list retries: " + failed.lists);
   assert(failed.overviews <= 1, "One follow-up overview fetch: " + failed.overviews);
   assert(!await evaluate("document.querySelector('#banner').hidden"), "The banner stays while the view's fetch fails");
@@ -1198,21 +1390,28 @@ async function linkedFileKey(base, fixture) {
   await navigate(base + "?" + new URLSearchParams({ view: "project", project: fixture.projects.BCN, tab: "files" }));
   const linked = ".file-row:has([data-storage=linked]):not(:has(a[download]))";
   await wait(() => evaluate(`Boolean(document.querySelector(${js(linked)}))`), "A linked file row");
+  const observeDownloads = () => evaluate(`window.downloads=[];document.addEventListener("click",(e)=>{
+    if(e.target.matches("a[download]")){e.preventDefault();window.downloads.push(e.target.href)}})`);
+  await observeDownloads();
+  const entry = await evaluate("location.href");
   const before = errors.length;
   await evaluate(`(()=>{const row=document.querySelector(${js(linked)});row.querySelector(".file-name").focus();
     document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"s",bubbles:true,cancelable:true}))})()`);
   await evaluate("new Promise((r)=>setTimeout(r,200))");
   assert.deepEqual(errors.slice(before), [], "No page error for s on a linked file");
+  assert.deepEqual(await evaluate("window.downloads"), []);
+  assert.equal(await evaluate("location.href"), entry);
   await navigate(base + "?" + new URLSearchParams({ tproject: fixture.projects.BCN, task: fixture.ids.BCN.root, dtab: "files" }));
   await wait(async () => (await dialogRoot())?.tab === "files", "Task dialog on Files");
   await wait(() => evaluate(`Boolean(document.querySelector("dialog#modal " + ${js(linked)}))`), "A linked file row in the dialog");
-  await evaluate(`window.downloads=[];document.addEventListener("click",(e)=>{
-    if(e.target.matches("a[download]")){e.preventDefault();window.downloads.push(e.target.href)}})`);
+  await observeDownloads();
+  const filesEntry = await evaluate("location.href");
   await evaluate(`document.querySelector("dialog#modal " + ${js(linked)} + " .file-name").focus()`);
   const beforeDialog = errors.length;
   await key("s");
   await evaluate("new Promise((r)=>setTimeout(r,200))");
   assert.equal((await dialogRoot()).tab, "files", "s on a file row without a download link keeps the Files tab");
+  assert.equal(await evaluate("location.href"), filesEntry);
   assert.deepEqual(await evaluate("window.downloads"), []);
   assert.deepEqual(errors.slice(beforeDialog), [], "No page error");
 }
@@ -1227,7 +1426,7 @@ async function openFailure(base, fixture) {
     await wait(() => modalRoot("[data-dialog=error]"), "Open failure block");
     const text = await evaluate("document.querySelector('dialog#modal [data-dialog=error]').innerText");
     const origin = "http://127.0.0.1:" + fixture.port;
-    const refusal = await (await fetch(origin + "/api/TaskService/taskShow", {
+    const refusal = await (await httpFetch(origin + "/api/TaskService/taskShow", {
       method: "POST",
       headers: { Origin: origin, "Content-Type": "application/json" },
       body: js({ project: path, task }),
@@ -1240,6 +1439,8 @@ async function openFailure(base, fixture) {
   }
   await clickByName("button", "Retry");
   await wait(async () => (await dialogRoot())?.dialog === "task", "Retry shows the task dialog");
+  assert.equal((await dialogRoot()).task, task);
+  assert.equal((await query()).tproject, path);
   await clickByName("button", "Close");
   await modalClosed();
 
@@ -1323,7 +1524,7 @@ try {
       "The first task tab is the default tab constant");
     assert.equal(await badgeText(), String(want.badge));
     await checkScreen(fixture.known);
-    await session.previewsActivate();
+    await session.previewsActivate(["task", "event"]);
     await views(base, want);
     await search(base);
   }, { phone: false });
@@ -1341,6 +1542,7 @@ try {
   await routerMemory(base, fixture);
   await openFailure(base, fixture);
   await linkedFileKey(base, fixture);
+  await pointerPaging(base, fixture);
   await dialogFrame(base);
   await loading(base, fixture);
   await pressDuringFirstLoad(base, fixture);

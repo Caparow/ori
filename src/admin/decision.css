@@ -34,7 +34,7 @@
 .opt{position:relative;line-height:normal;min-height:var(--ctrl-h-touch);width:100%;min-width:0;padding:9px 12px;border:1px solid var(--line);border-radius:7px;background:var(--canvas);display:flex;align-items:center;gap:10px;text-align:left;overflow-wrap:anywhere}
 .opt:not(.write)::before{content:attr(data-option);font:var(--text-xs) var(--mono);color:var(--muted);background:var(--raised);min-width:20px;text-align:center;border-radius:5px;line-height:20px}
 .opt[aria-pressed=true]::before{background:var(--you);color:var(--on-you)}
-.opt:hover{border-color:var(--you);background:var(--you-soft)}
+.opt:hover:not([aria-disabled=true]){border-color:var(--you);background:var(--you-soft)}
 .opt .rec{padding:0 5px;background:var(--you-soft);border-radius:var(--r-sm);flex:none;white-space:nowrap;font-size:var(--text-micro);font-weight:var(--w-bold);color:var(--you)}
 @container options (max-width:520px){
   .opt .rec{position:absolute;top:2px;left:2px;padding:0}
@@ -45,6 +45,7 @@
 .decision-entry{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:4px}
 .decision-entry .btn,.decision-state .btn,.decision-form .btn{height:var(--ctrl-h-compact);font-size:var(--text-compact)}
 .opt.write{width:auto;min-height:var(--ctrl-h);border:0;background:transparent;padding:0;color:var(--accent);font-size:var(--text-sm)}
+.dcard :is(.link-btn,.opt.write)[aria-disabled=true]{opacity:.56;cursor:not-allowed}
 .dcard:has([name=answer]:enabled) .opts,.decision-form label[hidden]{display:none}
 .decision-answer{padding:10px 12px;margin-block:10px;border-radius:7px;background:var(--done-soft);border:1px solid color-mix(in srgb,var(--done) 36%,transparent)}
 @media(max-width:520px){
@@ -55,7 +56,6 @@
   .dcard .dd{order:2}
   .opt.write{min-height:var(--ctrl-h-touch)}
 }
-.opt.write[aria-pressed=true]{border-style:solid;color:var(--ink)}
 .decision-form{margin-top:10px;display:grid;gap:10px;font-size:var(--text-sm)}
 .decision-form label{display:grid;gap:5px;font-size:var(--text-sm);color:var(--muted)}
 .decision-form textarea{display:block;width:100%;border:1px solid var(--control-line);border-radius:var(--r-md);padding:7px 9px;background:var(--surface);resize:vertical}

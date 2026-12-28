@@ -1,6 +1,9 @@
 // Timeline views, event rows and recent changes.
-import { actor, button, CURSOR_STALE, dayKey, disclosure, el, focusControl, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, pageHead, projectReadErrors, readContinuation, relativeTime, renderMarkdown, time, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
+import { bindShortcut, listKeys, actor, button, dayKey, disclosure, el, focusControl, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, pageHead, relativeTime, renderMarkdown, time, VIEW_TITLES, zoneLabel } from "/admin/dom.js";
+import { CURSOR_STALE, pageRequest, readContinuation } from "/admin/paging.js";
+import { listReadErrors, reconcileProjects } from "/admin/read_errors.js";
 
+export const TIMELINE_FILTERS = Object.freeze(["types", "period", "since", "until", "tl_task", "tl_project"]);
 const TIMELINE = "timeline";
 const CREATED = "created";
 const DECISION = "decision";
@@ -12,7 +15,7 @@ const ANY = "any";
 const CUSTOM = "custom";
 const PAGE_LIMIT = 50;
 const HOUR_MS = 3600000;
-const FULL_TASK_ID = /^([A-Z0-9]+)-[A-Z]+-\d+$/;
+const FULL_TASK_ID = /^[A-Z0-9]+-[A-Z]+-\d+$/;
 // Keep existing filter URLs, focus keys and CSS selectors.
 const FILTER_KEYS = Object.freeze({ status: "status", notes: "note", logs: "log", decisions: "decision", files: "artifact", flows: "flow", lifecycle: "structure" });
 const TAGS = Object.freeze({ status: "Status", note: "Note", log: "Log", decision: "Decision", artifact: "File", flow: "Flow", structure: "Lifecycle" });
@@ -60,7 +63,7 @@ function tagVerb(item) {
   const added = item.tags_added ?? [];
   const removed = item.tags_removed ?? [];
   if (!added.length && !removed.length) return null;
-  if (Object.keys(item.patch ?? {}).length) return "edited";
+  if (Object.keys(item.patch).length) return "edited";
   const preview = (tags, prefix, limit) => tags.slice(0, limit).map(tag => prefix + "#" + tag).join(", ") +
     (tags.length > limit ? " +" + (tags.length - limit) + " more" : "");
   if (added.length && removed.length) {
@@ -130,7 +133,8 @@ function eventDetails(ui, item) {
   };
   const project = ui.projects.name(item.project);
   const details = disclosure([ico("chevronRight"), el("span", { class: "timeline-project", title: "Ledger details for " + project },
-    project, fields.Revision === null ? null : " · " + fields.Revision)], el("dl", {}, Object.entries(fields).flatMap(([label, value]) =>
+    el("span", { class: "timeline-project-name" }, project),
+    fields.Revision === null ? null : el("span", { class: "timeline-revision" }, " · " + fields.Revision))], el("dl", {}, Object.entries(fields).flatMap(([label, value]) =>
     value == null ? [] : [el("dt", {}, label), el("dd", {}, value)])));
   details.firstElementChild.dataset.focus = "timeline-details:" + item.event_id;
   return details;
@@ -146,9 +150,7 @@ function eventTarget(ui, item) {
   if (!item.task_id) return el("span", { class: "timeline-target" }, "Project");
   return el("button", {
     type: "button", class: "timeline-target", "data-focus": "timeline-event:" + item.event_id,
-    onClick: () => item.task_type === DECISION
-      ? ui.dialogs.openDecision({ project: item.project, id: item.task_id })
-      : ui.dialogs.openTask({ project: item.project, id: item.task_id }),
+    onClick: () => ui.dialogs.openTask({ project: item.project, id: item.task_id, type: item.task_type }),
   }, el("span", { class: "id" }, item.task_id), item.task_title ? [" ", item.task_title] : null);
 }
 
@@ -179,10 +181,6 @@ function expandEvent(ui, item, body) {
 }
 
 export function eventRow(ui, item, { mini }) {
-  return renderEvent(ui, item, mini);
-}
-
-function renderEvent(ui, item, mini) {
   const group = category(ui, item);
   const verb = el("span", { class: "muted timeline-verb" }, item.type === STATUS ? statusSentence(ui, item) : eventVerb(ui, item));
   const attributes = { "data-list": "preview", "data-project": item.project,
@@ -236,10 +234,6 @@ function filteredTimeline(ui, types) {
   return encodeTypes(ui, types) !== undefined;
 }
 
-export function eventTypes(ui, types) {
-  return [...new Set(ui.vocabulary.timelineGroups.filter(group => types.has(filterKey(group))).flatMap(group => group.events))];
-}
-
 function filterDate(clock, value) {
   if (!value) return null;
   try {
@@ -271,40 +265,37 @@ function bounds(clock, filters, anchor) {
 
 async function resolveTask(ui, scope, filters, projects) {
   const id = filters.task.trim().toUpperCase();
-  if (!id || scope.task !== null) return { id: scope.task, project: scope.project, choices: [], issue: null };
-  const match = FULL_TASK_ID.exec(id);
-  if (match === null) return { id, issue: "partial", choices: [] };
-  const paths = scope.project === null
-    ? projects.filter((row) => ui.projects.key(row.project) === match[1] && !row.error).map((row) => row.project)
-    : [scope.project];
-  const hits = await Promise.all(paths.map(async (project) => {
-    try {
-      await ui.api.call("task_show", { project, task: id });
-      return project;
-    } catch (error) {
-      if (!ui.api.isNotFound(error)) throw error;
-      return null;
-    }
-  }));
-  const choices = hits.filter((project) => project !== null);
-  if (!choices.length) return { id, issue: "unknown", choices };
-  const project = choices.includes(filters.project) ? filters.project : choices.length === 1 ? choices[0] : null;
-  return { id, project, choices, issue: project === null ? "choose" : null };
+  if (!id || scope.task !== null) return { id: scope.task, project: scope.project, choices: [], issue: null, unavailable: [] };
+  if (!FULL_TASK_ID.test(id)) return { id, issue: "partial", choices: [], unavailable: [] };
+  const { projects: choices, unavailable } = await ui.api.call("task_projects", {
+    task: id, ...scope.project === null ? { all: true } : { project: scope.project },
+  });
+  const chosen = scope.project === null ? filters.project : null;
+  if (chosen !== null && !choices.includes(chosen)) {
+    const entry = projects.find((row) => row.project === chosen);
+    let issue = "missing";
+    if (!entry) issue = "unregistered";
+    else if (entry.error || unavailable.some((row) => row.project === chosen)) issue = "unreadable";
+    return { id, project: chosen, choices, issue, unavailable };
+  }
+  if (!choices.length) return { id, issue: "unknown", choices, unavailable };
+  const project = chosen ?? (choices.length === 1 ? choices[0] : null);
+  return { id, project, choices, issue: project === null ? "choose" : null, unavailable };
 }
 
 function timelineArguments(ui, scope, filters, task, dates) {
-  const types = eventTypes(ui, filters.types);
+  const groups = ui.vocabulary.timelineGroups.filter(group => filters.types.has(filterKey(group))).map(group => group.key);
   return {
     ...task.project === null ? { all: true } : { project: task.project },
     ...task.id === null ? {} : { task: task.id },
     ...scope.task === null ? {} : { descendants: true },
     ...dates,
-    ...filteredTimeline(ui, filters.types) && types.length ? { event: types } : {},
+    ...filteredTimeline(ui, filters.types) ? { groups } : {},
     limit: PAGE_LIMIT,
   };
 }
 
-function renderDays(ui, rows) {
+function renderDays(ui, rows, more) {
   const days = [];
   let previous = null;
   for (const item of rows) {
@@ -315,9 +306,14 @@ function renderDays(ui, rows) {
         el("h2", { class: "timeline-day-heading" }, date ? time(date, ui.clock, { format: "day" }) : "Undated")));
       previous = key;
     }
-    days.at(-1).append(renderEvent(ui, item, false));
+    days.at(-1).append(eventRow(ui, item, { mini: false }));
   }
-  for (const day of days) day.firstElementChild.append(el("span", { class: "count-neutral" }, day.childElementCount - 1, day.childElementCount === 2 ? " event" : " events"));
+  for (const day of days) {
+    const count = day.childElementCount - 1;
+    const partial = more && day === days.at(-1);
+    day.firstElementChild.append(el("span", { class: "count-neutral" }, count, partial ? "+" : null,
+      count === 1 && !partial ? " event" : " events"));
+  }
   return days;
 }
 
@@ -330,14 +326,10 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
   const filters = el("div", { class: "timeline-filters" });
   const panel = el("div", { class: "timeline-panel", "data-component": "timeline-panel",
     "data-project": scope.task === null ? scope.project : null }, errorBox, filters, notice, results, list, footer);
-  let rows = [];
-  let cursor = null;
-  let count = 1;
-  let loaded = 0;
-  let more = false;
+  const empty = settings => ({ settings, rows: [], cursor: null, loaded: 0, anchor: null, unavailable: [] });
+  let state = empty(getSettings());
+  const request = pageRequest(reload, remember);
   let stale = false;
-  let anchor = null;
-  let seenSettings = getSettings();
   const chipButton = (key, label) => el("button", {
     type: "button", class: "filter-chip", title: key === STRUCTURE ? "Created, moved, archived, restored" : label,
     "data-focus": "timeline-type:" + key,
@@ -383,10 +375,18 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
       el("label", {}, el("span", { class: "sr" }, "Task"), taskField.wrap), range);
   }
 
-  const reset = el("button", { class: "btn", type: "button", "data-clear-filters": true, title: "Reset filters (x)", onClick: () =>
-    changeFilters({ types: undefined, period: undefined, tl_task: undefined, tl_project: undefined,
-      since: undefined, until: undefined }, false, "timeline-type:status") }, "Reset");
+  const resetFilters = () => changeFilters({ types: undefined, period: undefined, tl_task: undefined, tl_project: undefined,
+    since: undefined, until: undefined }, false, "timeline-type:status");
+  const reset = el("button", { class: "btn", type: "button", "data-clear-filters": true, title: "Reset filters (x)",
+    onClick: resetFilters }, "Reset");
   filters.append(reset);
+  listKeys(panel, "button.timeline-target, .timeline-event:not([data-task-id]) summary", ".timeline-event");
+  function shortcut(key) {
+    if (key !== "x") return false;
+    if (!reset.disabled) resetFilters();
+    return true;
+  }
+  if (scope.task !== null) bindShortcut(panel, "x", () => shortcut("x"));
 
   function controls() {
     const selected = getSettings();
@@ -407,45 +407,52 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
       return el("div", { class: "timeline-project-choice" }, el("span", {}, "No task ", el("span", { class: "id" }, resolved.id),
         scope.project === null ? " in any project." : " in this project."));
     }
-    if (resolved.choices.length < 2) return null;
+    let message;
+    if (resolved.issue === "unregistered") message = [el("span", { class: "id" }, resolved.project), " is not a registered project."];
+    else if (resolved.issue === "unreadable") message = ui.projects.name(resolved.project) + " could not be read.";
+    else if (resolved.issue === "missing") message = "No task " + resolved.id + " in " + ui.projects.name(resolved.project) + ".";
+    else if (resolved.choices.length < 2) return null;
+    else message = [el("span", { class: "id" }, resolved.id), " exists in ", resolved.choices.length, " projects with the key ",
+      resolved.id.split("-")[0], ". Show events from"];
     return el("div", { class: "timeline-project-choice" },
-      el("span", {}, el("span", { class: "id" }, resolved.id), " exists in ", resolved.choices.length, " projects with the key ",
-        resolved.id.split("-")[0], ". Show events from"),
-      el("div", { class: "seg", role: "group", "aria-label": "Project" }, resolved.choices.map((project) => el("button", {
+      el("span", {}, message),
+      resolved.choices.length ? el("div", { class: "seg", role: "group", "aria-label": "Project" }, resolved.choices.map((project) => el("button", {
         type: "button", "aria-pressed": String(project === resolved.project), "data-focus": "timeline-project:" + project,
         onClick: () => changeFilters({ tl_project: project }, false, "timeline-project:" + project),
-      }, ui.projects.name(project), el("span", { class: "faint id" }, project)))));
+      }, ui.projects.name(project), el("span", { class: "faint id" }, project)))) : null);
   }
 
+  const older = el("button", {
+    type: "button", class: "btn small", "data-focus": "timeline-load-older", onClick: loadOlder,
+  }, LOAD_OLDER);
+
   function loadOlder() {
-    more = true;
-    count += 1;
-    remember(count);
-    reload();
+    older.disabled = true;
+    request.loadMore();
   }
 
   function restart() {
-    rows = [];
-    cursor = null;
-    count = 1;
-    loaded = 0;
-    more = false;
+    state = empty(getSettings());
+    request.reset();
     stale = false;
-    remember(count);
+    list.replaceChildren();
+    results.replaceChildren();
+    footer.replaceChildren();
+    remember(1);
     reload();
   }
 
   function render(resolved, selected, dates) {
+    const { rows, cursor } = state;
     const active = panel.ownerDocument.activeElement;
     const focused = panel.contains(active) ? active.dataset.focus : null;
     const opened = new Set([...list.querySelectorAll("details[open]")].map((node) => node.closest("[data-event-id]").dataset.eventId));
-    const visible = rows.filter((row) => selected.types.has(category(ui, row)));
     const choice = taskNotice(resolved);
     notice.replaceChildren(...(choice ? [choice] : []));
     let empty = null;
     if (dates === null) empty = "Enter a valid date range with From before To.";
-    else if (resolved.issue === "choose") empty = "Choose a project above to see the events of " + resolved.id + ".";
-    else if (resolved.issue === null && !visible.length) {
+    else if (resolved.issue !== null && resolved.choices.length) empty = "Choose a project above to see the events of " + resolved.id + ".";
+    else if (resolved.issue === null && !rows.length) {
       const filtered = filteredTimeline(ui, selected.types) || selected.period !== ANY || Boolean(selected.task.trim());
       empty = filtered ? ["No events match these filters. ", filteredTimeline(ui, selected.types)
         ? el("button", { type: "button", class: "link-btn",
@@ -454,7 +461,7 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
     }
     results.replaceChildren();
     if (empty !== null) results.append(el("p", { class: "timeline-empty muted" }, empty));
-    list.replaceChildren(...renderDays(ui, visible));
+    list.replaceChildren(...renderDays(ui, rows, cursor !== null));
     for (const node of list.querySelectorAll("[data-event-id]")) {
       if (opened.has(node.dataset.eventId)) node.querySelector("details").open = true;
     }
@@ -463,10 +470,7 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
         el("span", {}, "The history changed while you were loading older events, so the next page cannot follow on."),
         button("Restart from newest", restart, "btn small")));
     } else if (cursor !== null) {
-      footer.replaceChildren(el("div", { class: "timeline-footer" }, el("button", {
-        type: "button", class: "btn small", "data-focus": "timeline-load-older",
-        onClick: (event) => { event.currentTarget.disabled = true; loadOlder(); },
-      }, LOAD_OLDER)));
+      footer.replaceChildren(el("div", { class: "timeline-footer" }, older));
     } else if (rows.length) {
       footer.replaceChildren(el("div", { class: "timeline-footer muted" }, "Start of the history."));
     } else {
@@ -476,7 +480,8 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
   }
 
   return {
-    panel,
+    panel, shortcut,
+    get unavailable() { return state.unavailable; },
     update() {
       controls();
       view.clearTimeout(timer);
@@ -490,78 +495,73 @@ function timelineContent(ui, scope, getSettings, changeFilters, reload, remember
     dispose() {
       view.clearTimeout(timer);
     },
-    async refresh(projects, canApply, pages) {
+    async refresh(projects, canApply, pages, changed) {
       if (timer !== null) return;
-      const selected = getSettings();
+      const draft = getSettings();
+      const current = () => canApply() && draft === getSettings();
+      const requested = request.pending && state.cursor !== null;
       errorBox.replaceChildren();
       try {
-        await read(projects, canApply, pages, selected);
+        const task = await resolveTask(ui, scope, draft, projects);
+        if (!current()) return;
+        const partial = task.issue === "partial" && bounds(ui.clock, draft, ui.clock.now()) !== null;
+        const append = requested && (draft === state.settings || partial);
+        if (partial && !append) {
+          if (!state.loaded) results.replaceChildren();
+          notice.replaceChildren(taskNotice(task));
+          return;
+        }
+        const selected = partial ? state.settings : draft;
+        const resolved = partial ? await resolveTask(ui, scope, selected, projects) : task;
+        if (!current()) return;
+        return await read(current, pages, selected, append, changed, resolved, task);
       } catch (error) {
         if (!ui.api.isError(error, null) || ui.api.isUnreachable(error)) throw error;
-        if (canApply() && selected === getSettings()) errorBox.replaceChildren(operationError("Ori could not read the timeline.", error),
+        if (current()) errorBox.replaceChildren(operationError("Ori could not read the timeline.", error),
           button("Retry", reload, "btn small"));
+      } finally {
+        older.disabled = false;
       }
     },
   };
 
-  async function read(projects, canApply, pages, selected) {
-    if (selected !== seenSettings) {
-      seenSettings = selected;
-      cursor = null;
-      loaded = 0;
-      stale = false;
-      more = false;
-      count = pages;
-    } else if (loaded === 0 && !more && !stale) {
-      count = pages;
-    }
-    const append = more && cursor !== null && count === loaded + 1;
-    if (!append) anchor = ui.clock.now();
-    const dates = bounds(ui.clock, selected, anchor);
-    const task = await resolveTask(ui, scope, selected, projects);
-    const current = () => canApply() && selected === getSettings();
-    if (!current()) return;
-    if (task.issue === "partial") {
-      results.replaceChildren();
-      notice.replaceChildren(taskNotice(task));
-      footer.replaceChildren();
-      return;
-    }
+  async function read(current, pages, selected, append, changed, task, draftTask) {
+    const loaded = selected === state.settings ? state.loaded : 0;
+    const count = append ? loaded + 1 : loaded || pages;
+    const next = append && !changed ? { ...state, rows: [...state.rows] } : { ...empty(selected), anchor: ui.clock.now() };
+    const dates = bounds(ui.clock, selected, next.anchor);
     if (task.issue !== null || dates === null) {
-      rows = [];
-      cursor = null;
+      request.reset();
+      state = { ...empty(selected), unavailable: task.unavailable };
+      stale = false;
       render(task, selected, dates);
       return;
     }
-    if (stale) return;
+    if (stale && selected === state.settings) return;
     const args = timelineArguments(ui, scope, selected, task, dates);
-    const nextRows = append ? [...rows] : [];
-    let nextCursor = append ? cursor : null;
-    let nextLoaded = append ? loaded : 0;
+    if (task.unavailable.length) next.unavailable = reconcileProjects(next.unavailable, task.unavailable);
     try {
       do {
-        const page = await ui.api.call(TIMELINE, nextCursor === null ? args : { ...args, cursor: nextCursor });
+        const page = await ui.api.call(TIMELINE, next.cursor === null ? args : { ...args, cursor: next.cursor });
         if (!current()) return;
-        nextRows.push(...page.items);
-        nextCursor = page.next_cursor;
-        nextLoaded += 1;
-      } while (nextCursor !== null && nextLoaded < count);
+        next.rows.push(...page.items);
+        next.unavailable = reconcileProjects(next.unavailable, page.unavailable);
+        next.cursor = page.next_cursor;
+        next.loaded += 1;
+      } while (next.cursor !== null && next.loaded < count);
     } catch (error) {
       if (!ui.api.isError(error, CURSOR_STALE)) throw error;
       if (!current()) return;
       stale = true;
-      more = false;
-      count = loaded || 1;
-      remember(count);
-      render(task, selected, dates);
+      render(draftTask, selected, dates);
       return;
     }
-    rows = nextRows;
-    cursor = nextCursor;
-    loaded = nextLoaded;
-    count = loaded;
-    more = false;
-    render(task, selected, dates);
+    if (selected !== state.settings) request.reset();
+    state = next;
+    stale = false;
+    if (append) request.accept(state.loaded);
+    render(draftTask, selected, dates);
+    return true;
   }
 }
 
@@ -584,7 +584,8 @@ export function mountTimeline(ui, root, route) {
   let selected = settings(ui, route.filters);
   let pages = 1;
   let first = true;
-  let projects = [];
+  let invalidated = false;
+  const warnings = listReadErrors(ui.readErrors);
   const focus = { key: null };
   const readErrors = el("div", { class: "timeline-read-errors" });
   const content = timelineContent(ui, { project: null, task: null }, () => selected, (patch, replace, key) => {
@@ -609,6 +610,7 @@ export function mountTimeline(ui, root, route) {
     readErrors, content.panel));
 
   return {
+    shortcut: content.shortcut,
     update(next) {
       const incoming = settings(ui, next.filters);
       if (sameSettings(ui, incoming, selected)) return true;
@@ -622,10 +624,14 @@ export function mountTimeline(ui, root, route) {
         first = false;
         pages = ui.router.memory()?.pages ?? 1;
       }
-      projects = change.overview.status.projects;
-      await content.refresh(projects, change.canApply, pages);
+      const overview = change.overview.status.projects;
+      // A failed replacement leaves the old cursor visible, but Retry still needs the new head.
+      if (change.invalidated) invalidated = true;
+      const applied = await content.refresh(overview, change.canApply, pages, invalidated);
+      if (applied) invalidated = false;
       if (!change.canApply()) return;
-      readErrors.replaceChildren(...projectReadErrors(ui, projects, () => projects));
+      const projects = reconcileProjects(overview, content.unavailable);
+      readErrors.replaceChildren(...warnings(projects, applied));
       if (focus.key !== null) {
         focusControl(root, focus.key);
         focus.key = null;
@@ -642,24 +648,30 @@ export function timelinePanel(ui, scope) {
   const routed = scope.task === null;
   let filters = routed ? ui.router.route().filters : {};
   let selected = settings(ui, filters);
-  let pages = 1;
+  let pages = routed ? ui.router.memory()?.pages ?? 1 : 1;
   let disposed = false;
   const content = timelineContent(ui, scope, () => selected, (patch, replace, key) => {
     if (routed) {
       const route = ui.router.route();
-      ui.router.go({ ...route, filters: applyFilters(route.filters, patch) }, { replace });
+      if (ui.router.go({ ...route, filters: applyFilters(route.filters, patch) }, { replace }) && replace) {
+        pages = 1;
+        ui.router.remember({ pages });
+      }
     } else {
       filters = applyFilters(filters, patch);
       update(filters);
     }
     if (key !== null) focusControl(content.panel, key);
-  }, reload, (count) => { pages = count; });
+  }, reload, (count) => {
+    pages = count;
+    if (routed) ui.router.remember({ pages });
+  });
 
   function update(next) {
     const incoming = settings(ui, next);
     if (sameSettings(ui, incoming, selected)) return;
     selected = incoming;
-    pages = 1;
+    pages = routed ? ui.router.memory()?.pages ?? 1 : 1;
     content.update();
   }
 
@@ -668,14 +680,14 @@ export function timelinePanel(ui, scope) {
   }
 
   const panel = {
-    el: content.panel,
+    el: content.panel, shortcut: content.shortcut,
     update(next) {
       if (routed) update(next.filters);
       return true;
     },
     async refresh(change) {
       const current = () => !disposed && content.panel.isConnected && change.canApply();
-      await content.refresh([], current, pages);
+      await content.refresh([], current, pages, change.projects !== undefined);
     },
     dispose() {
       disposed = true;

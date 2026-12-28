@@ -19,11 +19,89 @@ const CDP_DEADLINE_MS = 60000;
 const WAIT_DEADLINE_MS = 15000;
 const POLL_INTERVAL_MS = 50;
 
+export function httpFetch(input, init) {
+  const timeout = AbortSignal.timeout(CDP_DEADLINE_MS);
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  return fetch(input, { ...init, signal });
+}
+
+export async function within(operation, ms, description) {
+  const end = performance.now() + ms;
+  const timeout = () => Error(description + " exceeded " + ms + " ms");
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(timeout()), ms); });
+  try {
+    const value = await Promise.race([operation, deadline]);
+    if (performance.now() >= end) throw timeout();
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function connectCdp(url, notify) {
+  const socket = new WebSocket(url);
+  const opening = Promise.withResolvers();
+  const pending = new Map();
+  const disconnected = new AbortController();
+  let seq = 0;
+  function disconnect() {
+    const error = Error("CDP WebSocket disconnected");
+    opening.reject(error);
+    disconnected.abort(error);
+    for (const reply of pending.values()) reply.reject(error);
+    pending.clear();
+  }
+  socket.onopen = opening.resolve;
+  socket.onclose = socket.onerror = disconnect;
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (!message.id) return notify(message);
+    const reply = pending.get(message.id);
+    if (!reply && message.id <= seq) return; // Reply after a deadline.
+    assert(reply, "Reply to an unknown request id " + message.id);
+    if (message.error) reply.reject(Error(message.error.message));
+    else reply.resolve(message.result);
+  };
+  try {
+    await within(opening.promise, CDP_DEADLINE_MS, "Opening CDP WebSocket");
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
+  return {
+    get open() { return socket.readyState === 1; },
+    async send(method, params, sessionId) {
+      disconnected.signal.throwIfAborted();
+      const id = ++seq;
+      const reply = Promise.withResolvers();
+      pending.set(id, reply);
+      try {
+        socket.send(JSON.stringify({ id, method, params, sessionId }));
+        return await within(reply.promise, CDP_DEADLINE_MS, "CDP " + method + " " + (params.expression ?? JSON.stringify(params)).slice(0, 300));
+      } finally {
+        pending.delete(id);
+      }
+    },
+    async wait(operation, description) {
+      const { signal } = disconnected;
+      signal.throwIfAborted();
+      const lost = Promise.withResolvers();
+      const reject = () => lost.reject(signal.reason);
+      signal.addEventListener("abort", reject);
+      try {
+        return await within(Promise.race([operation, lost.promise]), CDP_DEADLINE_MS, description);
+      } finally {
+        signal.removeEventListener("abort", reject);
+      }
+    },
+    close() { socket.close(); },
+  };
+}
+
 export function browserSession(directory) {
   let chrome, ws;
   const errors = [];
-  const pending = new Map();
-  let seq = 0;
   // Expected JavaScript prompts, answered in order; a prompt without one is an error.
   const expected = [];
   let prompts = 0;
@@ -31,30 +109,23 @@ export function browserSession(directory) {
   let captureCoverage;
   const wait = (check, description) => waitWithin(WAIT_DEADLINE_MS, check, description);
   async function waitWithin(deadlineMs, check, description) {
-    const deadline = Date.now() + deadlineMs;
-    let value;
-    do {
-      value = await check();
-      if (value) return value;
-      await pause(POLL_INTERVAL_MS);
-    } while (Date.now() < deadline);
-    const body = ws?.readyState === 1
-      ? await evaluate("document.body?.innerText?.slice(-1400)")
-      : null;
-    throw Error(description + "; last page: " + body + "; exceptions: " + errors.join(", "));
+    const deadline = performance.now() + deadlineMs;
+    async function poll() {
+      do {
+        const value = await check();
+        if (value) return value;
+        await pause(POLL_INTERVAL_MS);
+      } while (performance.now() < deadline);
+      throw Error(description);
+    }
+    try {
+      return await within(poll(), deadlineMs, description);
+    } catch (error) {
+      if (performance.now() < deadline) throw error;
+      throw Error(description + " exceeded " + deadlineMs + " ms; exceptions: " + errors.join(", "), { cause: error });
+    }
   }
-  function cdp(method, params = {}) {
-    const id = ++seq;
-    return new Promise((done, fail) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        fail(Error("No reply to CDP " + method + " within " + CDP_DEADLINE_MS + " ms: " +
-          (params.expression ?? JSON.stringify(params)).slice(0, 300)));
-      }, CDP_DEADLINE_MS);
-      pending.set(id, { done: (v) => { clearTimeout(timer); done(v); }, fail: (e) => { clearTimeout(timer); fail(e); } });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
+  const cdp = (method, params = {}) => ws.send(method, params);
   async function evaluate(expression) {
     const v = await cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
     if (v.exceptionDetails) {
@@ -96,23 +167,10 @@ export function browserSession(directory) {
         "\n",
       )[0];
     }, "Chrome did not start");
-    const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-    ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
-    await new Promise((done, fail) => {
-      ws.onopen = done;
-      ws.onerror = fail;
-    });
+    const targets = await (await httpFetch("http://127.0.0.1:" + port + "/json/list")).json();
     const scripts = new Map();
-    ws.onmessage = ({ data }) => {
-      const v = JSON.parse(data);
+    ws = await connectCdp(targets.find((t) => t.type === "page").webSocketDebuggerUrl, (v) => {
       if (v.method === "Page.frameNavigated" && !v.params.frame.parentId) mainFrameNavigations++;
-      if (v.id) {
-        const p = pending.get(v.id);
-        pending.delete(v.id);
-        if (p === undefined) throw new Error("Reply to an unknown request id " + v.id + ": " + data);
-        if (v.error) p.fail(Error(v.error.message));
-        else p.done(v.result);
-      }
       if (v.method === "Debugger.scriptParsed" && v.params.url.startsWith("http://127.0.0.1:")) {
         const { scriptId, url, hash } = v.params;
         scripts.set(scriptId, { url, hash });
@@ -130,7 +188,7 @@ export function browserSession(directory) {
         cdp("Page.handleJavaScriptDialog", { accept: expectation === undefined ? false : expectation.accept })
           .catch((e) => errors.push(e.message));
       }
-    };
+    });
     await cdp("Runtime.enable");
     await cdp("Page.enable");
     captureCoverage = await browserCoverage(cdp, scripts);
@@ -164,9 +222,9 @@ export function browserSession(directory) {
     return expectation;
   }
   async function close() {
-    assert.equal(expected.length, 0, "Expected prompts that never appeared");
     try {
-      if (ws?.readyState === 1 && captureCoverage) await captureCoverage();
+      assert.equal(expected.length, 0, "Expected prompts that never appeared");
+      if (ws?.open && captureCoverage) await captureCoverage();
     } finally {
       ws?.close();
       await stopProcess(chrome, "SIGTERM");

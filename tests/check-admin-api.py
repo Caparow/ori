@@ -29,6 +29,7 @@ from ori_api.ori.api.projectservice.projectstatus.In import In as ProjectStatus
 from ori_api.ori.api.statusservice.settings.In import In as Settings
 from ori_api.ori.api.taskservice.tasklist.In import In as TaskList
 from ori_api.ori.api.taskservice.taskshow.In import In as TaskShow
+from support.paging import Pages
 from support.daemon import start_daemon as start
 from support.rpc import client, post
 
@@ -36,21 +37,36 @@ ADMIN = Path(__file__).resolve().parents[1] / "src/admin"
 # Plan 3.5: /admin/portal.css concatenates these files in this order.
 CSS_ORDER = ("tokens", "base", "shell", "tree", "project", "needs", "workspace", "decision", "timeline", "dialog",
              "forms", "files", "search")
-MODULES = ("app", "commands", "api", "dom", "rail", "tree", "project", "decision", "needs", "workspace", "timeline", "task", "forms",
-           "files", "search", "refresh")
+MODULES = ("app", "commands", "api", "dom", "rail", "tree", "project", "decision", "needs", "workspace", "timeline",
+           "task", "forms", "files", "search", "refresh", "paging", "read_errors", "shell", "tags", "layers",
+           "live", "router", "decision_card")
 # Plan 3.3 import graph; vocabulary is the daemon's /admin/vocabulary.js.
 IMPORTS = {
-    "app": {"commands", "api", "dom", "project", "needs", "workspace", "decision", "timeline", "task", "forms", "files", "search",
-            "refresh", "vocabulary"},
-    "refresh": set(),
-    "project": {"dom", "tree", "timeline", "decision", "files", "rail"},
-    "rail": {"dom", "timeline"},
-    "needs": {"dom", "decision", "rail"},
-    "task": {"dom", "decision", "timeline", "files", "forms"},
-    "workspace": {"dom", "tree"},
-    **{name: {"dom"} for name in ("decision", "timeline", "files", "forms", "search", "tree", "commands")},
+    "app": {"api", "dom", "paging", "shell", "read_errors", "router", "layers", "live", "project", "needs",
+            "workspace", "decision", "timeline", "vocabulary"},
+    "commands": {"dom", "read_errors"},
     "api": {"../../api/browser.mjs"},
     "dom": set(),
+    "rail": {"dom", "timeline"},
+    "tree": {"tags", "dom", "paging"},
+    "project": {"dom", "read_errors", "rail", "tree", "timeline", "decision", "files"},
+    "decision": {"dom", "read_errors", "paging", "decision_card"},
+    "needs": {"dom", "paging", "read_errors", "decision_card", "rail"},
+    "workspace": {"dom", "read_errors", "paging", "tree"},
+    "timeline": {"dom", "paging", "read_errors"},
+    "task": {"tags", "dom", "paging", "decision_card", "forms", "files", "timeline"},
+    "forms": {"tags", "dom", "paging"},
+    "files": {"dom", "paging"},
+    "search": {"tags", "dom", "paging"},
+    "refresh": set(),
+    "paging": {"dom"},
+    "read_errors": {"dom"},
+    "shell": {"refresh", "dom"},
+    "tags": {"dom", "read_errors"},
+    "layers": {"api", "dom", "router", "task", "forms", "files", "search", "commands"},
+    "live": {"paging"},
+    "router": {"task", "forms", "project", "tree", "workspace", "decision", "timeline", "search"},
+    "decision_card": {"tags", "dom", "paging"},
 }
 RETIRED = ("/admin.js", "/admin-tree.js", "/admin-details.js", "/admin-workspace.js", "/admin.css",
            "/admin-workspace.css", "/project", "/artifact", "/record", "/item")
@@ -58,8 +74,8 @@ SEMANTIC_FIX = "Restart the daemon with `ori serve --search-vectors usearch`."
 # Tree rows and their markers keep their box width: no horizontal margin or border on them.
 TREE_BOXES = re.compile(r"\.(row|cell|guide|rowmain|disc|need|chip)\b|\[role=treeitem\]")
 WIDTH_PROPERTIES = re.compile(r"(^|;)\s*(margin|margin-(left|right|inline(-start|-end)?)|border|border-width|"
-                              r"border-(left|right|inline(-start|-end)?))\s*:")
-COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(")
+                              r"border-(left|right|inline(-start|-end)?)(-width)?)\s*:", re.I)
+COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(", re.I)
 # CSS Color Module Level 4 named colours; transparent and currentcolor are allowed.
 NAMED_COLOURS = frozenset("""aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue
 blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan
@@ -86,6 +102,12 @@ HOMES = {
                                  ".sr", ".chip-fit", ".ico", ".md-prose", ".skel", ".budget-due", ".input-wrap",
                                  ".input-clear", ".ctrl-select", ".ctrl-input", ".filter-chip")},
     **{name: "base" for name in (".tree-tools", ".more-row", ".empty-tree", ".mark", ".hint", ".ctx")},
+    **{name: "base" for name in (".task-tag", ".task-tags", ".tag-picker", ".unavailable-projects", ".readerr-group",
+                                 ".readerr-toggle", ".readerr-list", ".readerr-line", ".readerr-disc")},
+    **{name: "decision" for name in (".answer-line", ".answer-options", ".dcard", ".decision-answer", ".decision-asked",
+                                     ".decision-conflict", ".decision-disclosure", ".decision-entry", ".decision-errors",
+                                     ".decision-form", ".decision-head", ".decision-history", ".decision-open",
+                                     ".decision-state", ".decision-unsent", ".opt", ".opt-state", ".opts")},
     ".disc": "tree",
     ".search-input-wrap": "search",
     ".metric": "needs", ".metrics": "needs",
@@ -112,13 +134,15 @@ REGEX_KEYWORDS = ("return", "typeof", "case", "do", "else", "in", "of", "void", 
 GLOBALS = ("window", "document", "Date", "Intl", "navigator", "location", "history", "sessionStorage", "localStorage",
            "fetch", "setTimeout", "setInterval", "requestAnimationFrame", "confirm", "alert", "prompt", "globalThis",
            "self", "MutationObserver", "EventSource", "matchMedia", "performance", "navigation", "top", "parent",
-           "frames", "opener", "addEventListener", "removeEventListener", "crypto", "queueMicrotask", "Function", "eval")
+           "frames", "opener", "addEventListener", "removeEventListener", "crypto", "queueMicrotask", "Function", "eval",
+           "Event", "getComputedStyle", "ResizeObserver")
 # Plan 3.3: parameters named like globals, accepted inside the function that declares them.
 PARAMETERS = {
-    "refresh": {"createRefresh": {"window"}},
-    "api": {"createApi": {"fetch", "location"}},
-    "dom": {"createClock": {"Intl", "Date"}, "createDrafts": {"window"}, "createStorage": {"sessionStorage"},
-            "el": {"document"}},
+    "api": {"createApi": {"fetch"}},
+    "dom": {"createClock": {"Intl", "Date"}},
+    "router": {"createRouter": {"window"}},
+    "live": {"createLive": {"window"}},
+    "shell": {"createRefreshQueue": {"window"}, "createDrafts": {"window"}, "createStorage": {"sessionStorage"}},
 }
 CONTRAST_TEXT = 4.5
 CONTRAST_UI = 3.0
@@ -260,7 +284,7 @@ def body_end(blanked, start):
     return balanced(blanked, blanked.index("{", start), "{", "}")
 
 
-def frozen_literal(blanked, value):
+def frozen_literal(value):
     if not value.startswith("Object.freeze(") or balanced(value, len("Object.freeze"), "(", ")") != len(value):
         return False
     literal = value[len("Object.freeze("):-1].strip()
@@ -292,7 +316,7 @@ def check_form(name, text, blanked, boots):
         require(re.fullmatch(r"[A-Z][A-Z0-9_]*", constant), "allowlist", f"{name}.js constant name {constant}")
         regex = BLANK_REGEX.fullmatch(value)
         require(BLANK_STRING.fullmatch(value) or NUMBER.fullmatch(value) or
-                (regex and not set(regex.group(1)) & set("gy")) or frozen_literal(form, value),
+                (regex and not set(regex.group(1)) & set("gy")) or frozen_literal(value),
                 "allowlist", f"{name}.js value of {constant}: {original[:80]}")
         return None
     if form == BOOT:
@@ -307,9 +331,19 @@ def check_globals(name, text, blanked):
     allowed = []
     for match in FUNCTION.finditer(blanked):
         if match.start() == 0 or blanked[match.start() - 1] == "\n":
-            parameters = PARAMETERS.get(name, {}).get(match.group(1))
-            if parameters:
-                allowed.append((match.start(), body_end(blanked, blanked.index(")", match.end() - 1)), parameters))
+            function = match.group(1)
+            end = balanced(blanked, match.end() - 1, "(", ")")
+            body = body_end(blanked, end)
+            declared = split_top(blanked[match.end():end - 1])
+            names = PARAMETERS.get(name, {}).get(function, set()).intersection(declared)
+            if (name, function) == ("dom", "el"):
+                names.add("document")
+            if (name, function) == ("router", "createRouter") and "window" in names:
+                for alias in ("document", "history"):
+                    if re.search(rf"\bconst\s+{alias}\s*=\s*window\.{alias}\s*;", blanked[end:body]):
+                        names.add(alias)
+            if names:
+                allowed.append((match.start(), body, names))
     pattern = re.compile(r"(?<![\w$])(" + "|".join(GLOBALS) + r")(?![\w$])")
     for match in pattern.finditer(blanked):
         before = blanked[:match.start()].rstrip()
@@ -360,7 +394,9 @@ def css_rules(text):
             if prelude.startswith(("@media", "@container")):
                 assert not context, "nested " + prelude
                 parse(body, media(prelude))
-            elif not prelude.startswith("@keyframes"):
+            elif prelude.lower().startswith("@keyframes"):
+                parse(body, context + " " + prelude)
+            else:
                 rules.extend((context, selector_key(selector), body) for selector in split_top(prelude))
             position = end
     parse(re.sub(r"/\*.*?\*/", "", text, flags=re.S), "")
@@ -515,6 +551,10 @@ PROBES = (
     ("allowlist", "needs.js", "\nclass A { static n = 0; }\n"),
     ("allowlist", "needs.js", "\nconst A = `x`;\n"),
     ("globals", "project.js", wrapped("return document.title;")),
+    ("globals", "router.js", "", ("router.js", r"(?<=function createRouter\()window, ")),
+    ("globals", "needs.js", wrapped("return new Event('input');")),
+    ("globals", "needs.js", wrapped("return getComputedStyle(node);")),
+    ("globals", "needs.js", wrapped("return new ResizeObserver(callback);")),
     ("globals", "tree.js", wrapped("return new Date();")),
     ("globals", "needs.js", wrapped("history.back();")),
     ("globals", "needs.js", wrapped("return globalThis.document;")),
@@ -545,6 +585,9 @@ PROBES = (
     ("token literal", "base.css", "\n.probe{font:11px var(--mono)}\n"),
     ("token literal", "base.css", "\n.probe{font-size:15px}\n"),
     ("tree box", "tree.css", "\n.row.probe{margin-left:4px}\n"),
+    ("tree box", "tree.css", "\n.row.probe{border-left-width:1px}\n"),
+    ("colour", "base.css", "\n.probe{color:RGB(0,0,0)}\n"),
+    ("colour", "base.css", "\n@keyframes probe{to{color:#abc}}\n"),
     ("tree box", "tree.css", "\n.rowmain.probe{margin-left:4px}\n"),
     ("tree box", "tree.css", "\n@container tree (max-width: 680px){.row.probe{margin-left:4px}}\n"),
     ("colour", "base.css", "\n@container tree (max-width: 680px){.probe{color:red}}\n"),
@@ -678,10 +721,10 @@ def check(binary, root):
 
         def search(*, project=None, attention=None, flowState=None, text=None, limit=None, cursor=None):
             return tasks.taskList_json(TaskList(
-                all=True if project is None else None, project=project, attention=attention, flowState=flowState,
+                all=True if project is None else None, project=project, projectOrder=None, attention=attention, flowState=flowState,
                 text=text, limit=limit, cursor=cursor, active=None, blocking=None, children=None, desc=None,
                 excludeDecisions=None, parent=None, root=None, status=None, tag=None, task=None, title=None,
-                treeContext=None, type=None, unassigned=None, view=None))
+                treeContext=None, type=None, unassigned=None, view=None, words=None))
 
         assert status().counts.projects == 0
         a, b = [root / name for name in ("alpha", "beta")]
@@ -715,15 +758,19 @@ def check(binary, root):
         assert page.counts.projects == 2 and page.counts.openTasks == 3
         assert page.counts.blocked == 1 and page.counts.runningFlows == 1
         assert [v.id for v in page.blocked] == [ids["SECOND-01"]]
+        assert [v.project for v in page.blocked] == [str(a)]
         q = status(str(a))
         assert q.counts.openTasks == 2 and q.counts.runningFlows == 1
         flows = client(url, FlowServiceClient).flowList_json(FlowList(
-            project=str(a), all=None, cursor=None, limit=None, state=None))
+            project=str(a), all=None, attention=None, cursor=None, limit=None, state=None))
         assert flows.items[0].taskId == ids["FIRST-01"]
         query = dict(project=str(a), text="ängström", limit=1)
         needle = search(**query)
         assert len(needle.items) == 1 and needle.nextCursor
-        assert len(search(**query, cursor=needle.nextCursor).items) == 1
+        second = search(**query, cursor=needle.nextCursor)
+        assert len(second.items) == 1
+        assert second.nextCursor is None
+        assert [v.id for v in (*needle.items, *second.items)] == [ids["FIRST-01"], ids["SECOND-01"]]
         rpc("TaskService/taskLog", dict(first, author=owner, text="changed"))
         stale = rpc("TaskService/taskList", dict(query, cursor=needle.nextCursor), status=409)
         assert stale["code"] == "cursor_stale", stale
@@ -741,7 +788,7 @@ def check(binary, root):
         upload=request("artifacts/upload?"+urlencode(dict(params,filename="résumé.bin")),raw,headers={"Content-Type":"application/octet-stream"})
         assert upload["sha256"]==sha256(raw).hexdigest()
         published, = client(url, ActivityServiceClient).timeline_json(Timeline(
-            **first, event=["artifact_add"], all=None, cursor=None, descendants=None, limit=None, since=None, until=None)).items
+            **first, event=["artifact_add"], groups=None, all=None, cursor=None, descendants=None, limit=None, since=None, until=None)).items
         assert published.author.model_dump(exclude_none=True) == owner
         download="artifacts/download?"+urlencode(dict(params,revision=upload["revision"]))
         assert request(download)==raw
@@ -783,7 +830,7 @@ def check(binary, root):
         again = rpc("ArtifactService/artifactUploadBegin", dict(scope, name="abandon"))["upload"]
         assert again["upload"] != begun["upload"], again
         # A body cut short by a half-closed socket discards its staging like a full disconnect.
-        halfclosed = socket.create_connection(("127.0.0.1", int(cli[2])), timeout=5)
+        halfclosed = stack.enter_context(socket.create_connection(("127.0.0.1", int(cli[2])), timeout=5))
         query = urlencode(dict(scope, name="halfclosed", filename="half.bin"))
         halfclosed.sendall((f"POST /admin/api/artifacts/upload?{query} HTTP/1.1\r\nHost: 127.0.0.1:{cli[2]}\r\nOrigin: {url}\r\n"
                             "Content-Type: application/octet-stream\r\nContent-Length: 900000\r\n\r\n").encode() + raw[:300000])
@@ -795,11 +842,11 @@ def check(binary, root):
                 time.sleep(.01)
             stage = a/".ori/storage/.staging"/row[0]
             halfclosed.shutdown(socket.SHUT_WR)
-            halfclosed.close()
             deadline = time.monotonic()+5
             while pending() or stage.exists():
                 assert time.monotonic() < deadline, "half-closed upload retained its row or private staging"
                 time.sleep(.01)
+        halfclosed.close()
         rpc("ArtifactService/artifactShow", dict(scope, name="halfclosed"), status=404)
         fresh = request("artifacts/upload?"+urlencode(dict(scope, name="halfclosed", filename="half.bin")), b"again",
                         headers={"Content-Type":"application/octet-stream"})
@@ -812,8 +859,12 @@ def check(binary, root):
         second_beta = add(b, "Duplicate ID across projects", "Ängström")
         hits = search(text="ängström")
         assert {(v.project, v.id) for v in hits.items if v.id == second_beta} == {(str(a), ids["SECOND-01"]), (str(b), second_beta)}
-        assert [v.id for v in search(attention="blocked").items] == [ids["SECOND-01"]]
-        assert [v.id for v in search(flowState="running").items] == [ids["FIRST-01"]]
+        filtered = search(attention="blocked").items
+        assert [v.id for v in filtered] == [ids["SECOND-01"]]
+        assert [v.project for v in filtered] == [str(a)]
+        filtered = search(flowState="running").items
+        assert [v.id for v in filtered] == [ids["FIRST-01"]]
+        assert [v.project for v in filtered] == [str(a)]
         for invalid in ({"status": "invalid"}, {"view": "invalid"}, {"flowState": "invalid"}, {"limit": 257}):
             error = rpc("TaskService/taskList", {"all": True, **invalid}, status=400)
             assert error["code"] == "invalid_argument", error
@@ -822,17 +873,19 @@ def check(binary, root):
         for changes in ({"view": "archived"}, {"text": "another"}, {"root": True}, {"status": "blocked"}, {"flowState": "running"}):
             error = rpc("TaskService/taskList", {"all": True, **changes, "cursor": cursor}, status=409)
             assert error["code"] == "cursor_stale", error
+        pages_seen = Pages(len(ids) + 1)
         actual = []
         cursor = None
         while True:
             chunk = search(limit=1, cursor=cursor)
+            pages_seen.accept(chunk.items, chunk.nextCursor)
             actual.extend(chunk.items)
             cursor = chunk.nextCursor
             if not cursor:
                 break
         assert actual == search().items
         hydrated = json.loads(subprocess.check_output(cli + ["mcp", "call", "task_list",
-                                                             json.dumps({"all": True, "text": "ängström"})], cwd=a))
+                                                             json.dumps({"all": True, "text": "ängström"})], cwd=a, timeout=15))
         assert [(v.project, v.id, v.title, v.status, v.revision) for v in hits.items] == [
             (v["project"], v["id"], v["title"], v["status"], v["revision"]) for v in hydrated["items"]]
         for number in range(12):
@@ -841,8 +894,10 @@ def check(binary, root):
             projects.projectAdd_json(ProjectAdd(project=str(project), key=None))
         last = add(project, "Cross the empty projects", "Final ledger")
         page = search(text="Final ledger", limit=1)
+        pages_seen = Pages(1)
         found = []
         while True:
+            pages_seen.accept(page.items, page.nextCursor)
             found.extend(v.id for v in page.items)
             if not page.nextCursor:
                 break

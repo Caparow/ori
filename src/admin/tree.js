@@ -1,6 +1,9 @@
 // Project task tree: rows with fixed marker columns, expansion, selection, keyboard, filter and paging.
-import { formatTagPill, tagPicker, toggleTag, routeTags, positionFlowHint, button, childProgress, el, flowIndicator, flowTooltip, focusControl, INPUT_DEBOUNCE_MS, inputWithClear, needsInput, readLeadingPages, statusChip, statusOptions, taskFlow, taskTags } from "/admin/dom.js";
+import { formatTagPill, tagPicker, toggleTag, routeTags } from "/admin/tags.js";
+import { positionFlowHint, button, childProgress, el, flowIndicator, flowTooltip, focusControl, INPUT_DEBOUNCE_MS, inputWithClear, needsInput, statusChip, statusOptions, taskFlow, taskTags } from "/admin/dom.js";
+import { listPaging, readListPages } from "/admin/paging.js";
 
+export const PROJECT_TASK_FILTERS = Object.freeze({ prefix: "p", segment: "filter", search: "q" });
 const PAGE_LIMIT = 256;
 const FILTER_VIEWS = Object.freeze({ open: "current", all: "all", archived: "archived" });
 const FILTER_LABELS = Object.freeze({ open: "Open", all: "All", archived: "Archived" });
@@ -17,29 +20,6 @@ const CLOSED = "closed";
 const DECISION = "decision";
 const ACTIONS = Object.freeze({ select: "select", toggle: "toggle", open: "open" });
 
-/** The filter of a route: open, all or archived. */
-function filterOf(route) {
-  const value = route.filters.filter;
-  return Object.hasOwn(FILTER_VIEWS, value) ? value : DEFAULT_FILTER;
-}
-
-function textOf(route) {
-  return route.filters.q ?? "";
-}
-
-function subfiltersOf(ui, route) {
-  const f = route.filters;
-  return {
-    filter: filterOf(route),
-    text: textOf(route),
-    type: f.ptype && f.ptype !== DECISION && Object.hasOwn(ui.vocabulary.kinds, f.ptype) ? f.ptype : "",
-    status: f.pstatus && Object.hasOwn(ui.vocabulary.status, f.pstatus) ? f.pstatus : "",
-    flow: f.pflow && f.pflow !== NO_FLOW && Object.hasOwn(ui.vocabulary.flows, f.pflow) ? f.pflow : "",
-    tags: routeTags(f.ptag),
-    roots: f.proot === "1",
-  };
-}
-
 function needs(row) {
   return row.type !== DECISION && row.needs_input === true;
 }
@@ -49,7 +29,7 @@ export function maxIdWidth(rows) {
 }
 
 /** nodes are the Tag chip and its popover; sync shows a changed selection without closing the popover. */
-export function treeTagFilter(ui, scope, selected, focus, choose) {
+function treeTagFilter(ui, scope, selected, focus, choose) {
   const panel = el("div", { class: "tag-popover", popover: "auto" });
   const chip = el("button", { type: "button", class: "filter-chip tag-filter", "data-focus": focus });
   let picker = null;
@@ -64,7 +44,7 @@ export function treeTagFilter(ui, scope, selected, focus, choose) {
   chip.popoverTargetElement = panel;
   panel.addEventListener("beforetoggle", event => {
     if (event.newState !== "open") return;
-    picker = tagPicker(ui, { ...scope, exclude_decisions: true }, selected, choose);
+    picker = tagPicker({ api: ui.api }, { ...scope, exclude_decisions: true }, selected, choose);
     panel.replaceChildren(picker.el);
   });
   return { nodes: [chip, panel], sync, isOpen: () => panel.matches(":popover-open") };
@@ -79,7 +59,7 @@ export function phoneTags(win) {
   return win.matchMedia(PHONE_TAGS);
 }
 
-export function watchTreeTags(root) {
+function watchTreeTags(root) {
   const media = phoneTags(root.ownerDocument.defaultView);
   const sync = () => {
     for (const node of root.querySelectorAll(".tree-rows .task-tag")) {
@@ -137,7 +117,7 @@ export function treeRows(ui, rows, { project, expanded, selection, phone, tagFil
     hint.textContent = item.getAttribute("aria-description");
     button.after(hint);
     hint.showPopover({ source: button });
-    positionFlowHint(hint);
+    positionFlowHint(hint, false);
     hint.scrollTop = 0;
   }
   group.addEventListener("focusin", (event) => {
@@ -310,8 +290,8 @@ function rowItem(ui, row, depth, project, phone) {
       el("span", { class: "title", title: row.title }, row.title))),
   el("span", { class: "row-secondary" },
     el("span", { class: "meta" },
-      row.tags?.slice(0, 2).map(tag => treePill(tag, phone)),
-      row.tags?.length > 2 ? el("span", { class: "task-tag-more", title: row.tags.map(tag => "#" + tag).join(" ") },
+      row.tags.slice(0, 2).map(tag => treePill(tag, phone)),
+      row.tags.length > 2 ? el("span", { class: "task-tag-more", title: row.tags.map(tag => "#" + tag).join(" ") },
         "+" + (row.tags.length - 2)) : null,
       childProgress(row), taskTags(ui.vocabulary, row),
       needs(row) ? needsInput() : null),
@@ -338,97 +318,235 @@ function storedSelections(storage) {
   return selected;
 }
 
+export function taskFilterKeys({ prefix, segment, search }) {
+  return [segment, search, ...["type", "status", "flow", "tag", "root"].map(key => prefix + key)];
+}
+
+/** The tree toolbar, route changes and lifetime of a page request. */
+export function taskTreeControls(ui, root, route, config) {
+  const { scope, limit, prefix, segment, search, textFocus, segmentFocus, focus, target } = config;
+  const win = root.ownerDocument.defaultView;
+  const unwatchTags = watchTreeTags(root);
+  const paging = listPaging({ api: ui.api, reloadView: ui.live.reloadView, remember: ui.router.remember }, config.errorTitle, { catchInitial: false });
+  const types = Object.fromEntries(Object.entries(ui.vocabulary.kinds).filter(([key]) => key !== DECISION));
+  const flows = Object.fromEntries(Object.entries(ui.vocabulary.flows).filter(([key]) => key !== NO_FLOW));
+  function filtersOf({ filters }) {
+    const option = (key, labels) => Object.hasOwn(labels, filters[prefix + key]) ? filters[prefix + key] : "";
+    return {
+      filter: Object.hasOwn(FILTER_VIEWS, filters[segment]) ? filters[segment] : DEFAULT_FILTER,
+      text: filters[search] ?? "",
+      type: option("type", types),
+      status: option("status", ui.vocabulary.status),
+      flow: option("flow", flows),
+      tags: routeTags(filters[prefix + "tag"]),
+      roots: filters[prefix + "root"] === "1",
+    };
+  }
+  const query = filtersOf(route);
+  let pages = 1;
+  let first = true;
+  let disposed = false;
+  let typing = false;
+  let generation = 0;
+  let timer = 0;
+
+  function cancelDebounce() {
+    if (timer) win.clearTimeout(timer);
+    timer = 0;
+  }
+  function invalidate() {
+    paging.reset();
+    cancelDebounce();
+    generation += 1;
+  }
+  function change(key, value, replace) {
+    const current = config.currentRoute(route);
+    const filters = { ...current.filters };
+    if (value) filters[key] = value;
+    else delete filters[key];
+    if (!typing) invalidate();
+    return ui.router.go({ ...current, filters }, { replace });
+  }
+  function chooseFilter(key) {
+    if (key === query.filter) return;
+    if (change(segment, key === DEFAULT_FILTER ? "" : key, false) && (config.focusWithTagsOpen || !tagFilter.isOpen())) {
+      focusControl(target, segmentFocus + key);
+    }
+  }
+  function subfilter(key, value) {
+    if (change(prefix + key, value, false) && !tagFilter.isOpen()) focusControl(target, focus(prefix + key));
+  }
+  function clearAllFilters() {
+    const current = config.currentRoute(route);
+    const filters = { ...current.filters };
+    for (const key of taskFilterKeys(config)) delete filters[key];
+    if (config.skipEmptyClear && Object.keys(filters).length === Object.keys(current.filters).length) return;
+    invalidate();
+    if (ui.router.go({ ...current, filters }, { replace: false })) focusControl(target, textFocus);
+  }
+  const clearText = () => change(search, "", true);
+  const input = el("input", {
+    type: "text", value: query.text, autocomplete: "off", placeholder: "Filter tasks…",
+    "aria-description": FILTER_PLACEHOLDER, "aria-label": config.filterLabel,
+    "data-focus": textFocus,
+    onInput: () => {
+      typing = true;
+      try {
+        change(search, input.value, true);
+      } finally {
+        typing = false;
+      }
+    },
+  });
+  const inputWrap = inputWithClear(input, clearText, { searchIcon: true });
+  const show = el("div", { class: "seg", role: "group", "aria-label": "Show" }, Object.keys(FILTER_VIEWS).map(key =>
+    el("button", { type: "button", "aria-pressed": String(key === query.filter),
+      "data-focus": segmentFocus + key, onClick: () => chooseFilter(key) }, FILTER_LABELS[key])));
+  function select(label, key, any, labels) {
+    const control = el("select", { class: "ctrl-select", "data-focus": focus(prefix + key),
+      onChange: () => subfilter(key, control.value) },
+    Object.entries({ "": any, ...labels }).map(([value, text]) => el("option", { value, selected: value === query[key] }, text)));
+    return el("label", {}, el("span", { class: "sr" }, label), control);
+  }
+  const clearButton = (focusKey) => el("button", { type: "button", class: "link-btn", "data-clear-filters": true,
+    "data-focus": focusKey, onClick: clearAllFilters }, config.clearLabel);
+  const clear = clearButton(config.clearFocus);
+  const tagFilter = treeTagFilter(ui, { ...scope, view: FILTER_VIEWS[query.filter] }, query.tags,
+    focus(prefix + "tag"), tags => subfilter("tag", tags.join(",")));
+  const subfilters = el("div", { class: config.class },
+    select("Status", "status", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary))),
+    select("Type", "type", "All types", types),
+    select("Flow", "flow", "Any flow", flows), tagFilter.nodes,
+    el("button", { type: "button", class: "filter-chip", "data-focus": focus(prefix + "root"),
+      "aria-pressed": String(query.roots), onClick: () => subfilter("root", query.roots ? "" : "1") }, "Top-level only"), clear);
+  const toolbar = el("div", { class: "tree-tools" }, inputWrap.wrap, show, subfilters);
+  function updateClear() {
+    clear.hidden = !(query.filter !== DEFAULT_FILTER || query.text || query.type || query.status || query.flow || query.tags.length || query.roots);
+  }
+  updateClear();
+
+  function load(count) {
+    const text = query.text.trim();
+    const args = {
+      ...scope, view: FILTER_VIEWS[query.filter], exclude_decisions: true, limit,
+      ...text ? { text } : {},
+      ...query.type ? { type: query.type } : {},
+      ...query.status ? { status: query.status } : {},
+      ...query.flow ? { flow_state: query.flow } : {},
+      ...query.tags.length ? { tag: query.tags } : {},
+      ...query.roots ? { root: true } : {},
+      ...!query.roots && forcedOpen(query) ? { tree_context: true } : {},
+    };
+    return readListPages(ui.api, "task_list", args, count, () => true);
+  }
+
+  function view(restore, apply) {
+    function restoreMemory() {
+      const memory = ui.router.memory();
+      pages = typing ? 1 : memory?.pages ?? 1;
+      restore(memory, typing);
+      if (typing) ui.router.remember({ pages });
+    }
+    return {
+      shortcut(key) {
+        if (key !== "x") return false;
+        if (!clear.hidden) clearAllFilters();
+        return true;
+      },
+      update(next) {
+        const incoming = filtersOf(next);
+        if (incoming.filter !== query.filter || incoming.type !== query.type || incoming.status !== query.status ||
+          incoming.flow !== query.flow || incoming.roots !== query.roots) {
+          invalidate();
+          return false;
+        }
+        route = next;
+        if (incoming.text === query.text && incoming.tags.join() === query.tags.join()) return true;
+        Object.assign(query, incoming);
+        tagFilter.sync(query.tags);
+        if (input.value !== query.text) {
+          input.value = query.text;
+          inputWrap.sync();
+        }
+        restoreMemory();
+        updateClear();
+        invalidate();
+        if (typing) {
+          timer = win.setTimeout(() => {
+            timer = 0;
+            if (!disposed) ui.live.reloadView();
+          }, INPUT_DEBOUNCE_MS);
+        } else ui.live.reloadView();
+        return true;
+      },
+      async refresh(change) {
+        if (first) {
+          first = false;
+          restoreMemory();
+        }
+        cancelDebounce();
+        const gen = generation;
+        const loaded = await paging.read(change, pages, load);
+        if (disposed || gen !== generation || !change.canApply() || !paging.accept(loaded)) return;
+        pages = loaded.pages;
+        apply(loaded, change);
+      },
+      dispose() {
+        disposed = true;
+        unwatchTags();
+        invalidate();
+        root.replaceChildren();
+      },
+    };
+  }
+  return { toolbar, query, paging, view, clearText, clearButton, clearAllFilters, chooseFilter,
+    tagFilterOpen: tagFilter.isOpen, onTagClick: tag => subfilter("tag", toggleTag(query.tags, tag).join(",")) };
+}
+
+export function forcedOpen(query) {
+  return Boolean(query.text.trim() || (!query.roots && (query.type || query.status || query.flow || query.tags.length)));
+}
+
+/** A history snapshot sets the loaded parents once. Filtered toggles never use the unfiltered defaults. */
+export function expandedBranches(rows, project, query, { remembered, overrides, saved }) {
+  const parents = rows.filter((row) => row.has_children);
+  const filtered = forcedOpen(query);
+  if (!filtered && remembered !== null) {
+    const ids = new Set(remembered.filter((ref) => ref.project === project).map((ref) => ref.id));
+    for (const row of parents) overrides.set(row.id, ids.has(row.id));
+  }
+  if (query.roots) return new Set();
+  return new Set(parents.filter((row) =>
+    overrides.get(row.id) ?? (filtered || (saved[row.id] ?? row.status !== CLOSED))).map((row) => row.id));
+}
+
 /**
  * The project's Tasks tab: filter, subfilters, Open/All/Archived, the tree and its paging footer. Requests per
  * refresh: one task_list per loaded page.
  */
 export function mountTree(ui, root, route) {
   const project = route.project;
-  const unwatchTags = watchTreeTags(root);
+  const controls = taskTreeControls(ui, root, route, {
+    scope: { project }, limit: PAGE_LIMIT, class: "tree-subfilters",
+    ...PROJECT_TASK_FILTERS, currentRoute: current => current, skipEmptyClear: false,
+    target: root.ownerDocument, textFocus: "tree-text", segmentFocus: FILTER_FOCUS, focusWithTagsOpen: true,
+    focus: key => SUBFILTER_FOCUS + key, clearFocus: SUBFILTER_FOCUS + "clear",
+    filterLabel: "Filter tasks", clearLabel: "Clear", errorTitle: "Ori did not read the task tree.",
+  });
+  const { paging, clearText, clearAllFilters, chooseFilter } = controls;
   const doc = root.ownerDocument;
   const win = doc.defaultView;
   const state = {
-    route,
-    query: subfiltersOf(ui, route),
+    query: controls.query,
     rows: [],
     cursor: null,
-    pages: 1,
     overrides: new Map(),
     sessionOverrides: new Map(),
     expanded: new Set(),
     selection: null,
     memoryExpanded: null,
-    first: true,
-    disposed: false,
-    requestGen: 0,
-    debounceTimer: 0,
-    typing: false,
   };
 
-  function cancelDebounce() {
-    if (state.debounceTimer) {
-      win.clearTimeout(state.debounceTimer);
-      state.debounceTimer = 0;
-    }
-  }
-
-  function invalidate() {
-    cancelDebounce();
-    state.requestGen += 1;
-  }
-
-  function treeContext(query) {
-    return !query.roots && Boolean(query.type || query.status || query.flow || query.tags.length);
-  }
-
-  function forcedOpen(query) {
-    return Boolean(query.text.trim()) || treeContext(query);
-  }
-
-  const input = el("input", {
-    type: "text",
-    value: state.query.text,
-    placeholder: "Filter tasks…",
-    "aria-description": FILTER_PLACEHOLDER,
-    "aria-label": "Filter tasks",
-    "data-focus": "tree-text",
-    autocomplete: "off",
-    onInput: () => {
-      const filters = { ...state.route.filters, q: input.value };
-      if (!input.value) delete filters.q;
-      state.typing = true;
-      try {
-        ui.router.go({ ...state.route, filters }, { replace: true });
-      } finally {
-        state.typing = false;
-      }
-    },
-  });
-  const inputWrap = inputWithClear(input, clearText, { searchIcon: true });
-
-  const show = el("div", { class: "seg", role: "group", "aria-label": "Show" }, Object.keys(FILTER_VIEWS).map((key) =>
-    el("button", {
-      type: "button",
-      "aria-pressed": String(key === state.query.filter),
-      "data-focus": FILTER_FOCUS + key,
-      onClick: () => chooseFilter(key),
-    }, FILTER_LABELS[key])));
-
-  const typeLabels = Object.fromEntries(Object.entries(ui.vocabulary.kinds).filter(([key]) => key !== DECISION));
-  function subfilterSelect(label, key, any, labels, current) {
-    const control = el("select", {
-      class: "ctrl-select",
-      "data-focus": SUBFILTER_FOCUS + key,
-      onChange: () => changeSubfilter(key, control.value),
-    }, Object.entries({ "": any, ...labels }).map(([value, text]) => el("option", { value, selected: value === current }, text)));
-    return el("label", {}, el("span", { class: "sr" }, label), control);
-  }
-  const clearBtn = el("button", {
-    type: "button",
-    class: "link-btn",
-    "data-focus": SUBFILTER_FOCUS + "clear", "data-clear-filters": true,
-    onClick: () => clearAllFilters(),
-  }, "Clear");
   const expandAllBtn = el("button", {
     type: "button",
     class: "link-btn",
@@ -436,73 +554,18 @@ export function mountTree(ui, root, route) {
     hidden: true,
     onClick: () => toggleAllBranches(),
   }, "Collapse all");
-  const tagFilter = treeTagFilter(ui, { project, view: FILTER_VIEWS[state.query.filter] }, state.query.tags,
-    SUBFILTER_FOCUS + "ptag", tags => changeSubfilter("ptag", tags.join(",")));
-  const subfilters = el("div", { class: "tree-subfilters" },
-    subfilterSelect("Status", "pstatus", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary)), state.query.status),
-    subfilterSelect("Type", "ptype", "All types", typeLabels, state.query.type),
-    subfilterSelect("Flow", "pflow", "Any flow",
-      Object.fromEntries(Object.entries(ui.vocabulary.flows).filter(([key]) => key !== NO_FLOW)), state.query.flow),
-    tagFilter.nodes,
-    el("button", {
-      type: "button",
-      class: "filter-chip",
-      "data-focus": SUBFILTER_FOCUS + "proot",
-      "aria-pressed": String(state.query.roots),
-      onClick: () => changeSubfilter("proot", state.query.roots ? "" : "1"),
-    }, "Top-level only"),
-    clearBtn);
-
   const tree = el("div", { class: "tree", role: "tree", "aria-label": ui.projects.name(project) + " tasks" });
   const foot = el("div", { class: "more-row" });
   root.replaceChildren(el("div", { class: "tree-panel", "data-component": "tree", "data-project": project },
-    el("div", { class: "tree-tools" }, inputWrap.wrap, show, subfilters),
-    el("div", { class: "panel" }, tree, foot),
+    controls.toolbar,
+    el("div", { class: "panel" }, tree, paging.failure, foot),
     el("div", { class: "subfilters-end" }, expandAllBtn)));
-  updateClearButton();
-
-  function updateClearButton() {
-    const q = state.query;
-    clearBtn.hidden = !(q.filter !== DEFAULT_FILTER || q.text || q.type || q.status || q.flow || q.tags.length || q.roots);
-  }
 
   function updateExpandAllButton() {
     const parents = state.query.roots ? [] : state.rows.filter((row) => row.has_children);
     expandAllBtn.hidden = parents.length === 0;
     const anyCollapsed = parents.some((row) => !state.expanded.has(row.id));
     expandAllBtn.textContent = anyCollapsed ? "Expand all" : "Collapse all";
-  }
-
-  function chooseFilter(key) {
-    if (key === state.query.filter) return;
-    const filters = { ...state.route.filters, filter: key };
-    if (key === DEFAULT_FILTER) delete filters.filter;
-    invalidate();
-    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusControl(doc, FILTER_FOCUS + key);
-  }
-
-  function changeSubfilter(key, value) {
-    const filters = { ...state.route.filters };
-    if (value) filters[key] = value;
-    else delete filters[key];
-    invalidate();
-    if (ui.router.go({ ...state.route, filters }, { replace: false }) && !tagFilter.isOpen()) {
-      focusControl(doc, SUBFILTER_FOCUS + key);
-    }
-  }
-
-  function clearText() {
-    const filters = { ...state.route.filters };
-    delete filters.q;
-    invalidate();
-    ui.router.go({ ...state.route, filters }, { replace: true });
-  }
-
-  function clearAllFilters() {
-    const filters = { ...state.route.filters };
-    for (const key of ["filter", "q", "ptype", "pstatus", "pflow", "ptag", "proot"]) delete filters[key];
-    invalidate();
-    if (ui.router.go({ ...state.route, filters }, { replace: false })) focusControl(doc, "tree-text");
   }
 
   function toggleAllBranches() {
@@ -520,50 +583,6 @@ export function mountTree(ui, root, route) {
     expandAllBtn.focus({ preventScroll: true });
   }
 
-  function request(cursor, query) {
-    const text = query.text.trim();
-    return ui.api.call("task_list", {
-      project,
-      view: FILTER_VIEWS[query.filter],
-      exclude_decisions: true,
-      limit: PAGE_LIMIT,
-      ...text ? { text } : {},
-      ...query.type ? { type: query.type } : {},
-      ...query.status ? { status: query.status } : {},
-      ...query.flow ? { flow_state: query.flow } : {},
-      ...query.tags.length ? { tag: query.tags } : {},
-      ...query.roots ? { root: true } : {},
-      ...treeContext(query) ? { tree_context: true } : {},
-      ...cursor === null ? {} : { cursor },
-    });
-  }
-
-  /** Load count pages from the start; a cursor made stale by a change between pages restarts the load. */
-  async function load(count, query) {
-    const { items, cursor, pages } = await readLeadingPages(ui.api, (from) => request(from, query), count, () => true);
-    return { rows: items, cursor, pages };
-  }
-
-  /** Expansion of the loaded rows: every branch while text or context filter is set, else override or open-by-default. */
-  function expansion() {
-    if (state.query.roots) return new Set();
-    const parents = state.rows.filter((row) => row.has_children);
-    if (forcedOpen(state.query)) {
-      return new Set(parents.filter((row) => state.sessionOverrides.has(row.id)
-        ? state.sessionOverrides.get(row.id) : true).map((row) => row.id));
-    }
-    return new Set(parents.filter((row) => state.overrides.has(row.id)
-      ? state.overrides.get(row.id) : row.status !== CLOSED).map((row) => row.id));
-  }
-
-  /** Once after the mount, field by field: the entry's memory (Back/Forward, reload), else the project's stored state. */
-  function restore() {
-    const memory = ui.router.memory();
-    restoreExpansion(memory);
-    restoreSelection(memory);
-    return memory === null || memory.pages === null ? 1 : memory.pages;
-  }
-
   function restoreSelection(memory) {
     const selection = memory?.selection;
     state.selection = selection?.project === project ? selection.id : storedSelections(ui.storage)[project] ?? null;
@@ -574,7 +593,7 @@ export function mountTree(ui, root, route) {
     state.memoryExpanded = null;
     if (forcedOpen(state.query)) return;
     if (memory?.expanded) {
-      state.memoryExpanded = new Set(memory.expanded.filter((ref) => ref.project === project).map((ref) => ref.id));
+      state.memoryExpanded = memory.expanded;
     } else {
       state.overrides = new Map(Object.entries(readExpansion(ui.storage)[project] ?? {}));
     }
@@ -608,7 +627,7 @@ export function mountTree(ui, root, route) {
       updateExpandAllButton();
       renderFoot();
     } else {
-      ui.dialogs.openTask({ project, id: row.id });
+      ui.dialogs.openTask({ project, id: row.id, type: row.type });
     }
   }
 
@@ -622,7 +641,7 @@ export function mountTree(ui, root, route) {
     const count = group.querySelectorAll("[role=treeitem]:not([hidden])").length;
     const more = state.cursor !== null;
     foot.hidden = false;
-    const parts = more ? [button("Load more", () => loadMore(), "btn small")] : [];
+    const parts = more ? [button("Load more", paging.loadMore, "btn small")] : [];
     foot.replaceChildren(...parts,
       el("span", {}, count + " shown" + (more ? "" : ", all loaded") + ".",
         el("span", { class: "kbd-hint" }, " Use ",
@@ -650,13 +669,12 @@ export function mountTree(ui, root, route) {
 
   function render() {
     const focused = tree.contains(doc.activeElement) ? doc.activeElement.closest("[role=treeitem]") : null;
-    if (state.memoryExpanded !== null) {
-      for (const row of state.rows.filter((r) => r.has_children)) {
-        state.overrides.set(row.id, state.memoryExpanded.has(row.id));
-      }
-      state.memoryExpanded = null;
-    }
-    state.expanded = expansion();
+    state.expanded = expandedBranches(state.rows, project, state.query, {
+      remembered: state.memoryExpanded,
+      overrides: forcedOpen(state.query) ? state.sessionOverrides : state.overrides,
+      saved: {},
+    });
+    state.memoryExpanded = null;
     if (!state.rows.some((row) => row.id === state.selection)) state.selection = null;
     const idCol = maxIdWidth(state.rows);
     if (idCol) tree.style.setProperty("--id-col", idCol);
@@ -672,9 +690,9 @@ export function mountTree(ui, root, route) {
         expanded: state.expanded,
         selection: state.selection,
         phone: phoneTags(win).matches,
-        tagFilterOpen: tagFilter.isOpen,
+        tagFilterOpen: controls.tagFilterOpen,
         onActivate,
-        onTagClick: tag => changeSubfilter("ptag", toggleTag(state.query.tags, tag).join(",")),
+        onTagClick: controls.onTagClick,
       }));
     } else {
       tree.replaceChildren(el("div", { class: "empty-tree" }, emptyText()));
@@ -686,71 +704,12 @@ export function mountTree(ui, root, route) {
     if (again !== undefined) again.focus();
   }
 
-  async function reload(change) {
-    cancelDebounce();
-    const gen = state.requestGen;
-    const query = { ...state.query };
-    const loaded = await load(state.pages, query);
-    if (gen !== state.requestGen || state.disposed || !change.canApply()) return;
-    state.rows = loaded.rows;
+  return controls.view((memory, typing) => {
+    restoreExpansion(memory);
+    if (!typing) restoreSelection(memory);
+  }, loaded => {
+    state.rows = loaded.items;
     state.cursor = loaded.cursor;
-    state.pages = loaded.pages;
     render();
-  }
-
-  /** One more page: the shell's queue runs refresh, which loads every page from the start. */
-  function loadMore() {
-    state.pages += 1;
-    remember({ pages: state.pages });
-    ui.live.reloadView();
-  }
-
-  return {
-    update(next) {
-      const incoming = subfiltersOf(ui, next);
-      if (incoming.filter !== state.query.filter || incoming.type !== state.query.type ||
-        incoming.status !== state.query.status || incoming.flow !== state.query.flow ||
-        incoming.roots !== state.query.roots) {
-        invalidate();
-        return false;
-      }
-      state.route = next;
-      if (incoming.text === state.query.text && incoming.tags.join() === state.query.tags.join()) return true;
-      state.query = incoming;
-      tagFilter.sync(incoming.tags);
-      const memory = ui.router.memory();
-      restoreExpansion(memory);
-      if (!state.typing) restoreSelection(memory);
-      if (input.value !== incoming.text) {
-        input.value = incoming.text;
-        inputWrap.sync();
-      }
-      updateClearButton();
-      state.pages = state.typing ? 1 : memory?.pages ?? 1;
-      if (state.typing) remember({ pages: 1 });
-      invalidate();
-      if (state.typing) {
-        state.debounceTimer = win.setTimeout(() => {
-          state.debounceTimer = 0;
-          if (!state.disposed) ui.live.reloadView();
-        }, INPUT_DEBOUNCE_MS);
-      } else {
-        ui.live.reloadView();
-      }
-      return true;
-    },
-    async refresh(change) {
-      if (state.first) {
-        state.first = false;
-        state.pages = restore();
-      }
-      await reload(change);
-    },
-    dispose() {
-      unwatchTags();
-      state.disposed = true;
-      invalidate();
-      root.replaceChildren();
-    },
-  };
+  });
 }

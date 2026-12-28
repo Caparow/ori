@@ -50,7 +50,9 @@ dialog .timeline-day-heading{top:0;background:var(--surface)}
 .timeline-event details{margin-top:4px;font-size:var(--text-compact);color:var(--faint)}
 .timeline-event details:not([open]){position:absolute;top:10px;inset-inline-end:16px;margin-top:0}
 .timeline-event summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:3px;width:max-content;max-width:100%}
-.timeline-event summary span{max-width:84px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font:var(--text-micro) var(--mono)}
+.timeline-project{display:inline-flex;min-width:0;white-space:nowrap;font:var(--text-micro) var(--mono)}
+.timeline-project-name{max-width:84px;text-overflow:ellipsis;overflow:hidden}
+.timeline-revision{flex:none;white-space:pre}
 .timeline-event summary::-webkit-details-marker{display:none}
 .timeline-event details[open]>summary .ico{transform:rotate(90deg)}
 .timeline-event summary:hover{color:var(--ink);text-decoration:underline}
@@ -61,8 +63,6 @@ dialog .timeline-day-heading{top:0;background:var(--surface)}
 .timeline-mini .actor{color:var(--ink);font-size:var(--text-compact)}
 .timeline-mini .actor::before{display:none}
 .timeline-mini-line{min-width:0;overflow-wrap:anywhere}
-.timeline-mini .chip{box-shadow:none;background:none;padding:0;min-width:0;height:auto;font-size:var(--text-xs)}
-.timeline-mini .chip-glyph{display:none}
 .timeline-mini-meta{margin-top:3px;color:var(--faint);font-size:var(--text-micro);overflow-wrap:anywhere}
 .timeline-mini:hover{background:var(--raised);text-decoration:none}
 .timeline-footer{padding:8px 16px;font-size:var(--text-sm)}

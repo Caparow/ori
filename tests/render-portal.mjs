@@ -2,7 +2,7 @@
 // Captures portal states beside the approved mock as NAME-WIDTH-SCHEME-{portal,mock}.png and asserts contrast,
 // focus visibility and the absence of horizontal overflow on the portal.
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { browseMetrics, compareBrowse, overlayState } from "./support/browse.mjs
 import { startDaemon, stopProcess } from "./support/daemon.mjs";
 import { pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
-import { LAYOUTS, PHONE, SCHEMES, adminApi, finishSuite, readRequest, portalSession, startFixture } from "./support/portal.mjs";
+import { LAYOUTS, PHONE, SCHEMES, adminApi, finishSuite, pageProgress, readRequest, portalSession, startFixture, registerProject, withParkedProjects } from "./support/portal.mjs";
 
 const [, , binary, output] = process.argv;
 assert(binary && output, "usage: node tests/render-portal.mjs ORI OUTPUT");
@@ -37,20 +37,60 @@ const TIMELINE = "#view .timeline-event";
 const NEEDS = "#view [data-view=needs] .timeline-mini";
 const js = JSON.stringify;
 
+const PAINT = `
+  const canvas=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+  const rgba=colour=>{
+    canvas.clearRect(0,0,1,1);
+    canvas.fillStyle=colour;
+    canvas.fillRect(0,0,1,1);
+    const [r,g,b,a]=canvas.getImageData(0,0,1,1).data;
+    return [r,g,b,a/255];
+  };
+  ${CONTRAST_SOURCE}
+  const over=(fg,bg)=>{
+    const behind=bg[3]*(1-fg[3]), alpha=fg[3]+behind;
+    return alpha===0 ? bg : [...[0,1,2].map(i=>(fg[i]*fg[3]+bg[i]*behind)/alpha),alpha];
+  };
+  function ratio(element,colour,opacity,outline){
+    let ink=rgba(colour), paper=[0,0,0,0];
+    ink[3]*=opacity;
+    for(let node=element;node;node=node.parentElement){
+      const style=getComputedStyle(node);
+      if(!outline || node!==element){
+        const fill=rgba(style.backgroundColor);
+        ink=over(ink,fill);
+        paper=over(paper,fill);
+      }
+      ink[3]*=Number(style.opacity);
+      paper[3]*=Number(style.opacity);
+      if(paper[3]===1)break;
+    }
+    const base=[255,255,255,1];
+    return contrastRatio(over(ink,base),over(paper,base));
+  }`;
+
 // Page-side measurements: every visible text run against its effective background, and the document's overflow.
 const MEASURE = `(()=>{
-  const canvas=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
-  const rgba=(c)=>{canvas.clearRect(0,0,1,1);canvas.fillStyle='#000';canvas.fillStyle=c;canvas.fillRect(0,0,1,1);
-    const [r,g,b,a]=canvas.getImageData(0,0,1,1).data;return [r,g,b,a/255];};
-  ${CONTRAST_SOURCE}
-  const background=(e)=>{for(let n=e;n;n=n.parentElement){const c=rgba(getComputedStyle(n).backgroundColor);if(c[3]>=.99)return c;
-    if(n.tagName==='DIALOG'&&n.open)break;}return rgba(getComputedStyle(document.body).backgroundColor);};
-  const low=[];const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
-  for(let t=walk.nextNode();t;t=walk.nextNode()){const e=t.parentElement;
-    if(!t.data.trim()||!e.checkVisibility({visibilityProperty:true,opacityProperty:true})||e.closest('[inert],[aria-hidden=true]'))continue;
-    const s=getComputedStyle(e),size=parseFloat(s.fontSize),large=size>=${LARGE_TEXT_PX}||(size>=${LARGE_BOLD_TEXT_PX}&&Number(s.fontWeight)>=${BOLD});
-    const r=contrastRatio(rgba(s.color),background(e));
-    if(r<(large?${LARGE_TEXT_CONTRAST}:${TEXT_CONTRAST}))low.push({text:t.data.trim().slice(0,40),ratio:Math.round(r*100)/100});}
+  ${PAINT}
+  const low=[];
+  function measure(e,text,placeholder){
+    if(!text.trim()||!e.checkVisibility({visibilityProperty:true,opacityProperty:true})||e.closest('[inert],[aria-hidden=true]'))return;
+    const s=getComputedStyle(e,placeholder?"::placeholder":null),size=parseFloat(s.fontSize);
+    const large=size>=${LARGE_TEXT_PX}||(size>=${LARGE_BOLD_TEXT_PX}&&Number(s.fontWeight)>=${BOLD});
+    const r=ratio(e,s.color,placeholder?Number(s.opacity):1,false);
+    if(r<(large?${LARGE_TEXT_CONTRAST}:${TEXT_CONTRAST}))low.push({text:text.trim().slice(0,40),ratio:Math.round(r*100)/100});
+  }
+  const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  for(let t=walk.nextNode();t;t=walk.nextNode()){
+    if(!t.parentElement.closest("textarea,select"))measure(t.parentElement,t.data,false);
+  }
+  for(const control of document.querySelectorAll("input,textarea,select")){
+    if(control.matches("select"))measure(control,control.selectedOptions[0]?.label??"",false);
+    else if(!control.matches('input[type=checkbox],input[type=radio],input[type=hidden],input[type=file]')){
+      const placeholder=control.matches(":placeholder-shown");
+      measure(control,placeholder?control.placeholder:control.value,placeholder);
+    }
+  }
   const wide=[...document.querySelectorAll('body *')].filter((e)=>{
     if(!e.checkVisibility())return false;
     const tab=e.closest('[role=tab]');
@@ -60,7 +100,11 @@ const MEASURE = `(()=>{
       const strip=tab.parentElement.getBoundingClientRect();
       if(box.left<strip.left-1||box.right>strip.right+1)return true;
     }
-    return box.right>innerWidth+1;
+    if(box.left < -1 || box.right>innerWidth+1)return true;
+    const dialog=e.closest("dialog[open]");
+    if(!dialog || e.closest(".menu-cover, .drawer-context, #toasts"))return false;
+    const bounds=dialog.getBoundingClientRect();
+    return box.left<bounds.left-1 || box.right>bounds.right+1;
   })
     .map((e)=>e.tagName+'.'+e.className).slice(0,8);
   return {low,wide,scroll:document.documentElement.scrollWidth,viewport:innerWidth};})()`;
@@ -68,15 +112,12 @@ const MEASURE = `(()=>{
 // The query input uses the outline on the whole search bar.
 const FOCUS = `(()=>{const active=document.activeElement;
   const e=active.matches('.search-dialog .dlg-title input')?active.closest('.search-input-wrap'):active,s=getComputedStyle(e);
-  const rgba=(c)=>c.match(/[\\d.]+/g).map(Number);
-  ${CONTRAST_SOURCE}
-  let n=e.parentElement;while(n&&rgba(getComputedStyle(n).backgroundColor)[3]===0)n=n.parentElement;
-  const bg=rgba(getComputedStyle(n??document.body).backgroundColor),fg=rgba(s.outlineColor);
+  ${PAINT}
   return {element:e.outerHTML.slice(0,80),width:parseFloat(s.outlineWidth),style:s.outlineStyle,
-    ratio:contrastRatio(fg,bg)};})()`;
+    ratio:ratio(e,s.outlineColor,1,true)};})()`;
 
-const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-render-portal-")));
 await mkdir(output, { recursive: true });
+const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-render-portal-")));
 const session = portalSession(directory);
 const { cdp, evaluate, wait, navigate, clickByName, interceptRequests } = session;
 const problems = [];
@@ -143,26 +184,6 @@ const ARCHIVED_CHIP = (selector) => `(()=>{const e=document.querySelector(${js(s
 const measurements = new Map();
 const TWO_FRAMES = "new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))";
 
-// The fixture and the mock word an unreadable project differently and wrap differently. Before measuring, both sides
-// carry the mock's sentence in each read-error banner, so that wrapping is compared on equal text. The result is the
-// largest line count of those banners, or null where the page has none.
-const BANNER_SENTENCE = " could not be read: permission denied opening /Users/alex/work/legacy-sync/.ori/ledger.db. " +
-  "Check the project folder and restore access, or restore the .ori folder and its ledger from a consistent backup, then retry. " +
-  "Its tasks and decisions are missing here.";
-const EQUAL_BANNERS = `(()=>{
-  const banners=[...document.querySelectorAll(".readerr:not(.readerr-toggle):not(.search-read-error)")].filter((banner)=>banner.firstElementChild?.firstElementChild);
-  if(!banners.length)return null;
-  let lines=0;
-  for(const banner of banners){
-    const text=banner.firstElementChild, name=text.firstElementChild;
-    name.textContent="legacy-sync";
-    for(const node of [...text.childNodes])if(node!==name)node.remove();
-    text.append(document.createTextNode(${JSON.stringify(BANNER_SENTENCE)}));
-    const range=document.createRange();range.selectNodeContents(text);
-    lines=Math.max(lines,new Set([...range.getClientRects()].map((rect)=>Math.round(rect.top))).size);
-  }
-  return lines;})()`;
-
 async function storeOrWrite(key, mock, value, compare) {
   if (!mock) {
     measurements.set(key, value);
@@ -187,15 +208,35 @@ async function capture(file, selector) {
   const paired = overlayState(name) || name.startsWith("toast-") || portalOnly.includes(name);
   if (Number(width) === LAYOUTS[0][0] && paired && !captures.has(`${name}-${PHONE[0]}-${scheme}-${client}.png`) &&
       !["task-work","task-timeline","task-files","search","search-similar-meaning-disabled","empty-workspace"].includes(name)) {
-    await layout(...PHONE, scheme);
-    await capture(`${name}-${PHONE[0]}-${scheme}-${client}.png`);
-    if (!mock) await measurePortal(name, PHONE[0], scheme);
-    await layout(...LAYOUTS[0], scheme);
-    await evaluate(TWO_FRAMES);
+    const restore = !mock && await cdp("Runtime.evaluate", { expression: `(()=>{
+      const active=document.activeElement, moved=[document.scrollingElement,...document.querySelectorAll("*")]
+        .filter(e=>e.scrollHeight>e.clientHeight||e.scrollWidth>e.clientWidth).map(e=>[e,e.scrollLeft,e.scrollTop]);
+      return ()=>{if(active===document.body)document.activeElement.blur();else active.focus({preventScroll:true});
+        for(const [e,x,y] of moved)e.scrollTo(x,y);};
+    })()` });
+    try {
+      await layout(...PHONE, scheme);
+      await capture(`${name}-${PHONE[0]}-${scheme}-${client}.png`);
+      if (!mock) {
+        await measurePortal(name, PHONE[0], scheme);
+        await measureFocus(name, PHONE[0], scheme);
+      }
+    } finally {
+      await layout(...LAYOUTS[0], scheme);
+      await evaluate(TWO_FRAMES);
+      if (restore) {
+        assert.equal(restore.exceptionDetails, undefined);
+        const objectId = restore.result.objectId;
+        try {
+          const result = await cdp("Runtime.callFunctionOn", { objectId, functionDeclaration: "function(){this()}" });
+          assert.equal(result.exceptionDetails, undefined);
+        } finally {
+          await cdp("Runtime.releaseObject", { objectId });
+        }
+      }
+    }
   }
-  const bannerLines = await evaluate(EQUAL_BANNERS);
   const metrics = await browseMetrics(evaluate, name, mock);
-  if (metrics && bannerLines !== null) metrics.bannerLines = bannerLines;
   if (metrics) {
     const where = [name, width, scheme].join("-");
     await storeOrWrite(where, mock, metrics, (portal) => {
@@ -210,6 +251,7 @@ async function capture(file, selector) {
       return {x:x+scrollX,y:y+scrollY,width,height,scale:1};})()`);
     options.captureBeyondViewport = true;
   }
+  if (name === "offline" && !mock) assert(await visible("#banner:not([hidden]) time"), "Offline during capture");
   await saveScreenshot(file, options);
   if (["timeline", "project-timeline", "task-timeline"].includes(name)) {
     await timelinePositions(name, width, scheme, client);
@@ -313,6 +355,35 @@ async function portalShot(name, width, scheme, { portalClip, afterClose } = {}) 
   await measureFocus(name, width, scheme);
   await leavePortal();
   if (afterClose) await afterClose();
+}
+
+async function checkTerminalInspector() {
+  const width = 482; // 60 columns at 7.526 px, plus shell padding and window borders.
+  await layout(width, PHONE[1], "dark");
+  const { key } = await referenceContext(width, "dark");
+  await click("#btn-mode-tui");
+  await click('[data-tui-scope$="/beacon"]');
+  await key("4");
+  await key("Enter");
+  const labels = ["Work", "Decisions", "Files", "Log", "Flow", "Timeline"];
+  for (const active of labels) {
+    const row = await evaluate(`(() => {
+      const bar = document.querySelector(".tui-subbar");
+      const bounds = bar.getBoundingClientRect();
+      const controls = [bar.querySelector(".tui-accent"), ...bar.querySelectorAll("[data-insp-tab]")];
+      return controls.map(element => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return { text: element.innerText, active: element.classList.contains("active"), left, right, top, bottom,
+          visible: left >= bounds.left && right <= bounds.right && top >= bounds.top && bottom <= bounds.bottom &&
+            element.checkVisibility() && element.scrollWidth <= element.clientWidth };
+      });
+    })()`);
+    assert.deepEqual(row.map(item => item.text), ["┌ TASK BCN-T-1", ...labels]);
+    assert.deepEqual(row.filter(item => item.active).map(item => item.text), [active]);
+    assert(row.every((item, i) => item.visible && item.left < item.right && item.top < item.bottom &&
+      item.top < row[0].bottom && item.bottom > row[0].top && (!i || item.left >= row[i - 1].right)), js(row));
+    await key("Tab");
+  }
 }
 
 /** Reloads the mock and returns the helpers that the reference steps share. */
@@ -841,9 +912,7 @@ async function desktopNeedsDecisionsTimeline(r) {
       return Boolean(id&&verb&&/^changed status (from .+ )?to .+ on$/.test(verb.textContent)&&(verb.compareDocumentPosition(id)&Node.DOCUMENT_POSITION_FOLLOWING));
     })()`), true, "Needs you Recent changes status row reads with the status words before the ID");
   });
-  const moved = unreadable + "-moved";
-  await rename(unreadable, moved);
-  try {
+  await withParkedProjects([unreadable], async () => {
     await shot("decisions-open",
       () => view("decisions", "#view " + card(ids.decisions[0])));
     await shot("decisions-answered",
@@ -876,9 +945,7 @@ async function desktopNeedsDecisionsTimeline(r) {
       await timeline();
       await disclose(TIMELINE + " details", "dd");
     });
-  } finally {
-    await rename(moved, unreadable);
-  }
+  });
 }
 
 /** Project tabs and the workspace lists. */
@@ -903,14 +970,10 @@ async function desktopProjectAndWorkspace(r) {
     await wait(() => evaluate("Boolean(" + query(GROUP_COLLAPSED) + ")"), "The first group collapses");
   });
   await click(GROUP_TOGGLE);
-  const flowsMoved = unreadable + "-moved";
-  await rename(unreadable, flowsMoved);
-  try {
+  await withParkedProjects([unreadable], async () => {
     await shot("workspace-flows", () => view("flows", '#view [data-list=items] .qrow'));
     await shot("workspace-projects", () => view("projects", "#view .workspace-project-row"));
-  } finally {
-    await rename(flowsMoved, unreadable);
-  }
+  });
   for (const segment of ["active", "waiting", "running", "paused", "closed", "all"]) {
     await shot("all-flows-" + segment,
       () => view("flows", "#view [data-list=items] .qrow", { fstate: segment }));
@@ -1127,17 +1190,17 @@ async function desktopLinksAndOffline(r) {
     "#notice:not([hidden])"));
   await shot("unregistered-link", () => show({ project: join(directory, "legacy-api") },
     "#notice:not([hidden])"));
-  await shot("offline", async () => {
-    await view("needs", NEEDS);
-    const unavailable = await interceptRequests("*/api/ProjectService/projectStatus", () =>
-      ({ fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } }));
-    try {
+  await view("needs", NEEDS);
+  const unavailable = await interceptRequests("*/api/ProjectService/projectStatus", () =>
+    ({ fulfill: { status: 503, headers: { "Content-Type": "text/plain" }, body: "Service Unavailable" } }));
+  try {
+    await shot("offline", async () => {
       await add("Observe a connection loss");
       await ready("#banner:not([hidden]) time");
-    } finally {
-      await unavailable.remove();
-    }
-  });
+    });
+  } finally {
+    await unavailable.remove();
+  }
 }
 
 /** Toasts after answering, status, edit, copy, restore and archive. */
@@ -1242,10 +1305,8 @@ async function desktopMoveAndSystemToasts(r) {
       await named(TASK + " [data-deferred]", "button", "Reload");
     });
   await toast("readable", "ATL2 is readable again.", async () => {
-    const moved = unreadable + "-moved";
-    await rename(unreadable, moved);
     const retry = '#view button[aria-label="Retry reading ATL2"]';
-    try {
+    await withParkedProjects([unreadable], async () => {
       await view("needs", retry);
       await render("project-read-error");
       await view("decisions", "#view .decision-unavailable .unavailable-projects");
@@ -1255,9 +1316,7 @@ async function desktopMoveAndSystemToasts(r) {
       await show({ project }, "#sidebar .side-unavailable .unavailable-projects");
       await render("project-unreadable-sibling");
       await view("needs", retry);
-    } finally {
-      await rename(moved, unreadable);
-    }
+    });
     await click(retry);
   });
   await toast("download", "Download started: " + artifacts.stored.name, async () => {
@@ -1321,6 +1380,7 @@ async function overlayPositions(name, width, scheme, client) {
   const frame = mock ? drawer ? "#drawer-host" : "#modal-host" : "dialog[open]";
   const body = query(frame + (name === "search-results" ? " .search-results" : " .dlg-body"));
   const start = await evaluate(body + ".scrollTop");
+  const positions = new Set();
   for (const position of ["middle", "boundary", "end"]) {
     const scroll = await evaluate(`(async()=>{
       const b=${body},box=b.getBoundingClientRect();
@@ -1328,7 +1388,8 @@ async function overlayPositions(name, width, scheme, client) {
       const boundaries=[...b.querySelectorAll("section, article, li, form, label, button, .panel, .flow-tl-item")]
         .filter(el=>el.checkVisibility()).map(el=>el.getBoundingClientRect().top-box.top+b.scrollTop)
         .filter(y=>y>0 && y<max);
-      const boundary=boundaries.find(y=>y>=max/2) ?? boundaries.at(-1) ?? max;
+      const separate=boundaries.filter(y=>y>0&&y<max-1&&Math.abs(y-max/2)>1);
+      const boundary=separate.find(y=>y>=max/2) ?? separate.at(-1) ?? max/4;
       const requested={middle:max/2,boundary,end:max}[${js(position)}];
       b.scrollTop=requested;
       await ${TWO_FRAMES};
@@ -1336,6 +1397,14 @@ async function overlayPositions(name, width, scheme, client) {
       return {requested,max,y:b.scrollTop,hit,height:b.clientHeight};
     })()`);
     const pair = [name, position, width, scheme].join("-");
+    if (!mock && name === "task-decisions") assert(scroll.max > 0, pair + " must scroll");
+    if (scroll.max === 0) {
+      scroll.scrollable = false;
+      if (position === "middle") console.log(pair, client, "fits without scrolling");
+    } else {
+      assert(!positions.has(scroll.y), pair + " repeats a scroll position " + js(scroll));
+      positions.add(scroll.y);
+    }
     assert(Math.abs(scroll.y - scroll.requested) <= 1, pair + " " + js(scroll));
     if (!mock) assert(scroll.height > 0 && scroll.hit, pair + " " + js(scroll));
     await storeOrWrite(pair, mock, scroll);
@@ -1351,7 +1420,10 @@ async function timelinePositions(stem, width, scheme, client) {
   if (!mock) {
     const panel = task ? "dialog[open] .dlg-body" : "#view";
     const earlier = panel + ' [data-focus="timeline-load-older"]';
+    const progress = pageProgress();
     while (!await visible(panel + " .timeline-day:nth-child(3)")) {
+      progress(await evaluate(`[...document.querySelectorAll(${js(panel + " .timeline-event")})].map(row=>
+        [row.dataset.project,row.dataset.eventId])`));
       const before = await evaluate("document.querySelectorAll(" + js(panel + " .timeline-event") + ").length");
       assert(await visible(earlier), stem + " requires a complete second day of events");
       await click(earlier);
@@ -1396,23 +1468,20 @@ async function timelinePositions(stem, width, scheme, client) {
 
 // The mock dates its events from the minute it loads, up to ten hours back (docs/ui/design-mock.html, `hrsAgo(10)`), and groups
 // them by local day, so its day headings depend on the time of day. Its clock runs from noon on the current date, which
-// puts all of its events on today, as the fixture's events are. The portal's clock is moved back by whole days to the
-// date the fixture was seeded on, so that a midnight passing during the run changes neither side's labels.
+// puts all of its events on the fixture's local day. Neither page advances past the end of that day.
 const MOCK_OLDEST_EVENT_MINUTES = 10 * 60;
 // The mock's clock reads this many minutes past midnight, which keeps its oldest event on the same day.
 const MOCK_CLOCK_MINUTES = MOCK_OLDEST_EVENT_MINUTES + 2 * 60;
-const DAY_MS = 24 * 60 * 60 * 1000;
 const pinnedClock = (seededAt) => `(() => {
   const Real = Date;
-  const start = new Real();
-  const midnight = (date) => new Real(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const offset = location.protocol === "file:"
-    ? new Real(start.getFullYear(), start.getMonth(), start.getDate(), 0, ${MOCK_CLOCK_MINUTES}).getTime() - start.getTime()
-    : -Math.round((midnight(start) - midnight(new Real(${js(seededAt)}))) / ${DAY_MS}) * ${DAY_MS};
-  if (offset === 0) return;
+  const day = new Real(${js(seededAt)});
+  const end = new Real(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() - 1;
+  const start = Real.now();
+  const base = location.protocol === "file:" ? day.setHours(0, ${MOCK_CLOCK_MINUTES}, 0, 0) : Math.max(start, day.getTime());
+  const now = () => Math.min(base + (Real.now() - start), end);
   globalThis.Date = class extends Real {
-    constructor(...args) { super(...(args.length ? args : [Real.now() + offset])); }
-    static now() { return Real.now() + offset; }
+    constructor(...args) { super(...(args.length ? args : [now()])); }
+    static now() { return now(); }
   };
 })()`;
 
@@ -1444,15 +1513,12 @@ try {
           await phoneShot("needs");
           // The mock's timeline lists an unreadable project beside the events, so the fixture has one too.
           const unreadableAtlas = started.fixture.projects.ATL2;
-          await rename(unreadableAtlas, unreadableAtlas + "-moved");
-          try {
+          await withParkedProjects([unreadableAtlas], async () => {
             await navigate(base + "?view=timeline");
             await ready(TIMELINE);
             await ready("#view .timeline-read-errors .readerr");
             await phoneShot("timeline");
-          } finally {
-            await rename(unreadableAtlas + "-moved", unreadableAtlas);
-          }
+          });
           await cdp("Browser.grantPermissions", { origin: new URL(base).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
           await navigate(base + "?" + new URLSearchParams({ project: started.fixture.projects.HRB }));
           await ready("#view .project-empty");
@@ -1503,8 +1569,7 @@ try {
           }
           // The mock lists an unreadable project in the decisions states, so the fixture has one too.
           const unreadable = started.fixture.projects.ATL2;
-          await rename(unreadable, unreadable + "-moved");
-          try {
+          await withParkedProjects([unreadable], async () => {
             for (const [name, params, selector] of [
               ["decisions-open", { view: "decisions" }, ".dcard"],
               ["decisions-answered", { view: "decisions", scope: "answered" }, ".answer-line .ans"],
@@ -1520,9 +1585,7 @@ try {
             await click("#view [data-focus^='decision-reopen:']");
             await ready("#view [data-reopen-review]");
             await portalShot("decision-reopen-review", PHONE[0], scheme);
-          } finally {
-            await rename(unreadable + "-moved", unreadable);
-          }
+          });
         }
         await layout(width, height, scheme);
         await desktop(started.fixture, width, scheme);
@@ -1553,22 +1616,17 @@ try {
       }
     }
     const calmProject = join(directory, "HRB-calm");
-    await mkdir(calmProject);
-    await adminApi(new URL(emptyBase).port)("project_add", { project: calmProject, key: "HRB" });
+    await registerProject(adminApi(new URL(emptyBase).port), calmProject, "HRB");
     const unreadable = join(directory, "legacy-sync");
-    await mkdir(unreadable);
-    await adminApi(new URL(emptyBase).port)("project_add", { project: unreadable, key: "LSY" });
+    await registerProject(adminApi(new URL(emptyBase).port), unreadable, "LSY");
     for (const [width, height] of [...LAYOUTS, PHONE]) {
       for (const scheme of SCHEMES) {
         await layout(width, height, scheme);
-        await rename(unreadable, unreadable + "-moved");
-        try {
+        await withParkedProjects([unreadable], async () => {
           await navigate(emptyBase);
           await ready("#view .queue .needs-read-errors .readerr");
           await portalShot("calm-unreadable", width, scheme);
-        } finally {
-          await rename(unreadable + "-moved", unreadable);
-        }
+        });
         await navigate(emptyBase);
         await ready("#view [data-calm]");
         await portalShot("calm", width, scheme);
@@ -1576,11 +1634,9 @@ try {
     }
     const api = adminApi(new URL(emptyBase).port);
     const beacon = join(directory, "beacon");
-    await mkdir(beacon);
-    await api("project_add", { project: beacon, key: "BCN" });
+    await registerProject(api, beacon, "BCN");
     const project = join(directory, "ori-core");
-    await mkdir(project);
-    await api("project_add", { project, key: "ORI" });
+    await registerProject(api, project, "ORI");
     const { id: parent } = await api("task_add", { project, type: "task",
       title: "Unify Web Portal & TUI interaction model", author: OWNER });
     const { id: needed } = await api("task_add", { project, parent, type: "decision",
@@ -1595,8 +1651,7 @@ try {
       options: ["Ship Executive Summary + artifact hashes", "Ship Full 18-page benchmark report",
         "Ship Summary now and publish Full report to docs portal"], author: { kind: "agent", agent: "reviewer", session: "rel-17" } });
     // The mock lists an unreadable project in these states, so the fixture has one too.
-    await rename(unreadable, unreadable + "-moved");
-    try {
+    await withParkedProjects([unreadable], async () => {
       for (const [width, height] of [...LAYOUTS, PHONE]) {
         for (const scheme of SCHEMES) {
           await layout(width, height, scheme);
@@ -1619,9 +1674,7 @@ try {
           await api("task_reopen", { project, task: needed, author: OWNER });
         }
       }
-    } finally {
-      await rename(unreadable + "-moved", unreadable);
-    }
+    });
   } finally {
     await stopProcess(emptyDaemon, "SIGINT");
   }
@@ -1632,6 +1685,7 @@ try {
       verifyInventory(width, scheme);
     }
   }
+  await checkTerminalInspector();
   await reviewIndex();
   console.log(`Captured ${captures.size} images in ${output}`);
   assert.deepEqual(session.errors, []);

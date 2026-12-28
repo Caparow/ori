@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { httpFetch } from "./support/browser.mjs";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, PHONE_VIEWPORT_WIDTH, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { mouseClick, pressKey } from "./support/input.mjs";
+import { mouseClick, mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
 import { LAYOUTS, adminApi, finishSuite, readRequest, ownerWrites, portalSession, startFixture, TOUCH_HEIGHT } from "./support/portal.mjs";
 
@@ -57,27 +56,7 @@ function startWithIndexingHold(path) {
   const env = { [darwin ? "DYLD_INSERT_LIBRARIES" : "LD_PRELOAD"]: shim,
     ORI_TEST_RENAME_ARM: join(directory, "arm"), ORI_TEST_RENAME_ENTERED: join(directory, "entered"),
     ORI_TEST_RENAME_RELEASE: release, ORI_TEST_RENAME_NAME: INDEX_FILE };
-  // Set the preload variable in Python so it is passed directly to Ori on Darwin as well as Linux.
-  const bootstrap = "import json, os, runpy, sys; os.environ.update(json.loads(sys.argv.pop(1))); " +
-    "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')";
-  const fixture = spawn("python3", ["-c", bootstrap, JSON.stringify(env),
-    fileURLToPath(new URL("./support/portal_fixture.py", import.meta.url)), ori, path],
-  { stdio: ["pipe", "pipe", "inherit"] });
-  const exited = once(fixture, "exit");
-  const lines = createInterface({ input: fixture.stdout });
-  return {
-    async read() {
-      const first = await lines[Symbol.asyncIterator]().next();
-      assert(!first.done, "Lexical fixture printed its JSON line");
-      return JSON.parse(first.value);
-    },
-    async stop() {
-      lines.close();
-      fixture.stdin.end();
-      const [status] = await exited;
-      assert.equal(status, 0, "Lexical fixture exit status");
-    },
-  };
+  return startFixture(ori, path, [], env);
 }
 
 const mouse = (point) => mouseClick(cdp, point);
@@ -108,6 +87,7 @@ async function querySent(action, where) {
   });
   const matches = requests.filter(({ url }) => url.endsWith(QUERY_PATH)).map(({ postData }) => readRequest(postData));
   assert.equal(matches.length, 1, JSON.stringify(matches));
+  assert.equal(requests.filter(({ url }) => url.endsWith("/taskShow")).length, 0, "Search serves task paths");
   const [actual] = matches;
   for (const [field, value] of Object.entries(where)) assert.deepEqual(actual[field], value, "Search body " + field);
   return actual;
@@ -571,6 +551,7 @@ async function resultLinks(fixture, task) {
   await navigate(url(fixture, { ...selected, search: location }));
   const locationSnippet = RESULTS + " " + file(urlArtifact.name) + ' [data-field="location"]';
   await ready(locationSnippet);
+  assert.equal(await text(RESULTS + " " + file(urlArtifact.name) + " .search-file-kind"), "Linked");
   assert.equal(await text(locationSnippet), "Location\n" + location);
   assert.equal(await text(locationSnippet + " mark"), location);
   await searchScreen(fixture);
@@ -619,14 +600,34 @@ async function flowMarks(fixture, api) {
 
 async function paging(fixture, api) {
   const path = project(fixture);
+  const spec = fixture.ids.BCN.spec;
+  async function checkGroup(items) {
+    const hits = items.filter(hit => hit.task_id === spec && hit.project === path);
+    assert(hits.length > 3);
+    assert.equal(new Set(hits.map(hit => hit.hit)).size, hits.length);
+    const target = group(path, spec);
+    assert.equal(await count(target), 1);
+    const snippets = await evaluate(`[...document.querySelectorAll(${js(target + " [data-field=note] > span")})].map(el=>el.textContent)`);
+    assert.deepEqual(snippets, hits.slice(0, 3).map(hit =>
+      (hit.snippet_truncated_start ? "…" : "") + hit.snippet + (hit.snippet_truncated_end ? "…" : "")));
+    assert.equal(await text(target + " .search-more-matches"), (hits.length - 3) + " more matches in this task");
+  }
+  async function merged(body) {
+    const first = await api("search_query", body);
+    const second = await api("search_query", { ...body, cursor: first.next_cursor });
+    assert.equal(second.next_cursor, null);
+    assert(second.items.some(hit => hit.task_id === spec && hit.project === path));
+    await checkGroup([...first.items, ...second.items]);
+  }
   await navigate(url(fixture, { project: path, tab: "tasks", mode: "regex", search: PAGING, sfield: "note" }));
   await ready(control("more"));
   assert.equal(await text(control("more")), "Load more results");
   await searchScreen(fixture);
-  const first = await querySent(() => click(control("more")), { mode: "regex", text: PAGING });
+  const first = await querySent(() => mousePress(cdp, evaluate, wait, control("more")), { mode: "regex", text: PAGING });
   assert.equal(typeof first.cursor, "string", "Load more sends the daemon cursor");
   await contains(RESULTS + " .search-end", "No more results.");
   assert.equal(await count(group(path, fixture.ids.BCN.spec)), 1, "The second page joins the existing task group");
+  await merged({ ...first, cursor: undefined });
   await searchScreen(fixture);
 
   const requests = await captureRequests(async () => {
@@ -643,7 +644,7 @@ async function paging(fixture, api) {
     text: "Survey note 31 added while paging " + Date.now(), author: OWNER });
   await ownerWrites(api, path, since);
   await waitIndex(api, body, ({ partial }) => !partial);
-  const staleResponse = await fetch(origin(fixture) + QUERY_PATH, {
+  const staleResponse = await httpFetch(origin(fixture) + QUERY_PATH, {
     method: "POST", headers: { Origin: origin(fixture), "Content-Type": "application/json" },
     body: JSON.stringify({ ...JSON.parse(initial.postData), cursor: reply.next_cursor }),
   });
@@ -656,12 +657,14 @@ async function paging(fixture, api) {
   assert(pageRequests.some(({ url, postData }) => url.endsWith(QUERY_PATH) && readRequest(postData).cursor));
   assert.equal(await text(RESULTS + " .search-stale span"), "The results changed while you were paging.");
   assert.equal(await count(group(path, fixture.ids.BCN.spec)), 1, "Stale paging keeps the first page");
+  await checkGroup(reply.items);
   await searchScreen(fixture);
-  await querySent(() => click(control("restart")), { cursor: undefined, mode: "regex", text: PAGING });
+  const restarted = await querySent(() => click(control("restart")), { cursor: undefined, mode: "regex", text: PAGING });
   await gone(control("restart"));
   await ready(control("more"));
   await querySent(() => click(control("more")), { mode: "regex" });
   assert.equal(await text(RESULTS + " .search-end"), "No more results.");
+  await merged(restarted);
   await searchScreen(fixture);
 }
 
@@ -720,18 +723,21 @@ const UNREADABLE_FILE = "external.md";
 /** S50: a source the search could not read is counted in the summary; its project is not named as unsearchable. */
 async function unavailableSources(fixture, api) {
   const since = new Date().toISOString();
+  const query = { all: true, text: PHRASE, mode: "exact", active_only: false, archived: false };
+  const unavailable = page => page.coverage.find(row => row.project === fixture.projects.BCN).unavailable_count;
+  const before = unavailable(await waitIndex(api, query, page => !page.partial));
   const bytes = Buffer.concat([Buffer.from("misleadingterm\n".repeat(5000)), Buffer.from([0x63, 0x61, 0x66, 0xe9])]);
   const stored = await api("artifact_add", { project: fixture.projects.BCN, name: UNREADABLE_FILE, filename: UNREADABLE_FILE,
     bytes_base64: bytes.toString("base64"), author: OWNER });
   await ownerWrites(api, fixture.projects.BCN, since);
   const known = { ...fixture.known, sha256: [...fixture.known.sha256, stored.sha256] };
-  const args = { all: true, text: PHRASE, mode: "exact", active_only: false, archived: false };
-  const page = await waitIndex(api, args, ({ coverage }) => coverage.some((row) => row.unavailable_count > 0));
+  const page = await waitIndex(api, query, page => unavailable(page) === before + 1);
   const total = page.coverage.reduce((sum, row) => sum + row.unavailable_count, 0);
   assert(page.coverage.every((row) => row.state !== "unavailable"), "No project is unsearchable");
   await forEachLayout(async () => {
     await navigate(url(fixture, { sscope: "all", mode: "exact", search: PHRASE }));
     await contains(SEARCH + " .search-unavailable", "Unavailable sources: " + total);
+    assert.equal(await text(SEARCH + " .search-unavailable"), "Unavailable sources: " + total);
     assert.equal(await exists(SEARCH + " .search-read-error"), false, "No project is named as unavailable");
     await searchScreen({ known });
   }, { phone: true });
@@ -745,12 +751,13 @@ async function unavailableSources(fixture, api) {
   try {
     await navigate(url(fixture, { sscope: "all", mode: "exact", search: PHRASE }));
     await wait(() => postData !== null, "Search request held");
-    const reply = await (await fetch(origin(fixture) + QUERY_PATH, {
+    const reply = await (await httpFetch(origin(fixture) + QUERY_PATH, {
       method: "POST", headers: { Origin: origin(fixture), "Content-Type": "application/json" }, body: postData,
     })).json();
     await hold.release({ fulfill: { status: 200, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...reply, unavailableCount: SERVER_TOTAL }) } });
     await contains(SEARCH + " .search-unavailable", "Unavailable sources: " + SERVER_TOTAL);
+    assert.equal(await text(SEARCH + " .search-unavailable"), "Unavailable sources: " + SERVER_TOTAL);
   } finally {
     await hold.remove();
   }
@@ -773,11 +780,18 @@ async function closedStates(fixture, api) {
   const open = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " open task", author: OWNER })).id;
   const closed = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " closed task", author: OWNER })).id;
   await api("task_update", { project: path, task: closed, status: "closed", disposition: "completed", reason: "Done.", author: OWNER });
+  const rejected = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " rejected task",
+    status: "closed", disposition: "rejected", author: OWNER })).id;
   const root = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " archived root", author: OWNER })).id;
   const child = (await api("task_add", { project: path, type: "task", title: CLOSED_PHRASE + " archived child", parent: root, author: OWNER })).id;
   await api("task_update", { project: path, task: child, status: "closed", disposition: "completed", reason: "Done.", author: OWNER });
   await api("task_archive", { project: path, task: root, archive_disposition: "completed", reason: "Replaced.", author: OWNER });
   await ownerWrites(api, path, since);
+  const ids = new Set([open, closed, rejected, root, child]);
+  await waitIndex(api, { project: path, text: CLOSED_PHRASE, mode: "exact", active_only: false }, page => {
+    const indexed = new Set(page.items.map(hit => hit.task_id));
+    return !page.partial && [...ids].every(id => indexed.has(id));
+  });
   const listed = (id) => exists(group(path, id));
   const hits = async () => ({ open: await listed(open), closed: await listed(closed), root: await listed(root), child: await listed(child) });
   const state = async (key) => assert.deepEqual(
@@ -806,6 +820,7 @@ async function closedStates(fixture, api) {
     return {text:(c.querySelector(".chip-label")??c).innerText,archived:c.classList.contains("chip-archived"),height:r.height,right:r.right}})()`);
   const archivedChip = await chipBox(root);
   const statusBox = await chipBox(closed);
+  assert.equal((await chipBox(rejected)).text, "Rejected");
   assert.deepEqual([archivedChip.text, archivedChip.archived], ["Archived", true], "An archived hit shows the Archived chip");
   assert.deepEqual([statusBox.text, statusBox.archived], ["Closed", false], "A closed hit keeps its status chip");
   assert(Math.abs(archivedChip.height - statusBox.height) <= 1 && Math.abs(archivedChip.right - statusBox.right) <= 1,
@@ -839,9 +854,14 @@ async function closedStates(fixture, api) {
   await idle();
   await evaluate("history.back()");
   await ready(control("closed-hidden"));
+  await wait(async () => await pressed(control("closed-hidden")) === "true" &&
+    await evaluate("new URL(location.href).searchParams.get('sclosed')") === "hidden", "Back restores Hide closed");
+  await settle({ open: true, closed: false, root: false, child: false }, "Back filters the results");
   await state("hidden");
   await evaluate("history.forward()");
   await wait(async () => await pressed(control("closed-archived")) === "true", "Forward restores Show archived");
+  assert.equal(await evaluate("new URL(location.href).searchParams.get('sclosed')"), "archived");
+  await settle({ open: true, closed: true, root: true, child: true }, "Forward restores the archived results");
 
   await evaluate("document.activeElement.blur()");
   await evaluate(`document.querySelector(${js(control("closed-hidden"))}).focus()`);
@@ -871,8 +891,10 @@ async function closedStates(fixture, api) {
       const groups=[...document.querySelectorAll(${js(SEARCH + " .search-options .seg")})].map((e)=>({overflow:e.scrollWidth-e.clientWidth,width:e.getBoundingClientRect().width}));
       return {dialog:{left:dialog.left,right:dialog.right},controls,groups,page:document.documentElement.scrollWidth-innerWidth}})()`);
     assert(geometry.page <= 0, "No page overflow at " + width);
+    assert.deepEqual(geometry.controls.map(control => control.label), ["Best match", "Exact text", "Pattern",
+      "Similar meaning", "In BCN", "All projects", "Type", "Status", "Field", "Tag", "Hide closed", "Show closed", "Show archived"]);
     for (const control of geometry.controls) {
-      assert(control.height >= 39, "Control is 40px at " + width + ": " + js(control));
+      assert(control.height >= TOUCH_HEIGHT, "Control is 40px at " + width + ": " + js(control));
       assert(control.left >= geometry.dialog.left - 1 && control.right <= geometry.dialog.right + 1, "Control inside the dialog at " + width + js(control));
     }
     for (const group of geometry.groups) assert(group.overflow <= 0, "Group has no overflow at " + width + js(group));
@@ -896,6 +918,20 @@ async function filtersAndTotals(fixture) {
   assert(total, "Match total text: " + await text(SEARCH + " .count-neutral"));
   assert.equal(Number(total[1]), await listedResults(), "The total counts the results listed, one per task and per file");
   assert.equal(await exists(control("clear-filters")), false, "No Clear control while the filters are at their defaults");
+
+  const mixed = "CompassArchive";
+  const api = adminApi(fixture.port);
+  const task = await api("task_add", { project: path, type: "task", title: mixed, author: OWNER });
+  const name = "archive.txt";
+  await api("artifact_add", { project: path, name, filename: name, bytes_base64: Buffer.from(mixed).toString("base64"), author: OWNER });
+  await waitIndex(api, { project: path, text: mixed, mode: "exact" }, ({ items, partial }) =>
+    !partial && items.some(hit => hit.task_id === task.id) && items.some(hit => hit.artifact === name));
+  await navigate(page({ search: mixed, mode: "exact" }));
+  await idle();
+  assert.equal(await count(group(path, task.id)), 1);
+  await contains(RESULTS + " .search-project-files", name);
+  assert.equal(await listedResults(), 2);
+  assert.equal(await text(SEARCH + " .count-neutral"), "2 matches");
 
   await navigate(page({ search: CLOSED_PHRASE, sclosed: "hidden" }));
   await idle();
@@ -936,11 +972,13 @@ async function filtersAndTotals(fixture) {
     const heights = await evaluate(`[...document.querySelectorAll(${js(SEARCH + " #search-facet button")})]
       .filter((e)=>e.checkVisibility()).map((e)=>({label:e.textContent,height:e.getBoundingClientRect().height}))`);
     assert(heights.length >= 3, "Facet options and Clear are listed at " + width);
-    for (const button of heights) assert(button.height >= 39, "Facet button is 40px at " + width + ": " + js(button));
+    assert.deepEqual(heights.map(button => button.label), ["Blocked", "Closed", "In progress", "Paused", "Planned", "Clear"]);
+    for (const button of heights) assert(button.height >= TOUCH_HEIGHT, "Facet button is 40px at " + width + ": " + js(button));
     const outer = await evaluate(`[...document.querySelectorAll(${js(SEARCH + " .search-options .link-btn")})].filter((e)=>e.checkVisibility())
       .map((e)=>({label:e.textContent,height:e.getBoundingClientRect().height}))`);
     assert(outer.length >= 1);
-    for (const button of outer) assert(button.height >= 39, "Clear is 40px at " + width + ": " + js(button));
+    assert.deepEqual(outer.map(button => button.label), ["Clear"]);
+    for (const button of outer) assert(button.height >= TOUCH_HEIGHT, "Clear is 40px at " + width + ": " + js(button));
   }
   await session.viewport(...LAYOUTS[0]);
 }
@@ -979,8 +1017,8 @@ async function semanticResults(fixture) {
 
 let failure;
 try {
-  lexical = startWithIndexingHold(await mkdir(join(directory, "lexical"), { recursive: true }));
-  const fixture = await lexical.read();
+  lexical = await startWithIndexingHold(await mkdir(join(directory, "lexical"), { recursive: true }));
+  const { fixture } = lexical;
   const api = adminApi(fixture.port);
   const task = await seedFields(fixture, api);
   await session.start();
@@ -999,15 +1037,16 @@ try {
   assert(await focused(control("stag-api")), "Toggling a tag keeps keyboard focus in the picker");
   assert.equal(await pressed(control("stag-api")), "true");
   const partial = await evaluate(`(async () => {
-    const {tagPicker} = await import("/admin/dom.js");
-    const api = {call: async () => ({items: [], unavailable: [{project: "offline", error: {message: "offline"}}]})};
+    const {tagPicker} = await import("/admin/tags.js");
+    const api = {call: async () => ({items: [], unavailable: [{project: "offline", error: {code: "project_unavailable", message: "offline", fix: "Restore access."}}]})};
     const picker = tagPicker({api}, {all:true}, ["api"], () => {}, true);
-    await Promise.resolve();
+    const until = performance.now() + 2000;
+    while (!picker.el.textContent.includes("Unavailable projects: 1") && performance.now() < until) await new Promise(requestAnimationFrame);
     return picker.el.textContent;
   })()`);
   // Clear hides itself; before the tags load, or when loading failed, the input takes its focus.
   assert.deepEqual(await evaluate(`(async () => {
-    const {tagPicker} = await import("/admin/dom.js");
+    const {tagPicker} = await import("/admin/tags.js");
     const focused = [];
     for (const call of [() => new Promise(() => {}), () => Promise.reject(new Error("offline"))]) {
       const picker = tagPicker({api: {call, isError: () => true}}, {all:true}, ["api"], tags => picker.update(tags), true);
@@ -1024,7 +1063,7 @@ try {
   })()`), [true, true], "Clear keeps focus in a picker without tags");
   // A list short enough to need no input arrives while the input has focus, after Clear or Enter.
   assert.deepEqual(await evaluate(`(async () => {
-    const {tagPicker} = await import("/admin/dom.js");
+    const {tagPicker} = await import("/admin/tags.js");
     const focused = [];
     for (const act of [
       picker => { const clear = picker.el.querySelector(".link-btn"); clear.focus(); clear.click(); },
@@ -1039,7 +1078,7 @@ try {
       const picker = tagPicker({api: {call: () => new Promise(r => respond = r)}}, {all:true}, ["api"], tags => picker.update(tags));
       (document.querySelector("dialog[open]") ?? document.body).append(picker.el);
       act(picker);
-      respond({items: [{tag: "api", count: 1}]});
+      respond({items: [{tag: "api", count: 1}], unavailable: []});
       await new Promise(r => setTimeout(r));
       focused.push(picker.el.contains(document.activeElement) && document.activeElement.checkVisibility());
       picker.el.remove();
@@ -1076,7 +1115,6 @@ try {
   failure = error;
   throw error;
 } finally {
-  await writeFile(release, "");
-  await finishSuite(session, failure, [() => vectors?.stop(), () => lexical?.stop(),
+  await finishSuite(session, failure, [() => writeFile(release, ""), () => vectors?.stop(), () => lexical?.stop(),
     () => rm(directory, { recursive: true, force: true, maxRetries: 4 })]);
 }

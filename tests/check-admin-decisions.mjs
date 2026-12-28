@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { httpFetch } from "./support/browser.mjs";
 import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PHONE_DEVICE_WIDTH, RAIL_NARROW_COLUMN, RAIL_NARROW_WIDTH, RAIL_STACK_WIDTH, TOUCH_VIEWPORT_WIDTH, rootTokenPx } from "./support/design.mjs";
 import { startDaemon, stopProcess } from "./support/daemon.mjs";
-import { mouseClick, pressKey } from "./support/input.mjs";
+import { mouseClick, mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
-import { adminApi, finishSuite, readRequest, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, finishSuite, pageProgress, readRequest, portalSession, startFixture } from "./support/portal.mjs";
 
 const ori = resolve(process.argv[2] || "./result/bin/ori");
 const PAGE_SIZE = 12;
@@ -14,7 +15,6 @@ const NEEDS_DECISION_LIMIT = 6;
 const OPTION_LIMIT = 20;
 const MAX_PRESS_ATTEMPTS = 5;
 const ABANDONED = Symbol("abandoned");
-const PROBE_ENABLE_MS = 400;
 const pressesRepeated = [];
 // The press helper's own probe repeats a press on purpose; the summary counts the other repeats.
 const COVERED_PROBE = "#covered-probe";
@@ -48,6 +48,7 @@ const LOAD_MORE = "[data-focus=decision-load-more]";
 // The product sets aria-disabled while the page it requested is being read and rendered, and clears it afterwards.
 const LOAD_MORE_IDLE = LOAD_MORE + ":not([aria-disabled=true])";
 async function checkDismissButton() {
+  await session.checkToastPaint();
   assert.equal(await evaluate("document.querySelectorAll('#toasts button.toast-close').length"), 1);
   assert(!await exists("#toasts button:not(.toast-close)"));
   await ready('#toasts [aria-label="Dismiss notification"] svg');
@@ -55,7 +56,7 @@ async function checkDismissButton() {
 
 async function toastTiming() {
   const states = await evaluate(`(async()=>{
-    const {createToasts}=await import("/admin/dom.js");
+    const {createToasts}=await import("/admin/shell.js");
     let now=0;
     const timers=new Map();
     const view={performance:{now:()=>now},setTimeout(fn,delay){timers.set(fn,delay);return fn},clearTimeout(fn){timers.delete(fn)}};
@@ -78,8 +79,12 @@ async function toastTiming() {
 }
 
 async function reveal(selector) {
+  await ready(CARDS);
+  const progress = pageProgress();
   while (!(await exists(selector))) {
-    const count = (await shown()).length;
+    const current = await shown();
+    progress(current);
+    const count = current.length;
     // The last page removes the button together with the card appearing: the button is acted on only while it is there.
     if (!await pressElement(LOAD_MORE_IDLE, "The card or a further page of decisions", () => exists(selector))) return;
     await wait(async () => (await exists(selector)) || (await shown()).length > count, "A further page of decisions");
@@ -183,14 +188,14 @@ async function screen(known) {
 }
 
 async function progressPages(base, api, fixture) {
-  const args = { all: true, root: true, status: "in-progress" };
+  const args = { all: true, root: true, attention: "in_progress_roots", exclude_decisions: true };
   const page = await api.wire("task_list", args);
   const root = page.items.find((item) => item.project === fixture.projects.BCN && item.id === fixture.ids.BCN.root);
   assert(root);
   const cursor = "next-progress-page";
   const pages = await interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
     const request = readRequest(postData);
-    if (!request.all || !request.root || request.status !== args.status) return;
+    if (!request.all || !request.root || !request.exclude_decisions || request.attention !== args.attention) return;
     const next = request.cursor === cursor;
     const items = next ? [{ ...root, assignee: "ada" }] : page.items.filter((item) => item !== root);
     return { fulfill: { status: 200, headers: { "content-type": "application/json" },
@@ -202,12 +207,25 @@ async function progressPages(base, api, fixture) {
     const progress = row(root.project, root.id, NEEDS + " [data-group=in-progress]");
     assert(await exists(progress), "In progress includes the second page");
     assert.equal(await node(progress + " [data-assignee]", "textContent"), "ada", "An assigned row names the assignee");
+    for (const item of page.items) {
+      const target = row(item.project, item.id, NEEDS + " [data-group=in-progress]");
+      assert.equal(await node(target + " [data-assignee]", "textContent"), item === root ? "ada" : "unassigned");
+    }
     const others = await evaluate(`[...document.querySelectorAll(${js(NEEDS + " [data-group=in-progress] [data-assignee]")})]
       .filter((e)=>e.closest("[data-task-id]").dataset.taskId!==${js(root.id)}).map((e)=>e.textContent)`);
     assert(others.length > 0 && others.every((word) => word === "unassigned"), "An unassigned row reads unassigned: " + js(others));
+    for (const item of page.items) {
+      const selector = row(item.project, item.id, NEEDS + " [data-group=in-progress]");
+      assert.equal(await node(selector + " [data-assignee]", "textContent"), item === root ? "ada" : item.assignee ?? "unassigned");
+    }
   } finally {
     await pages.remove();
   }
+}
+
+async function stageFirstChoice(selector) {
+  await click(option(selector, 1));
+  await type(reason(selector), REASON);
 }
 
 async function draftHistory(base, fixture) {
@@ -216,8 +234,7 @@ async function draftHistory(base, fixture) {
   const task = row(project, fixture.ids.BCN.defect);
   const work = MODAL + " [data-dialog=task][data-tab=work]";
   await navigate(base);
-  await click(option(selector, 1));
-  await type(reason(selector), REASON);
+  await stageFirstChoice(selector);
   const prompts = session.prompts();
   await evaluate(`window.needsPage=document.querySelector(${js(NEEDS)})`);
   await click(task);
@@ -268,8 +285,7 @@ async function draftUnderDialogs(base, api, fixture) {
   await api("task_update", { project, task: id, status: "blocked", reason: "Waiting", author: AGENT });
   await navigate(base);
   const selector = card(project, fixture.ids.BCN.decisions[0]);
-  await click(option(selector, 1));
-  await type(reason(selector), REASON);
+  await stageFirstChoice(selector);
   const prompts = session.prompts();
   const settings = "/api/StatusService/settings";
   let pending = false;
@@ -426,7 +442,7 @@ async function decisionsPaging(base, api, fixture) {
   const order = (items) => status.projects.flatMap(({ project: p }) => items
     .filter((item) => item.project === p).map((item) => [item.project, item.id]));
   assert.deepEqual(await shown(), order(first.items));
-  await click(load);
+  await mousePress(cdp, evaluate, wait, load);
   const paged = order([...first.items, ...second.items]);
   await wait(async () => js(await shown()) === js(paged), "Second Open page");
   assert.equal(await evaluate("history.state.pages"), 2);
@@ -448,13 +464,17 @@ async function decisionsPaging(base, api, fixture) {
   await answeredCard(api, project, fixture.ids.BCN.written, "written answer", null);
   await screen(fixture.known);
 
+  const allFirst = await page("any", null);
+  const waitAll = async () => {
+    await ready('[data-scope=all][aria-pressed=true]');
+    await wait(async () => js(await shown()) === js(order(allFirst.items)), "All decisions in server order");
+  };
   await segment("all");
-  await ready(CARDS);
+  await waitAll();
   assert.equal(await query("scope"), "all");
   assert.equal(await attr('[data-scope=all]', "aria-pressed"), "true");
   assert.equal(await text('[data-scope=open] .tabcount'), String(status.counts.open_decisions));
   assert(!(await exists('.decision-group h2 small')), "All scope omits open counts on project headings");
-  const allFirst = await page("any", null);
   assert.deepEqual(await shown(), order(allFirst.items), "All scope keeps the server order");
   await screen(fixture.known);
   await evaluate("history.back()");
@@ -467,7 +487,7 @@ async function decisionsPaging(base, api, fixture) {
   await ready(answered + " .answer-line");
   assert.equal(await query("scope"), "answered");
   await evaluate("history.forward()");
-  await ready(CARDS);
+  await waitAll();
   assert.equal(await query("scope"), "all");
 }
 
@@ -507,7 +527,7 @@ async function liveCounts(api, fixture, width) {
     const count = '#sidebar [data-project=' + js(entry.project) + '] .count-you';
     assert.equal(await node(count, "textContent"), String(entry.attention));
   }
-  await contains(NEEDS + " [data-count=decisions]", String(total));
+  await wait(async () => await text(NEEDS + " [data-count=decisions]") === String(total), "Exact open decisions count");
 }
 
 async function layerDrafts(base, api, fixture, round, width) {
@@ -515,8 +535,7 @@ async function layerDrafts(base, api, fixture, round, width) {
   const project = fixture.projects.BCN;
   const { decisions, defect } = fixture.ids.BCN;
   const selector = card(project, decisions[0]);
-  await click(option(selector, 1));
-  await type(reason(selector), REASON);
+  await stageFirstChoice(selector);
   const prompts = session.prompts();
   await click(row(project, defect));
   await ready(MODAL + " [data-dialog=task]");
@@ -557,8 +576,7 @@ async function deferredPage(base, api, fixture, round) {
   await navigate(base);
   for (const [id, save] of [[submit, true], [discard, false]]) {
     const selector = card(project, id);
-    await click(option(selector, 1));
-    await type(reason(selector), REASON);
+    await stageFirstChoice(selector);
     const before = await text(selector + " h3");
     const title = "Confirm the supplier " + round + (save ? " before ordering" : " before testing");
     // The sidebar shows this API write via the overview before either card may repaint.
@@ -638,6 +656,7 @@ async function cardScopes(base, api, fixture, round) {
   assert(await exists(writtenCard + ' textarea[name="answer"]'), "Written-only decisions expose the answer field immediately");
   assert.equal(await node(writtenCard + " button[type=submit]", "disabled"), true);
   assert(!await exists(option(writtenCard, 0)), "There are no options to toggle");
+  assert(!await exists(writtenCard + " [data-option]"));
   assert.equal(await evaluate("document.activeElement === document.querySelector(" + js(writtenCard + " textarea[name=answer]") + ")"), false);
   await type(writtenCard + ' textarea[name="answer"]', WRITTEN);
   await record(writtenCard);
@@ -670,7 +689,7 @@ async function cardScopes(base, api, fixture, round) {
     await ready(option(dialog, 25));
     assert.equal(await evaluate(`document.querySelectorAll(${js(dialog + " [data-option]:not([data-option='0'])")}).length`), 25);
   });
-  assert.equal(requests.filter(({ url }) => url.endsWith("/taskShow")).length, 2);
+  assert.equal(requests.filter(({ url }) => url.endsWith("/taskShow")).length, 0, "The inspector already has the detail");
   assert.equal(requests.filter(({ url }) => url.endsWith("/taskRead")).length, 1);
   await click(option(dialog, 1));
   await type(reason(dialog), REASON);
@@ -705,7 +724,7 @@ async function cardScopes(base, api, fixture, round) {
   assert.equal(await evaluate(`[...document.querySelectorAll("button,a")].filter(e=>
     /ask a decision/i.test(e.innerText)).length`), 0);
   assert.equal(await evaluate(`document.querySelector(${js(MODAL)}).getBoundingClientRect().width`), await evaluate(rootTokenPx("--drawer-w")));
-  await decisionActions("answered");
+  await decisionActions("answered", false, false);
   await checkScreen(fixture.known);
   await click(CLOSE);
   await gone(MODAL);
@@ -829,8 +848,7 @@ async function loadMoreDirty(base, api, fixture, round) {
   const selector = card(project, first);
   await reveal(selector);
   const before = (await shown()).length;
-  await click(option(selector, 1));
-  await type(reason(selector), REASON);
+  await stageFirstChoice(selector);
   const title = "Hold the first lantern order " + round;
   await api("task_update", { ...argumentsFor(project, first), title, author: AGENT });
   await wait(async () => await exists(LOAD_MORE), "Load more offered");
@@ -857,6 +875,14 @@ async function longOption(base, api, fixture) {
     const box=r.getBoundingClientRect(),line=parseFloat(getComputedStyle(r).lineHeight)||box.height;
     return {lines:Math.round(box.height/line),fits:b.scrollWidth<=b.clientWidth,page:document.documentElement.scrollWidth<=innerWidth}})()`);
   assert.deepEqual(metrics, { lines: 1, fits: true, page: true });
+  assert(await evaluate(`(()=>{
+    const button=document.querySelector(${js(rec)}).parentElement;
+    const node=[...button.childNodes].find(child=>child.textContent===${js(label)});
+    if(!node)return false;
+    const range=document.createRange();range.selectNodeContents(node);
+    const lines=[...range.getClientRects()],bounds=button.getBoundingClientRect();
+    return lines.length>1&&lines.every(r=>r.left>=bounds.left&&r.right<=bounds.right&&r.top>=bounds.top&&r.bottom<=bounds.bottom);
+  })()`), "The complete option label wraps inside its button");
   await api("task_answer", { project, task: added.id, answer: 2, author: AGENT });
 }
 
@@ -951,6 +977,7 @@ async function layerLosesTop(base, api, fixture, round) {
   await click(row(project, root));
   await ready(MODAL + " [data-dialog=task]");
   const original = await text(MODAL_TITLE);
+  await evaluate(`window.coveredTask = document.querySelector(${js(MODAL + " [data-dialog=task]")});void 0`);
   let armed = false;
   let held = 0;
   const hold = await interceptRequests("*/api/TaskService/taskShow*", ({ postData }) => {
@@ -975,6 +1002,7 @@ async function layerLosesTop(base, api, fixture, round) {
       author: AGENT });
     await refreshed("The held refresh part ended");
     assert.equal(await text(SECONDARY + " .dcard h3"), before, "The decision dialog is unchanged");
+    assert.equal(await evaluate("window.coveredTask.querySelector('h2').textContent"), original);
     const requests = await captureRequests(() => click(CLOSE));
     await gone(SECONDARY);
     assert(requests.some(({ url, postData }) => url.endsWith("/taskShow") && readRequest(postData).task === root),
@@ -1014,22 +1042,27 @@ async function lostReply(base, api, fixture) {
   await allScope(base, api, selector);
   await click(option(selector, 2));
   await ready(selector + " .confirm");
-  const lost = await interceptRequests("*/api/DecisionService/taskAnswer*", () => ({
-    fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } }));
+  let replies = 0;
+  const lost = await interceptRequests("*/api/DecisionService/taskAnswer*", ({ postData }) => {
+    const sent = readRequest(postData);
+    assert.deepEqual([sent.project, sent.task, sent.answer], [project, id, 2]);
+    replies++;
+    return { fulfill: { status: 503, headers: { "content-type": "text/plain" }, body: "Service Unavailable" } };
+  });
   try {
     await record(selector);
     await contains(selector + " .answer-line", "Harbourlamp");
   } finally {
     await lost.remove();
   }
+  assert.equal(replies, 1);
   assert(!(await exists(selector + " .confirm")), "No live confirm panel beside the answered state");
   assert(!(await exists(selector + " [data-answer-conflict]")), "The owner's own answer is not a conflict");
   await answeredCard(api, project, id, "option 2 of 2", null);
   await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
 
   await allScope(base, api, selector);
-  await click(option(selector, 1));
-  await type(reason(selector), REASON);
+  await stageFirstChoice(selector);
   await record(selector);
   await contains("#toasts", 'Recorded "Northlight" for ' + id + ".");
   await focusIn(selector + " .decision-open");
@@ -1048,6 +1081,8 @@ async function readFailsAfterAnswer(base, api, fixture) {
   await ready(selector + " .confirm");
   let answered = false;
   const failing = await interceptRequests("*/api/*Service/task*", ({ url, postData }) => {
+    // The list read of the live refresh would replace the read error with the answered row, so it is held meanwhile.
+    if (answered && url.endsWith("/taskDecisions")) return "hold";
     if (readRequest(postData).task !== id) return "continue";
     if (url.endsWith("/taskAnswer")) answered = true;
     if (!answered || !url.endsWith("/taskShow")) return "continue";
@@ -1059,9 +1094,15 @@ async function readFailsAfterAnswer(base, api, fixture) {
     await record(selector);
     await contains("#toasts", 'Recorded "Northlight" for ' + id + ".");
     await contains(selector + " .refusal", "Ori did not read " + id + ".");
+    await wait(() => failing.held() > 0, "The list read of the live refresh is held");
+    assert(!(await text(selector)).includes("did not record"));
+    assert.equal((await api("task_show", argumentsFor(project, id))).resolution, "answered");
   } finally {
     await failing.remove();
   }
+  assert(!(await text(selector)).includes("did not record"), "A recorded answer is never shown as refused");
+  await contains(selector + " .answer-line", "Northlight");
+  await wait(async () => !await exists(selector + " .refusal"), "The answered row clears the read error");
   assert(!(await text(selector)).includes("did not record"), "A recorded answer is never shown as refused");
   assert.equal((await api("task_show", argumentsFor(project, id))).resolution, "answered");
   await api("task_reopen", { ...argumentsFor(project, id), author: AGENT });
@@ -1136,7 +1177,18 @@ async function listCardKeys(base, api, fixture) {
   const press = (name) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${js(name)},bubbles:true,cancelable:true}))`);
   await allScope(base, api, selector);
   await evaluate(`document.querySelector(${js(selector + " .decision-open")}).focus()`);
-  await press("w");
+  assert(await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",
+    {key:"w",bubbles:true,cancelable:true,altKey:true}))`), "Modified keys leave the card alone");
+  const handled = await evaluate(`(() => {
+    const button = document.activeElement;
+    let handledOnCard = false;
+    button.closest(".dcard").addEventListener("keydown", event => {
+      handledOnCard = event.defaultPrevented;
+    }, { once: true });
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true }));
+    return handledOnCard;
+  })()`);
+  assert(handled, "The inline card consumes w before the page");
   await ready(selector + " textarea[name=answer]");
   assert(await evaluate("document.activeElement.matches('textarea[name=answer]')"), "w focuses the written answer");
   await cancel(selector);
@@ -1173,6 +1225,8 @@ async function blockedAndWaiting(base, api, fixture) {
   const project = fixture.projects.BCN;
   const badge = "#sidebar .views a[href='/'] .count-you";
   const attention = async () => (await api("project_status", { all: true })).counts.attention;
+  const { id: earlier } = await api("task_add", { project, type: "task", title: "Blocked earlier", author: AGENT });
+  await api("task_update", { project, task: earlier, status: "blocked", reason: "Waiting for a part.", author: AGENT });
   const before = await attention();
   const { id } = await api("task_add", { project, type: "task", title: "Blocked and waiting", author: AGENT });
   await api("task_update", { project, task: id, status: "in-progress", author: AGENT });
@@ -1187,6 +1241,12 @@ async function blockedAndWaiting(base, api, fixture) {
   assert(parts.some((part) => part.endsWith("blocked")), "The tooltip names the blocked count: " + parts);
   const blockedRow = row(project, id, NEEDS + " [data-group=blocked]");
   await ready(blockedRow);
+  const pairs = (items) => items.map((item) => [item.project, item.id]);
+  const listed = pairs((await api("task_list", { all: true, attention: "blocked" })).items);
+  const { blocked } = await api("project_status", { all: true });
+  assert.notDeepEqual(pairs(blocked), listed, "The task list and the status order these tasks differently");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(NEEDS + " [data-group=blocked] .qrow")})]
+    .map(e=>[e.dataset.project,e.dataset.taskId])`), listed, "Blocked tasks in the order of the task list");
   const mark = await evaluate(`(()=>{const r=document.querySelector(${js(blockedRow)});
     const key=r.querySelector(":scope > .qrow-key"),m=key?.querySelector(":scope > .id + .flow-mark");
     return m&&{state:m.querySelector(".flow-dot")?.dataset.state,label:m.getAttribute("aria-label"),title:m.title,
@@ -1196,7 +1256,7 @@ async function blockedAndWaiting(base, api, fixture) {
   assert(mark.label.includes("blocked-and-waiting") && mark.title === mark.label, "The mark names the wait key: " + js(mark));
   assert.equal(mark.beforeTitle, true);
   await api("flow_close", { project, task: id, outcome: "Closed by the check.", author: AGENT });
-  await api("task_update", { project, task: id, status: "in-progress", author: AGENT });
+  for (const task of [id, earlier]) await api("task_update", { project, task, status: "in-progress", author: AGENT });
   await navigate(base);
 }
 
@@ -1214,7 +1274,8 @@ async function dialogReopen(base, api, fixture) {
   await record(MODAL + " [data-reopen-review]");
   await contains("#toasts", "Reopened " + id);
   await wait(async () => (await api("task_show", argumentsFor(project, id))).resolution === "open", "Reopened");
-  await evaluate("new Promise((r)=>setTimeout(r,300))");
+  await ready(SECONDARY + " [data-option]");
+  await gone(SECONDARY + " [data-reopen-review]");
   assert.deepEqual(errors.slice(before), [], "No page error after the reopen review");
   await navigate(base);
 }
@@ -1251,7 +1312,7 @@ async function moveDestinations(base, api, fixture) {
     await ready(MOVE + " .refusal");
     const refused = await evaluate(`document.querySelector(${js(MOVE + " .refusal")}).textContent`);
     const origin = "http://127.0.0.1:" + fixture.port;
-    const direct = await (await fetch(origin + "/api/TaskService/taskShow", { method: "POST",
+    const direct = await (await httpFetch(origin + "/api/TaskService/taskShow", { method: "POST",
       headers: { Origin: origin, "Content-Type": "application/json" }, body: js({ project: destination, task: id }) })).json();
     assert.equal(direct.code, "project_unavailable");
     assert(refused.includes(direct.message) && refused.includes(direct.fix) && refused.includes("project_unavailable"), refused);
@@ -1432,6 +1493,31 @@ async function calmUnreadable(base) {
   assert(!(await exists(NEEDS + " .needs-read-errors .readerr")), "A readable project has no read error");
 }
 
+async function decisionAndWaiting(base) {
+  const project = join(directory, "HRB");
+  const api = adminApi(new URL(base).port);
+  const { id } = await api("task_add", { project, type: "decision", title: "Which beacon?", options: ["East", "West"], author: AGENT });
+  const write = { project, task: id, author: AGENT };
+  await api("flow_start", write);
+  await api("flow_await", { ...write, reason: "Choose", wait_key: id });
+  await navigate(base);
+  const selector = card(project, id);
+  await ready(selector);
+  const badge = "#sidebar .views a[href='/'] .count-you";
+  assert.deepEqual(await shown(), [[project, id]]);
+  assert.equal(await exists(row(project, id)), false);
+  assert.equal(await text(badge), "1");
+  await click(option(selector, 1));
+  await record(selector);
+  await ready(selector + " .answer-line");
+  await ready(row(project, id, NEEDS + " [data-group=waiting]"));
+  assert(await exists(selector + " .answer-line"), "The kept answer does not hide its waiting flow");
+  assert.equal(await text(NEEDS + " [data-count=decisions]"), "0");
+  assert.equal(await text(badge), "1");
+  await api("flow_resume", { ...write, answer: "East", wait_key: id });
+  await api("flow_close", { ...write, outcome: "Chosen" });
+}
+
 async function needsDecisionCap(base) {
   const project = join(directory, "HRB");
   const api = adminApi(new URL(base).port);
@@ -1458,9 +1544,13 @@ async function needsDecisionCap(base) {
   await add(1);
   await navigate(base);
   await check(1);
-  for (let n = 2; n <= NEEDS_DECISION_LIMIT; n += 1) await add(n);
+  for (let n = 2; n <= NEEDS_DECISION_LIMIT; n += 1) {
+    await add(n);
+    await check(n);
+  }
   await check(6);
   await add(7);
+  await cdp("Page.bringToFront");
   await check(7);
   await evaluate(`document.querySelector(${js(more)}).focus()`);
   await add(8);
@@ -1475,12 +1565,20 @@ async function needsDecisionCap(base) {
   await add(9);
   await check(7);
   await evaluate(`(async()=>{
-    const {updateMoreDecisions}=await import("/admin/decision.js");
+    const {updateMoreDecisions}=await import("/admin/decision_card.js");
     const link=document.querySelector(${js(more)});
     link.focus();
     updateMoreDecisions(link,0,0);
   })()`);
   assert(await exists(NEEDS + " h1:focus"), "A refresh that empties the section focuses the page heading");
+  for (let remaining = 7; remaining > 0; remaining--) {
+    await evaluate(`document.querySelector(${js(more)}).focus()`);
+    assert(await exists(more + ":focus"));
+    const [[, task]] = await shown();
+    await api("task_answer", { project, task, answer: 1, author: OWNER });
+    await wait(async () => await text(NEEDS + " [data-count=decisions]") === String(remaining - 1), "One fewer open decision");
+  }
+  await ready(NEEDS + " h1:focus");
 }
 
 const BAR = MODAL + " .decision-bar";
@@ -1489,7 +1587,7 @@ const EDIT = MODAL + " [data-form=edit]";
 const MOVE = MODAL + " [data-form=move]";
 const OPTIONS = EDIT + " .option-row textarea";
 
-async function decisionActions(state) {
+async function decisionActions(state, root, linked) {
   await ready(MENU);
   assert.equal(await exists(BAR + " > [data-action=R]"), state === "answered");
   assert.equal(await exists(BAR + " > [data-action=e]"), state === "open");
@@ -1498,7 +1596,8 @@ async function decisionActions(state) {
   const entries = await evaluate(`[...document.querySelectorAll(${js(BAR + " [role=menuitem]")})]
     .map(e=>[e.firstChild.textContent,e.getAttribute("aria-disabled"),e.querySelector("small")?.textContent])`);
   const reason = state === "historical" ? ["true", "Archived branch is read-only"] : [null, null];
-  const root = await exists(SECONDARY + " [role=tab][data-tab=log]");
+  assert.equal(await exists(SECONDARY + " [role=tab][data-tab=log]"), root);
+  assert.equal(await exists(SECONDARY + " [data-edge]"), linked);
   assert.deepEqual(entries, [
     [state === "open" ? "Write an answer" : "Reopen decision", state === "historical" ? "true" : null,
       state === "historical" ? "Archived branch is read-only" : null],
@@ -1508,7 +1607,7 @@ async function decisionActions(state) {
       ? "Reopen the decision before editing" : state === "open" ? null : "Archived branch is read-only"],
     ["Add a subtask", ...reason],
     ["Link to another task", ...reason],
-    ...await exists(SECONDARY + " [data-edge]") ? [["Remove a link…", ...reason]] : [],
+    ...linked ? [["Remove a link…", ...reason]] : [],
     ["Move to another parent or project", state === "historical" ? "true" : null,
       state === "historical" ? "Archived branch is read-only" : null],
   ]);
@@ -1526,9 +1625,7 @@ async function rejectChangedOptions(selector) {
   assert(!await exists(selector + " .confirm"));
 }
 
-const HELD_MS = 600;
 const mouse = (type, point) => cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
-const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Presses on target and marks the node whose replacement the checks watch; the pointer stays down. */
 async function pressTarget(target, marker) {
@@ -1541,14 +1638,13 @@ async function pressTarget(target, marker) {
 }
 
 async function assertNotReplaced(marker, message) {
-  await pause(HELD_MS);
   assert(await evaluate(`window.__held===document.querySelector(${js(marker)})`), message);
 }
 
 /** Presses on target, writes through the daemon while the pointer is down, and checks that no render replaced the nodes meanwhile. */
-async function pressDuringWrite(target, write, marker) {
+async function pressDuringWrite(project, target, write, marker) {
   const point = await pressTarget(target, marker);
-  await write();
+  await session.waitForChange(project, write);
   await assertNotReplaced(marker, "No render replaces " + marker + " while the pointer is pressed");
   return point;
 }
@@ -1563,7 +1659,7 @@ async function heldRefresh(base, api, fixture) {
     const title = "Pressed row " + ending;
     await navigate(address(base, { project }));
     await ready(row);
-    const point = await pressDuringWrite(row, () => api("task_update", { ...argumentsFor(project, task), title, author: AGENT }),
+    const point = await pressDuringWrite(project, row, () => api("task_update", { ...argumentsFor(project, task), title, author: AGENT }),
       "#view .tree-rows");
     if (ending === "release") {
       await mouse("mouseReleased", point);
@@ -1595,7 +1691,7 @@ async function heldRefresh(base, api, fixture) {
     await api("task_update", { ...argumentsFor(project, task), title, author: AGENT });
     await wait(() => held, "The refresh's read is held");
     const point = await pressTarget(row, "#view .tree-rows");
-    await read.release();
+    await session.releaseResponse(read, "text", "/api/TaskService/taskList");
     await assertNotReplaced("#view .tree-rows", "No render replaces the rows when the read returns during a press");
     await mouse("mouseReleased", point);
     await wait(async () => (await route()).task === task, "The row pressed during the read opens");
@@ -1609,8 +1705,8 @@ async function heldRefresh(base, api, fixture) {
   const selector = card(project, decision);
   await navigate(address(base, { view: "decisions" }));
   await reveal(selector);
-  const point = await pressDuringWrite(selector + " .decision-open", () => api("task_update",
-    { ...argumentsFor(project, decision), title: "Pressed decision, revised", author: AGENT }), "#view .dcard");
+  const point = await pressDuringWrite(project, selector + " .decision-open", () => api("task_update",
+    { ...argumentsFor(project, decision), title: "Pressed decision, revised", author: AGENT }), selector);
   await mouse("mouseReleased", point);
   await ready(MODAL);
   await contains(MODAL, "Pressed decision, revised");
@@ -1636,16 +1732,14 @@ async function heldMenu(base, api, fixture) {
       const point = await wait(() => clickPoint(ACTIONS_BUTTON), "Clickable " + ACTIONS_BUTTON);
       await mouse("mouseMoved", point);
       await mouse("mousePressed", point);
-      await move();
-      await pause(HELD_MS);
+      await session.waitForChange(project, move);
       await mouse("mouseReleased", point);
-      await pause(HELD_MS);
+      await wait(menuOpen, "The pressed menu opens after release");
       assert(await menuOpen(), "The menu opened by a press with a refresh pending stays open");
     } else {
       await click(ACTIONS_BUTTON);
       await wait(menuOpen, "The Actions menu opens");
-      await move();
-      await pause(HELD_MS);
+      await session.waitForChange(project, move);
       assert(await menuOpen(), "A refresh that changes the menu does not close it under the user");
     }
     if (closing === "item") {
@@ -1671,8 +1765,7 @@ async function heldMenuProjectChange(base, api, fixture) {
   await wait(menuOpen, "The Actions menu opens");
   const added = join(directory, "Registered while a menu is open");
   await mkdir(added);
-  await api("project_add", { project: added, key: "MNU" });
-  await pause(HELD_MS);
+  await session.waitForChange(added, () => api("project_add", { project: added, key: "MNU" }));
   assert(await menuOpen(), "A project registered elsewhere does not close the open menu");
   assert(!await exists('#sidebar .proj-entry[data-project=' + js(added) + "]"), "The sidebar waits for the menu to close");
   await escape();
@@ -1742,9 +1835,14 @@ async function pressWaitsForEnabled(base) {
     probe.id="press-probe";probe.type="button";probe.disabled=true;probe.textContent="Probe";probe.dataset.clicks="0";
     probe.addEventListener("click",()=>{probe.dataset.clicks=String(Number(probe.dataset.clicks)+1);});
     document.body.append(probe);
-    setTimeout(()=>{probe.disabled=false;},${PROBE_ENABLE_MS});
+    Object.defineProperty(probe,"disabled",{configurable:true,get(){
+      probe.dataset.observed=String(probe.matches(":disabled"));
+      queueMicrotask(()=>{delete probe.disabled;probe.disabled=false;});
+      return true;
+    }});
   })()`);
   await click("#press-probe");
+  assert.equal(await attr("#press-probe", "data-observed"), "true");
   assert.equal(await attr("#press-probe", "data-clicks"), "1", "A disabled button is clicked once, after it is enabled");
   await evaluate(`document.querySelector("#press-probe").remove()`);
 }
@@ -1756,6 +1854,8 @@ async function pressFailsWhenTargetReplaced(base) {
   await evaluate(`(()=>{
     const probe=document.createElement("button");
     probe.id="replaced-probe";probe.type="button";probe.textContent="Probe";
+    // Fixed, because the view renders after this and would move a probe in the page flow before the press reaches it.
+    probe.style.cssText="position:fixed;left:50%;top:50%;z-index:2147483646";
     probe.addEventListener("pointerdown",()=>probe.replaceWith(probe.cloneNode(true)));
     document.body.append(probe);
   })()`);
@@ -1797,6 +1897,25 @@ async function swallowedPressKeepsFocus(base) {
   await evaluate(`document.querySelector("#covered-probe").remove()`);
 }
 
+async function answerBeyondPreview(base, api, project) {
+  const prefix = "選".repeat(512);
+  const options = Array.from({ length: OPTION_LIMIT }, (_, i) => String(i + 1));
+  const answer = prefix + "択".repeat(1024);
+  options.push(answer);
+  const { id } = await api("task_add", { project, type: "decision", title: "Choose a route", options, author: AGENT });
+  await api("task_answer", { project, task: id, answer: options.length, author: OWNER });
+  await navigate(address(base, { project, tproject: project, decision: id }));
+  await ready(MODAL + " .answer-line .ans");
+  const detail = await api("task_show", { project, task: id });
+  assert(detail.continuations.some(part => part.field === "/answer"));
+  assert.equal(await text(MODAL + " .answer-line .ans"), detail.answer + "…");
+  await navigate(address(base, { view: "decisions", scope: "answered" }));
+  const selector = card(project, id);
+  await reveal(selector);
+  assert.equal(await text(selector + ' [data-option-number="' + options.length + '"] .option-label'), prefix + "…");
+  assert.equal(await text(selector + " .answer-line .ans"), prefix + "…");
+}
+
 async function listOptions(base, api, fixture) {
   const project = fixture.projects.BCN;
   const previewLength = 512;
@@ -1805,6 +1924,7 @@ async function listOptions(base, api, fixture) {
   const answerPreview = "A".repeat(120) + "…";
   for (const [label, replacement, toastAnswer] of [
     ["Alpha", "Delta", "Delta"],
+    [prefix, null, answerPreview],
     [long, null, answerPreview],
     [long, prefix + "C", answerPreview],
   ]) {
@@ -1814,8 +1934,12 @@ async function listOptions(base, api, fixture) {
     const selector = card(project, id);
     await navigate(address(base, { view: "decisions" }));
     await reveal(selector);
-    await click(option(selector, 1));
-    await contains(selector + " .confirm b", label);
+    assert.equal(await node(option(selector, 1), "firstChild.textContent"), label === long ? prefix + "…" : label);
+    const reads = await captureRequests(async () => {
+      await click(option(selector, 1));
+      await contains(selector + " .confirm b", label);
+    });
+    assert.equal(reads.filter(({ url }) => url.endsWith("/taskShow")).length, label === long ? 1 : 0);
     await type(reason(selector), REASON);
     if (replacement !== null) {
       const refreshed = await watchOverview(project);
@@ -1836,6 +1960,10 @@ async function listOptions(base, api, fixture) {
     assert.equal(recorded.resolution, "answered");
     assert.equal(recorded.chosen_option, 1);
     assert.equal(recorded.answer, replacement ?? label);
+    await navigate(address(base, { view: "decisions", scope: "answered" }));
+    await reveal(selector);
+    assert.equal(await text(selector + ' [data-option-number="1"] .option-label'),
+      label === long ? prefix + "…" : recorded.answer);
   }
   await navigate(base);
 }
@@ -1864,9 +1992,13 @@ async function decisionLifecycle(base, api, fixture) {
   await api("task_answer", { ...scope, answer: 2, author: OWNER });
   const initial = await read();
   assert(initial.continuations.some(part => part.field === "/options"));
-  await show(task);
-  await ready(MODAL + " .answer-line");
-  await decisionActions("answered");
+  const detailReads = await captureRequests(async () => {
+    await show(task);
+    await ready(MODAL + " .answer-line");
+  });
+  assert.equal(detailReads.filter(({ url, postData }) => url.endsWith("/taskDecisions") && readRequest(postData).task === task).length, 0);
+  assert.equal(await text(MODAL + ' [data-option-number="4"] .option-label'), options[3]);
+  await decisionActions("answered", true, false);
   const crumb = MODAL + " .decision-breadcrumb";
   await contains(crumb, "Project decisions");
   assert.equal((await text(crumb)).replace(/\s+/g, " "), "BCN / Project decisions");
@@ -1887,7 +2019,7 @@ async function decisionLifecycle(base, api, fixture) {
   assert.equal(request.if_revision, initial.revision);
   assert.deepEqual(request.author, OWNER);
   assert.match(request.request_key, /^[0-9a-f-]{36}$/);
-  await decisionActions("open");
+  await decisionActions("open", true, false);
   await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"w",bubbles:true,cancelable:true}))');
   await ready(card + " textarea[name=answer]");
   assert(await evaluate("document.activeElement.matches('textarea[name=answer]')"));
@@ -1936,6 +2068,10 @@ async function decisionLifecycle(base, api, fixture) {
       assert(!await exists(notice));
     }
     await contains(card + " .confirm b", after.options[0]);
+    await contains(MODAL + " h2", question);
+    // The History disclosure stays closed, so its text is read from textContent.
+    await wait(async () => (await evaluate(`document.querySelector(${js(MODAL + " .decision-history")})?.textContent`))
+      ?.includes("Asked with " + after.options.length + " options"), "The inspector's history shows the current options");
     await record(card);
     await contains(card + " .answer-line .ans", after.options[0]);
     const recorded = await api("task_show", ref);
@@ -2015,7 +2151,7 @@ async function decisionLifecycle(base, api, fixture) {
   await api("task_archive", { project, task: parent, author: OWNER, archive_disposition: "completed" });
   await show(historical);
   await contains(card + " .answer-line .ans", "Accepted");
-  await decisionActions("historical");
+  await decisionActions("historical", false, false);
   await click(CLOSE);
   await gone(MODAL);
 }
@@ -2133,10 +2269,12 @@ try {
   await dialogReopen(base, api, fixture);
   await blockedAndWaiting(base, api, fixture);
   await listOptions(base, api, fixture);
+  await answerBeyondPreview(base, api, project);
   await editDuringAnswer(base, api, fixture);
   await heldRefresh(base, api, fixture);
   await heldMenu(base, api, fixture);
   await heldMenuProjectChange(base, api, fixture);
+  await decisionAndWaiting(empty);
   await needsDecisionCap(empty);
   assert.deepEqual(errors, []);
   console.log("Verified Needs you, Decisions, decision answers and history, paging, live drafts, and phone navigation. Presses repeated: " + pressesRepeated.filter((press) => press.selector !== COVERED_PROBE).length + ".");

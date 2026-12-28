@@ -3,13 +3,14 @@ import { createApi } from "../../src/admin/api.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { browserCoverage } from "./browser-coverage.mjs";
 import { DESKTOP_VIEWPORT_HEIGHT, DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, TABLET_VIEWPORT_WIDTH } from "./design.mjs";
-import { browserSession } from "./browser.mjs";
+import { stopProcess } from "./daemon.mjs";
+import { browserSession, connectCdp, httpFetch, within } from "./browser.mjs";
 import { mouseClick } from "./input.mjs";
 
 /** Smallest height of a control at phone widths (book W13). */
@@ -37,7 +38,9 @@ const DATES = Object.freeze([
   NUMERIC_DATE,
 ]);
 const SHA_PREFIX = 8;
-const NEW_TAB_TIMEOUT_MS = 15000;
+const BROWSER_TIMEOUT_MS = 15000;
+const FIXTURE_START_MS = 120000;
+const FIXTURE_STOP_MS = 15000;
 const INVALID_INTERCEPTION = "Invalid InterceptionId.";
 const OPENER_ERROR = "The new tab has an opener; open portal tabs with rel=noopener";
 const PREVIEW_HOMES = Object.freeze({
@@ -50,9 +53,10 @@ const PREVIEW_HOMES = Object.freeze({
 // Page-side helpers shared by the data rules; evaluated as a prefix of each check.
 const PAGE = `
 const visible=(e)=>e.checkVisibility({visibilityProperty:true});
-const texts=(root,skip)=>{const out=[];const absent=/\\b(?:null|undefined)\\b/;const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+const digest=document.querySelector('dialog[open] [data-dialog=artifact] .file-digest .file-sha256');
+const texts=(root,skip)=>{const out=[];const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
   for(let n=walk.nextNode();n;n=walk.nextNode()){const e=n.parentElement;
-    if(n.data.trim()&&e&&visible(e)&&!e.closest(skip))out.push({text:n.data.trim(),where:e.outerHTML.slice(0,160)});}
+    if(n.data.trim()&&e&&visible(e)&&!e.closest(skip))out.push({text:n.data.trim(),where:e.outerHTML.slice(0,160),digest:e===digest});}
   return out;};
 const layers=()=>{const dialogs=[...document.querySelectorAll('dialog[open]')];
   return [{name:'page',root:document.body,inLayer:(e)=>!e.closest('dialog[open]')},
@@ -61,7 +65,7 @@ const layers=()=>{const dialogs=[...document.querySelectorAll('dialog[open]')];
 
 /**
  * Closes the suite's session, then runs each teardown step in order; a step runs even when an earlier one threw. With a
- * failure, teardown errors are logged and the failure stays the one reported; otherwise the first teardown error is thrown.
+ * failure, teardown errors are logged and the failure stays the one reported; otherwise report all teardown failures together.
  */
 export async function finishSuite(session, failure, steps) {
   const problems = [];
@@ -72,33 +76,87 @@ export async function finishSuite(session, failure, steps) {
       problems.push(error);
     }
   }
-  if (failure === undefined && problems.length > 0) throw problems[0];
+  if (failure === undefined && problems.length === 1) throw problems[0];
+  if (failure === undefined && problems.length > 1) throw new AggregateError(problems, "Portal teardown failed");
   for (const problem of problems) console.error(problem);
 }
 
+export async function startWaitingFlow(api, scope, wait) {
+  await api("flow_start", scope);
+  await api("flow_await", { ...scope, ...wait });
+}
+
+export async function registerProject(api, project, key) {
+  await mkdir(project);
+  await api("project_add", { project, key });
+}
+
+export async function withParkedProjects(projects, action) {
+  const parked = [];
+  try {
+    for (const project of projects) {
+      await rename(project, project + "-parked");
+      parked.push(project);
+    }
+    await action();
+  } finally {
+    for (const project of parked) await rename(project + "-parked", project);
+  }
+}
+
 /** Start tests/support/portal_fixture.py and read its JSON line; stop() closes its stdin and waits for it. */
-export async function startFixture(binary, directory, options) {
+export async function startFixture(binary, directory, options, preload) {
+  // Set the preload variable in Python so it reaches Ori on Darwin as well as Linux.
+  const bootstrap = "import json, os, runpy, sys; os.environ.update(json.loads(sys.argv.pop(1))); " +
+    "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')";
   const seed = spawn("python3", [
+    ...preload ? ["-c", bootstrap, JSON.stringify(preload)] : [],
     fileURLToPath(new URL("./portal_fixture.py", import.meta.url)),
     binary,
     directory,
     ...options,
   ], { stdio: ["pipe", "pipe", "inherit"] });
   const exited = once(seed, "exit");
-  const first = await createInterface({ input: seed.stdout })[Symbol.asyncIterator]().next();
-  assert(!first.done, "The portal fixture exited before printing its JSON line");
-  return {
-    fixture: JSON.parse(first.value),
-    async stop() {
-      seed.stdin.end();
-      const [code] = await exited;
+  const lines = createInterface({ input: seed.stdout });
+  async function stop() {
+    lines.close();
+    seed.stdin.end();
+    try {
+      const [code] = await within(exited, FIXTURE_STOP_MS, "Portal fixture shutdown");
       assert.equal(code, 0, "Portal fixture exit status");
-    },
-  };
+    } finally {
+      await stopProcess(seed, "SIGTERM");
+    }
+  }
+  try {
+    const line = lines[Symbol.asyncIterator]().next();
+    const first = await within(Promise.race([line, exited.then(() => ({ done: true }))]), FIXTURE_START_MS, "Portal fixture announcement");
+    assert(!first.done, "The portal fixture exited before printing its JSON line");
+    return { fixture: JSON.parse(first.value), stop };
+  } catch (error) {
+    await stop().catch(problem => console.error(problem));
+    throw error;
+  }
 }
 
 function camel(key) {
   return key.replace(/_(.)/g, (_, c) => c.toUpperCase());
+}
+
+export function calls(requests, operation) {
+  return requests.filter(({ url }) => new URL(url).pathname === methodPath(operation))
+    .map(({ postData }) => readRequest(postData));
+}
+
+export function pageProgress() {
+  const deadline = performance.now() + BROWSER_TIMEOUT_MS;
+  const seen = new Set();
+  return keys => {
+    assert(performance.now() < deadline, "Fixture pagination exceeded the browser timeout");
+    const size = seen.size;
+    for (const key of keys) seen.add(JSON.stringify(key));
+    assert(seen.size > size, "Pagination repeated a cursor or failed to add another record");
+  };
 }
 
 export function methodPath(operation) {
@@ -129,10 +187,10 @@ export function readRequest(body) {
 /** Seed and inspect records with the same generated client as the portal. */
 export function adminApi(port) {
   const origin = new URL("http://127.0.0.1:" + port);
-  const { call } = createApi((path, init) => fetch(new URL(path, origin), init));
+  const { call } = createApi((path, init) => httpFetch(new URL(path, origin), init));
   // Replaying a page through interception requires the original wire payload.
   call.wire = async (name, args) => {
-    const response = await fetch(new URL(methodPath(name), origin), {
+    const response = await httpFetch(new URL(methodPath(name), origin), {
       method: "POST",
       headers: { Origin: origin.origin, "Content-Type": "application/json" },
       body: JSON.stringify(Object.fromEntries(Object.entries(args).map(([key, value]) => [camel(key), value]))),
@@ -147,6 +205,7 @@ export function adminApi(port) {
 export async function ownerWrites(api, project, since) {
   const items = [];
   for (const selection of [{}, { event: ["log"] }]) {
+    const progress = pageProgress();
     let cursor = null;
     do {
       const page = await api("timeline", {
@@ -158,6 +217,7 @@ export async function ownerWrites(api, project, since) {
       });
       items.push(...page.items);
       cursor = page.next_cursor;
+      if (cursor) progress([cursor]);
     } while (cursor);
   }
   assert(items.length, "No events in " + project + " since " + since);
@@ -170,38 +230,14 @@ export async function ownerWrites(api, project, since) {
 /** Minimal CDP client on the browser endpoint: flattened sessions and event listeners. */
 async function browserEndpoint(directory) {
   const [port, path] = (await readFile(join(directory, PROFILE, "DevToolsActivePort"), "utf8")).split("\n");
-  const ws = new WebSocket("ws://127.0.0.1:" + port + path);
-  await new Promise((done, fail) => {
-    ws.onopen = done;
-    ws.onerror = fail;
-  });
-  const pending = new Map();
   const listeners = new Map();
-  let seq = 0;
-  ws.onmessage = ({ data }) => {
-    const v = JSON.parse(data);
-    if (v.id) {
-      const p = pending.get(v.id);
-      pending.delete(v.id);
-      if (v.error) p.fail(Error(v.error.message));
-      else p.done(v.result);
-      return;
-    }
+  const connection = await connectCdp("ws://127.0.0.1:" + port + path, (v) => {
     for (const handler of listeners.get(v.method) ?? []) handler(v.params, v.sessionId);
-  };
+  });
   return {
-    send(method, params, sessionId) {
-      const id = ++seq;
-      return new Promise((done, fail) => {
-        pending.set(id, { done, fail });
-        ws.send(JSON.stringify({ id, method, params, sessionId }));
-      });
-    },
+    ...connection,
     on(method, handler) {
       listeners.set(method, [...listeners.get(method) ?? [], handler]);
-    },
-    close() {
-      ws.close();
     },
   };
 }
@@ -228,10 +264,11 @@ export function portalSession(directory) {
   const browser = browserSession(directory);
   const { cdp, evaluate, wait, waitWithin, errors } = browser;
   const js = JSON.stringify;
-  let endpoint, main, lastPrompt;
+  let endpoint, main;
   const sessions = new Map();
   const openers = [];
   let requests = null;
+  let observeChange = null;
   const intercepts = [];
   const pendingResponses = new Map();
   const pendingPauses = new Set();
@@ -361,6 +398,9 @@ export function portalSession(directory) {
         if (response.loaderId !== frame.loaderId) responseSettled({ requestId }, sessionId);
       }
     });
+    endpoint.on("Network.eventSourceMessageReceived", ({ eventName, data }, sessionId) => {
+      if (sessionId === main && observeChange) observeChange(eventName, JSON.parse(data));
+    });
     endpoint.on("Network.requestWillBeSent", (params, sessionId) => {
       if (sessionId !== main) return;
       const { url, method, postData, hasPostData } = params.request;
@@ -378,7 +418,7 @@ export function portalSession(directory) {
       flatten: true,
       filter: [{ type: "page" }],
     });
-    await attached;
+    await endpoint.wait(attached, "CDP target attachment");
     endpoint.on("Fetch.requestPaused", (params, sessionId) => {
       if (sessionId !== main) return;
       responseSettled({ requestId: params.networkId }, sessionId);
@@ -469,9 +509,12 @@ export function portalSession(directory) {
         intercepts.splice(intercepts.indexOf(intercept), 1);
         await release();
         if (intercepts.length) return;
-        await Promise.all(Array.from(pendingResponses.values(), (response) => response.promise));
-        while (pendingPauses.size) await Promise.all(pendingPauses);
-        await endpoint.send("Fetch.disable", {}, main);
+        try {
+          await endpoint.wait(Promise.all(Array.from(pendingResponses.values(), (response) => response.promise)), "intercepted response drain");
+          while (pendingPauses.size) await endpoint.wait(Promise.all(pendingPauses), "interception drain");
+        } finally {
+          await endpoint.send("Fetch.disable", {}, main);
+        }
       },
     };
   }
@@ -479,7 +522,6 @@ export function portalSession(directory) {
   /** Queue one expected prompt; answered() waits until it appeared. */
   function expectDialog({ accept }) {
     const expectation = browser.expectDialog({ accept });
-    lastPrompt = expectation;
     return {
       answered: () => wait(() => expectation.answered, "Expected prompt (accept " + accept + ")"),
     };
@@ -555,6 +597,8 @@ export function portalSession(directory) {
   }
 
   async function checkToastPaint() {
+    assert(await evaluate(`Boolean(document.querySelector('#toasts[role=status][aria-live=polite] .toast'))`),
+      "The notification belongs to a polite status region");
     assert(await evaluate(`(() => {
       const toast = document.querySelector("#toasts .toast");
       const box = toast.getBoundingClientRect();
@@ -621,7 +665,7 @@ export function portalSession(directory) {
 
   /**
    * Run action and return the page tab it opens, attached before its scripts run. The whole call, including the
-   * attach, is bounded by NEW_TAB_TIMEOUT_MS. Only tabs without an opener are accepted: a tab sharing its opener's
+   * attach, is bounded by BROWSER_TIMEOUT_MS. Only tabs without an opener are accepted: a tab sharing its opener's
    * renderer resets the opener's coverage counters. Tabs are paired with calls by attach order, so calls must not
    * overlap.
    */
@@ -630,7 +674,7 @@ export function portalSession(directory) {
     const opened = new Promise((done, fail) => Object.assign(opener, { done, fail }));
     let timer;
     const deadline = new Promise((_, fail) => {
-      timer = setTimeout(() => fail(Error("No tab opened within " + NEW_TAB_TIMEOUT_MS + " ms")), NEW_TAB_TIMEOUT_MS);
+      timer = setTimeout(() => fail(Error("No tab opened within " + BROWSER_TIMEOUT_MS + " ms")), BROWSER_TIMEOUT_MS);
     });
     const outcome = Promise.race([opened, deadline]);
     outcome.catch(() => {}); // Reported through the awaits below; this keeps a late rejection from being unhandled.
@@ -649,6 +693,22 @@ export function portalSession(directory) {
       const index = openers.indexOf(opener);
       if (index >= 0) openers.splice(index, 1);
       await tab?.discard();
+    }
+  }
+
+  async function waitForChange(project, write) {
+    assert.equal(observeChange, null);
+    let delivered = false;
+    observeChange = (name, data) => {
+      if (name === "change" && data.project === project ||
+          name === "snapshot" && data.projects.some(row => row.project === project)) delivered = true;
+    };
+    try {
+      await write();
+      await wait(() => delivered, "Change event for " + project);
+      await evaluate("new Promise(resolve => requestAnimationFrame(() => resolve(true)))");
+    } finally {
+      observeChange = null;
     }
   }
 
@@ -693,13 +753,12 @@ export function portalSession(directory) {
     const leaks = await evaluate(`(()=>{${PAGE}
       const patterns=[new RegExp(${js(NUMERIC_TIME)}),new RegExp(${js(REVISION)},'i')];
       const values=${js(values)};
-      return texts(document.body,'details').filter(({text,where})=>{
+      return texts(document.body,'details').filter(({text,where,digest})=>{
         const revision=where.includes('data-revision=') && /^r[0-9]+$/.test(text);
         const round=where.includes('class="flow-stamp"') && /^R[0-9]+$/.test(text);
         const prefix=where.includes('data-prefix=') && /^sha256:[0-9a-f]{8}…$/.test(text);
-        const digest=where.includes('class="file-sha256"')&&/^[0-9a-f]{64}$/.test(text)&&
-          document.querySelector('dialog[open] [data-dialog=artifact] .file-digest .file-sha256')?.textContent===text;
-        return !(revision||round||prefix||digest)&&(patterns.some((p)=>p.test(text))||values.some((v)=>text.includes(v)));
+        const allowed=digest&&/^[0-9a-f]{64}$/.test(text);
+        return !(revision||round||prefix||allowed)&&(patterns.some((p)=>p.test(text))||values.some((v)=>text.includes(v)));
       });})()`);
     assert.deepEqual(leaks, [], "D2 visible system data");
   }
@@ -708,13 +767,22 @@ export function portalSession(directory) {
   async function localTimes() {
     const probe = () => evaluate(`(()=>{${PAGE}
       const patterns=${js([CLOCK, ...DATES])}.map((p)=>new RegExp(p));
-      const bare=[...document.querySelectorAll('time')].filter((t)=>!t.getAttribute('datetime')||!t.getAttribute('title'))
-        .map((t)=>t.outerHTML);
+      const {timeZone,locale}=new Intl.DateTimeFormat().resolvedOptions();
+      const bare=[...document.querySelectorAll('time')].filter(t=>{
+        if(!t.dateTime||!t.title)return true;
+        const day=/^\\d{4}-\\d{2}-\\d{2}$/.test(t.dateTime);
+        const instant=new Date(t.dateTime+(day?'T00:00:00':''));
+        const expected=day?instant.toLocaleDateString(locale,{dateStyle:'full'}):
+          instant.toLocaleString(locale,{dateStyle:'full',timeStyle:'long',timeZone});
+        return t.title!==expected;
+      }).map(t=>t.outerHTML);
       const text=texts(document.body,'time,details').filter(({text})=>patterns.some((p)=>p.test(text)));
       const zones=layers().map(({name,root,inLayer})=>{
         const shown=(s)=>[...root.querySelectorAll(s)].filter((e)=>inLayer(e)&&visible(e)).length;
-        return {name,times:shown('time'),zones:shown('[data-zone]')};
-      }).filter(({times,zones})=>zones!==(times?1:0));
+        const wrong=[...root.querySelectorAll('[data-zone]')].some(e=>inLayer(e)&&visible(e)&&
+          (e.textContent!==timeZone||e.title!=='Times in '+timeZone));
+        return {name,times:shown('time'),zones:shown('[data-zone]'),wrong};
+      }).filter(({times,zones,wrong})=>wrong||zones!==(times?1:0));
       return {bare,text,zones};})()`);
     const settled = { bare: [], text: [], zones: [] };
     let found;
@@ -731,20 +799,33 @@ export function portalSession(directory) {
   }
 
   /** D4: every preview row is a focusable button or link; one sample per kind opens its home. Reloads the page. */
-  async function previewsActivate() {
+  async function previewsActivate(expected = []) {
     const previews = await evaluate(`[...document.querySelectorAll('[data-preview]')].map((e,index)=>({index,
       kind:e.dataset.preview,focusable:(e.tagName==='BUTTON'||(e.tagName==='A'&&e.hasAttribute('href')))&&!e.disabled&&e.tabIndex>=0}))`);
     assert.deepEqual(previews.filter((p) => !p.focusable), [], "D4 previews that are not focusable buttons or links");
     const origin = await evaluate("location.href");
+    for (const kind of expected) assert(previews.some(p => p.kind === kind), "Missing " + kind + " preview");
     for (const kind of new Set(previews.map((p) => p.kind))) {
       assert(Object.hasOwn(PREVIEW_HOMES, kind), "D4 unknown preview kind " + kind);
-      await wait(() => evaluate(`(()=>{
+      const selected = await wait(() => evaluate(`(()=>{
         const preview=[...document.querySelectorAll('[data-preview=${kind}]')].find((e)=>e.checkVisibility());
         if(!preview)return false;
+        const picked={id:preview.dataset.taskId,project:preview.dataset.project,url:preview.href};
         preview.click();
-        return true;
+        return picked;
       })()`), "D4 visible " + kind + " preview");
       await wait(() => evaluate("Boolean(" + PREVIEW_HOMES[kind] + ")"), "D4 " + kind + " preview opens its home");
+      const current = new URL(await evaluate("location.href"));
+      assert.notEqual(current.href, origin);
+      if (kind === "task") {
+        assert.deepEqual(["tproject", "task", "dtab"].map(k => current.searchParams.get(k)), [selected.project, selected.id, "flow"]);
+        assert.equal(await evaluate("document.querySelector('dialog[open] [data-dialog=task]').dataset.task"), selected.id);
+      } else if (kind === "decision") {
+        assert.equal(await evaluate("document.activeElement.closest('.dcard')?.dataset.taskId"), selected.id);
+      } else if (kind === "event") {
+        assert.equal(current.href, selected.url);
+        if (selected.id) assert.deepEqual(["tl_project", "tl_task"].map(k => current.searchParams.get(k)), [selected.project, selected.id]);
+      }
       await navigate(origin);
     }
   }
@@ -763,6 +844,9 @@ export function portalSession(directory) {
     const before = await evaluate(`(()=>{const e=${root};
       return e?.dataset.dialog==='task'?{task:e.dataset.task,tab:e.dataset.tab}:null})()`);
     assert(before, "D5 a task dialog is open");
+    const project = () => evaluate("new URL(location.href).searchParams.get('tproject')");
+    const path = await project();
+    assert(path, "D5 the task dialog has a project");
     await open();
     await wait(() => evaluate(`(()=>{const e=${root};return Boolean(e)&&e.dataset.dialog!=='task'&&e.dataset.dialog!=='loading'})()`), "D5 secondary dialog");
     await singleDialog();
@@ -771,6 +855,7 @@ export function portalSession(directory) {
       evaluate(`(()=>{const e=${root};
         return e?.dataset.dialog==='task'&&e.dataset.task===${js(before.task)}&&e.dataset.tab===${js(before.tab)}})()`),
       "D5 the task dialog returns on " + before.task + " " + before.tab);
+    assert.equal(await project(), path, "D5 the task dialog returns in the same project");
     await singleDialog();
   }
 
@@ -798,10 +883,6 @@ export function portalSession(directory) {
     try {
       await browser.close();
     } catch (error) {
-      // browser.close checks prompts before it stops Chrome.
-      if (lastPrompt?.answered === false) {
-        await cdp("Browser.close").catch((shutdown) => console.error(shutdown));
-      }
       if (failure === undefined) throw error;
       console.error(error);
     } finally {
@@ -811,7 +892,7 @@ export function portalSession(directory) {
 
   return {
     start, close, cdp, evaluate, wait, waitWithin, errors, navigate, reload, backToDocument, clickByName, rects, checkToastPaint, forEachLayout, layout, viewport, atViewport, newTab,
-    captureRequests, uniqueItems, systemDataHidden, localTimes, previewsActivate, singleDialog,
+    captureRequests, waitForChange, uniqueItems, systemDataHidden, localTimes, previewsActivate, singleDialog,
     secondaryDialogReturns, checkScreen, expectDialog, interceptRequests, releaseResponse, entry, declineTraversal, prompts: browser.prompts,
   };
 }

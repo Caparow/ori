@@ -1,28 +1,27 @@
-import { arrangeChildren, childProgress, el, flowMark, flowPill, pageHead, severityTag, projectReadErrors, queueRow, relativeTime, statusChip, taskFlow,
-  unavailableMark, VIEW_TITLES, WORK_TAB, zoneLabel } from "/admin/dom.js";
-import { decisionCard, decisionKey, keepCards, updateMoreDecisions } from "/admin/decision.js";
+import { listKeys, activeFlows, arrangeChildren, childProgress, el, flowMark, flowPill, pageHead, severityTag, queueRow, relativeTime, statusChip, taskFlow, VIEW_TITLES, WORK_TAB, zoneLabel } from "/admin/dom.js";
+import { listPaging, readListPages } from "/admin/paging.js";
+import { reconcileProjects, projectReadErrors, unavailableMark } from "/admin/read_errors.js";
+import { decisionList, decisionCard, keepCards, updateMoreDecisions } from "/admin/decision_card.js";
 import { mountRail } from "/admin/rail.js";
 
 const WAITING = "waiting";
-const CLOSED = "closed";
 const FLOW_TAB = "flow";
 const ITEM_LIST = "items";
 const DECISION_LIMIT = 6;
+const QUEUE_LIMIT = 10;
+const ROOTS_LIMIT = 200;
 const DECISIONS_VIEW = "decisions";
-function refKey(project, id) {
-  return decisionKey({ project, id });
-}
 
-function group(kind, title, note, rows) {
+function group(kind, title, note, rows, footer) {
   if (!rows.length) return null;
   return el("section", { "data-group": kind }, el("h2", {}, title, el("small", {}, note)),
-    el("div", { class: "panel", "data-list": ITEM_LIST }, rows));
+    listKeys(el("div", { class: "panel", "data-list": ITEM_LIST }, rows), ".qrow", null), footer);
 }
 
-function queueTask(ui, row, { reason, chip, side, tab, flow }) {
+function queueTask(ui, row, { reason, chip, side, tab, flow, ancestors }) {
   const item = queueRow({
     project: row.project, id: row.id, title: row.title, chip, flow,
-    context: [ui.projects.name(row.project), ...(row.ancestors ?? []).map((entry) => entry.title)].join(" / "),
+    context: [ui.projects.name(row.project), ...ancestors.map((entry) => entry.title)].join(" / "),
     reason, side, list: ITEM_LIST,
     onActivate: () => ui.dialogs.openTask({ project: row.project, id: row.id }, tab),
   });
@@ -45,11 +44,31 @@ export function mountNeeds(ui, root, route) {
     el("div", { class: "cols" }, queue, rail.el)));
   let disposed = false;
   let projects = [];
+  function attention(kind, operation, title) {
+    const depth = kind + "Pages";
+    const paging = listPaging({ api: ui.api, reloadView: ui.live.reloadView,
+      remember: ({ pages }) => ui.router.remember({ [depth]: pages }) }, "Ori did not read " + title + ".", { catchInitial: false });
+    const more = el("button", { type: "button", class: "btn small", "data-focus": "more:" + kind, onClick: paging.loadMore },
+      "Load more " + title);
+    const footer = el("div", { class: "more-row" }, more, paging.failure);
+    return {
+      footer,
+      read: change => paging.read(change, ui.router.memory()?.[depth] ?? 1, count =>
+        readListPages(ui.api, operation, { all: true, attention: kind, limit: QUEUE_LIMIT }, count, () => !disposed)),
+      accept(page) {
+        if (!paging.accept(page)) return false;
+        footer.hidden = page.cursor === null;
+        return true;
+      },
+    };
+  }
+  const blocks = attention("blocked", "task_list", "blocked tasks");
+  const waits = attention(WAITING, "flow_list", "waiting flows");
   // The decisions group persists while it holds a kept card (2.1 Kept cards).
   const decisionsRoute = ui.router.page(DECISIONS_VIEW, null, null, Object.freeze({}));
   const decisions = { note: el("small", {}), handles: new Map(),
     more: el("a", { class: "needs-more", "data-focus": "needs-more", href: ui.router.href(decisionsRoute) }),
-    panel: el("div", { class: "panel", "data-list": ITEM_LIST }) };
+    panel: decisionList() };
   decisions.section = el("section", { "data-group": "decisions" }, el("h2", {}, "Decisions", decisions.note, decisions.more), decisions.panel);
 
   return {
@@ -57,44 +76,32 @@ export function mountNeeds(ui, root, route) {
       return true;
     },
     async refresh(change) {
-      const { status, flows, waiting: waitingFlows } = change.overview;
-      const items = [];
-      const args = { all: true, root: true, status: "in-progress" };
-      let cursor = null;
-      do {
-        const page = await ui.api.call("task_list", cursor === null ? args : { ...args, cursor });
-        items.push(...page.items);
-        cursor = page.next_cursor;
-      } while (cursor !== null && !disposed);
+      const { status, flows, flowUnavailable } = change.overview;
+      const [blockedTasks, waitingFlows, roots] = await Promise.all([
+        blocks.read(change),
+        waits.read(change),
+        readListPages(ui.api, "task_list", { all: true, limit: ROOTS_LIMIT, root: true,
+          attention: "in_progress_roots", exclude_decisions: true }, Infinity, () => !disposed),
+      ]);
       if (disposed || !change.canApply()) return;
-      const seen = new Set();
-      const include = (project, id) => {
-        const key = refKey(project, id);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      };
-      const inlineDecisions = [];
-      for (const row of status.decisions_open) {
-        if (inlineDecisions.length === DECISION_LIMIT) break;
-        if (include(row.project, row.id)) inlineDecisions.push(row);
-      }
+      if (!blocks.accept(blockedTasks) || !waits.accept(waitingFlows)) return;
+      const inlineDecisions = status.decisions_open.slice(0, DECISION_LIMIT);
       decisions.handles = keepCards(decisions.panel, decisions.handles,
         inlineDecisions,
-        (row) => decisionCard(ui, row, { context: true, open: true, onConflict: null, retain: true }));
-      for (const key of decisions.handles.keys()) seen.add(key);
-      const blocked = status.blocked.filter((row) => include(row.project, row.id)).map((row) => queueTask(ui, row, {
+        (row) => decisionCard(ui, row, { context: true, open: true, retain: true }));
+      const blocked = blockedTasks.items.map((row) => queueTask(ui, row, {
+        ancestors: row.ancestors ?? [],
         reason: row.reason ? el("span", { class: "muted" }, "“", row.reason, "”") : null,
         chip: null, flow: flowMark(ui.vocabulary.flows, taskFlow(row)),
         side: [row.severity ? severityTag(row.severity) : null, statusChip(ui.vocabulary, row),
           relativeTime(ui.clock, row.recorded_at)], tab: undefined,
       }));
-      const waiting = waitingFlows.filter((row) => include(row.project, row.task_id))
-        .map((row) => queueTask(ui, { ...row, id: row.task_id }, { reason: row.wait.reason, chip: null, flow: null,
+      const waiting = waitingFlows.items
+        .map((row) => queueTask(ui, { ...row, id: row.task_id }, { ancestors: row.ancestors, reason: row.wait.reason, chip: null, flow: null,
           side: flowPill(ui.vocabulary.flows, row), tab: FLOW_TAB }));
-      const inProgress = items.filter((row) => row.type !== "decision" && include(row.project, row.id)).map((row) => {
+      const inProgress = roots.items.map((row) => {
         const flow = taskFlow(row);
-        return queueTask(ui, row, { reason: row.next ? [el("span", { class: "muted" }, "Next:"), " ", row.next] : null,
+        return queueTask(ui, row, { ancestors: row.ancestors ?? [], reason: row.next ? [el("span", { class: "muted" }, "Next:"), " ", row.next] : null,
           chip: statusChip(ui.vocabulary, row), flow: null, side: [el("span", { class: "muted", "data-assignee": true }, row.assignee ?? "unassigned"),
             childProgress(row), flow ? flowPill(ui.vocabulary.flows, flow) : null], tab: undefined });
       });
@@ -115,16 +122,16 @@ export function mountNeeds(ui, root, route) {
       }
       arrangeChildren(metrics, [
         metric("decisions", "Open decisions", open, { scope: "open" }, "you", inlineDecisions),
-        metric("tasks", "Blocked work", blocked.length, { wstatus: "blocked" }, "blocked", blocked),
-        metric("flows", "Flows waiting", waiting.length, { fstate: WAITING }, "waiting", waiting),
-        metric("flows", "Active flows", flows.filter((flow) => flow.state !== CLOSED).length, { fstate: "active" }, "active", [])]);
+        metric("tasks", "Blocked work", status.counts.blocked, { wstatus: "blocked" }, "blocked", blocked),
+        metric("flows", "Flows waiting", status.counts.waiting_flows, { fstate: WAITING }, "waiting", waiting),
+        metric("flows", "Active flows", activeFlows(status), { fstate: "active" }, "active", [])]);
       decisions.note.textContent = open + " open, oldest first";
       updateMoreDecisions(decisions.more, open, inlineDecisions.length);
       const drawn = decisions.handles.size > 0;
-      projects = status.projects;
+      projects = reconcileProjects(status.projects, blockedTasks.unavailable, waitingFlows.unavailable, roots.unavailable, flowUnavailable);
       unavailable.replaceChildren(...unavailableMark(projects));
-      const readErrors = projectReadErrors(ui, projects, () => projects);
-      const quiet = open === 0 && !blocked.length && !waiting.length;
+      const readErrors = projectReadErrors(ui.readErrors, projects, () => projects);
+      const quiet = open === 0 && status.counts.blocked === 0 && status.counts.waiting_flows === 0 && !blocked.length && !waiting.length;
       const standsInQueue = quiet && readErrors.length > 0;
       errors.replaceChildren(...(standsInQueue ? [] : readErrors));
       queueErrors.replaceChildren(...(standsInQueue ? readErrors : []));
@@ -135,9 +142,9 @@ export function mountNeeds(ui, root, route) {
         : null;
       const before = standsInQueue ? [queueErrors] : calm === null ? [] : [calm];
       const after = [
-        group("blocked", "Blocked", "with the reason recorded at the change", blocked),
-        group(WAITING, "Waiting on a reply", "flows awaiting a reply", waiting),
-        group("in-progress", "In progress", "top-level tasks not listed above", inProgress),
+        group("blocked", "Blocked", "with the reason recorded at the change", blocked, blocks.footer),
+        group(WAITING, "Waiting on a reply", "flows awaiting a reply", waiting, waits.footer),
+        group("in-progress", "In progress", "top-level tasks not listed above", inProgress, null),
       ].filter((section) => section !== null);
       // The decisions section is never removed or moved while it holds a kept card.
       arrangeChildren(queue, [...before, ...(drawn ? [decisions.section] : []), ...after]);

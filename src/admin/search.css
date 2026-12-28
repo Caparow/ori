@@ -4,8 +4,8 @@
 .search-input-wrap{border-radius:var(--r-md)}
 .search-input-wrap:focus-within{outline:2px solid var(--focus)}
 .search-dialog .close-x{width:auto;height:var(--ctrl-h-sm);padding:0 8px}
-.search-dialog{display:grid;grid-template-rows:auto minmax(0,max-content) minmax(min(32dvh,88px),1fr) auto}
-.search-filters{overflow:auto}
+.search-dialog{display:grid;grid-template-rows:max-content minmax(0,max-content) minmax(min(32dvh,88px),1fr) auto}
+.search-filters{overflow:auto;scroll-padding:4px}
 .search-options{display:flex;background:var(--canvas);flex:none;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line)}
 .search-filter-group{display:contents}
 .search-options .seg{min-height:28px;padding:1px}
@@ -58,6 +58,11 @@
   .search-options .seg{min-width:0;flex-wrap:wrap;max-width:100%;height:auto}
 }
 @media (max-width:520px){
+  .search-dialog .dlg-title{
+    /* Borders, header, one outlined filter, results and footer need 2 + 65 + 48 + 88 + 34 px. */
+    --compact:max(0,min(sign(var(--clearance)),sign(237px - (100dvh - var(--clearance)))));
+    padding-block:calc(12px - 6px * var(--compact))
+  }
   .search-mode-group,.search-options .seg{width:100%}
   .search-options .seg button{flex:1 1 auto;min-height:var(--ctrl-h-touch)}
   .search-options .filter-chip{height:auto;min-height:var(--ctrl-h-touch)}

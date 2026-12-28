@@ -1,11 +1,19 @@
-#modal{padding:0;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);box-shadow:var(--shadow-lg);width:min(600px,95vw,100vw - 32px);max-width:none;max-height:88dvh;margin:auto;overflow:hidden}
-#modal[data-size=wide],#modal[data-size=decision]{width:var(--drawer-w);height:100dvh;max-height:100dvh;margin:0 0 0 auto;border-radius:0;border-width:0 0 0 1px}
+#modal{
+  --dialog-width:min(600px,95vw,100vw - 32px);
+  --dialog-gap:6dvh;
+  --intersects:max(0,sign(var(--notice-width,0px) - (100vw - var(--dialog-width)) / 2));
+  --clearance:calc(var(--intersects) * var(--notice-height,0px));
+  padding:0;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);box-shadow:var(--shadow-lg);
+  width:var(--dialog-width);max-width:none;max-height:calc(100dvh - var(--dialog-gap) - max(var(--dialog-gap),var(--clearance)));
+  margin:auto;overflow:hidden;top:min(0px,100dvh - var(--dialog-height,0px) - 2 * var(--clearance))
+}
+#modal[data-size=wide],#modal[data-size=decision]{width:var(--drawer-w);height:calc(100dvh - var(--notice-height,0px));max-height:100dvh;top:0;margin:0 0 0 auto;border-radius:0;border-width:0 0 0 1px}
 .drawer-context{position:fixed;inset:0;z-index:25;background:var(--scrim);display:flex;justify-content:flex-end}
 .drawer-context>.task-dialog{flex:none;width:var(--drawer-w);background:var(--surface);border-left:1px solid var(--line);box-shadow:var(--shadow-lg)}
-#modal:is([data-size=help],[data-size=artifact],[data-size=search]){width:min(680px,95vw,100vw - 32px)}
-#modal[data-size=search]{max-height:82dvh}
+#modal:is([data-size=help],[data-size=artifact],[data-size=search]){--dialog-width:min(680px,95vw,100vw - 32px)}
+#modal[data-size=search]{max-height:min(82dvh,100dvh - var(--clearance))}
 /* The top edge of a centred dialog at its 88dvh cap: a file dialog grows downward when its preview renders. */
-#modal[data-size=artifact]{margin:6dvh auto auto}
+#modal[data-size=artifact]{top:0;margin:6dvh auto auto}
 #modal[data-size=commands] .ctrl-input{width:100%;margin-bottom:10px}
 #modal .shortcut-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 #modal .command-item{display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;overflow-wrap:anywhere;padding:10px 14px;width:100%;font-size:var(--text-base);line-height:16px}
@@ -32,6 +40,7 @@
 .dlg-title h2{min-width:0;overflow-wrap:anywhere;font-size:var(--text-md);line-height:1.43;font-weight:var(--w-bold);flex:1}
 .dlg-sub{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;font-size:var(--text-sm);color:var(--muted);margin-top:2px}
 .dlg-body{flex:1 1 auto;min-height:0;overflow:auto;padding:16px var(--dlg-px);overflow-wrap:anywhere}
+form.dlg-frame>.dlg-body{scroll-padding:4px}
 .dlg-foot{flex:none;display:flex;align-items:center;gap:8px;justify-content:flex-end;padding:12px var(--dlg-px);border-top:1px solid var(--line);background:var(--canvas)}
 .dlg-foot .btn,.dlg-title-controls .btn{height:var(--ctrl-h-compact);font-size:var(--text-compact);padding-inline:10px}
 .task-dialog .dlg-title{align-items:start;gap:6px}
@@ -137,6 +146,7 @@
 .task-flow-wait .id.wait-key{white-space:normal}
 .task-flow-wait{padding:12px;border-radius:var(--r-md);background:var(--you-soft);color:var(--you);display:grid;gap:6px}
 .flow-limit{display:flex;max-width:100%;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;margin-left:auto}
+.flow-summary>.muted{padding:8px 14px}
 .flow-budget,.task-flow>.muted{font-size:var(--text-compact)}
 .task-flow .meter{width:min(46vw,calc(20px * var(--blocks)));height:7px;border:0;mask-image:repeating-linear-gradient(90deg,currentColor 0 calc(100% / var(--blocks) - 4px),transparent 0 calc(100% / var(--blocks)))}
 .flow-step[data-live] .flow-phase{color:var(--agent);background:var(--agent-soft)}
@@ -183,6 +193,7 @@
   .flow-summary .task-section{padding:8px}
 }
 @media (max-width:520px){
+  .dlg-title .close-x{width:var(--ctrl-h-touch);height:var(--ctrl-h-touch)}
   #modal .shortcut-columns{grid-template-columns:minmax(0,1fr)}
   .task-links li>.id+.link-btn{flex-basis:calc(100% - 72px - 10px)}
   .task-links li>.task-relation+.link-btn{flex-basis:calc(100% - 92px - 10px)}

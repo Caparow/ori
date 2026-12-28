@@ -14,19 +14,12 @@ export const OWNER_AUTHOR = Object.freeze({ kind: "owner" });
 
 /** The default tab of a task dialog, the first of TASK_TABS in task.js. */
 export const WORK_TAB = "work";
-/** The error code of a list cursor that a change made between two pages has invalidated. */
-export const CURSOR_STALE = "cursor_stale";
-/** How many times a load restarts from the first page after a stale cursor before the error is rethrown. */
-export const STALE_RESTARTS = 3;
 /** The delay between the last keystroke in a filter field and the reload it triggers. */
 export const INPUT_DEBOUNCE_MS = 150;
 
 const MINUTE = 60000;
 const HOUR_MINUTES = 60;
 const DAY_HOURS = 24;
-const STORAGE_KEY = "ori.portal";
-const TOAST_LIFETIME = 5000;
-const SHOWN_SEVERITIES = Object.freeze(["low", "medium", "high", "critical"]);
 /** The book's word for a flow state (S7); `words` is the served `flows` vocabulary. */
 export function flowStateWord(words, state) {
   if (!Object.hasOwn(words, state)) throw new RangeError("Unknown flow state: " + state);
@@ -37,24 +30,14 @@ const DATE_ONLY = /^(\d{4})-(\d\d)-(\d\d)$/;
 // Builds YYYY-MM-DD day keys only; every displayed text uses clock.locale.
 const DAY_KEY_LOCALE = "en-CA";
 const CLOCK_CYCLE = "h23";
-const DISCARD_QUESTION = "Discard your unsaved changes?";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = Object.freeze({
-  needs: "c 7 7 5.5|p M7 4.2v3.2M7 9.8v.2",
-  decisions: "c 7 7 5.5|p M5.2 5.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.5-1.8 2.4M7 10.4v.2",
-  timeline: "c 7 7 5.5|p M7 4v3.2l2.2 1.3",
-  tasks: "p M2 2.5h5.5M5.5 7h6.5M5.5 11.5h6.5M3.2 2.5v9h2.3M3.2 7h2.3",
-  flows: "p M11.6 5.2A4.8 4.8 0 0 0 2.8 4M2.4 8.8a4.8 4.8 0 0 0 8.8 1.2M2.5 1.7v2.6h2.6M11.5 12.3V9.7H8.9",
-  projects: "r 1.8 1.8 4.4 4.4 1|r 7.8 1.8 4.4 4.4 1|r 1.8 7.8 4.4 4.4 1|r 7.8 7.8 4.4 4.4 1",
   search: "c 6.2 6.2 4.3|p M9.6 9.6l2.8 2.8",
   menu: "p M2 3.5h10M2 7h10M2 10.5h10",
   plus: "p M7 2.5v9M2.5 7h9",
   close: "p M3.2 3.2l7.6 7.6M10.8 3.2l-7.6 7.6",
   chevronRight: "p M5.2 3.2L9 7l-3.8 3.8",
-  chevronDown: "p M3.2 5.2L7 9l3.8-3.8",
   external: "p M5.5 3h5.5v5.5M11 3L5 9",
-  edit: "p M9.5 2.5l2 2-6.5 6.5H3v-2l6.5-6.5z",
-  reopen: "p M2.6 5.5A4.6 4.6 0 1 1 3.3 9.7M2.5 2.5v3.2h3.2",
   more: "f 3 7 1|f 7 7 1|f 11 7 1",
   help: "p M5.2 5.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.5-1.8 2.4M7 10.6v.2",
   sun: "c 7 7 2.6|p M7 1.5v1.3M7 11.2v1.3M1.5 7h1.3M11.2 7h1.3M3.1 3.1l.9.9M10 10l.9.9M10.9 3.1l-.9.9M4 10l-.9.9",
@@ -94,6 +77,39 @@ export function el(tag, props, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
+}
+
+function shortcutKey(event) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+      event.target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName)) return null;
+  return event.key;
+}
+
+export function bindShortcut(root, key, run) {
+  root.addEventListener("keydown", (event) => {
+    if (shortcutKey(event) === key && run(event) !== false) event.preventDefault();
+  });
+}
+
+export function blockShortcuts(event) {
+  if (shortcutKey(event)?.length === 1) event.stopPropagation();
+}
+
+export function listKeys(list, target, row) {
+  function move(event, delta) {
+    if (event.shiftKey) return false;
+    const items = [...list.querySelectorAll(target)].filter((item) => item.checkVisibility());
+    const index = items.findIndex((item) => item.contains(event.target) ||
+      (row !== null && item.closest(row)?.contains(event.target)));
+    if (index < 0) return false;
+    items[index + delta]?.focus();
+    return true;
+  }
+  bindShortcut(list, "j", (event) => move(event, 1));
+  bindShortcut(list, "k", (event) => move(event, -1));
+  bindShortcut(list, "ArrowDown", (event) => move(event, 1));
+  bindShortcut(list, "ArrowUp", (event) => move(event, -1));
+  return list;
 }
 
 /** A plain button: its label (text or nodes), its click handler and its class name. */
@@ -403,7 +419,7 @@ export function stateCounts(vocabulary, states) {
 /** Severity, Blocks and the assignee initial of a task_list row. */
 export function taskTags(vocabulary, row) {
   const tags = [];
-  if (SHOWN_SEVERITIES.includes(row.severity)) {
+  if (vocabulary.findingSeverities.includes(row.severity)) {
     tags.push(severityTag(row.severity));
   }
   if (row.blocking === true) {
@@ -431,10 +447,17 @@ export function childProgress({ child_done: done, child_total: total }) {
     el("progress", { value: done, max: total, "aria-label": "Closed subtasks" }), label);
 }
 
-export function positionFlowHint(hint) {
+export function positionFlowHint(hint, scrolling) {
   const button = hint.previousElementSibling;
   const bounds = button.getBoundingClientRect();
   const doc = hint.ownerDocument;
+  // A pending scroll event can arrive after focus has already placed the hint.
+  const anchor = bounds.left + "," + bounds.top;
+  if (scrolling && hint.dataset.anchor !== anchor) {
+    hint.hidePopover();
+    return;
+  }
+  hint.dataset.anchor = anchor;
   const margin = 8;
   const roomBelow = doc.documentElement.clientHeight - bounds.bottom;
   hint.style.maxHeight = Math.max(0, Math.max(roomBelow, bounds.top) - margin) + "px";
@@ -458,7 +481,7 @@ export function flowIndicator(words, flow) {
   };
 }
 
-function awaitText(key) {
+export function awaitText(key) {
   return "await: " + key;
 }
 
@@ -596,7 +619,7 @@ export function menu(button, items, title, subtitle) {
       tabindex: "-1",
       "aria-disabled": item.disabled === null ? null : "true",
       "data-key": item.key,
-      "data-hint": item.key === "k" ? "↵" : item.key,
+      "data-hint": item.key,
     }, item.label, item.disabled === null ? null : el("small", {}, item.disabled));
     entry.addEventListener("click", () => {
       if (item.disabled !== null) return;
@@ -650,158 +673,77 @@ export function menu(button, items, title, subtitle) {
   return wrap;
 }
 
-export function tabVisibility() {
+export function tabVisibility(view) {
   let strip = null;
+  let previous = null;
   function overflow() {
     strip.parentElement.toggleAttribute("data-earlier", strip.scrollLeft > 1);
     strip.parentElement.toggleAttribute("data-later", strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1);
   }
   /** Brings the tab into the area free of fade: the fade width counts on each side that stays cut. */
-  function reveal(tab) {
-    if (!strip?.isConnected || !tab) return;
-    const fade = parseFloat(getComputedStyle(strip).getPropertyValue("--tab-fade"));
-    const box = tab.getBoundingClientRect();
-    const edge = strip.getBoundingClientRect();
-    const limit = strip.scrollWidth - strip.clientWidth;
+  function revealTab(box, edge, limit) {
+    const fade = parseFloat(view.getComputedStyle(strip).getPropertyValue("--tab-fade"));
     if (box.left < edge.left + fade) {
       strip.scrollLeft = Math.max(0, strip.scrollLeft - Math.ceil(edge.left + fade - box.left));
     } else if (box.right > edge.right - fade) {
       strip.scrollLeft = Math.min(limit, strip.scrollLeft + Math.ceil(box.right - edge.right + fade));
     }
+  }
+  function update(mode) {
+    if (!strip?.isConnected) return;
+    const edge = strip.getBoundingClientRect();
+    if (!edge.width) return;
+    const limit = strip.scrollWidth - strip.clientWidth;
+    const selected = strip.querySelector('[aria-selected="true"]');
+    const active = strip.ownerDocument.activeElement;
+    const focused = active !== selected && strip.contains(active) && active.matches("[role=tab]");
+    const selection = selected.getBoundingClientRect();
+    const box = focused ? active.getBoundingClientRect() : selection;
+    if (!box.width) return;
+    // Compare positions in the strip's content so a delayed resize cannot undo a manual scroll.
+    const bounds = rect => ({ start: rect.left - edge.left + strip.scrollLeft, width: rect.width });
+    const next = { width: edge.width, limit, selected: bounds(selection), focused: focused ? bounds(box) : null };
+    const target = next.focused ?? next.selected;
+    const prior = focused ? previous?.focused : previous?.selected;
+    const changed = !prior || previous.width !== next.width || previous.limit !== limit ||
+      prior.start !== target.start || prior.width !== target.width;
+    if (mode === "reveal" || mode === "resize" && changed) revealTab(box, edge, limit);
+    previous = next;
     overflow();
   }
-  const selected = () => strip?.querySelector('[aria-selected="true"]');
-  const focus = (event) => reveal(event.target.closest("[role=tab]"));
-  const size = new ResizeObserver(() => reveal(selected()));
+  const reveal = () => update("reveal");
+  const focus = (event) => {
+    const tab = event.target.closest("[role=tab]");
+    // Record the pressed tab's bounds without moving it out from under the pointer before click.
+    if (tab) update(tab.matches(":active") ? "measure" : "reveal");
+  };
+  const click = (event) => {
+    if (event.target.closest("[role=tab]")) reveal();
+  };
+  const size = new view.ResizeObserver(entries => {
+    if (entries.some(({ target }) => strip?.contains(target))) update("resize");
+  });
   function release() {
+    previous = null;
     size.disconnect();
     strip?.removeEventListener("scroll", overflow);
     strip?.removeEventListener("focusin", focus);
+    strip?.removeEventListener("click", click);
   }
   return {
+    reveal,
     observe(container) {
       release();
       strip = container.querySelector(".tabs");
       strip.addEventListener("scroll", overflow);
       strip.addEventListener("focusin", focus);
+      strip.addEventListener("click", click);
       size.observe(strip);
       for (const tab of strip.children) size.observe(tab);
-      reveal(selected());
+      reveal();
     },
     disconnect() { release(); strip = null; },
   };
-}
-
-const TAG_FIX = "Use lowercase letters, digits, '.', '_' or '-' (1–48 chars), starting with a letter or digit.";
-
-export function normalizeTag(value) {
-  const tag = value.trim().replace(/^#/, "").replace(/[A-Z]/g, letter => letter.toLowerCase());
-  if (!/^[a-z0-9][a-z0-9._-]{0,47}$/.test(tag)) throw new RangeError(TAG_FIX);
-  return tag;
-}
-
-export function parseTagList(value, limit = false) {
-  const tags = [...new Set(value.split(/[,\s]+/).filter(Boolean).map(normalizeTag))].sort();
-  if (limit && tags.length > 16) throw new RangeError("Use at most 16 tags per task.");
-  return tags;
-}
-
-// Ignore malformed URL tokens without losing valid selections or depending on a vocabulary request.
-export function routeTags(value = "") {
-  if (!value) return [];
-  const tags = [];
-  for (const part of value.split(",")) {
-    try { tags.push(normalizeTag(part)); } catch (error) { if (!(error instanceof RangeError)) throw error; }
-  }
-  return [...new Set(tags)].sort();
-}
-
-export function toggleTag(tags, tag) {
-  return tags.includes(tag) ? tags.filter(value => value !== tag) : [...tags, tag].sort();
-}
-
-export function formatTagPill(tag, props = {}, suffix = "") {
-  return el(props === null ? "span" : "button", { type: props === null ? null : "button", class: "task-tag",
-    title: "#" + tag, "data-task-tag": tag, ...props },
-    el("span", { class: "task-tag-name" }, el("span", { class: "tag-prefix" }, "#"), tag),
-    suffix ? el("span", { class: "task-tag-suffix" }, suffix) : null);
-}
-
-export function tagButtons(tags, choose) {
-  return tags?.length ? el("div", { class: "task-tags" }, tags.map(tag =>
-    formatTagPill(tag, { onClick: () => choose(tag) }))) : null;
-}
-
-/** Load only when the picker opens. A superseded request only owns its detached element. */
-export function tagPicker(ui, scope, selected, choose, search = false) {
-  const options = el("div", { class: "task-tags" });
-  const input = el("input", { type: "text", class: "ctrl-input", placeholder: "Filter or add a tag",
-    "aria-label": "Filter or add a tag", "data-focus": search ? "search-tag-input" : "task-tag-input" });
-  const clear = button("Clear", () => choose([]), "link-btn");
-  clear.hidden = !selected.length;
-  const picker = el("div", { class: "tag-picker" }, input, options,
-    el("span", { class: "hint" }, "Matches all selected tags"), clear);
-  const pills = new Map();
-  let partial = false;
-  let loaded = false;
-  function add(tag, count) {
-    const pill = formatTagPill(tag, {
-      "data-focus": search ? "search-stag-" + tag : "task-tag-" + tag,
-      onClick: () => choose(toggleTag(selected, tag)),
-    }, count === null ? "" : " (" + count + ")");
-    pills.set(tag, pill);
-    options.append(pill);
-  }
-  function update(tags) {
-    selected = tags;
-    const cleared = !selected.length && clear === clear.ownerDocument.activeElement;
-    clear.hidden = !selected.length;
-    if (!loaded) {
-      if (cleared) input.focus();
-      return;
-    }
-    if (!pills.size) options.replaceChildren();
-    for (const tag of selected) if (!pills.has(tag)) add(tag, partial ? null : 0);
-    for (const [tag, pill] of pills) pill.setAttribute("aria-pressed", String(selected.includes(tag)));
-    if (!partial && !pills.size) options.append("No tags in this view.");
-    if (input.value) filterOptions();
-    if (cleared) (input.hidden ? options.querySelector(".task-tag:not([hidden])") : input)?.focus();
-  }
-  function filterOptions() {
-    input.setCustomValidity("");
-    const filter = input.value.trim().replace(/^#/, "").toLowerCase();
-    for (const item of options.querySelectorAll(".task-tag")) item.hidden = !item.dataset.taskTag.includes(filter);
-  }
-  input.addEventListener("input", filterOptions);
-  input.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || event.isComposing) return;
-    event.preventDefault();
-    try {
-      const tag = normalizeTag(input.value);
-      if (!selected.includes(tag)) {
-        input.value = "";
-        choose([...selected, tag].sort());
-        filterOptions();
-      }
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
-      input.setCustomValidity(error.message);
-      input.reportValidity();
-    }
-  });
-  ui.api.call("task_tags", scope).then(({ items, unavailable = [] }) => {
-    partial = unavailable.length > 0;
-    if (partial) picker.append(el("span", { class: "hint", role: "status" },
-      "Partial tag counts · Unavailable projects: " + unavailable.length));
-    input.hidden = !search && items.length <= 8 && !input.value && input !== input.ownerDocument.activeElement;
-    loaded = true;
-    for (const { tag, count } of items) add(tag, count);
-    update(selected);
-  }, error => {
-    if (!ui.api.isError(error, null)) throw error;
-    options.append(operationError("Ori could not list tags.", error));
-  });
-  return { el: picker, update };
 }
 
 export function factsGrid(entries) {
@@ -876,66 +818,15 @@ export function focusableControls(root) {
   return [...root.querySelectorAll(FOCUSABLE)].filter((item) => item.checkVisibility());
 }
 
-export function focusHeading(doc) {
-  if (doc.activeElement !== doc.body) return;
-  const heading = doc.querySelector("#view h1");
-  if (heading === null) return;
-  heading.setAttribute("tabindex", "-1");
-  heading.focus({ preventScroll: true });
-}
-
-/** Every page of a list operation, concatenated. */
-export async function readPages(api, operation, args) {
-  const items = [];
-  let cursor = null;
-  do {
-    const page = await api.call(operation, cursor === null ? args : { ...args, cursor });
-    items.push(...page.items);
-    cursor = page.next_cursor;
-  } while (cursor !== null);
-  return items;
-}
-
-/** The text of a task_read continuation from a served cursor on; the cursor of a served continuation is always a string. */
-export async function readContinuation(api, scope, cursor) {
-  if (typeof cursor !== "string") throw new TypeError("A continuation starts from a string cursor");
-  let text = "";
-  do {
-    const page = await api.call("task_read", { ...scope, cursor });
-    if (typeof page.text !== "string" || page.next_cursor === cursor) throw new Error("Invalid task_read continuation");
-    text += page.text;
-    cursor = page.next_cursor;
-  } while (cursor !== null);
-  return text;
-}
-
-/** The first count pages, while more() holds after each; a cursor made stale by a change between pages restarts the load from the first page. */
-export async function readLeadingPages(api, request, count, more) {
-  for (let restart = 0; ; restart += 1) {
-    try {
-      const items = [];
-      let cursor = null;
-      let pages = 0;
-      do {
-        const page = await request(cursor);
-        items.push(...page.items);
-        cursor = page.next_cursor;
-        pages += 1;
-      } while (cursor !== null && pages < count && more());
-      return { items, cursor, pages };
-    } catch (error) {
-      if (!api.isError(error, CURSOR_STALE) || restart === STALE_RESTARTS) throw error;
-    }
+export function revealFocus(event) {
+  if (event.target.matches(":focus-visible:not(:active)")) {
+    event.target.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
   }
 }
 
-/** Retry reading a project: refresh everything, then toast when that project reads again (P24). */
-export async function retryRead(ui, button, project, readable) {
-  const doc = button.ownerDocument;
-  const focused = doc.activeElement === button;
-  await ui.live.refresh();
-  if (focused && !button.isConnected) refocusReadErrors(doc, button.dataset.focus);
-  if (readable()) ui.toast(ui.projects.name(project) + " is readable again.");
+/** The number of flows not closed in a project_status reply or in one of its project rows. */
+export function activeFlows({ flow_states: states }) {
+  return Object.entries(states).reduce((sum, [state, count]) => state === "closed" ? sum : sum + count, 0);
 }
 
 /** Focus the control under root whose data-focus is key; false when there is none. */
@@ -944,71 +835,6 @@ export function focusControl(root, key) {
   if (!control) return false;
   control.focus({ preventScroll: true });
   return true;
-}
-
-/** The redrawn Retry replaces the focused one; focus goes to it, else to the collapsed line or the next banner, else to the view's heading. */
-function refocusReadErrors(doc, key) {
-  const view = doc.querySelector("#view");
-  if (focusControl(view, key)) return;
-  const target = view.querySelector(".readerr-toggle, .readerr button");
-  if (target) target.focus({ preventScroll: true });
-  else focusHeading(doc);
-}
-
-/** The "Unavailable projects: N" mark beside a total that omits the projects whose rows carry an error. */
-export function unavailableProjects(projects) {
-  const unavailable = projects.filter((row) => row.error).length;
-  return unavailable > 0 ? [el("span", { class: "unavailable-projects", role: "status" }, "Unavailable projects: " + unavailable)] : [];
-}
-
-/** The mark for a view whose banners collapse: from COLLAPSE_FROM projects up, the collapsed line carries the count. */
-export function unavailableMark(projects) {
-  return collapsesReadErrors(projects) ? [] : unavailableProjects(projects);
-}
-
-const COLLAPSE_FROM = 2;
-const BANNERS_EXPANDED_KEY = "unavailable.expanded";
-const RETRY_FOCUS = "retry-read:";
-
-function readErrorBanner(ui, row, currentProjects) {
-  const name = ui.projects.name(row.project);
-  const served = row.error.cause != null;
-  const cause = row.error.cause ?? row.error.message;
-  return el("div", { class: "readerr", role: "status" },
-    el("span", {}, el("b", {}, name), served ? " could not be read: " : " could not be read. ", cause,
-      served && !cause.endsWith(".") ? "." : "", " ", row.error.fix,
-      " Its tasks and decisions are missing here."),
-    el("button", { type: "button", class: "btn small", "aria-label": "Retry reading " + name, "data-focus": RETRY_FOCUS + row.project,
-      onClick: (event) => retryRead(ui, event.currentTarget, row.project, () => currentProjects().some((item) => item.project === row.project && !item.error)) }, "Retry"));
-}
-
-/** Whether the unreadable projects collapse into one line in place of their banners. */
-export function collapsesReadErrors(projects) {
-  return projects.filter((row) => row.error).length >= COLLAPSE_FROM;
-}
-
-/** One unreadable project keeps its banner; several collapse into a line that expands in place to the banners. */
-export function projectReadErrors(ui, projects, currentProjects) {
-  const failed = projects.filter((row) => row.error);
-  const banners = failed.map((row) => readErrorBanner(ui, row, currentProjects));
-  if (failed.length < COLLAPSE_FROM) return banners;
-  const group = el("div", { class: "readerr-group" });
-  const draw = () => {
-    const expanded = ui.storage.read(BANNERS_EXPANDED_KEY) === true;
-    const toggle = el("button", { type: "button", class: "readerr readerr-toggle", "aria-expanded": String(expanded),
-      "aria-controls": "readerr-list", "data-focus": "readerr-toggle",
-      onClick: () => {
-        ui.storage.write(BANNERS_EXPANDED_KEY, !expanded);
-        draw();
-        toggle.ownerDocument.querySelector('[data-focus="readerr-toggle"]').focus();
-      } },
-    el("span", { class: "readerr-disc", "aria-hidden": "true" }, expanded ? "▾" : "▸"),
-    el("span", { class: "readerr-line" }, el("span", { class: "unavailable-projects" }, "Unavailable projects: " + failed.length),
-      " · " + failed.map((row) => ui.projects.name(row.project)).join(", ")));
-    group.replaceChildren(toggle, ...expanded ? [el("div", { class: "readerr-list", id: "readerr-list" }, banners)] : []);
-  };
-  draw();
-  return [group];
 }
 
 /**
@@ -1044,248 +870,6 @@ export function dialogHead(title, sub, onClose, { hideTitle = false, focusTitle 
         autofocus: focusTitle || null }, title),
       el("button", { type: "button", class: "close-x", "aria-label": "Close", onClick: onClose }, ico("close"))),
     sub === null ? null : el("div", { class: "dlg-sub" }, sub));
-}
-
-/**
- * The one modal host over a native <dialog>, holding a stack of layers. Each layer is {root, size, opener}; only the
- * top layer is interactive. A retained drawer behind a form is inert. showModal opens the first layer; Esc
- * arrives through `cancel`, the backdrop by a target check; closing a layer focuses that layer's opener.
- * onDismiss(handler): handler() -> Promise<boolean>, whether the top layer closed.
- */
-export function createModalHost(dialog, toasts) {
-  const doc = dialog.ownerDocument;
-  const state = { layers: [], dismiss: null, pressed: false };
-  const topLayer = () => state.layers.at(-1) ?? null;
-  const outside = (event) => {
-    const r = dialog.getBoundingClientRect();
-    return event.clientX < r.left || event.clientX >= r.right || event.clientY < r.top || event.clientY >= r.bottom;
-  };
-  const background = el("div", { class: "drawer-context", inert: true, "aria-hidden": "true" });
-  function retainDrawer() {
-    const below = state.layers.at(-2)?.root;
-    if (!topLayer()?.root?.matches("[data-form]") || !below?.matches(".task-dialog")) {
-      background.remove();
-      background.replaceChildren();
-      return;
-    }
-    below.querySelector("h2").removeAttribute("id");
-    background.replaceChildren(below);
-    dialog.before(background);
-  }
-  function attach(layer) {
-    dialog.dataset.size = layer.size;
-    // Keep the live region outside the inert background and attached across layer changes.
-    if (toasts.parentNode !== dialog) dialog.append(toasts);
-    dialog.querySelector(":scope > [data-layer]")?.remove();
-    retainDrawer();
-    if (layer.root.matches(".task-dialog")) layer.root.querySelector("h2").id = "modal-title";
-    dialog.prepend(layer.root);
-    if (!dialog.open) dialog.showModal();
-  }
-  async function dismiss() {
-    const closed = await state.dismiss();
-    // A declined dismissal after a forced close: the layer stays, so the native dialog opens again.
-    if (!closed && topLayer()?.root && !dialog.open) dialog.showModal();
-  }
-  dialog.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    const cancel = event.target.closest("form")?.querySelector("[data-panel-cancel]") ??
-      [...dialog.querySelectorAll("[data-panel-cancel]")].find((button) => button.checkVisibility());
-    if (!cancel) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (!cancel.inert) cancel.click();
-  });
-  dialog.addEventListener("cancel", (event) => {
-    // A cancel that cannot be prevented (repeated Esc without user activation) is followed by close, which dismisses.
-    if (!event.cancelable) return;
-    event.preventDefault();
-    dismiss();
-  });
-  dialog.addEventListener("close", () => {
-    // Close events are queued: one that arrives after the host closed or reopened the dialog itself is stale.
-    if (topLayer()?.root && !dialog.open && dialog.firstElementChild === topLayer().root) dismiss();
-  });
-  dialog.addEventListener("pointerdown", (event) => {
-    state.pressed = event.target === dialog && outside(event);
-  });
-  dialog.addEventListener("click", (event) => {
-    const backdrop = state.pressed && event.target === dialog && outside(event);
-    state.pressed = false;
-    if (backdrop) dismiss();
-  });
-  return {
-    onDismiss(handler) {
-      if (state.dismiss) throw new Error("The modal host already has a dismiss handler");
-      state.dismiss = handler;
-    },
-    /** Start a layer over the current one; its opener is the control focused now. Returns {show(root, {size})}. */
-    open() {
-      const layer = { root: null, size: null, opener: doc.activeElement };
-      state.layers.push(layer);
-      return {
-        show(root, { size }) {
-          if (!state.layers.includes(layer)) return;
-          if (!root.querySelector("#modal-title")) throw new Error("A modal root needs a heading with id modal-title");
-          root.dataset.layer = "";
-          layer.root = root;
-          layer.size = size;
-          if (topLayer() !== layer) return retainDrawer();
-          // showModal focuses the new root itself; an already open dialog needs the focus moved.
-          const wasOpen = dialog.open;
-          attach(layer);
-          if (wasOpen) (root.querySelector("[autofocus]") ?? focusableControls(root)[0])?.focus();
-        },
-        root: () => layer.root,
-      };
-    },
-    /** Close the top layer: the layer below is attached again as it was, and the closed layer's opener is focused. */
-    close() {
-      const layer = state.layers.pop();
-      if (layer === undefined) throw new Error("No modal layer to close");
-      const below = topLayer();
-      if (below?.root) {
-        attach(below);
-      } else {
-        retainDrawer();
-        dialog.before(toasts);
-        dialog.replaceChildren();
-        if (below === null && dialog.open) dialog.close();
-      }
-      if (layer.opener?.isConnected) layer.opener.focus();
-    },
-    root() {
-      return dialog.open ? dialog.firstElementChild : null;
-    },
-  };
-}
-
-/** Toasts: one at a time, five seconds. Returns toast(message). */
-export function createToasts(region) {
-  const view = region.ownerDocument.defaultView;
-  let dismiss = null;
-  return (message) => {
-    if (dismiss) dismiss();
-    let timer = null;
-    let remaining = TOAST_LIFETIME;
-    let started;
-    let hovered = false;
-    let focused = false;
-    function schedule() {
-      if (dismiss !== close) return;
-      if (hovered || focused) {
-        if (timer === null) return;
-        view.clearTimeout(timer);
-        timer = null;
-        remaining -= view.performance.now() - started;
-      } else if (timer === null) {
-        started = view.performance.now();
-        timer = view.setTimeout(close, remaining);
-      }
-    }
-    function close() {
-      view.clearTimeout(timer);
-      dismiss = null;
-      toast.remove();
-    }
-    const toast = el("div", { class: "toast",
-      onMouseEnter() { hovered = true; schedule(); },
-      onMouseLeave() { hovered = false; schedule(); },
-      onFocusIn() { focused = true; schedule(); },
-      onFocusOut() { focused = false; schedule(); },
-    }, message, el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss notification",
-      onClick: close }, ico("close")));
-    dismiss = close;
-    region.replaceChildren(toast);
-    schedule();
-  };
-}
-
-/**
- * Draft guard: a tracked form is dirty after its first input until it is cleared or discarded. Questions about a draft
- * are asked of one layer root, so a detached modal layer keeps its draft without making the layer above it dirty.
- */
-export function createDrafts(window, onSettled, roots) {
-  const forms = new WeakMap();
-  const dirty = (root) => [root, ...root.querySelectorAll("form")].some((form) => forms.get(form)?.dirty === true);
-  const anyDirty = () => roots().some(dirty);
-  window.addEventListener("beforeunload", (event) => {
-    if (anyDirty()) event.preventDefault();
-  });
-  return {
-    track(form) {
-      const entry = { dirty: false };
-      forms.set(form, entry);
-      const markDirty = () => { entry.dirty = true; };
-      form.addEventListener("input", markDirty);
-      function settle() {
-        entry.dirty = false;
-        const layer = form.closest(LAYER);
-        if (layer === null) throw new Error("A draft must settle inside its layer");
-        if (!dirty(layer)) onSettled(layer);
-      }
-      return { markDirty, clear: settle, discard: settle };
-    },
-    dirty,
-    confirmAll() {
-      return !anyDirty() || window.confirm(DISCARD_QUESTION);
-    },
-    confirmDiscard(root) {
-      return !dirty(root) || window.confirm(DISCARD_QUESTION);
-    },
-  };
-}
-
-/** One sessionStorage entry holding a JSON object; an invalid or unavailable storage is handled cleanly. */
-export function createStorage(sessionStorage) {
-  function load() {
-    if (sessionStorage === null || sessionStorage === undefined) return {};
-    let text;
-    try {
-      text = sessionStorage.getItem(STORAGE_KEY);
-    } catch {
-      return null;
-    }
-    if (text === null) return {};
-    let value;
-    try {
-      value = JSON.parse(text);
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      value = null;
-    }
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      try {
-        sessionStorage.removeItem(STORAGE_KEY);
-      } catch {}
-      return {};
-    }
-    return value;
-  }
-  return {
-    read(key) {
-      const value = load();
-      return value !== null && Object.hasOwn(value, key) ? value[key] : null;
-    },
-    write(key, value) {
-      if (sessionStorage === null || sessionStorage === undefined) return;
-      const record = load();
-      if (record === null) return;
-      try {
-        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...record, [key]: value }));
-      } catch {}
-    },
-    remove(key) {
-      if (sessionStorage === null || sessionStorage === undefined) return;
-      const value = load();
-      if (value === null || !Object.hasOwn(value, key)) return;
-      delete value[key];
-      try {
-        if (Object.keys(value).length) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value));
-        else sessionStorage.removeItem(STORAGE_KEY);
-      } catch {}
-    },
-  };
 }
 
 /** {now, zone, locale, date(value)}: a YYYY-MM-DD string is local midnight; an invalid result throws. */

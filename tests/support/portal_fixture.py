@@ -9,16 +9,17 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 
-support = Path(__file__).resolve().parent
-Mcp = runpy.run_path(str(support / "harness.py"))["Mcp"]
-start_daemon = runpy.run_path(str(support / "daemon.py"))["start_daemon"]
-snapshot = runpy.run_path(str(support / "static_snapshot.py"))
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-RESERVED_PORTS = frozenset({7319, 7411, 7420})
+from support import static_snapshot as snapshot
+from support.paging import Pages
+from support.daemon import RESERVED_PORTS, start_daemon
+from support.harness import Mcp
+
 IMPORT_TIMEOUT = 15  # `ori project import` of the snapshot.
 PAGE_LIMIT = 100  # Largest timeline page; one more row than this always spans two pages.
 PREVIEW_BYTES = 1024  # src/ledger/timeline/detail.rs PREVIEW_BYTES
@@ -70,10 +71,12 @@ class Admin:
         """Every event in scope: the default selection excludes logs, so logs are read separately."""
         items = []
         for selection in ({}, {"event": ["log"]}):
+            pages_seen = Pages(PAGE_LIMIT * 10)
             page = self.call("timeline", limit=PAGE_LIMIT, **scope, **selection)
             items += page["items"]
             while page["next_cursor"] is not None:
                 page = self.call("timeline", limit=PAGE_LIMIT, cursor=page["next_cursor"], **scope, **selection)
+                pages_seen.accept(page["items"], page["next_cursor"])
                 items += page["items"]
         return items
 
@@ -81,10 +84,10 @@ class Admin:
 def import_history(cli, project, directory, start, timeline_days):
     """Import requirements and past-dated notes and logs; return the dated event IDs and the undated log ID."""
     root, child = "import-root", "import-child"
-    rows = [snapshot["entry"](root, "Import the harbour specification", status="in-progress",
+    rows = [snapshot.entry(root, "Import the harbour specification", status="in-progress",
                               desc="Imported from the previous tracker.",
                               requirements=["Every berth has a depth survey.", "Charts use metres."]),
-            snapshot["entry"](child, "Review the imported soundings", parent=root,
+            snapshot.entry(child, "Review the imported soundings", parent=root,
                               requirements=["Soundings are dated."])]
     dated = {}
     for days in PAST_DAYS:
@@ -100,7 +103,7 @@ def import_history(cli, project, directory, start, timeline_days):
                          "text": f"Depth survey {number + 1}. Review the soundings before publishing the chart."})
     undated = "Imported log without a recorded date."
     rows.append({"record": "log", "owner": root, "text": undated, "author": agent(1)})
-    source = snapshot["write"](directory / "snapshot", rows)
+    source = snapshot.write(directory / "snapshot", rows)
     result = subprocess.run([*cli, "project", "import", str(source), "--json"], cwd=project,
                             capture_output=True, text=True, timeout=IMPORT_TIMEOUT)
     assert result.returncode == 0, (result.stderr, result.stdout)

@@ -1,14 +1,15 @@
 // Portal M4: task details, inline drafts, task forms, file actions and modal navigation.
 import assert from "node:assert/strict";
+import { httpFetch } from "./support/browser.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, TABLET_VIEWPORT_WIDTH, DRAWER_MAX_WIDTH, DRAWER_WIDTH_FRACTION, FLOW_PULSE_MS, FLOW_STATES, PHONE_VIEWPORT_WIDTH, RESOLVE_STYLE_SOURCE,
+import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, TABLET_VIEWPORT_WIDTH, DRAWER_MAX_WIDTH, DRAWER_WIDTH_FRACTION, FLOW_PULSE_MS, FLOW_STATES, FLOW_MOTION_SOURCE, PHONE_VIEWPORT_WIDTH, RESOLVE_STYLE_SOURCE,
   TOUCH_VIEWPORT_WIDTH, contrastRatio } from "./support/design.mjs";
 import { mouseClick, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
-import { LAYOUTS, PHONE, TOUCH_HEIGHT, adminApi, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { LAYOUTS, PHONE, TOUCH_HEIGHT, adminApi, finishSuite, pageProgress, readRequest, methodPath, ownerWrites, portalSession, startFixture, startWaitingFlow } from "./support/portal.mjs";
 const DESKTOP = LAYOUTS[0];
 const DESKTOP_COMPOSER_HEIGHT = 32;
 const PHONE_HEIGHT = PHONE[1];
@@ -22,7 +23,6 @@ const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-dialog-
 const session = portalSession(directory);
 const { cdp, evaluate, wait, navigate, reload, forEachLayout, viewport, checkScreen, previewsActivate,
   interceptRequests, captureRequests, entry, declineTraversal } = session;
-const LOST_CLICK_RETRY_MS = 2000;
 const MODAL = "dialog#modal[open]";
 const TASK = MODAL + " [data-dialog=task]";
 const ARTIFACT = MODAL + " [data-dialog=artifact]";
@@ -49,19 +49,17 @@ const contains = (selector, fragment) => wait(async () => (await text(selector))
   selector + " contains " + fragment);
 const route = () => evaluate("Object.fromEntries(new URL(location.href).searchParams)");
 const tab = (name) => TASK + " [role=tab][data-tab=" + name + "]";
-/** A click can land on a tab that a refresh replaces between the hit test and the mouse events: click again until the tab is the open one. */
-const selectTab = (name) => wait(async () => {
-  if (await exists(TASK + "[data-tab=" + name + "]")) return true;
-  await click(tab(name));
-  return false;
-}, "The " + name + " tab opens");
-/** Closes a secondary dialog, clicking again while it is still the open one; the task dialog or its loading state shows it has closed. */
-const closeSecondary = () => wait(async () => {
-  if (await exists(TASK) || await exists(MODAL + " [data-dialog=loading]")) return true;
+const selectTab = async (name) => {
+  const selected = TASK + "[data-tab=" + name + "]";
+  if (!await exists(selected)) await click(tab(name));
+  await ready(selected);
+};
+const closeSecondary = async () => {
   await click(CLOSE);
-  return false;
-}, "The secondary dialog closes");
+  await wait(async () => await exists(TASK) || await exists(MODAL + " [data-dialog=loading]"), "The secondary dialog closes");
+};
 const form = (kind) => MODAL + " [data-form=" + kind + "]";
+const queueTask = (project, task) => "#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(task) + "]";
 const field = (kind, name) => form(kind) + " [name=" + name + "]";
 const fileRow = (within, name) => within + " [data-file=" + js(name) + "]";
 const taskRow = (id) => "#view [role=treeitem][data-task-id=" + js(id) + "]";
@@ -142,10 +140,12 @@ async function screen() {
   if (await visible(MODAL)) {
     const measure = () => evaluate(`(() => {
       const dialog = ${query(MODAL)};
+      const left = Math.max(0, dialog.getBoundingClientRect().left);
       const right = Math.min(document.documentElement.clientWidth,
         dialog.getBoundingClientRect().left + dialog.clientLeft + dialog.clientWidth);
       const clipped = [...dialog.querySelectorAll("*")].filter((node) => node.checkVisibility() &&
-        !node.closest('[role=tab][aria-selected=false]') && [...node.getClientRects()].some((box) => box.width > 0 && box.right > right + 0.5))
+        !node.closest('[role=tab][aria-selected=false]') && [...node.getClientRects()].some((box) =>
+          box.width > 0 && (box.left < (node.closest(".menu-cover, .drawer-context, #toasts") ? 0 : left) - 0.5 || box.right > right + 0.5)))
         .map((node) => node.tagName.toLowerCase() + (node.className ? "." + node.className : ""));
       return { scroll: Math.max(0, dialog.scrollWidth - dialog.clientWidth), clipped };
     })()`);
@@ -279,7 +279,7 @@ async function workAndDecisions({ width }) {
   assert(decisionRow.top >= nextBox.bottom,
     "Open decisions follow the next step");
   await screen();
-  await previewsActivate();
+  await previewsActivate(["decision"]);
   await ready(TASK);
 
   await click(ACTIONS + " button");
@@ -303,6 +303,9 @@ async function workAndDecisions({ width }) {
   assert.equal(await attr(tab("decisions"), "aria-selected"), "true");
   assert.equal(await attr(tab("work"), "tabindex"), "-1");
   assert.equal(await attr(tab("decisions"), "aria-controls"), await attr(BODY, "id"));
+  const panel = await attr(BODY, "id");
+  assert(panel);
+  assert.equal(await count("#" + panel), 1);
   assert.equal(await evaluate("document.activeElement.dataset.tab"), "decisions");
   assert.deepEqual(await shape(TASK), workspaceShape, "The task renders the workspace and project card structure");
   await key("Home");
@@ -433,6 +436,12 @@ async function keptTaskCards() {
   await screen();
 }
 
+async function activityOrder(scope, kind, limit) {
+  const { items } = await api("timeline", { ...scope, event: [kind], limit });
+  const ids = await evaluate(`[...document.querySelectorAll(${js(BODY + " [data-" + kind + "]")})].map(row=>row.dataset.eventId)`);
+  assert.deepEqual(ids, items.map(row => row.event_id));
+}
+
 async function noteAndLogViews() {
   const project = fixture.projects.BCN;
   const { spec } = fixture.ids.BCN;
@@ -449,6 +458,7 @@ async function noteAndLogViews() {
   assert.equal(await evaluate("getComputedStyle(" + query(BODY + " .task-requirements") + ").listStyleType"), "decimal");
   await click(TASK + " .task-notes .task-load-older button");
   await wait(async () => await count(TASK + " [data-note]") > before, "Older notes appear");
+  await activityOrder({ project, task: spec }, "note", before * 2);
   await screen();
   await click(tab("log"));
   await named(BODY, "Read the whole entry");
@@ -458,16 +468,32 @@ async function noteAndLogViews() {
   const beforeLog = await count(TASK + " [data-log]");
   assert.equal(beforeLog, 25);
   const logs = await api("timeline", { project, task: spec, event: ["log"], limit: 25 });
+  const longLog = await api("task_read", { project, task: spec, cursor: logs.items[0].cursor });
+  assert.equal((await text(BODY + " [data-log] .task-prose")).trimEnd(), JSON.parse(longLog.text).text.trimEnd());
   assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(BODY + " [data-log]")})].map(e=>e.dataset.author)`),
     logs.items.map(item => item.author.kind));
   assert.equal(await count(BODY + " [data-log] .task-log-glyph svg"), logs.items.length);
   await named(BODY, "Load older entries");
   await wait(async () => await count(TASK + " [data-log]") > beforeLog, "Older log entries appear");
+  await activityOrder({ project, task: spec }, "log", beforeLog * 2);
   await screen();
 }
 
+function activityScope() {
+  return { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+}
+
+function interceptActivity(scope, kind, operation, handle) {
+  return interceptRequests("*" + methodPath(operation) + "*", ({ postData }) => {
+    const args = readRequest(postData);
+    if (args.task !== scope.task || args.project !== scope.project) return "continue";
+    if (operation === "timeline" && (!args.cursor || !args.event?.includes(kind))) return "continue";
+    return handle();
+  });
+}
+
 async function activityDuringRefresh() {
-  const scope = { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+  const scope = activityScope();
   const { title, next } = await api("task_show", scope);
   const longNext = "A long passage. ".repeat(600) + "Next end";
   for (const [name, kind, size] of [["work", "note", 5], ["log", "log", 25]]) {
@@ -482,9 +508,8 @@ async function activityDuringRefresh() {
       const changed = "Survey " + kind + (refreshFirst ? " refresh first" : " page first");
       let held = false;
       const operation = refreshFirst ? "timeline" : "task_history";
-      const hold = await interceptRequests("*" + methodPath(operation) + "*", ({ postData }) => {
-        const args = readRequest(postData);
-        if (held || args.task !== scope.task || (refreshFirst && (!args.cursor || !args.event.includes(kind)))) return "continue";
+      const hold = await interceptActivity(scope, kind, operation, () => {
+        if (held) return "continue";
         held = true;
         return "hold";
       });
@@ -506,6 +531,7 @@ async function activityDuringRefresh() {
         await hold.release();
         await contains(TITLE, changed);
         await bothPages();
+        await activityOrder(scope, kind, size * 2);
         if (checkText) {
           const step = BODY + " .task-next";
           await ready(step);
@@ -531,7 +557,7 @@ async function activityDuringRefresh() {
 }
 
 async function supersededActivityFailure() {
-  const scope = { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+  const scope = activityScope();
   const { title } = await api("task_show", scope);
   const edit = (value) => api("task_update", { ...scope, title: value, author: AGENT });
   const older = BODY + " .task-notes .task-load-older button";
@@ -542,10 +568,8 @@ async function supersededActivityFailure() {
     const size = await count(notes);
     const changed = "Superseded " + operation;
     let held = false;
-    const hold = await interceptRequests("*" + methodPath(operation) + "*", ({ postData }) => {
-      const args = readRequest(postData);
-      if (held || args.task !== scope.task) return "continue";
-      if (operation === "timeline" && (!args.cursor || !args.event.includes("note"))) return "continue";
+    const hold = await interceptActivity(scope, "note", operation, () => {
+      if (held) return "continue";
       held = true;
       return "hold";
     });
@@ -567,6 +591,7 @@ async function supersededActivityFailure() {
       assert.equal(await count(notes), size * 2);
       await click(older);
       await wait(async () => await count(notes) === size * 3, "Third page loaded");
+      await activityOrder(scope, "note", size * 3);
     } finally {
       await hold.remove();
       await evaluate("delete window.pendingControl");
@@ -579,7 +604,7 @@ async function supersededActivityFailure() {
 }
 
 async function olderNotesRefusal() {
-  const scope = { project: fixture.projects.BCN, task: fixture.ids.BCN.spec };
+  const scope = activityScope();
   const { title } = await api("task_show", scope);
   const older = BODY + " .task-notes .task-load-older button";
   const edit = (value) => api("task_update", { ...scope, title: value, author: AGENT });
@@ -587,9 +612,7 @@ async function olderNotesRefusal() {
     await openTask(scope.project, scope.task);
     await ready(older);
     let reads = 0;
-    const hold = await interceptRequests("*/api/ActivityService/timeline*", ({ postData }) => {
-      const args = readRequest(postData);
-      if (args.task !== scope.task || !args.cursor || !args.event.includes("note")) return "continue";
+    const hold = await interceptActivity(scope, "note", "timeline", () => {
       reads += 1;
       if (failRetry && reads === 2) return { fulfill: { status: 500, headers: { "content-type": "text/plain" }, body: "Failed" } };
       return "hold";
@@ -653,6 +676,111 @@ async function notesAndLog() {
   await session.secondaryDialogReturns(() => click(TASK + " .task-evidence button"), closeSecondary);
   assert(await evaluate("document.activeElement.closest('.task-evidence') !== null"));
   await screen();
+}
+
+async function coveredWrite(operation, submitLabel, otherTab, notice) {
+  const path = methodPath(operation);
+  const writes = [];
+  const receipt = await interceptRequests("*" + path, ({ postData }) => {
+    writes.push(readRequest(postData));
+    return "hold";
+  });
+  const refresh = await interceptRequests("*" + methodPath("task_show"), () => "hold");
+  try {
+    await named(BODY, submitLabel);
+    await wait(() => receipt.held() === 1, "Held " + operation + " receipt");
+    await evaluate("window.savedDrawer=" + query(TASK) + ";window.submitting=savedDrawer.querySelector('form[aria-busy=true]');void 0");
+    await selectTab(otherTab);
+    await pressKey(cdp, "k", 2);
+    const palette = MODAL + " [data-dialog=palette] input";
+    await ready(palette);
+    assert(await evaluate("!savedDrawer.isConnected && savedDrawer.contains(submitting)"));
+    await session.releaseResponse(receipt, "text", path);
+    assert(await evaluate("!submitting.hasAttribute('aria-busy')"));
+    assert.equal(await text(TOASTS), notice);
+    assert(await hasFocus(palette));
+    await key("Escape");
+    await ready(TASK);
+    assert(await evaluate("savedDrawer===" + query(TASK)));
+    assert(await hasFocus(tab(otherTab)));
+    if (operation === "task_unlink") await ready(TASK + " [data-deferred]");
+    await selectTab(otherTab === "work" ? "log" : "work");
+    assert.equal(writes.length, 1);
+    return writes[0];
+  } finally {
+    await receipt.remove();
+    await refresh.remove();
+  }
+}
+
+async function coveredText(kind) {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Covered " + kind);
+  const log = kind === "log";
+  const message = "Saved " + kind;
+  if (log) await api("artifact_link", { project, task, author: OWNER, name: "Report", location: "https://example.test/report" });
+  await openTask(project, task, log ? "log" : "work");
+  const input = BODY + " textarea[name=text]";
+  await type(input, message);
+  if (log) await named(BODY, "Pin a file");
+  const sent = await coveredWrite("task_" + kind, log ? "Append" : "Add note", log ? "work" : "log",
+    log ? "Log entry appended." : "Note added.");
+  assert.equal(sent.text, message);
+  assert.equal(await value(input), "");
+  const events = (await api("timeline", { project, task, event: [kind] })).items;
+  assert.equal(events.length, 1);
+  if (log) {
+    assert.equal(sent.artifact, "Report");
+    assert(!await visible(BODY + " .task-pin"));
+    await contains(TASK + " .task-evidence", "Evidence Report");
+  } else {
+    await type(input, message);
+    const calls = await captureRequests(() => named(BODY, "Add note"));
+    const repeated = calls.filter(r => r.url.endsWith(methodPath("task_note")));
+    assert.equal(repeated.length, 1);
+    assert.notEqual(readRequest(repeated[0].postData).request_key, sent.request_key);
+    await wait(async () => await value(input) === "", "The second note was accepted");
+  }
+  await click(CLOSE);
+  await gone(MODAL);
+}
+
+async function coveredStatus() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Covered status");
+  await openTask(project, task);
+  await select(STATUS, "blocked");
+  const reason = TASK + " .task-status textarea";
+  await type(reason, "Waiting for review");
+  const sent = await coveredWrite("task_update", "Change status", "log", task + " is now Blocked.");
+  assert.equal(sent.reason, "Waiting for review");
+  assert.equal(await value(reason), "");
+  assert(!await exists(TASK + " [data-status-panel]"));
+  await wait(async () => await value(STATUS) === "blocked", "Refresh shows the new status");
+  await click(CLOSE);
+  await gone(MODAL);
+}
+
+async function rejectedStatus() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Rejected proposal");
+  await openTask(project, task);
+  const panel = TASK + " [data-status-panel]";
+  await select(STATUS, "closed");
+  await select(panel + " select[name=disposition]", "rejected");
+  await contains(panel, "Change status from Planned to Rejected. Closed as rejected");
+  await named(panel, "Close task");
+  await contains(BODY + " .facts-grid", "Closed as rejected");
+  assert((await text(TOASTS)).includes(task + " is now Rejected."), await text(TOASTS));
+  await select(STATUS, "planned");
+  await contains(panel, "Change status from Rejected to Planned");
+  await named(panel, "Change status");
+  await toast(task + " is now Planned.");
+  await click(BODY + " .task-work > details > summary");
+  const labels = TASK + " .task-transition .chip-label";
+  await wait(async () => (await count(labels)) === 4, "Close and reopen appear in History");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(labels)})].map(e=>e.innerText)`),
+    ["Rejected", "Planned", "Planned", "Rejected"]);
 }
 
 async function statusAndDrafts() {
@@ -794,7 +922,7 @@ async function markdownAndLoading() {
     await key("Escape");
     await gone(MODAL);
     await wait(async () => !("task" in await route()), "Escape removes the loading task from the route");
-    const reads = ["task_show", "task_decisions", "task_decisions", "artifact_list", "flow_status", "task_history"];
+    const reads = ["task_show", "flow_status", "task_history"];
     await session.releaseResponse(hold, "text", ...reads.map(name => methodPath(name)));
   } finally {
     await hold.remove();
@@ -816,6 +944,257 @@ async function markdownAndLoading() {
   await session.secondaryDialogReturns(() => click(BODY + " .task-section-head button"), closeSecondary);
   await click(CLOSE);
   await gone(MODAL);
+}
+
+async function childPages(questions) {
+  const project = fixture.projects.BCN;
+  const parent = await create(project, "Page direct children");
+  const limit = 25;
+  for (let i = 0; i < questions; i++) await create(project, "Hidden question " + i, { type: "decision", parent });
+  for (let i = 0; i <= limit; i++) await create(project, "Direct child " + i, { parent });
+  const args = { project, parent, children: true, view: "all", limit };
+  async function firstVisible() {
+    const head = await api("task_list", args);
+    if (!questions) return head;
+    assert.equal(head.items.length, limit);
+    assert(head.items.every(item => item.type === "decision"));
+    return api("task_list", { ...args, cursor: head.next_cursor });
+  }
+  const initial = await firstVisible();
+  assert.equal(initial.items.length, limit);
+  const tail = await api("task_list", { ...args, cursor: initial.next_cursor });
+  assert.equal(tail.items.length, 1);
+  await api("task_update", { project, task: tail.items[0].id, status: "closed", disposition: "completed", author: OWNER });
+  const first = await firstVisible();
+  const second = await api("task_list", { ...args, cursor: first.next_cursor });
+  assert.equal(second.next_cursor, null);
+  assert.deepEqual(second.items.map(row => row.id), [tail.items[0].id]);
+  const ids = () => evaluate(`[...document.querySelectorAll(${js(BODY + " .task-links [data-task-id]")})].map(row=>row.dataset.taskId)`);
+  const more = BODY + ' [data-focus="more:children"]';
+  await openTask(project, parent);
+  assert.deepEqual(await ids(), first.items.map(row => row.id));
+  const meter = BODY + " .child-progress";
+  assert.equal(await text(meter), "1/26");
+  const requests = await captureRequests(async () => {
+    await evaluate(query(more) + ".focus()");
+    await key("ArrowDown");
+    await key("End");
+    await screen();
+  });
+  assert(!requests.some(request => request.url.endsWith(methodPath("task_list"))));
+  assert.deepEqual(await ids(), first.items.map(row => row.id));
+  await click(more);
+  await gone(more);
+  assert.deepEqual(await ids(), [...first.items, ...second.items].map(row => row.id));
+  assert.equal(await text(meter), "1/26");
+  if (questions) await childPageFocus(args, first.items.map(row => row.id));
+  else await childPaging(args);
+}
+
+const moreChildren = BODY + ' [data-focus="more:children"]';
+const childIds = () => evaluate(`[...document.querySelectorAll(${js(BODY + " .task-links[data-list=items] [data-task-id]")})].map(e=>e.dataset.taskId)`);
+const hasFocus = selector => evaluate("document.activeElement===" + query(selector));
+
+async function heldChildPage(cursor, exercise) {
+  const path = methodPath("task_list");
+  const hold = await interceptRequests("*" + path, ({ postData }) => readRequest(postData).cursor === cursor ? "hold" : "continue");
+  try {
+    await exercise(async () => wait(() => hold.held() === 1, "Held the requested child page"),
+      () => session.releaseResponse(hold, "text", path));
+  } finally {
+    await hold.remove();
+  }
+}
+
+async function childPageFocus(args, targets) {
+  const { project, parent } = args;
+  await api("task_link", { project, task: parent, relation: "relate", targets: targets.slice(0, 17), author: OWNER });
+  const questions = await api("task_list", args);
+  const first = await api("task_list", { ...args, cursor: questions.next_cursor });
+  const last = await api("task_list", { ...args, cursor: first.next_cursor });
+  assert.equal(last.items.length, 1);
+  const add = BODY + ' [data-focus="add-subtask"]';
+  const editor = BODY + " textarea[name=text]";
+  for (const action of ["notes", "log", "edges", "questions", "cancel", "nested"]) {
+    await openTask(project, parent);
+    assert.deepEqual(await childIds(), first.items.map(row => row.id));
+    await heldChildPage(first.next_cursor, async (pending, release) => {
+      if (action !== "cancel") {
+        await click(moreChildren);
+        await pending();
+      }
+      if (action === "notes" || action === "log") {
+        if (action === "log") {
+          await type(editor, "Work draft");
+          await selectTab("log");
+        }
+        await type(editor, "Review");
+        await key("a");
+        await evaluate("window.edited=document.activeElement;window.edited.setSelectionRange(1,5)");
+        await release();
+        assert(await evaluate("document.activeElement===window.edited && window.edited===" + query(editor)));
+        assert.deepEqual(await evaluate("[window.edited.selectionStart,window.edited.selectionEnd]"), [1, 5]);
+        await key("x");
+        assert.equal(await value(editor), "Rxwa");
+        if (action === "log") {
+          await selectTab("work");
+          assert.equal(await value(editor), "Work draft");
+        }
+      } else if (action === "edges" || action === "questions") {
+        if (action === "questions") await selectTab("decisions");
+        const target = BODY + ' [data-focus="more:' + action + '"]';
+        await ready(target);
+        await evaluate(`(()=>{
+          const controls=[...document.querySelectorAll("dialog button,dialog input,dialog a,dialog select,dialog textarea")]
+            .filter(e=>e.checkVisibility()&&!e.disabled&&e.tabIndex>=0);
+          controls[controls.indexOf(${query(target)})-1].focus();
+        })()`);
+        await key("Tab");
+        assert(await hasFocus(target));
+        await release();
+        assert(await hasFocus(target), target);
+        if (action === "questions") await selectTab("work");
+      } else {
+        await evaluate("window.openerButton=" + query(add) + ";void 0");
+        await click(add);
+        const title = field("subtask", "title");
+        await firstFocus("subtask", "title");
+        if (action === "nested") await release();
+        assert(await hasFocus(title));
+        await named(form("subtask"), "Cancel");
+        await ready(add);
+        assert(await evaluate("document.activeElement===window.openerButton"));
+      }
+    });
+    const rows = action === "cancel" ? first.items : [...first.items, ...last.items];
+    assert.deepEqual(await childIds(), rows.map(row => row.id));
+    assert.equal(await exists(moreChildren), action === "cancel");
+    if (action === "notes" || action === "log") {
+      const discard = session.expectDialog({ accept: true });
+      await click(CLOSE);
+      await discard.answered();
+      await gone(MODAL);
+    }
+  }
+}
+
+async function childPaging(args) {
+  const { project, parent, limit } = args;
+  for (let i = 0; i < limit; i++) await create(project, "Another child " + i, { parent });
+  const first = await api("task_list", args);
+  const second = await api("task_list", { ...args, cursor: first.next_cursor });
+  const last = await api("task_list", { ...args, cursor: second.next_cursor });
+  const rows = [...first.items, ...second.items, ...last.items].map(row => row.id);
+  assert.equal(rows.length, 51);
+  for (const action of ["Enter", " ", "click", "return"]) {
+    await openTask(project, parent);
+    for (const page of [first, second]) {
+      await heldChildPage(page.next_cursor, async (pending, release) => {
+        if (action === "Enter" || action === " ") {
+          await evaluate(query(moreChildren) + ".focus()");
+          await key(action);
+        } else await click(moreChildren);
+        await pending();
+        const returning = action === "return" && page === first;
+        if (returning) {
+          await selectTab("log");
+          await selectTab("work");
+          assert(await hasFocus(tab("work")));
+        }
+        const scroll = await evaluate(query(BODY) + ".scrollTop");
+        await release();
+        assert.deepEqual(await childIds(), page === first ? rows.slice(0, 50) : rows);
+        const target = returning ? tab("work") : page === first ? moreChildren : TITLE;
+        assert(await hasFocus(target), target);
+        const [top, max] = await evaluate(`((e)=>[e.scrollTop,e.scrollHeight-e.clientHeight])(${query(BODY)})`);
+        assert.equal(top, Math.min(scroll, max));
+        if (returning) return;
+        await key("Tab");
+        assert(await evaluate(`(()=>{
+          const next=document.activeElement,style=getComputedStyle(next);
+          return ${query(TASK)}.contains(next)&&next!==${query(target)}&&next.checkVisibility()&&
+            style.outlineWidth==="2px"&&style.outlineOffset==="2px"&&style.outlineStyle==="solid";
+        })()`), "Tab reaches the next visible control with the keyboard outline");
+      });
+    }
+    assert(!await exists(moreChildren));
+  }
+}
+
+async function reloadActivityDrafts() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Reload both lists while retaining drafts");
+  const scope = { project, task, author: AGENT };
+  const reason = "Transition reason " + "é".repeat(5000) + " end";
+  await api("task_update", { ...scope, status: "in-progress", reason });
+  for (let i = 0; i < 11; i++) await api("task_note", { ...scope, text: "Earlier note " + i });
+  for (let i = 0; i < 26; i++) await api("task_log", { ...scope, text: "Earlier log " + i });
+  await openTask(project, task);
+  assert((await evaluate(query(BODY + " .task-history") + ".textContent")).includes(reason));
+  const input = BODY + " textarea[name=text]";
+  for (const [tabName, other, kind, length] of [["work", "log", "note", 10], ["log", "work", "log", 26]]) {
+    await selectTab(tabName);
+    const more = BODY + " .task-load-older button";
+    await ready(more);
+    if (kind === "note") assert.equal(await text(more), "Load older notes");
+    await click(more);
+    const entries = BODY + " [data-" + kind + "]";
+    await wait(async () => await count(entries) === length, "Loaded two pages of " + kind);
+    await type(input, "Draft " + kind);
+    await selectTab(other);
+    await api("task_" + kind, { ...scope, text: "Concurrent " + kind });
+    await click(TASK + " .task-deferred button");
+    await gone(TASK + " .task-deferred");
+    await selectTab(tabName);
+    assert.equal(await value(input), "Draft " + kind);
+    await contains(entries, "Concurrent " + kind);
+    assert.equal(await count(entries), kind === "note" ? length : length + 1);
+  }
+  const discard = session.expectDialog({ accept: true });
+  await click(CLOSE);
+  await discard.answered();
+  await gone(MODAL);
+}
+
+async function pinnedEvidence() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "A file pinned to an older revision");
+  const name = "evidence.txt";
+  const scope = { project, task, name };
+  const store = (content, revision) => api("artifact_add", { ...scope, filename: name,
+    bytes_base64: Buffer.from(content).toString("base64"), if_revision: revision, author: revision ? OWNER : AGENT });
+  const pinned = await store("Original evidence");
+  await api("task_log", { project, task, author: OWNER, text: "Recorded evidence",
+    artifact: name, artifact_owner: task, artifact_revision: pinned.revision });
+  const metadata = await api("artifact_show", { ...scope, versions: true });
+  let current = pinned;
+  const replacements = 51;
+  for (let i = 0; i < replacements; i++) current = await store("Replacement " + i, current.revision);
+  const latest = await api("artifact_show", { ...scope, versions: true });
+  assert(latest.next_cursor && latest.versions.every(row => row.revision !== pinned.revision));
+  await openTask(project, task, "log");
+  await click(BODY + " .task-evidence button");
+  async function verifyPin() {
+    await contains(ARTIFACT + " .file-preview", "Original evidence");
+    assert.equal((await route()).arevision, String(pinned.revision));
+    assert.equal(await attr(ARTIFACT + " .facts-grid time", "datetime"), metadata.versions[0].recorded_at);
+    await contains(ARTIFACT + " .facts-grid", AGENT.agent);
+    const link = new URL(await attr(ARTIFACT + " .dlg-foot a[download]", "href"), base);
+    assert.equal(link.searchParams.get("revision"), String(pinned.revision));
+    assert.equal(await (await httpFetch(link)).text(), "Original evidence");
+  }
+  await verifyPin();
+  await store("Replacement during preview", current.revision);
+  await click(ARTIFACT + " summary");
+  const updated = await api("artifact_show", { ...scope, versions: true });
+  await contains(ARTIFACT + " tbody tr", "r" + updated.revision);
+  await verifyPin();
+  await evaluate("history.back()");
+  await ready(TASK + "[data-tab=log]");
+  await evaluate("history.forward()");
+  await verifyPin();
+  await navigate(url({ project, tproject: project, artifact: name, atask: task }));
+  await contains(ARTIFACT + " .file-preview", "Replacement during preview");
 }
 
 async function pagedChildren() {
@@ -846,8 +1225,7 @@ async function boundedDetail() {
   const long = "A long passage. ".repeat(600);
   const task = await create(project, "Read complete fields", { next: long + "Next end", acceptance: long + "Acceptance end" });
   const scope = { project, task };
-  await api("flow_start", { ...scope, author: OWNER });
-  await api("flow_await", { ...scope, reason: long + "Reason end", author: OWNER });
+  await startWaitingFlow(api, { ...scope, author: OWNER }, { reason: long + "Reason end" });
   const detail = await api("task_show", scope);
   const flow = await api("flow_status", scope);
   assert.equal(flow.wait.key, null);
@@ -870,6 +1248,7 @@ async function boundedDetail() {
   await contains(BODY, "Acceptance end");
   await click(tab("flow"));
   await contains(BODY, "Waiting for a reply");
+  assert.equal(await text(BODY + " .task-flow-wait b"), "Waiting for a reply");
   await contains(BODY, "Reason end");
   await screen();
   await api("flow_close", { ...scope, outcome: "Complete", author: OWNER });
@@ -888,7 +1267,7 @@ async function traversalDrafts() {
   const note = BODY + " textarea[name=text]";
   const title = field("subtask", "title");
   await navigate(base);
-  await click("#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(task) + "]");
+  await click(queueTask(project, task));
   await type(note, "Held note");
   await evaluate("window.heldNote = " + query(note) + "; void 0");
   await actions("Add a subtask");
@@ -937,7 +1316,7 @@ async function heldDraft() {
   const root = fixture.ids.BCN.root;
   const note = BODY + " textarea[name=text]";
   await navigate(base);
-  await click("#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(root) + "]");
+  await click(queueTask(project, root));
   await type(note, "Held draft");
   await actions("Add a subtask");
   await ready(form("subtask"));
@@ -981,6 +1360,28 @@ async function liveFiles() {
   }
 }
 
+async function modalShortcuts() {
+  const project = fixture.projects.BCN;
+  const parent = await create(project, "Keyboard entry");
+  for (const [name, modifier] of [["s", 2], ["Enter", 4]]) {
+    await openTask(project, parent);
+    await actions("Add a subtask");
+    const title = "Child by " + name;
+    const fieldName = field("subtask", "title");
+    await type(fieldName, title);
+    const requests = await captureRequests(async () => {
+      assert(await evaluate(`${query(fieldName)}.dispatchEvent(new KeyboardEvent("keydown", {
+        key:${js(name)},ctrlKey:${modifier === 2},metaKey:${modifier === 4},bubbles:true,repeat:true,cancelable:true}))`));
+      await pressKey(cdp, name, modifier);
+      await gone(form("subtask"));
+    });
+    const writes = requests.filter(req => req.url.endsWith(methodPath("task_add"))).map(req => readRequest(req.postData));
+    assert.deepEqual(writes.map(row => [row.project, row.parent, row.title]), [[project, parent, title]]);
+    const page = await api("task_list", { project, parent, children: true, view: "all" });
+    assert.equal(page.items.filter(row => row.title === title).length, 1);
+  }
+}
+
 async function retryWrites() {
   const project = fixture.projects.BCN;
   const task = await create(project, "Retry after lost replies");
@@ -996,17 +1397,10 @@ async function retryWrites() {
       await send();
       await ready(refusal);
       await send();
-      let sentAt = Date.now();
-      await wait(async () => {
-        if (keys.length >= 2) return true;
-        if (Date.now() - sentAt > LOST_CLICK_RETRY_MS) {
-          await send();
-          sentAt = Date.now();
-        }
-        return false;
-      }, operation + " is sent again after the refusal");
+      await wait(() => keys.length >= 2, operation + " is sent again after the refusal");
       await success();
       assert.equal(keys.length, 2);
+      assert.match(keys[0], /^[0-9a-f-]{36}$/);
       assert.equal(keys[1], keys[0], operation + " replays the same submission");
     } finally {
       await replies.remove();
@@ -1033,6 +1427,7 @@ async function retryWrites() {
     await gone(form("edit"));
     assert.equal(attempts.length, 3);
     assert.notEqual(attempts[0].if_revision, attempts[1].if_revision);
+    assert.match(attempts[0].request_key, /^[0-9a-f-]{36}$/);
     assert.equal(attempts[0].request_key, attempts[1].request_key);
     assert.deepEqual(attempts[2], attempts[1]);
   } finally {
@@ -1071,6 +1466,8 @@ async function editAndCreate() {
     .map(e=>e.textContent)`), ["Field", "Yours", "Now saved"]);
   await contains(edit + " .form-conflict tbody", "My overlapping title");
   await contains(edit + " .form-conflict tbody", "Saved overlapping title");
+  assert.deepEqual(await evaluate(`[...${query(edit + " .form-conflict tbody tr")}.cells].map(e=>e.textContent)`),
+    ["Title", "My overlapping title", "Saved overlapping title"]);
   try {
     for (const width of [390,320,DESKTOP[0]]) {
       await viewport(width, PHONE_HEIGHT);
@@ -1140,18 +1537,67 @@ async function editAndCreate() {
   });
 }
 
+async function parentsReady() {
+  const parent = field("move", "parent");
+  await wait(async () => await attr(parent, "disabled") === null && await evaluate(`(()=>{
+    const select=${query(parent)};
+    return select && !select.disabled && select.options[0]?.text === "Top level" && select.options[0].value === "";
+  })()`), "Destination parents loaded");
+}
+
+async function timelineDecisionMove() {
+  const { BCN: project, ATL: destination } = fixture.projects;
+  const parent = await create(project, "Decision history");
+  const title = "Move this question?";
+  const decision = await create(project, title, { type: "decision", parent });
+  await openTask(project, parent, "timeline");
+  const target = TASK + " .timeline-event[data-task-id=" + js(decision) + "] .timeline-target";
+  const dialog = id => MODAL + " [data-dialog=decision][data-decision=" + js(id) + "][data-tab=work]";
+  await ready(target);
+  await evaluate("window.savedDrawer = " + query(TASK) + "; void 0");
+  try {
+    await session.secondaryDialogReturns(() => click(target), async () => {
+      await ready(dialog(decision));
+      await key("Escape");
+    });
+    await wait(() => hasFocus(target), "Escape focuses the Timeline event");
+    await click(target);
+    await click(dialog(decision) + " [data-action=m]");
+    await firstFocus("move", "to_project");
+    await select(field("move", "to_project"), destination);
+    await parentsReady();
+    await submit("move");
+    const link = form("move") + " .form-mapping button";
+    await ready(link);
+    const moved = await text(link);
+    await click(link);
+    await ready(dialog(moved));
+    assert.equal((await route()).tproject, destination);
+    assert.equal(await text(TITLE), title);
+    await wait(() => evaluate(query(dialog(moved)) + ".contains(document.activeElement)"), "Destination decision contains focus");
+    await key("Escape");
+    await ready(TASK + "[data-task=" + js(parent) + "][data-tab=timeline]");
+    assert(await evaluate("window.savedDrawer === " + query(TASK)), "Escape returns to the same Timeline drawer");
+    const restored = await route();
+    assert.equal(restored.tproject, project);
+    assert.equal(restored.task, parent);
+  } finally {
+    await evaluate("delete window.savedDrawer");
+  }
+}
+
 async function moveDone() {
   const { BCN: project, ATL: destination } = fixture.projects;
   const id = await create(project, "Close the move result", { status: "in-progress" });
   await navigate(base);
-  const row = "#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
+  const row = queueTask(project, id);
   await ready(row);
   const entry = await evaluate("history.state.id");
   await click(row);
   await actions("Move to another parent or project");
   await firstFocus("move", "to_project");
   await select(field("move", "to_project"), destination);
-  await wait(async () => await attr(field("move", "parent"), "disabled") === null, "Destination parents loaded");
+  await parentsReady();
   await submit("move");
   await named(form("move"), "Copy the list");
   await toast("Copied 1 line: old ID, new ID.");
@@ -1163,7 +1609,6 @@ async function moveDone() {
   assert.equal(await evaluate("history.state.pushed ?? null"), null);
 }
 
-const HELD_MS = 600;
 
 /** The focus moves to the heading after the dialog has closed, so it can sit on the opener row for a moment first. */
 const headingFocused = (message) => wait(() => evaluate("document.activeElement.matches('#view h1')"), message)
@@ -1176,14 +1621,13 @@ async function focusAfterOpenerRemoved() {
   const { BCN: project, ATL: destination } = fixture.projects;
   const id = await create(project, "Opener removed after close", { status: "in-progress" });
   await navigate(base);
-  const row = "#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
+  const row = queueTask(project, id);
   await ready(row);
   await click(row);
   await ready(TASK + "[data-task=" + js(id) + "]");
   const point = await clickPoint(query(CLOSE), CLOSE);
   await mouse("mousePressed", point);
-  await api("task_move", { project, task: id, to_project: destination, author: OWNER });
-  await new Promise((resolve) => setTimeout(resolve, HELD_MS));
+  await session.waitForChange(project, () => api("task_move", { project, task: id, to_project: destination, author: OWNER }));
   assert(await exists(row), "The held refresh has not removed the row while the pointer is pressed");
   await mouse("mouseReleased", point);
   await gone(MODAL);
@@ -1262,15 +1706,15 @@ async function fileCloseKeepsPlaceOnPreview() {
 async function focusMovedDuringRead() {
   const project = fixture.projects.BCN;
   const dropped = await create(project, "Focus moves to this row during the read", { status: "in-progress" });
-  const row = (id) => "#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(id) + "]";
+  const row = (id) => queueTask(project, id);
   await navigate(base);
   await ready(row(dropped));
   await evaluate("document.activeElement.blur()");
   let armed = false;
   let held = false;
-  // The Needs you view's own read of the in-progress tasks, after the overview's reads.
+  // The Needs you view's own read of in-progress root tasks, after the overview's reads.
   const read = await interceptRequests("*/api/TaskService/taskList*", ({ postData }) => {
-    if (!armed || held || readRequest(postData).status !== "in-progress") return "continue";
+    if (!armed || held || readRequest(postData).attention !== "in_progress_roots") return "continue";
     held = true;
     return "hold";
   });
@@ -1308,7 +1752,7 @@ async function moveAndArchive() {
   await actions("Move to another parent or project");
   await select(field("move", "to_project"), destination);
   await contains(form("move"), "2 tasks get new IDs in ATL.");
-  await wait(async () => await attr(field("move", "parent"), "disabled") === null, "Destination parents loaded");
+  await parentsReady();
   const [parentField, warning] = await session.rects(form("move") + " .field:has([name=parent]), " + form("move") + " .form-callout");
   assert.equal(warning.top - parentField.bottom, 12);
   let mapping;
@@ -1331,7 +1775,14 @@ async function moveAndArchive() {
   const [rootNew, childNew] = mapping.map(([, id]) => id);
   await named(form("move"), rootNew);
   await ready(TASK + "[data-task=" + js(rootNew) + "]");
-  assert(!(await api("task_list", { project, view: "all", limit: 256 })).items.some((row) => row.id === transfer));
+  let page = await api("task_list", { project, view: "all", limit: 256 });
+  assert(!page.items.some((row) => row.id === transfer));
+  const progress = pageProgress();
+  while (page.next_cursor) {
+    progress([page.next_cursor]);
+    page = await api("task_list", { project, view: "all", limit: 256, cursor: page.next_cursor });
+    assert(!page.items.some(row => row.id === transfer));
+  }
   assert.equal((await api("task_show", { project: destination, task: childNew })).parent, rootNew);
   await navigate(url({ project: destination, tab: "files", tproject: destination, artifact: file, atask: childNew }));
   await ready(ARTIFACT);
@@ -1346,8 +1797,11 @@ async function moveAndArchive() {
   await api("flow_pass_reserve", { project, task: working, key: "archive-pass", assignment: "Verify archive blockers.", author: OWNER });
   async function openArchive() {
     await openTask(project, root);
-    await actions("Archive branch");
-    await firstFocus("archive", "archive_disposition");
+    const requests = await captureRequests(async () => {
+      await actions("Archive branch");
+      await firstFocus("archive", "archive_disposition");
+    });
+    assert.equal(requests.filter(({ url, postData }) => url.endsWith("/flowList") && readRequest(postData).project === project).length, 0);
   }
   await openArchive();
   assert(await evaluate(query(form("archive") + " .form-archive-blockers[role=alert]") + ".nextElementSibling.contains(" + query(field("archive", "archive_disposition")) + ")"));
@@ -1357,7 +1811,7 @@ async function moveAndArchive() {
   await openTask(project, working);
   await actions("Move to another parent or project");
   await select(field("move", "to_project"), destination);
-  await wait(async () => await attr(field("move", "parent"), "disabled") === null, "Destination parents loaded");
+  await parentsReady();
   await submit("move");
   await contains(form("move") + " .refusal", "Ori did not move " + working + ".");
   await contains(form("move") + " .refusal", "active pass crosses subtree boundary");
@@ -1415,7 +1869,8 @@ async function moveAndArchive() {
   await click(taskRow(root) + " .disc");
   await ready(taskRow(working));
   await screen();
-  await openTask(project, working);
+  const descendantReads = await captureRequests(() => openTask(project, working));
+  assert.deepEqual(descendantReads.filter(({ url }) => url.endsWith("/taskShow")).map(r => readRequest(r.postData).task), [working]);
   assert.equal(await attr(STATUS, "disabled"), "");
   assert(!(await visible(BODY + " textarea")) && !(await exists(BODY + " [data-unlink-panel]")));
   assert.equal(await text(TASK + " .task-archived button"), root, "Archived descendants offer a link to the root");
@@ -1427,8 +1882,13 @@ async function moveAndArchive() {
   assert.equal(await text(TASK + " .task-archived button"), "Restore branch");
   assert.equal(await count(ACTIONS + " [role=menuitem]"), 1);
   assert.equal(await text(ACTIONS + " [data-key=R]"), "Restore branch");
-  await key("R");
-  await firstFocus("restore", "reason");
+  const restoreReads = await captureRequests(async () => {
+    await key("R");
+    await firstFocus("restore", "reason");
+  });
+  assert.equal(restoreReads.filter(({ url, postData }) =>
+    (url.endsWith("/taskList") || url.endsWith("/timeline")) && readRequest(postData).task === root).length, 0);
+  assert(!restoreReads.some(({ url, postData }) => url.endsWith("/taskList") && readRequest(postData).parent === root));
   await contains(form("restore"), "and its 1 descendant");
   await contains(form("restore"), "In progress");
   await contains(form("restore"), "archived as completed");
@@ -1446,7 +1906,12 @@ async function moveAndArchive() {
   await wait(() => evaluate("document.activeElement === " + query(TASK + ' [data-focus="task-actions"]')),
     "Restoring from the archived banner focuses Actions");
 
+  const add = BODY + ' [data-focus="add-subtask"]';
+  await evaluate(query(add) + ".focus()");
   await api("task_archive", { project, task: root, archive_disposition: "completed", author: OWNER });
+  await ready(TASK + " .task-archived");
+  assert(!await exists(add));
+  assert(await hasFocus(BODY + " .task-section:has(.task-links[data-list=items]) h3"));
   await openTask(project, root);
   assert.equal(await text(TASK + " .task-archived button"), "Restore branch");
   assert.equal(await count(ACTIONS + " [role=menuitem]"), 1);
@@ -1463,6 +1928,326 @@ async function moveAndArchive() {
     "Keyboard restore from the archived banner focuses Actions");
 }
 
+async function linkPages() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Paged links during removal");
+  const targets = [];
+  for (let i = 0; i < 33; i++) targets.push(await create(project, "Linked peer " + i));
+  await api("task_link", { project, task, relation: "relate", targets, author: OWNER });
+  const path = methodPath("task_links");
+  const args = { project, task, limit: 16 };
+  const first = await api("task_links", args);
+  const second = await api("task_links", { ...args, cursor: first.next_cursor });
+  const last = await api("task_links", { ...args, cursor: second.next_cursor });
+  const ids = [...first.items, ...second.items, ...last.items].map(row => row.peer.id);
+  assert.equal(new Set(ids).size, targets.length);
+  const section = BODY + " [data-links]";
+  const rows = section + " [data-edge]";
+  const remove = i => rows + "[data-task-id=" + js(ids[i]) + "] .task-remove";
+  const panel = section + " [data-unlink-panel]";
+  const cancel = panel + " [data-panel-cancel]";
+  const more = BODY + ' [data-focus="more:edges"]';
+  const check = async length => {
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(rows)})].map(row=>row.dataset.taskId)`), ids.slice(0, length));
+    assert.equal(await text(section + " h3 small"), String(length));
+    assert.equal(await exists(more), length < ids.length);
+  };
+  await openTask(project, task);
+  await check(16);
+  for (const page of [first, second]) {
+    const hold = await interceptRequests("*" + path, ({ postData }) =>
+      readRequest(postData).cursor === page.next_cursor ? "hold" : "continue");
+    try {
+      const reads = await captureRequests(async () => {
+        await click(more);
+        await wait(() => hold.held() === 1, "Held the requested link page");
+        await evaluate("window.removeLink=" + query(remove(0)) + ";window.removeLink.focus()");
+        await key("Enter");
+        await ready(cancel);
+        await evaluate("window.cancelLink=document.activeElement;void 0");
+        await session.releaseResponse(hold, "text", path);
+        assert(await hasFocus(cancel));
+        assert(await evaluate("document.activeElement===window.cancelLink"));
+        if (page === first) {
+          await click(remove(1));
+          assert.equal(await count(panel), 1);
+          await contains(panel, ids[1]);
+          assert(await hasFocus(cancel));
+          await key("Escape");
+          assert(await hasFocus(remove(1)));
+        } else {
+          await click(cancel);
+          assert(await hasFocus(remove(0)));
+          assert(await evaluate("document.activeElement===window.removeLink"));
+        }
+        assert(!await exists(panel));
+        await check(page === first ? 32 : 33);
+      });
+      assert.deepEqual(reads.filter(r => r.url.endsWith(path)).map(r => readRequest(r.postData).cursor),
+        page === first ? [undefined, first.next_cursor] : [undefined, first.next_cursor, second.next_cursor]);
+      assert(!reads.some(r => r.url.endsWith(methodPath("task_unlink"))));
+    } finally {
+      await hold.remove();
+    }
+  }
+}
+
+async function linkWriteFocus() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Pending link removal");
+  const targets = [await create(project, "First link"), await create(project, "Other link")];
+  await api("task_link", { project, task, targets, relation: "relate", author: OWNER });
+  await openTask(project, task);
+  const rows = BODY + " [data-edge]";
+  const panel = BODY + " [data-unlink-panel]";
+  const remove = rows + ":last-child .task-remove";
+  const path = methodPath("task_unlink");
+  const hold = await interceptRequests("*" + path, () => "hold");
+  try {
+    await click(rows + ":first-child .task-remove");
+    await named(panel, "Remove link");
+    await wait(() => hold.held() === 1, "Held unlink receipt");
+    for (const action of ["x", "click"]) {
+      if (action === "click") await click(remove);
+      else {
+        await evaluate(query(remove) + ".focus()");
+        await key("x");
+      }
+      assert.equal(await count(panel), 1);
+      assert.equal(await attr(rows + ":first-child [data-unlink-panel]", "aria-busy"), "true");
+    }
+    const attempts = await captureRequests(async () => {
+      await key("u");
+      assert.equal((await route()).form, undefined);
+      await actions("Remove a link…");
+      assert.equal((await route()).form, undefined);
+    });
+    assert(!attempts.some(r => r.url.endsWith(methodPath("task_links")) || r.url.endsWith(methodPath("task_show"))));
+    await session.releaseResponse(hold, "text", path);
+    await toast("Removed the link");
+    await gone(panel);
+    assert.equal(await count(rows), 1);
+    assert(await hasFocus(BODY + " [data-links] h3"));
+  } finally {
+    await hold.remove();
+  }
+}
+
+const linkRows = BODY + " [data-links] [data-edge]";
+const linkPanel = BODY + " [data-unlink-panel]";
+const linkNote = BODY + " textarea[name=text]";
+
+async function linkedTask(size) {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Link delivery");
+  const targets = [];
+  for (let i = 0; i < size; i++) targets.push(await create(project, "Peer " + i, { parent: task }));
+  await api("task_link", { project, task, relation: "block", targets, author: OWNER });
+  await openTask(project, task);
+  return { project, task, targets };
+}
+
+async function checkLinkRows(ids) {
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${js(linkRows)})].map(e=>e.dataset.taskId)`), ids);
+  assert.equal(await text(BODY + " [data-links] h3 small"), String(ids.length));
+}
+
+async function discardNote() {
+  assert.equal(await value(linkNote), "Keep my draft");
+  const discard = session.expectDialog({ accept: true });
+  await click(CLOSE);
+  await discard.answered();
+  await gone(MODAL);
+}
+
+async function coveredUnlink() {
+  const { project, task, targets } = await linkedTask(2);
+  await type(linkNote, "Keep my draft");
+  await click(linkRows + ":first-child .task-remove");
+  const sent = await coveredWrite("task_unlink", "Remove link", "log",
+    "Removed the link blocks " + targets[0] + " from " + task + ".");
+  assert.deepEqual([sent.project, sent.task, sent.relation, sent.targets], [project, task, "block", [targets[0]]]);
+  await checkLinkRows(targets.slice(1));
+  assert(!await exists(linkPanel));
+  await click(ACTIONS + " button");
+  await ready(ACTIONS + " [role=menu]");
+  await key("Escape");
+  const origin = await evaluate(`(()=>{
+    window.savedActions=document.activeElement;
+    const dialog=${query(MODAL)};
+    window.nativeDismissal=[];
+    dialog.addEventListener("cancel",e=>nativeDismissal.push(e.cancelable),{once:true});
+    dialog.addEventListener("close",()=>nativeDismissal.push("closed"),{once:true});
+    return [location.href,history.state.id,history.state.index];
+  })()`);
+  assert(await hasFocus(ACTIONS + " button"));
+  await key("u");
+  await ready(form("unlink") + " input");
+  await key("Escape");
+  await wait(() => evaluate(`location.href===${js(origin[0])} && history.state.id===${js(origin[1])} &&
+    history.state.index===${origin[2]} && ${query(TASK)}===savedDrawer && ${query(linkNote)}?.checkVisibility()`), "Back to Work");
+  assert.deepEqual(await evaluate("nativeDismissal"), [false, "closed"]);
+  assert(await evaluate("document.activeElement===savedActions"), "Reopening Work restores the original Actions button");
+  await key("Tab");
+  assert(await hasFocus(CLOSE));
+  await discardNote();
+}
+
+async function noticeClearance(selector) {
+  await evaluate("new Promise(resolve => requestAnimationFrame(() => resolve(true)))");
+  const [notice] = await session.rects(TOASTS + " .toast");
+  const [area] = await session.rects(selector);
+  assert(area.height > 0 && notice.height > 0);
+  assert(area.bottom <= notice.top + 0.5 || area.right <= notice.left,
+    selector + " overlaps the notice " + js({ area, notice }));
+}
+
+async function returnAfterWrite(kind) {
+  const edit = kind === "edit";
+  const status = kind === "status";
+  const { targets } = await linkedTask(edit ? 1 : 2);
+  await evaluate("window.layoutErrors=[];window.addEventListener('error', event => layoutErrors.push(event.message))");
+  await type(linkNote, "Keep my draft");
+  if (status) {
+    await select(STATUS, "blocked");
+    await type(BODY + " [name=reason]", "Waiting for review");
+  } else await click(linkRows + ":first-child .task-remove");
+  const path = methodPath(status ? "task_update" : "task_unlink");
+  const hold = await interceptRequests("*" + path, () => "hold");
+  try {
+    const submit = (status ? BODY + " [data-status-panel]" : linkPanel) + " [type=submit]";
+    await click(submit);
+    await wait(() => hold.held() === 1, "Held " + kind + " receipt");
+    assert(await hasFocus(submit));
+    if (edit) await click(TASK + " [data-action=e]");
+    else await pressKey(cdp, "k", 2);
+    const input = edit ? field("edit", "title") : MODAL + " [data-dialog=palette] input";
+    await ready(input);
+    if (kind === "remove") {
+      await key("ArrowUp");
+      assert.equal(await attr(input, "aria-activedescendant"), "command-9");
+    }
+    await session.releaseResponse(hold, "text", path);
+    assert(await hasFocus(input));
+    await noticeClearance(edit ? form("edit") + " .dlg-foot" : MODAL + " .dlg-body");
+    if (kind === "remove") {
+      const [body] = await session.rects(MODAL + " .dlg-body");
+      const [last] = await session.rects("#command-9[aria-selected=true]");
+      assert(last.top >= body.top - 0.5 && last.bottom <= body.bottom + 0.5, "The selected command stays visible after delivery");
+    }
+    await key("Escape");
+    await ready(TASK);
+    const target = edit ? "[data-action=e]" : status ? "select[name=status]" : "[data-links] h3";
+    assert(await hasFocus(TASK + " " + target), "Return focus to " + target);
+    await key("Tab");
+    const next = edit ? "[data-action=m]" : status ? "[name=reason]" : "[data-links] .task-section-head button";
+    assert(await hasFocus(TASK + " " + next), "Next Tab reaches " + next);
+    await noticeClearance(BODY);
+    await checkLinkRows(status ? targets : targets.slice(1));
+    assert.deepEqual(await evaluate("layoutErrors"), []);
+  } finally {
+    await hold.remove();
+  }
+  await discardNote();
+}
+
+async function unlinkDuringPage() {
+  const { targets } = await linkedTask(17);
+  await type(linkNote, "Keep my draft");
+  const path = methodPath("task_links");
+  const more = BODY + ' [data-focus="more:edges"]';
+  const page = await interceptRequests("*" + path, ({ postData }) => readRequest(postData).cursor ? "hold" : "continue");
+  try {
+    const requests = await captureRequests(async () => {
+      await click(more);
+      await wait(() => page.held() === 1, "Older links held");
+      await click(linkRows + ":first-child .task-remove");
+      await named(linkPanel, "Remove link");
+      await toast("Removed the link");
+      await checkLinkRows(targets.slice(1, 16));
+      assert(await hasFocus(BODY + " [data-links] h3"));
+      assert(await exists(more));
+      await page.release();
+      await gone(more);
+      await checkLinkRows(targets.slice(1));
+      await selectTab("log");
+      await selectTab("work");
+      await checkLinkRows(targets.slice(1));
+    });
+    assert.deepEqual(requests.filter(r => r.url.endsWith(path)).map(r => Boolean(readRequest(r.postData).cursor)),
+      [false, true, false], "Reject the old page and replay once from the head");
+  } finally {
+    await page.remove();
+  }
+  await discardNote();
+}
+
+async function unlinkPreflight(operation) {
+  const { task, targets } = await linkedTask(2);
+  await type(linkNote, "Keep my draft");
+  await click(linkRows + ":first-child .task-remove");
+  await evaluate("window.originalPanel=" + query(linkPanel) + ";void 0");
+  const hold = await interceptRequests("*" + methodPath(operation), () => "hold");
+  try {
+    const requests = await captureRequests(async () => {
+      await actions("Remove a link…");
+      await wait(() => hold.held() === 1, "Held " + operation);
+      assert.equal((await route()).form, "unlink");
+      await click(linkRows + ":last-child .task-remove");
+      assert(await evaluate("window.originalPanel.isConnected"));
+      await named(linkPanel, "Remove link");
+      assert.equal(await attr(linkPanel, "aria-busy"), null);
+      await hold.release();
+      await ready(form("unlink"));
+      await submit("unlink");
+      await toast("Removed the link");
+      await ready(BODY);
+      await checkLinkRows(targets.slice(1));
+      assert(!await exists(linkPanel));
+    });
+    const writes = requests.filter(r => r.url.endsWith(methodPath("task_unlink"))).map(r => readRequest(r.postData));
+    assert.deepEqual(writes.map(w => [w.task, w.relation, w.targets]), [[task, "block", [targets[0]]]]);
+    assert(writes[0].request_key);
+  } finally {
+    await hold.remove();
+  }
+  await discardNote();
+}
+
+async function dismissedUnlink(clean) {
+  const { task } = await linkedTask(1);
+  if (!clean) await type(linkNote, "Keep my draft");
+  await actions("Remove a link…");
+  await ready(form("unlink"));
+  const path = methodPath("task_unlink");
+  const write = await interceptRequests("*" + path, () => "hold");
+  const refresh = await interceptRequests("*" + methodPath("task_show"), ({ postData }) =>
+    readRequest(postData).task === task ? "hold" : "continue");
+  try {
+    await submit("unlink");
+    await wait(() => write.held() === 1, "Held confirmed unlink");
+    if (clean) await evaluate("history.back()");
+    else await key("Escape");
+    await gone(form("unlink"));
+    await ready(BODY);
+    if (clean) await wait(() => refresh.held() === 1, "Hold automatic refresh through receipt delivery");
+    else await type(linkNote, "Still editing");
+    await session.releaseResponse(write, "text", path);
+    await checkLinkRows([]);
+    await toast("Removed the link");
+    if (!clean) {
+      assert(await hasFocus(linkNote));
+      await key("x");
+      assert.equal(await value(linkNote), "Still editingx");
+      await type(linkNote, "Keep my draft");
+    }
+  } finally {
+    await write.remove();
+    await refresh.remove();
+  }
+  if (!clean) await discardNote();
+}
+
 async function links() {
   const project = fixture.projects.BCN;
   const source = await create(project, "Portal finding with links", { type: "defect", severity: "medium", blocking: true });
@@ -1476,16 +2261,23 @@ async function links() {
     await write(project, "task_link", async () => {
       await submit("link");
       await contains(BODY + " .task-links:has(.task-relation)", targets[i]);
-      assert((await api("task_links", { project, task: source })).items.some((edge) =>
-        edge.relation === relation && [edge.source, edge.target].includes(targets[i])));
+      assert((await api("task_links", { project, task: source })).items.some(({ edge }) =>
+        edge.relation === relation && [edge.source, edge.target].includes(targets[i]) &&
+        (relation === "relate" ? [edge.source, edge.target].includes(source) : edge.source === source && edge.target === targets[i])));
     });
   }
   await navigate(url({ project, q: "Portal finding with links" }));
   await contains(taskRow(source) + " .tag", "Blocks " + targets[0]);
-  await openTask(project, source);
+  const opened = await captureRequests(() => openTask(project, source));
   const remove = TASK + ' button[aria-label=' + js("Remove link blocks " + targets[0]) + "]";
-  await key("u");
-  await ready(form("unlink"));
+  const unlinkReads = await captureRequests(async () => {
+    await key("u");
+    await ready(form("unlink"));
+  });
+  for (const reads of [opened, unlinkReads]) {
+    assert.equal(reads.filter(({ url }) => url.endsWith("/taskLinks")).length, 1);
+    assert.deepEqual(reads.filter(({ url }) => url.endsWith("/taskShow")).map(r => readRequest(r.postData).task), [source]);
+  }
   await key("Escape");
   await gone(form("unlink"));
   const link = TASK + " .task-links li:has(.task-relation):first-child";
@@ -1506,7 +2298,7 @@ async function links() {
   await contains(TASK + " [data-deferred]", AGENT.agent + " changed this task");
   assert.equal(await text(TITLE), "Portal finding with links");
   await named(TASK + " [data-unlink-panel]", "Cancel");
-  assert((await api("task_links", { project, task: source })).items.some((edge) => edge.relation === "block"));
+  assert((await api("task_links", { project, task: source })).items.some(({ edge }) => edge.relation === "block"));
   await contains(TITLE, "Renamed finding during link confirmation");
   await gone(TASK + " [data-deferred]");
   await click(remove);
@@ -1525,7 +2317,7 @@ async function links() {
     await submit("unlink");
     await toast("Removed the link relates to " + targets[2] + " from " + source + ".");
     const current = await api("task_links", { project, task: source });
-    assert.deepEqual(current.items.map((edge) => edge.relation), ["duplicate"]);
+    assert.deepEqual(current.items.map(({ edge }) => edge.relation), ["duplicate"]);
   });
   await screen();
 }
@@ -1665,6 +2457,58 @@ async function fileViews({ width }) {
   }
 }
 
+async function previewWithNotice() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Preview during delivery");
+  const peer = await create(project, "Linked task");
+  const scope = { project, task, author: OWNER };
+  await api("task_link", { ...scope, relation: "block", targets: [peer] });
+  const name = "sample.txt";
+  const contents = "Report\n".repeat(30) + "Last marker";
+  const file = await api("artifact_add", { ...scope, name, filename: name, bytes_base64: Buffer.from(contents).toString("base64") });
+  await api("task_log", { ...scope, author: AGENT, text: "Report", artifact: name, artifact_owner: task, artifact_revision: file.revision });
+  await openTask(project, task);
+  await click(linkRows + " .task-remove");
+  const path = methodPath("task_unlink");
+  const receipt = await interceptRequests("*" + path, () => "hold");
+  try {
+    await named(linkPanel, "Remove link");
+    await wait(() => receipt.held() === 1, "Held unlink receipt");
+    await selectTab("log");
+    await click(BODY + " .task-evidence button");
+    const preview = ARTIFACT + " .file-preview-body";
+    await contains(preview, "Last marker");
+    await session.releaseResponse(receipt, "text", path);
+    await toast("Removed the link");
+    await noticeClearance(ARTIFACT + " .dlg-foot");
+    for (let i = 0; i < 8 && !await hasFocus(preview); i++) await key("Tab");
+    assert(await hasFocus(preview));
+    await key("End");
+    await wait(() => evaluate(`(() => {
+      const e=${query(preview)};
+      return e.scrollTop>0 && e.scrollTop+e.clientHeight>=e.scrollHeight-1;
+    })()`), "End reached the last line");
+    assert(await evaluate(`(() => {
+      const e=${query(preview)}, line=e.querySelector("pre").firstChild;
+      const range=document.createRange();
+      range.setStart(line,line.length-"Last marker".length);
+      range.setEnd(line,line.length);
+      const b=range.getBoundingClientRect();
+      return [e,e.closest(".dlg-body")].every(node=>{
+        const clip=node.getBoundingClientRect();
+        return b.top>=clip.top && b.bottom<=clip.bottom;
+      });
+    })()`), "End reveals the full last line inside the preview and the file dialog");
+    await toast("Removed the link");
+    await key("Escape");
+    await ready(TASK);
+    await key("Escape");
+    await gone(MODAL);
+  } finally {
+    await receipt.remove();
+  }
+}
+
 async function previews() {
   const project = fixture.projects.BCN;
   const store = (name, bytes, revision) => api("artifact_add", { project, name, filename: name,
@@ -1787,7 +2631,7 @@ async function fileActions() {
   for (const version of artifact.versions) {
     const link = await evaluate(`[...document.querySelectorAll(${js(ARTIFACT + " details a")})]
       .find(a=>a.textContent===${js("Download r" + version.revision)}).href`);
-    const response = await fetch(link);
+    const response = await httpFetch(link);
     assert(response.ok, "The selected revision downloads");
     assert.equal(createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex"), version.sha256);
   }
@@ -1807,7 +2651,7 @@ async function fileActions() {
   await readyBelowPreview(ARTIFACT);
   await click(ARTIFACT + " summary");
   const projectDownload = await attr(ARTIFACT + " details tbody a", "href");
-  const projectBytes = await fetch(new URL(projectDownload, base));
+  const projectBytes = await httpFetch(new URL(projectDownload, base));
   const projectMetadata = await api("artifact_show", { project, name: projectFile.name });
   assert(projectBytes.ok, "The project-owned artifact downloads without a task parameter");
   assert.equal(createHash("sha256").update(Buffer.from(await projectBytes.arrayBuffer())).digest("hex"), projectMetadata.sha256);
@@ -1818,7 +2662,10 @@ async function flowViews() {
   const project = fixture.projects.BCN;
   const { root, pass_child, wait_child, paused, closed_flow, open_pass, wait_key } = fixture.ids.BCN;
   async function flow(id, state, fragments) {
-    await openTask(project, id, "flow");
+    const reads = await captureRequests(() => openTask(project, id, "flow"));
+    const history = reads.filter(({ url }) => url.endsWith("/timeline")).map(r => readRequest(r.postData))
+      .filter(args => args.task === id && !args.event);
+    assert(history.length && history.every(args => js(args.groups) === js(["flows"]) && !args.event));
     assert.equal(await attr(BODY + " .task-flow-head .fstate", "data-state"), state);
     for (const fragment of fragments) await contains(BODY, fragment);
     assert(!(await exists(BODY + " form, " + BODY + " textarea, " + BODY + " input")), "Flow body has no write controls");
@@ -1844,6 +2691,8 @@ async function flowViews() {
   await click(BODY + " button");
   await ready(TASK + "[data-tab=flow][data-task=" + js(root) + "]");
   await flow(wait_child, "waiting", [wait_key, "Harbour master confirms the characteristic."]);
+  await contains(BODY + " .task-flow-wait", "await: " + wait_key);
+  await contains(BODY + " .flow-summary .flow-budget", root);
   assert.equal(await count(BODY + " .flow-step[data-wait]"), 1);
   await flow(paused, "paused", ["LATEST CHECKPOINT", "Pier sections 1-4 surveyed."]);
   await flow(closed_flow, "closed", ["FINAL OUTCOME", "Fog signal tested and accepted.", "Flow timeline"]);
@@ -1856,7 +2705,7 @@ async function histories() {
   await ready("#view [data-view=decisions] .dcard");
   const previous = await entry();
   await click('a[data-focus="view:needs"]');
-  const row = "#view .qrow[data-project=" + js(project) + "][data-task-id=" + js(task) + "]";
+  const row = queueTask(project, task);
   await ready(row);
   const page = await entry();
   await click(row);
@@ -1882,7 +2731,7 @@ async function histories() {
   }
   await navigate(base);
   await ready(row);
-  await previewsActivate();
+  await previewsActivate(["task", "event"]);
   await click(row);
   await ready(TASK + "[data-task=" + js(task) + "]");
   assert.equal((await route()).tproject, project);
@@ -2076,6 +2925,8 @@ async function decisionWork() {
   await evaluate(query(childCard + " .decision-open") + ".focus()");
   const calls = await captureRequests(() => key("R"));
   assert.equal(calls.filter(r=>r.url.endsWith(methodPath("task_reopen"))).length, 0, "No reopen of the containing decision");
+  assert(!await exists(drawer + " [data-reopen-review]"));
+  assert(await visible(childCard + " .decision-open"));
   assert.equal((await api("task_show", { project, task:id })).resolution, "answered", "A nested question consumes R without reopening its parent");
 }
 
@@ -2090,6 +2941,43 @@ async function linkDirection() {
   assert.equal(await text(label), "Duplicated by");
   await openTask(project, child);
   assert.equal(await text(label), "Duplicates");
+  for (const id of [task, child]) {
+    const { items } = await api("task_links", { project, task: id });
+    assert.deepEqual(items.map(({ edge }) => [edge.source, edge.target, edge.relation]), [[child, task, "duplicate"]]);
+  }
+}
+
+async function branchReads() {
+  const project = fixture.projects.BCN;
+  const task = await create(project, "Empty branch");
+  const destination = await create(project, "Branch destination");
+  const child = await create(project, "File owner", { parent: destination, type: "sub_task" });
+  const question = await create(project, "Branch question", { parent: child, type: "decision" });
+  const name = "child-link";
+  await api("artifact_link", { project, task: child, name, location: "https://example.test/child", author: OWNER });
+  const calls = await captureRequests(() => openTask(project, task));
+  const reads = calls.filter(({ method, postData }) => method === "POST" && readRequest(postData).task === task);
+  assert.deepEqual(reads.map(({ url }) => new URL(url).pathname).sort(),
+    ["task_show", "flow_status", "task_history"].map(methodPath).sort());
+  assert(!calls.some(({ url, postData }) => url.endsWith("/taskList") && readRequest(postData).parent === task));
+
+  await api("task_move", { project, task: child, parent: task, author: OWNER });
+  await wait(() => exists(BODY + " .task-question[data-task-id=" + js(question) + "]"), "Work lists the moved question");
+  await selectTab("files");
+  await ready(fileRow(BODY, name));
+  await selectTab("decisions");
+  await api("task_answer", { project, task: question, answer: "Confirmed", author: OWNER });
+  await contains(BODY + " .task-scope", "0 open");
+  assert.equal(await text(BODY + " .task-scope"), "1 in this branch · 0 attached directly · 0 open");
+  await contains(BODY + " .dcard", "Confirmed");
+  await api("task_move", { project, task: child, parent: destination, author: OWNER });
+  await contains(BODY + " .task-scope", "0 in this branch");
+  assert.equal(await text(BODY + " .task-scope"), "0 in this branch · 0 attached directly · 0 open");
+  assert.equal(await count(tab("files") + " .tabcount"), 0);
+  await api("task_update", { project, task: child, status: "closed", disposition: "completed", author: OWNER });
+  await api("task_archive", { project, task: destination, archive_disposition: "completed", author: OWNER });
+  await openTask(project, destination, "decisions");
+  await contains(BODY + " .dcard", "Confirmed");
 }
 
 async function inspectorRefresh() {
@@ -2302,11 +3190,31 @@ async function drawerHead(project, task, title, width, height) {
   await gone(TASK);
 }
 
+async function clippedDrawerTab(project, root) {
+  await openTask(project, root);
+  const point = await evaluate(`(()=>{
+    const strip=${query(TAB_STRIP)},edge=strip.getBoundingClientRect();
+    for(const button of strip.children){
+      const box=button.getBoundingClientRect(),visible=edge.right-box.left,clipped=box.right-edge.right;
+      if(visible<=0||clipped<=0)continue;
+      const x=box.left+visible/2,y=box.top+box.height/2;
+      return {x,y,target:button.dataset.tab,visible,clipped,hit:button.contains(document.elementFromPoint(x,y))};
+    }
+    return null;
+  })()`);
+  assert(point && point.hit, "The exposed part of a clipped tab is clickable " + js(point));
+  await mouseClick(cdp, { x:point.x, y:point.y });
+  assert.equal(await attr(TASK, "data-tab"), point.target, "The first press selects the partly visible tab");
+  assert(await hasFocus(tab(point.target)));
+  await checkTabFade("after pressing the partly visible tab");
+}
+
 /** The day heading of the timeline tab stays at the top of the scrolled body. */
 async function drawerStickyDay(project, root, width) {
   await openTask(project, root, "timeline");
   await ready(BODY + " .timeline-event");
   await evaluate(query(BODY) + ".scrollTop=" + STICKY_DAY_SCROLL);
+  assert(await evaluate(query(BODY) + ".scrollTop > 0"));
   assert(await evaluate(`(()=>{const b=${query(BODY)}.getBoundingClientRect();
     const d=document.elementFromPoint(b.left+120,b.top+10).closest(".timeline-day-heading");
     return d!==null && Math.abs(d.getBoundingClientRect().top-b.top)<=1;})()`), "Sticky day at " + width);
@@ -2318,6 +3226,46 @@ async function drawerTabStrip(width) {
   assert(width <= PHONE_VIEWPORT_WIDTH ? Math.abs(phone - touch) <= 1 : phone < touch, "Tab height at " + width + ": " + phone);
   if (width > PHONE_DEVICE_WIDTH) return;
   assert((await tabFadeState()).earlier, "The Timeline tab is revealed with earlier tabs cut at " + width);
+  await session.secondaryDialogReturns(() => actions("Add a subtask"), async () => {
+    await ready(form("subtask"));
+    await key("Escape");
+  });
+  assert(await hasFocus(ACTIONS + " button"));
+  assert(await hitsCentre(tab("timeline")), "Timeline visible after subtask form at " + width);
+  await checkTabFade("after subtask form at " + width);
+
+  // Exercise a height-only resize separately from touch scrolling, which can still have momentum.
+  const original = await evaluate(query(TAB_STRIP) + ".scrollLeft");
+  try {
+    await evaluate(query(TAB_STRIP) + ".scrollLeft=0");
+    assert(await hitsCentre(tab("work")), "Work visible before height change at " + width);
+    const resize = await evaluate(`(async()=>{
+      const strip=${query(TAB_STRIP)},height=strip.style.height,initial=strip.offsetHeight;
+      const render=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const horizontal=()=>({width:strip.clientWidth,content:strip.scrollWidth,left:strip.scrollLeft});
+      const heights=[],observer=new ResizeObserver(()=>heights.push(strip.offsetHeight));
+      observer.observe(strip);
+      try {
+        await render();
+        const start=horizontal();
+        strip.style.height=(initial+1)+"px";
+        await render();
+        return {initial,heights,start,end:horizontal()};
+      } finally {
+        observer.disconnect();
+        strip.style.height=height;
+        await render();
+      }
+    })()`);
+    assert.deepEqual(resize.heights, [resize.initial, resize.initial + 1], "Height change observed at " + width);
+    assert.equal(resize.start.left, 0, "Scrolled to Work at " + width);
+    assert.deepEqual(resize.end, resize.start, "Height change preserves horizontal scroll at " + width);
+    await checkTabFade("after height change at " + width, true);
+    assert(await hitsCentre(tab("work")), "Work visible after height change at " + width);
+  } finally {
+    await evaluate(query(TAB_STRIP) + ".scrollLeft=" + original);
+  }
+
   await cdp("Emulation.setTouchEmulationEnabled", { enabled:true, maxTouchPoints:1 });
   try {
     const [box] = await session.rects(TAB_STRIP);
@@ -2340,9 +3288,14 @@ async function drawerTabStrip(width) {
 /** Arrow keys and Tab move through the tabs and the controls without hiding the focused element. */
 async function drawerTabKeys(width) {
   await evaluate(query(tab("timeline")) + ".focus()");
+  const order = await evaluate(`[...document.querySelectorAll(${js(TASK + " [role=tab]")})].map(e=>e.id)`);
+  let position = order.indexOf(await attr(tab("timeline"), "id"));
+  assert(position >= 0 && order.length > 1);
   for (let i = 0; i < 12; i++) {
     await key(i < 6 ? "ArrowLeft" : "ArrowRight");
     const current = TASK + " [role=tab][aria-selected=true]";
+    position = (position + (i < 6 ? -1 : 1) + order.length) % order.length;
+    assert.equal(await attr(current, "id"), order[position]);
     await checkTabFade("after arrow " + i + " at " + width);
     assert(await evaluate("document.activeElement===" + query(current)) && await hitsCentre(current), "Selected tab visible at " + width);
   }
@@ -2371,6 +3324,7 @@ async function drawerBounds() {
     for (const [width, height] of [[1440,844],[820,1180],[390,844],[320,520]]) {
       await viewport(width, height);
       await drawerHead(project, task, title, width, height);
+      if (width === 320) await clippedDrawerTab(project, root);
       await drawerStickyDay(project, root, width);
       await drawerTabStrip(width);
       await drawerTabKeys(width);
@@ -2442,6 +3396,8 @@ async function narrowLinkRows() {
 }
 
 async function flowMarkers() {
+  const flows = await api("flow_list", { all: true, limit: 50 });
+  assert.equal(flows.next_cursor, null);
   const project = fixture.projects.BCN;
   const durations = FLOW_PULSE_MS;
   const channels = (rgb) => rgb.match(/\d+/g).map(Number);
@@ -2463,29 +3419,21 @@ async function flowMarkers() {
             { name:"prefers-color-scheme", value:scheme }, { name:"prefers-reduced-motion", value:motion },
           ] });
           const observed = await evaluate(`(()=>{${RESOLVE_STYLE_SOURCE}
+          ${FLOW_MOTION_SOURCE}
           const tokens={ring:resolveStyle("boxShadow","inset 0 0 0 1px var(--line)"),background:resolveStyle("backgroundColor","var(--raised)"),
             dotSize:parseFloat(resolveStyle("width","var(--dot-size)")),ink:resolveStyle("color","var(--ink)"),closed:resolveStyle("color","var(--muted)"),dot:{}};
           for(const state of ${js(FLOW_STATES)}) tokens.dot[state]=resolveStyle("color","var(--dot-"+state+")");
           return {tokens,samples:[...document.querySelectorAll(${js(selector)})].filter(p=>p.checkVisibility()).map(p=>{
             const row=p.closest(".row"),owner=row??p;
             const dots=owner.querySelectorAll(".flow-dot"),d=dots[0];
-            const style=getComputedStyle(d),b=d.getBoundingClientRect(),a=d.getAnimations()[0];
-            const snapshots=[];
-            if(a) {
-              a.pause();
-              for(const fraction of [.1,.4,.7]) {
-                a.currentTime=a.effect.getTiming().duration*fraction;
-                snapshots.push(d.dataset.state==="running"?style.boxShadow:style.opacity);
-              }
-              a.play();
-            }
+            const style=getComputedStyle(d),b=d.getBoundingClientRect(),motion=flowMotion(d);
             const after=d.getBoundingClientRect();
             const pillStyle=p.matches(".fstate")?getComputedStyle(p):null;
-            return {state:row ? d.dataset.state : p.dataset.state,marker:d.dataset.state,colour:style.color,count:dots.length,
+            return {project:row?.closest("[data-project]").dataset.project,task:row?.dataset.taskId,state:row ? d.dataset.state : p.dataset.state,marker:d.dataset.state,colour:style.color,count:dots.length,
               pill:pillStyle&&{background:pillStyle.backgroundColor,ring:pillStyle.boxShadow,ink:pillStyle.color},
               position:row?p.previousElementSibling.matches(".id")&&p.contains(d)&&!row.querySelector(".fstate"):d.parentElement===p,
               ring:style.backgroundColor==="rgba(0, 0, 0, 0)"&&style.borderTopWidth==="2px",
-              duration:a?.effect.getTiming().duration??0,snapshots,
+              ...motion,
               stable:b.width===tokens.dotSize&&b.height===tokens.dotSize&&b.x===after.x&&b.y===after.y};
           })};})()`);
           const { tokens, samples } = observed;
@@ -2493,6 +3441,11 @@ async function flowMarkers() {
           if (params.fstate === "all") assert.deepEqual(new Set(samples.map(s=>s.state)),new Set(FLOW_STATES.filter(state => state !== "inactive")));
           for (const sample of samples) {
             const { state, marker, colour, count, position, ring, duration, snapshots, stable, pill } = sample;
+            if (selector.endsWith(".flow-info")) {
+              assert(sample.project && sample.task);
+              const record = flows.items.find(flow => flow.project === sample.project && flow.task_id === sample.task);
+              assert.equal(marker, record ? record.state : "inactive", js(sample));
+            }
             assert.equal(marker, state);
             assert.equal(colour, tokens.dot[state], js({ selector, scheme, state }));
             if (pill) {
@@ -2519,9 +3472,10 @@ async function flowMarkers() {
   await ready(selector);
   await ready(selector + " .flow-dot[data-state=inactive]");
   assert.equal(await attr(selector, "aria-description"), "No flow");
-  assert.deepEqual((await evaluate(`[...document.querySelectorAll("label")].find((l) => l.querySelector(".sr")?.textContent === "Flow")
-    .querySelector("select").textContent.trim().split(/(?=[A-Z])/)`)).sort(),
-  ["Any flow", "Running", "Waiting", "Paused", "Closed"].sort(), "Flow words carry no Flow prefix (the order is the served one)");
+  assert.deepEqual(await evaluate(`[...[...document.querySelectorAll("label")].find(l => l.querySelector(".sr")?.textContent === "Flow")
+    .querySelector("select").options].map(o=>[o.value,o.text])`),
+    [["", "Any flow"], ["closed", "Closed"], ["paused", "Paused"], ["running", "Running"], ["waiting", "Waiting"]],
+    "Flow words carry no Flow prefix (the order is the served one)");
   await api("flow_start", scope);
   await ready(selector + " .flow-dot[data-state=running]");
   assert.equal(await attr(selector, "aria-description"), "Running");
@@ -2605,8 +3559,7 @@ async function scrollWaitKey() {
   const project = fixture.projects.BCN;
   const task = await create(project, "Waiting for a long key");
   const waitKey = "long-wait-key-".repeat(150) + "end-of-key";
-  await api("flow_start", {project,task,author:AGENT});
-  await api("flow_await", {project,task,author:AGENT,reason:"Wait",wait_key:waitKey});
+  await startWaitingFlow(api, { project, task, author: AGENT }, { reason: "Wait", wait_key: waitKey });
   const info = taskRow(task) + " .flow-info";
   const tip = ".flow-hint:popover-open";
   const pos = async selector => evaluate(`(()=>{const r=${query(selector)}.getBoundingClientRect();
@@ -2624,17 +3577,8 @@ async function scrollWaitKey() {
           return b.left>=0&&b.right<=innerWidth&&b.top>=0&&b.bottom<=innerHeight&&
             h.scrollWidth<=h.clientWidth&&h.scrollHeight>h.clientHeight})()`),"Wait key fits in a scrollable viewport at " + width);
       };
-      // A first hover was once lost under load without a known cause; a resting pointer reopens the hint after a refresh, so enter again.
-      let enteredAt = 0;
-      await wait(async () => {
-        if ((await text(tip))?.includes(waitKey)) return true;
-        if (Date.now() - enteredAt > LOST_CLICK_RETRY_MS) {
-          enteredAt = Date.now();
-          await cdp("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
-          await cdp("Input.dispatchMouseEvent",{type:"mouseMoved",...await pos(info)});
-        }
-        return false;
-      }, "Hovering the info button opens the wait key hint");
+      await cdp("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+      await cdp("Input.dispatchMouseEvent",{type:"mouseMoved",...await pos(info)});
       await bounds();
       const center = await pos(tip);
       await cdp("Input.dispatchMouseEvent",{type:"mouseMoved",...center});
@@ -2678,8 +3622,7 @@ async function waitKeyLayouts() {
   const project = fixture.projects.BCN;
   const task = await create(project, "Reschedule work");
   const key = "manual-approval-" + "a".repeat(60);
-  await api("flow_start", { project, task, author: AGENT });
-  await api("flow_await", { project, task, author: AGENT, reason: "Waiting for approval", wait_key: key });
+  await startWaitingFlow(api, { project, task, author: AGENT }, { reason: "Waiting for approval", wait_key: key });
   const row = (id) => '.qrow[data-list=items][data-task-id="' + id + '"]';
   const failures = [];
   try {
@@ -2752,9 +3695,14 @@ try {
   await olderNotesRefusal();
   await traversalDrafts();
   await liveFiles();
+  await modalShortcuts();
   await retryWrites();
   await keptTaskCards();
   await notesAndLog();
+  await coveredText("note");
+  await coveredText("log");
+  await coveredStatus();
+  await rejectedStatus();
   await statusAndDrafts();
   await editAndCreate();
   await moveDone();
@@ -2762,11 +3710,33 @@ try {
   await focusMovedDuringRead();
   await moveAndArchive();
   await links();
+  await linkPages();
+  await linkWriteFocus();
+  await coveredUnlink();
+  try {
+    for (const [width, height] of [[320, 390], [1280, 844]]) {
+      await viewport(width, height);
+      for (const kind of ["edit", "remove", "status"]) await returnAfterWrite(kind);
+    }
+    await viewport(320, 320);
+    await previewWithNotice();
+  } finally {
+    await viewport(...DESKTOP);
+  }
+  await unlinkDuringPage();
+  await unlinkPreflight("task_show");
+  await unlinkPreflight("task_links");
+  await dismissedUnlink(true);
+  await dismissedUnlink(false);
   await fileActions();
   await histories();
   await historyDuringOpen();
   await boundedDetail();
   await pagedChildren();
+  await childPages(0);
+  await childPages(25);
+  await reloadActivityDrafts();
+  await pinnedEvidence();
   await markdownAndLoading();
   await previews();
   await drawerBounds();
@@ -2783,15 +3753,13 @@ try {
   await waitKeyLayouts();
   await flowMarkers();
   await scrollWaitKey();
+  await branchReads();
+  await timelineDecisionMove();
   assert.deepEqual(session.errors, [], "No browser errors");
   console.log("Verified task dialogs, forms, read-only files and flows, and modal history.");
 } catch (error) {
   failure = error;
   throw error;
 } finally {
-  try {
-    if (seeded !== undefined) await session.close(failure).finally(() => seeded.stop());
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  await finishSuite(session, failure, [() => seeded?.stop(), () => rm(directory, { recursive: true, force: true })]);
 }

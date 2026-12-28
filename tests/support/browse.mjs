@@ -2,14 +2,14 @@
 import {
   DISCLOSURE_GLYPH_SIZE, GROUP_HEAD_LINE, GUIDE_CADENCE, GUIDE_TOP_OFFSET, HAIRLINE, NARROW_INDENT_LEVELS, PHONE_CELL_TALL,
   PHONE_ROW_SINGLE_LINE, PHONE_ROW_STACK, PHONE_SIDE_TALL, RESOLVE_COLOUR_SOURCE, ROW_COLUMN_GAP, TOKEN_PX_SOURCE,
-  TABLET_VIEWPORT_WIDTH, TREE_NARROW_WIDTH, TREE_PHONE_WIDTH,
+  TOUCH_VIEWPORT_WIDTH, TREE_NARROW_WIDTH, TREE_PHONE_WIDTH,
 } from "./design.mjs";
 
 const TREE_CONSTANTS = Object.freeze({
   narrowWidth: TREE_NARROW_WIDTH, phoneWidth: TREE_PHONE_WIDTH, narrowIndentLevels: NARROW_INDENT_LEVELS, hairline: HAIRLINE,
   columnGap: ROW_COLUMN_GAP, guideTopOffset: GUIDE_TOP_OFFSET, guideCadence: GUIDE_CADENCE, groupHeadLine: GROUP_HEAD_LINE,
   disclosureGlyph: DISCLOSURE_GLYPH_SIZE, phoneRowStack: PHONE_ROW_STACK, phoneRowSingle: PHONE_ROW_SINGLE_LINE,
-  phoneCellTall: PHONE_CELL_TALL, phoneSideTall: PHONE_SIDE_TALL,
+  phoneCellTall: PHONE_CELL_TALL, phoneSideTall: PHONE_SIDE_TALL, touchViewportWidth: TOUCH_VIEWPORT_WIDTH,
 });
 const chrome = {
   bar: ["#top", ".proto-bar"], search: [".search-trigger", "#btn-search"],
@@ -55,7 +55,7 @@ function treeProblemsIn(C, resolveColour, tokenPx) {
   for (const group of document.querySelectorAll("#view .tree-rows")) {
     const leading = tokenPx(group, "--leading"), step = tokenPx(group, "--step"), rowPad = tokenPx(group, "--row-pad");
     const lineHeight = tokenPx(group, "--line-height"), discColumn = tokenPx(group, "--disc-column");
-    const touch = tokenPx(group, "--ctrl-h-touch"), control = tokenPx(group, "--ctrl-h-lg"), dotSize = tokenPx(group, "--dot-size");
+    const touch = tokenPx(group, "--ctrl-h-touch"), dotSize = tokenPx(group, "--dot-size");
     const rows = [...group.querySelectorAll("[role=treeitem]:not([hidden])")];
     const guides = [...group.querySelectorAll(".guide")].filter((guide) => guide.getBoundingClientRect().width > 0)
       .map((guide) => guide.getBoundingClientRect());
@@ -106,10 +106,10 @@ function treeProblemsIn(C, resolveColour, tokenPx) {
         check(near(rect.right - status.right, leading), "status edge");
         const required = id.right - rect.left + markerSpace + minTitle + C.columnGap + side.width + leading;
         const wrapped = side.top >= rect.top + rowPad + lineHeight - 1;
-        if (required <= width - 1) {
-          check(side.top < title.bottom && rect.height <= Math.max(control, side.height + 2 * rowPad) + 1, "unnecessary wrap");
+        if (required <= rect.width - 1) {
+          check(side.top < title.bottom && rect.height <= Math.max(lineHeight, side.height) + 2 * rowPad + 1, "unnecessary wrap");
         }
-        check(!(required >= width + 1) || wrapped, "wrap when the line cannot fit");
+        check(!(required >= rect.width + 1) || wrapped, "wrap when the line cannot fit");
       }
       const guide = row.nextElementSibling?.matches(".guide") ? row.nextElementSibling : null;
       const next = rows[index+1];
@@ -122,8 +122,8 @@ function treeProblemsIn(C, resolveColour, tokenPx) {
         check(near(rule.left+.5,disc.left+disc.width/2) && near(rule.top,disc.top+disc.height/2+C.guideTopOffset), "guide origin");
         check(near(rule.bottom,rows[last].getBoundingClientRect().bottom), "guide end");
         const style = getComputedStyle(guide);
-        check(style.pointerEvents === "none" && rule.width === C.hairline && style.opacity < 1, "dim and inert");
-        check(style.backgroundImage.includes("repeating-linear-gradient") && C.guideCadence.every((length) => style.backgroundImage.includes(length)), "cadence");
+        check(style.pointerEvents === "none" && rule.width === C.hairline && style.opacity > 0 && style.opacity < 1, "dim and inert");
+        check(style.backgroundImage.includes("repeating-linear-gradient") && (style.backgroundImage.match(/[\d.]+px/g) ?? []).join(" ") === ["0px", C.guideCadence[0], ...C.guideCadence].join(" "), "cadence");
         const token = row.ariaSelected === "true" ? "--guide-strong" : "--guide";
         check(style.color === resolveColour("var(" + token + ")"), "selection");
       }
@@ -138,7 +138,7 @@ function treeProblemsIn(C, resolveColour, tokenPx) {
     const check = (ok, what) => { if (!ok) problems.push({ task, width, what: "group " + what }); };
     check(head !== null, "header present");
     if (head === null) continue;
-    const phone = width <= C.phoneWidth;
+    const phone = width <= C.phoneWidth || matchMedia("(max-width: " + C.touchViewportWidth + "px)").matches;
     const band = tokenPx(head, "--head-band"), headLine = C.groupHeadLine;
     const scope = document.createElement("div");
     scope.className = "tree-rows";
@@ -156,6 +156,7 @@ function treeProblemsIn(C, resolveColour, tokenPx) {
     check(near(mark.left, first), "mark at the root ID");
     check(near(mark.top + mark.height / 2, box.top + band / 2), "mark on the first line");
     const toggle = head.querySelector("button.disc");
+    check(Boolean(toggle) === Boolean(section.querySelector('[role="tree"]')), "group disclosure");
     const glyph = toggle && getComputedStyle(toggle);
     check(!toggle || (glyph.fontSize === C.disclosureGlyph && glyph.fontFamily.includes("Mono")), "disclosure glyph " + C.disclosureGlyph + " mono");
     const link = head.querySelector(".workspace-open-project").getBoundingClientRect();
@@ -183,8 +184,12 @@ const tree = {
   rootsToggle: ["xpath=//*[@id='view']//button[contains(@class,'filter-chip') and (normalize-space()='Roots only' or normalize-space()='Top-level only')]", "#btn-task-roots"],
 };
 const timeline = { day: [".timeline-day-heading", ".tl-day-head"], row: [".timeline-event", ".tl-item"] };
+const TIMELINE_PAGE_SIZE = 50;
+const MOCK_TIMELINE_ROWS = Object.freeze({
+  timeline: 11, "timeline-logs": 12, "timeline-details": 12, "timeline-range": 12, "project-timeline": 7,
+});
 const pages = {
-  "empty-project": { empty: [".project-empty", ".empty-state"] },
+  "empty-project": { projectPath: project.projectPath, empty: [".project-empty", ".empty-state"] },
   "calm-unreadable": { error: [".queue .needs-read-errors", "#web-main .banner.error"], needsUnavailable: unavailable.needsUnavailable },
   "project-read-error": { error: [".needs-read-errors", "#web-main .banner.error"], needsUnavailable: unavailable.needsUnavailable },
   "project-unreadable": { callout: [".panel.project-callout", ".panel.project-callout"], actions: [".project-actions", ".project-actions"] },
@@ -311,6 +316,36 @@ function compareOverlay(name, live, mock) {
   return differences;
 }
 
+const bannerPages = new Set(["decisions-open", "decisions-answered", "decisions-matched",
+  "timeline", "timeline-logs", "timeline-details", "timeline-range"]);
+const BANNER_SENTENCE = " could not be read: permission denied opening /Users/alex/work/legacy-sync/.ori/ledger.db. " +
+  "Check the project folder and restore access, or restore the .ori folder and its ledger from a consistent backup, then retry. " +
+  "Its tasks and decisions are missing here.";
+
+// Different causes wrap differently. Measure the rows below the banner with the same sentence on both sides.
+function measureWithBanner(measure, sentence) {
+  const banners = document.querySelectorAll(".readerr:not(.readerr-toggle):not(.search-read-error)");
+  if (banners.length !== 1) throw new Error("Expected one read error banner");
+  const retries = banners[0].querySelectorAll("button");
+  if (retries.length !== 1 || retries[0].innerText !== "Retry" || !retries[0].checkVisibility() || retries[0].disabled)
+    throw new Error("Expected one Retry button");
+  const original = banners[0].firstElementChild;
+  if (!original || !original.firstElementChild)
+    return { ...measure(), bannerLabel: { missing: ".readerr > :first-child > :first-child" } };
+  const text = original.cloneNode(false), name = original.firstElementChild.cloneNode(false);
+  name.textContent = "legacy-sync";
+  text.append(name, document.createTextNode(sentence));
+  original.replaceWith(text);
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const bannerLines = new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+    return { ...measure(), bannerLines };
+  } finally {
+    text.replaceWith(original);
+  }
+}
+
 function measure(selectors, mock) {
   const root = document.querySelector(mock ? "#web-main" : "#view");
   const result = { scroll: mock ? root.scrollTop : scrollY };
@@ -333,11 +368,32 @@ function measure(selectors, mock) {
       x, y, width, height, right, bottom,
       scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight,
       clientWidth: element.clientWidth, clientHeight: element.clientHeight,
-      text: element.innerText.slice(0, 160), font: style.font, color: style.color, background: style.backgroundColor,
+      text: element.innerText, font: style.font, color: style.color, background: style.backgroundColor,
       border: style.borderBottom, leftRule: style.borderLeftWidth, gap: style.gap, padding: style.padding, weight: style.fontWeight, size: style.fontSize,
       selected: element.ariaSelected, pressed: element.ariaPressed, focused: element.matches(":focus"), hover: element.matches(":hover"),
       hit: element.contains(document.elementFromPoint(x + width / 2, y + height / 2)),
     };
+    if (name === "empty") {
+      const active = "#web-sidebar [data-open-proj].active";
+      const link = mock && document.querySelector(active);
+      if (mock && !link) result.empty = { missing: active };
+      else result.empty.opened = mock ? link.dataset.openProj : new URLSearchParams(location.search).get("project");
+    }
+    if (name === "day") {
+      const headings = [...root.querySelectorAll(selector)];
+      const groups = headings.map(heading => mock ? heading.nextElementSibling : heading.closest(".timeline-day"));
+      if (!groups.length || groups.includes(null)) {
+        result.day = { missing: mock ? ".tl-day-head + .panel" : ".timeline-day" };
+        continue;
+      }
+      result.day.groups = groups.map((group, index) => {
+        const rows = group.querySelectorAll(mock ? ":scope.panel > .tl-item" : ":scope > article.timeline-event");
+        return { text: headings[index].innerText, rows: rows.length };
+      });
+      result.day.older = [...root.querySelectorAll("button")].filter(button =>
+        button.dataset.focus === "timeline-load-older" || button.innerText === "Load older")
+        .map(button => button.innerText === "Load older" && button.matches(":enabled") && button.checkVisibility());
+    }
   }
   return result;
 }
@@ -350,7 +406,10 @@ export async function browseMetrics(evaluate, name, mock) {
     : pages[name];
   if (!page) return null;
   const head = name === "sheet" ? {} : { heading: ["#view h1", "#web-main h1"], stage: ["#view .page-head", "#web-main .page-head"] };
-  return evaluate("(" + measure + ")(" + JSON.stringify({ ...head, ...page }) + "," + mock + ")");
+  const expression = "(" + measure + ")(" + JSON.stringify({ ...head, ...page }) + "," + mock + ")";
+  return evaluate(bannerPages.has(name)
+    ? "(" + measureWithBanner + ")(() => " + expression + "," + JSON.stringify(BANNER_SENTENCE) + ")"
+    : expression);
 }
 
 const without = (metrics, missing) => Object.fromEntries(Object.entries(metrics).filter(([key]) => !missing.includes(key)));
@@ -360,7 +419,8 @@ export function compareBrowse(name, portalMetrics, mockMetrics, width) {
     Object.entries(metrics).filter(([, value]) => value?.missing !== undefined).map(([key]) => key)))];
   const absent = missing.map((element) => ({ element, missing: { portal: portalMetrics[element]?.missing ?? null, mock: mockMetrics[element]?.missing ?? null } }));
   const portal = without(portalMetrics, missing), mock = without(mockMetrics, missing);
-  return [...absent, ...compareMeasured(name, portal, mock, width), ...compareText(name, portal, mock)];
+  const dimensions = missing.length ? [] : compareMeasured(name, portal, mock, width);
+  return [...absent, ...dimensions, ...compareText(name, portal, mock)];
 }
 
 const RECORDS = "task, decision, event and file records, ids, titles and timestamps differ between the fixture and the mock data";
@@ -379,7 +439,7 @@ const RECORD_TEXT = Object.freeze([
   { element: "columns", reason: "the portal grid cells carry no whitespace between them in innerText; the words are identical" },
 ]);
 // Elements whose text holds counts taken from records; the words around the numbers are compared.
-const NUMBERED_TEXT = Object.freeze(new Set(["revision", "tab", "tabs", "active", "filters", "activeFilter", "metric", "day", "totals", "unavailable", "segments"]));
+const NUMBERED_TEXT = Object.freeze(new Set(["revision", "tab", "tabs", "active", "filters", "activeFilter", "metric", "totals", "unavailable", "segments"]));
 
 // Parts of a text that come from data, not from the interface words: the rest of the text is still compared.
 const TEXT_FILTERS = Object.freeze([
@@ -388,21 +448,53 @@ const TEXT_FILTERS = Object.freeze([
   { element: "list", pattern: / Remove a link…/, replacement: "", reason: "the item exists only for a task that has links; the fixture task and the mock task differ in links" },
   { element: "foot", pattern: / (?:Best match|Exact text|Pattern|Similar meaning)$/, replacement: " MODE", reason: "the label is asserted against the chosen mode in render-portal.mjs (modeLabel); the portal drives Pattern, the mock Best match" },
   { element: "form", pattern: /^Reopen \S+\?/, replacement: "Reopen ID?", reason: "the decision id is record data" },
-  { element: "callout", pattern: /(Cannot read the project: ).*$/, replacement: "$1CAUSE", reason: "the cause of the read error, with its path, comes from the fixture; the measured text is cut at 120 characters, so nothing after it is compared" },
+  { element: "callout", pattern: /(Cannot read the project: ).*$/, replacement: "$1CAUSE", reason: "the cause of the read error, with its path, comes from the fixture; the cause runs to the end of the callout" },
   { element: "foot", pattern: /Move \d+ tasks/, replacement: "Move N tasks", reason: "the number of selected tasks is fixture data" },
   { element: "head", pattern: / ✕$/, replacement: "", reason: "the mock draws its close control as a glyph; the portal draws an icon" },
 ]);
 
 function compareText(name, portal, mock) {
+  const differences = [];
   const excluded = (element) => RECORD_TEXT.some((entry) => entry.element === element && (entry.states?.test(name) ?? true));
-  const words = (element, text) => {
+  const words = (element, page) => {
+    let { text } = page[element];
+    if (element === "empty" && page.projectPath) {
+      const path = page.projectPath.text;
+      const parts = text.split(path);
+      if (!path || path !== page.empty.opened || parts.length !== 3 ||
+          !parts[0].endsWith("ori project import SNAPSHOT in ") || !parts[1].startsWith(";") ||
+          !parts[1].endsWith("Ori keeps this ledger in ") || !parts[2].startsWith("/.ori/.")) {
+        differences.push({ element, path, opened: page.empty.opened, text });
+      } else text = parts.join("PROJECT");
+    }
+    if (element === "day") {
+      const { groups, older } = page.day;
+      if (text !== groups[0].text) differences.push({ element, text, expected: groups[0].text });
+      const rows = groups.reduce((sum, group) => sum + group.rows, 0);
+      const expected = page === portal ? TIMELINE_PAGE_SIZE : MOCK_TIMELINE_ROWS[name];
+      if (rows !== expected || (page === portal ? older.length !== 1 || !older[0] : older.length !== 0))
+        differences.push({ element, rows, expected, older });
+      text = groups.map((group, index) => {
+        const partial = older.length > 0 && index === groups.length - 1;
+        const count = group.rows + (partial ? "+" : "") + (group.rows === 1 && !partial ? " event" : " events");
+        if (!group.rows || !group.text.endsWith("\n" + count)) {
+          differences.push({ element, text: group.text, expected: count });
+          return group.text;
+        }
+        return group.text.slice(0, -count.length);
+      }).join(" | ");
+    }
     const collapsed = TEXT_FILTERS.filter((filter) => filter.element === element)
       .reduce((value, { pattern, replacement }) => value.replace(pattern, replacement), text.replace(/\s+/g, " ").trim());
     return NUMBERED_TEXT.has(element) ? collapsed.replace(/\d+/g, "N") : collapsed;
   };
-  return Object.keys(portal).filter((element) => typeof portal[element]?.text === "string" && typeof mock[element]?.text === "string" &&
-    !excluded(element) && words(element, portal[element].text) !== words(element, mock[element].text))
-    .map((element) => ({ element, text: [portal[element].text, mock[element].text] }));
+  for (const element of Object.keys(portal)) {
+    if (typeof portal[element]?.text === "string" && typeof mock[element]?.text === "string" &&
+        !excluded(element) && words(element, portal) !== words(element, mock))
+      differences.push({ element, text: [portal, mock].map(page => element === "day"
+        ? page.day.groups.map(group => group.text).join("\n") : page[element].text.slice(0, 320)) });
+  }
+  return differences;
 }
 
 function compareMeasured(name, portal, mock, width) {
@@ -429,8 +521,6 @@ function compareMeasured(name, portal, mock, width) {
       }
       if (element === "row" && key === "height" && portal.directory) {
         actual -= (portal.directory.textLines - 1) * portal.directory.lineHeight;
-        // The mock keeps its counts beside the path from 820 up; on a phone it stacks them below, as the portal does.
-        if (width >= TABLET_VIEWPORT_WIDTH && portal.totals.y >= portal.directory.bottom) actual -= portal.totals.bottom - portal.directory.bottom;
       }
       const expected = mock[element][key];
       if (typeof actual === "number" ? Math.abs(actual - expected) > 1 : actual !== expected) {
@@ -439,6 +529,8 @@ function compareMeasured(name, portal, mock, width) {
     }
   }
   if (portal.scroll || mock.scroll) differences.push({ key: "scroll", actual: portal.scroll, expected: mock.scroll });
+  if (bannerPages.has(name) && (!(portal.bannerLines > 0) || portal.bannerLines !== mock.bannerLines))
+    differences.push({ key: "bannerLines", actual: portal.bannerLines, expected: mock.bannerLines });
   if (portal.stage) {
     compare("stage", "x", "y", "right");
     compare("heading", "x", "y", "size", "weight", "color");

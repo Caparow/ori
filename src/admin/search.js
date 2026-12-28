@@ -1,5 +1,8 @@
-import { routeTags, tagPicker, button, CURSOR_STALE, dialogHead, el, flowMark, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, plural, STALE_RESTARTS, statusChip, taskFlow, WORK_TAB } from "/admin/dom.js";
+import { routeTags, tagPicker } from "/admin/tags.js";
+import { button, dialogHead, el, flowMark, ico, INPUT_DEBOUNCE_MS, inputWithClear, operationError, plural, revealFocus, statusChip, taskFlow, WORK_TAB } from "/admin/dom.js";
+import { CURSOR_STALE, STALE_RESTARTS } from "/admin/paging.js";
 
+export const SEARCH_KEYS = Object.freeze(["search", "sscope", "mode", "stype", "sstatus", "sfield", "stag", "sclosed"]);
 const MODES = Object.freeze({
   ranked: "Best match", exact: "Exact text", regex: "Pattern", semantic: "Similar meaning",
 });
@@ -21,7 +24,6 @@ const QUERY = "search_query";
 const FILE = "file";
 const DECISION = "decision";
 const KBD = "kbd";
-const TASK_SHOW = "task_show";
 const UNAVAILABLE = "unavailable";
 const PAGE_SIZE = 20;
 const SNIPPET_LIMIT = 3;
@@ -32,7 +34,7 @@ const OPEN_NEW_TAB = "(opens in a new tab)";
 const PHONE_QUERY = "(max-width: 760px)";
 const PLACEHOLDER = "Search tasks, decisions, notes, logs and stored files";
 const PHONE_PLACEHOLDER = "Search tasks, notes, logs, files";
-const MANAGED_STORAGE_KEY = /^storage\/[0-9a-f]{64}\//;
+const STORED = "stored";
 
 const CLOSED = Object.freeze({ hidden: "Hide closed", shown: "Show closed", archived: "Show archived" });
 const SUGGESTION_LIMIT = 5;
@@ -122,7 +124,7 @@ function markedSnippet(root, hit) {
 }
 
 function snippets(root, hits, task) {
-  let visible = hits.filter((hit) => hit.field !== "location" || !MANAGED_STORAGE_KEY.test(hit.location));
+  let visible = hits.filter((hit) => hit.field !== "location" || hit.source !== STORED);
   if (!task) {
     const hasOther = visible.some((hit) => hit.field !== "name" && hit.field !== "filename");
     const seenNames = new Set();
@@ -146,7 +148,7 @@ function snippets(root, hits, task) {
   return parts;
 }
 
-function fileResult(ui, root, hits) {
+function fileResult(ui, root, hits, scope) {
   const hit = hits[0];
   const { project, artifact, task_id } = hit;
   const href = resultHref(ui, "files", { kind: "artifact", project, name: artifact, task: task_id });
@@ -156,11 +158,12 @@ function fileResult(ui, root, hits) {
   },
   el("span", { class: "search-hit-title" },
     el("span", { class: "search-file-kind", "aria-hidden": "true" },
-      hit.location && !MANAGED_STORAGE_KEY.test(hit.location) ? "Linked" : "Stored"),
+      hit.source === STORED ? "Stored" : "Linked"),
     el("span", { class: "id" }, artifact), hit.revision ? el("span", { class: "id" }, "r", hit.revision) : null),
   linkEnd(null),
   el("span", { class: "search-where" }, task_id === null
-    ? "Project file in " + ui.projects.name(project) : "File on " + task_id),
+    ? "Project file in " + ui.projects.name(project)
+    : "File on " + task_id + (scope === ALL ? " · " + ui.projects.name(project) : "")),
   snippets(root, hits, false));
 }
 
@@ -168,8 +171,16 @@ function taskFlowMark(ui, hits, decision) {
   return decision ? null : flowMark(ui.vocabulary.flows, taskFlow(hits[0]));
 }
 
-function taskResult(ui, root, group, ancestors) {
-  const { project, task_id, task_title, task_status, task_type, task_archived } = group.task;
+function taskPath(ui, { project, ancestors, ancestors_omitted }) {
+  if (!ancestors) return null;
+  const path = [ui.projects.name(project)];
+  if (ancestors_omitted) path.push("… " + ancestors_omitted + plural(ancestors_omitted, " level", " levels"));
+  path.push(...ancestors.map(({ title }) => title));
+  return el("span", { class: "search-where" }, path.join(" / "));
+}
+
+function taskResult(ui, root, group) {
+  const { project, task_id, task_title, task_status, task_disposition, task_type, task_archived } = group.task;
   const decision = task_type === DECISION;
   const dialog = decision ? { kind: DECISION, project, id: task_id }
     : { kind: "task", project, id: task_id, tab: group.hits[0].field === LOG_TAB ? LOG_TAB : WORK_TAB };
@@ -178,8 +189,8 @@ function taskResult(ui, root, group, ancestors) {
     el("a", { class: "search-hit", href, target: "_blank", rel: "noopener", "data-focus": href },
       el("span", { class: "search-hit-title" }, el("span", { class: "id" }, task_id), taskFlowMark(ui, group.hits, decision), task_title),
       linkEnd(task_archived ? el("span", { class: "chip chip-archived" }, "Archived")
-        : statusChip(ui.vocabulary, { status: task_status, type: task_type, resolution: null })),
-      el("span", { class: "search-where" }, [ui.projects.name(project), ...ancestors].join(" / ")),
+        : statusChip(ui.vocabulary, { status: task_status, type: task_type, resolution: null, disposition: task_disposition })),
+      taskPath(ui, group.task),
       snippets(root, group.hits, true)),
     );
 }
@@ -188,7 +199,7 @@ function groupHits(items) {
   const tasks = new Map();
   const files = new Map();
   for (const hit of items) {
-    if (hit.artifact !== null) {
+    if (hit.source !== null) {
       const key = JSON.stringify([hit.project, hit.task_id, hit.artifact]);
       if (!files.has(key)) files.set(key, []);
       files.get(key).push(hit);
@@ -199,21 +210,6 @@ function groupHits(items) {
     }
   }
   return { tasks, files };
-}
-
-async function taskPath(ui, hit) {
-  try {
-    const task = await ui.api.call(TASK_SHOW, { project: hit.project, task: hit.task_id });
-    return [
-      ...(task.ancestors_omitted > 0
-        ? ["… " + task.ancestors_omitted + plural(task.ancestors_omitted, " level", " levels")]
-        : []),
-      ...task.ancestors.map(({ title }) => title),
-    ];
-  } catch (error) {
-    if (!ui.api.isNotFound(error)) throw error;
-    return [];
-  }
 }
 
 function coverageNotices(ui, coverage, unavailable) {
@@ -239,7 +235,6 @@ export function openSearch(ui, host, params) {
   let semanticHelp = null;
   let settings = null;
   let items = new Map();
-  let paths = new Map();
   let coverage = [];
   let unavailableSources = 0;
   let cursor = null;
@@ -279,7 +274,7 @@ export function openSearch(ui, host, params) {
   const foot = el("div", { class: "search-footer" },
     el("span", {}, "↗ Results open in a new tab"),
     el("span", {}, "↑ ↓ navigate · ↵ open · Esc close"), engine);
-  root.append(bar, el("div", { class: "search-filters" }, controls, facetPanel, notices), results, foot);
+  root.append(bar, el("div", { class: "search-filters", onFocusIn: revealFocus }, controls, facetPanel, notices), results, foot);
   drawControls();
   drawResults();
   host.show(root, { size: SEARCH });
@@ -328,7 +323,7 @@ export function openSearch(ui, host, params) {
         : el("div", { class: "seg", role: "group", "aria-label": "Scope" },
           scopeButton(PROJECT, "In " + ui.projects.name(state.project)),
           scopeButton(ALL, "All projects"));
-      const semanticOff = settings?.semantic_search === false;
+      const semanticOff = settings !== null && !settings.semantic_search;
       const showFix = semanticOff && (semanticHelp ?? state.mode === SEMANTIC);
       const modes = el("div", { class: "seg search-modes", role: "group", "aria-label": "Match" },
         Object.entries(MODES).map(([key, label]) => {
@@ -395,7 +390,7 @@ export function openSearch(ui, host, params) {
         if (openTags?.key === key) {
           openTags.picker.update(selected);
         } else {
-          const picker = tagPicker(ui, scope, selected, tags => change({ stag: tags.join(",") }, false), true);
+          const picker = tagPicker({ api: ui.api }, scope, selected, tags => change({ stag: tags.join(",") }, false), true);
           openTags = { key, picker };
           facetPanel.replaceChildren(picker.el);
         }
@@ -450,9 +445,9 @@ export function openSearch(ui, host, params) {
           })));
         return;
       }
-      const groups = [...tasks].map(([key, group]) => taskResult(ui, root, group, paths.get(key)));
+      const groups = [...tasks.values()].map(group => taskResult(ui, root, group));
       const projectFiles = files.size ? el("section", { class: "search-project-files", "aria-label": "Stored and linked files" },
-        el("h3", { class: "search-heading" }, "Stored & linked files · ", files.size), [...files.values()].map((hits) => fileResult(ui, root, hits))) : null;
+        el("h3", { class: "search-heading" }, "Stored & linked files · ", files.size), [...files.values()].map((hits) => fileResult(ui, root, hits, state.scope))) : null;
       const paging = stale
         ? el("div", { class: "search-partial search-stale", role: "status" },
           el("span", {}, "The results changed while you were paging."),
@@ -462,7 +457,7 @@ export function openSearch(ui, host, params) {
             class: "btn small", "aria-disabled": String(loading),
           }))
         : items.size && !failure ? el("p", { class: "search-end" }, "No more results.") : null;
-      const disabled = state.mode === SEMANTIC && settings?.semantic_search === false;
+      const disabled = state.mode === SEMANTIC && settings !== null && !settings.semantic_search;
       const empty = !items.size && failure === null && cursor === null && !disabled;
       results.replaceChildren(...[
         failure === null ? null : operationError("Ori could not search.", failure),
@@ -494,11 +489,6 @@ export function openSearch(ui, host, params) {
     try {
       const page = await request(queryArgs(state), next);
       if (!isCurrent()) return;
-      const incoming = groupHits(page.items);
-      const missing = [...incoming.tasks].filter(([key]) => !paths.has(key));
-      const resolved = await Promise.all(missing.map(async ([key, group]) => [key, await taskPath(ui, group.task)]));
-      if (!isCurrent()) return;
-      for (const [key, path] of resolved) paths.set(key, path);
       for (const hit of page.items) items.set(hit.hit, hit);
       coverage = page.coverage;
       unavailableSources = page.unavailable_count;
@@ -525,7 +515,6 @@ export function openSearch(ui, host, params) {
   function restart(debounce) {
     cancel();
     items = new Map();
-    paths = new Map();
     coverage = [];
     unavailableSources = 0;
     cursor = null;
@@ -533,7 +522,7 @@ export function openSearch(ui, host, params) {
     failure = null;
     loading = false;
     results.scrollTop = 0;
-    if (debounce && state.query.trim() && !(state.mode === SEMANTIC && settings?.semantic_search === false)) {
+    if (debounce && state.query.trim() && !(state.mode === SEMANTIC && settings !== null && !settings.semantic_search)) {
       timer = win.setTimeout(() => {
         timer = null;
         load(null);
@@ -561,7 +550,7 @@ export function openSearch(ui, host, params) {
       return true;
     },
     async refresh(change) {
-      const current = await ui.api.settings();
+      const current = settings === null ? await ui.api.settings() : change.overview.settings;
       if (!change.canApply()) return;
       const changed = settings === null || current.semantic_search !== settings.semantic_search ||
         current.semantic_fix !== settings.semantic_fix;

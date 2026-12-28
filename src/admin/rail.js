@@ -2,12 +2,11 @@ import { arrangeChildren, budgetSummary, el, flowPill, VIEW_TITLES } from "/admi
 import { recentList } from "/admin/timeline.js";
 
 const RECENT_LIMIT = 6;
-const CLOSED = "closed";
 
 export function mountRail(ui, project) {
   const rail = el("aside", { class: "rail" });
   const viewport = rail.ownerDocument.documentElement;
-  const size = new ResizeObserver(() => {
+  const size = new rail.ownerDocument.defaultView.ResizeObserver(() => {
     const offset = parseFloat(rail.ownerDocument.defaultView.getComputedStyle(rail).top);
     rail.toggleAttribute("data-tall", rail.offsetHeight + offset > viewport.clientHeight);
   });
@@ -22,7 +21,7 @@ export function mountRail(ui, project) {
 
 function renderRail(ui, rail, project, status, flows) {
   const scoped = project !== null;
-  const active = flows.filter((row) => row.state !== CLOSED && (!scoped || row.project === project));
+  const active = flows.filter((row) => !scoped || row.project === project);
   const link = (view, label) => {
     const local = scoped && view === "timeline";
     const route = ui.router.page(local ? "project" : view, local ? project : null, local ? view : null, {});

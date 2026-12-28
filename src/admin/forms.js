@@ -1,5 +1,7 @@
 // Forms opened in the modal host.
-import { parseTagList, formatTagPill, ACTIVE_STATES, actor, arrangeChildren, bindSubmitShortcut, button, copyText, plural, dialogHead, el, operationError, OWNER_AUTHOR, readContinuation, readPages, statusChip, submissionKey } from "/admin/dom.js";
+import { parseTagList, formatTagPill } from "/admin/tags.js";
+import { bindShortcut, blockShortcuts, listKeys, ACTIVE_STATES, actor, arrangeChildren, bindSubmitShortcut, button, copyText, plural, dialogHead, el, operationError, OWNER_AUTHOR, revealFocus, statusChip, submissionKey } from "/admin/dom.js";
+import { completeFields, readPages } from "/admin/paging.js";
 
 /** Every form kind of plan 2.1 "Dialogs and flows"; the router accepts form= only from this list. */
 export const FORM_KINDS = Object.freeze(["register", "new-task", "subtask", "edit", "move", "archive", "link",
@@ -26,7 +28,7 @@ function frame(ui, kind, title, body, submit) {
   const close = () => ui.dialogs.close();
   const form = el("form", { "data-form": kind, class: "dlg-frame", novalidate: true },
     dialogHead(title, null, close),
-    el("div", { class: "dlg-body" }, body),
+    el("div", { class: "dlg-body", onFocusIn: revealFocus }, body),
     el("div", { class: "dlg-foot" },
       button("Cancel", close, "btn"),
       submit));
@@ -49,7 +51,7 @@ function register(ui, host, context) {
     key.value = key.value.toUpperCase();
     key.setSelectionRange(caret, caret);
   });
-  const submit = el("button", { type: "submit", class: "btn you" }, "Register");
+  const submit = el("button", { type: "submit", class: "btn you", "data-write": true }, "Register");
   const form = frame(ui, "register", "Register project", [
     errors,
     el("div", { class: "form-grid" },
@@ -64,7 +66,7 @@ function register(ui, host, context) {
   return new Promise((resolve) => {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (form.getAttribute("aria-busy") === "true") return;
+      if (submit.disabled || form.getAttribute("aria-busy") === "true") return;
       const unlock = lockFields(form, submit);
       const args = { project: path.value.trim() };
       if (key.value.trim()) args.key = key.value.trim();
@@ -82,7 +84,7 @@ function register(ui, host, context) {
       resolve(result);
       await ui.dialogs.close();
       ui.toast("Registered " + result.project + ".");
-      await ui.live.refresh();
+      if (!await ui.live.refresh() || !ui.projects.all().includes(result.project)) return;
       ui.router.go(ui.router.projectPage(result.project), { replace: false });
     });
   });
@@ -96,7 +98,7 @@ const CONFLICT = "conflict";
 const TASK_TYPES = Object.freeze(["task", "milestone", "pull_request", "sub_task", "defect", "backlog_item", "decision"]);
 const FINDING_TYPES = Object.freeze(["defect", "backlog_item"]);
 const NULLABLE_FIELDS = Object.freeze(["next", "assignee", "position", "pr_url"]);
-const RELATIONS = Object.freeze({ block: "Blocks", duplicate: "Duplicates", relate: "Relates to" });
+const RELATION_KEYS = Object.freeze(["block", "duplicate", "relate"]);
 
 function field(label, input, wide) {
   return el("label", { class: wide ? "field wide" : "field" }, el("span", {}, label), input);
@@ -124,14 +126,8 @@ function formData(form) {
 
 async function readEditable(ui, scope) {
   const task = await ui.api.call(TASK_SHOW, scope);
-  for (const part of task.continuations) {
-    const name = part.field.slice(1);
-    if (!["title", "desc", "options", "next", "assignee", "acceptance", "evidence", "position", "working_revision", "pr_url"].includes(name)
-        && part.field !== "/finding/evidence") continue;
-    const extra = await readContinuation(ui.api, scope, part.cursor);
-    const key = part.field === "/finding/evidence" ? "evidence" : name;
-    task[key] = part.encoding === "json" ? JSON.parse(extra) : task[key] + extra;
-  }
+  await completeFields(ui.api, scope, task, ["/title", "/desc", "/options", "/next", "/assignee", "/acceptance", "/evidence",
+    "/position", "/working_revision", "/pr_url"]);
   return task;
 }
 
@@ -163,7 +159,7 @@ function tagEditor(ui, project, selector = null) {
     const pending = input.value;
     populate(committed.filter(value => value !== tag));
     input.value = pending;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new input.ownerDocument.defaultView.Event("input", { bubbles: true }));
     input.focus();
   }
   function commit() {
@@ -290,7 +286,8 @@ function edit(ui, scope, task) {
       tags.el,
       field("Acceptance", input("acceptance", "How we know it is done"), true),
       finding ? [
-        field("Severity", select("severity", [["", "Unspecified"], ...["low", "medium", "high", "critical"].map((key) => [key, key[0].toUpperCase() + key.slice(1)])]), false),
+        field("Severity", select("severity", [["", "Unspecified"],
+          ...ui.vocabulary.findingSeverities.map((key) => [key, key[0].toUpperCase() + key.slice(1)])]), false),
         field("Blocks its parent", select("blocking", [["true", "Yes"], ["false", "No"]]), false),
         field("Evidence", input("evidence", null), true),
       ] : null,
@@ -380,7 +377,8 @@ function edit(ui, scope, task) {
                 title.focus();
                 ui.toast("Loaded the saved version. Your draft was discarded.");
               }, "btn small"),
-              button("Save mine (Ctrl+O)", () => { useMine = true; form.requestSubmit(); }, "btn small you"))));
+              el("button", { type: "button", class: "btn small you", "data-write": true,
+                onClick: () => { useMine = true; form.requestSubmit(); } }, "Save mine (Ctrl+O)"))));
           conflict.querySelector("button").focus();
           return { cancelled: true };
         }
@@ -456,16 +454,14 @@ async function move(ui, scope, task) {
 }
 
 async function archive(ui, scope, task) {
-  const [members, passes, flows] = await Promise.all([
+  const [members, passes] = await Promise.all([
     branch(ui, scope),
     ui.api.call("flow_pass_assert_idle", scope).then(() => null, (error) => {
       if (!ui.api.isError(error, "open_passes")) throw error;
       return error.detail;
     }),
-    readPages(ui.api, "flow_list", { project: scope.project }),
   ]);
-  const ids = new Set(members.map((row) => row.id));
-  const open = flows.filter((flow) => flow.state !== "closed" && ids.has(flow.task_id));
+  const open = members.filter(row => row.flow_state !== null && row.flow_state !== "closed");
   const blocked = passes !== null || open.length !== 0;
   const dispositions = select("archive_disposition",
     ui.vocabulary.archiveDispositions.map((value) => [value, value[0].toUpperCase() + value.slice(1)]));
@@ -478,7 +474,7 @@ async function archive(ui, scope, task) {
           passes.passes.map((pass) => pass.key + " on " + pass.task_id).join(", "),
           passes.total > passes.passes.length ? " and the other passes" : null, " before archiving."),
         open.length ? el("div", {}, el("b", {}, "Flows in this branch are not closed:"), " ",
-          open.map((flow) => flow.task_id + " (" + flow.state + ")").join(", "),
+          open.map((row) => row.id + " (" + row.flow_state + ")").join(", "),
           ". The agents running them close them over MCP or the CLI.") : null) :
         el("p", { class: "form-note form-intro" }, "No passes in progress and no open flows in this branch."),
       el("div", { class: "form-grid" }, field("Archive disposition", dispositions, true),
@@ -493,15 +489,14 @@ async function archive(ui, scope, task) {
   };
 }
 
-async function restore(ui, scope, task) {
-  const [members, { items: [archived] }] = await Promise.all([
-    branch(ui, scope), ui.api.call("timeline", { ...scope, event: ["archive"], limit: 1 }),
-  ]);
+function restore(ui, scope, task) {
+  const { archive: archived, branch_counts: { tasks } } = task;
+  if (!archived) throw ui.api.notFound("Only archived roots can be restored.");
   return {
     title: "Restore " + task.id, submit: "Restore branch", refusal: "Ori did not restore " + task.id + ".",
     body: [
-      el("p", { class: "form-intro" }, task.title + descendants(members.length - 1) +
-        plural(members.length, " returns to active views. ", " return to active views. "),
+      el("p", { class: "form-intro" }, task.title + descendants(tasks - 1) +
+        plural(tasks, " returns to active views. ", " return to active views. "),
         task.id + " goes back to ", statusChip(ui.vocabulary, { status: archived.previous_status, type: task.type }, { fit: true }),
         ", the status it had when it was archived as " + archived.disposition + ". The archive stays in the history."),
       field("Reason (optional, recorded in history)", el("textarea", { name: "reason", rows: 2 }), false),
@@ -523,11 +518,12 @@ export function composer(ui, operation, refusal, onSuccess) {
   let submit;
   const write = async (event, args) => {
     event.preventDefault();
-    if (form.getAttribute("aria-busy") === "true") return;
+    if (submit.disabled || form.getAttribute("aria-busy") === "true") return;
     const unlock = lockFields(form, submit);
     errors.replaceChildren();
+    let receipt;
     try {
-      await ui.api.call(operation, { ...args, author: OWNER_AUTHOR,
+      receipt = await ui.api.call(operation, { ...args, author: OWNER_AUTHOR,
         request_key: key.forRequest(operation, args) });
     } catch (error) {
       if (!ui.api.isError(error, null)) throw error;
@@ -536,10 +532,10 @@ export function composer(ui, operation, refusal, onSuccess) {
     } finally {
       unlock();
     }
-    if (!form.isConnected) return;
+    if (!draft.retained()) return;
     key.clear();
     draft.clear();
-    onSuccess();
+    onSuccess(receipt);
   };
   return {
     form, draft,
@@ -554,34 +550,49 @@ export function composer(ui, operation, refusal, onSuccess) {
   };
 }
 
-function relationOf(id, edge) {
+function relationOf(relations, id, edge) {
   if (edge.target === id && edge.relation === "block") return "Blocked by";
   if (edge.target === id && edge.relation === "duplicate") return "Duplicated by";
-  return RELATIONS[edge.relation];
+  return relations[edge.relation];
 }
 
-export async function readLinks(ui, scope) {
-  const edges = await readPages(ui.api, "task_links", scope);
-  const peers = new Map();
-  return Promise.all(edges.map(async (edge) => {
-    const task = edge.source === scope.task ? edge.target : edge.source;
-    if (!peers.has(task)) peers.set(task, ui.api.call(TASK_SHOW, { project: scope.project, task }));
-    return { edge, peer: await peers.get(task) };
-  }));
+export function readLinks(ui, scope) {
+  return readPages(ui.api, "task_links", scope);
 }
 
-export function linkSection(ui, ref, add) {
+export function linkKey(project, edge) {
+  return JSON.stringify([project, edge.source, edge.relation, edge.target]);
+}
+
+export function linkSection(ui, ref, add, blocked, onUnlink) {
   const count = el("small", {});
-  const heading = el("h3", { tabindex: "-1" }, "Links", count);
+  const heading = el("h3", { tabindex: "-1", "data-focus": "links-heading" }, "Links", count);
   const items = el("ul", { class: "task-links", "data-list": "edges" });
   const root = el("section", { class: "task-section", "data-links": true }, el("div", { class: "task-section-head" }, heading, add), items);
+  listKeys(items, ".link-btn", "li");
+  bindShortcut(root, "x", () => {});
   let readOnly;
   let confirming = null;
+  const busy = () => confirming !== null && confirming.form.getAttribute("aria-busy") === "true";
+
+  function removed(key, links, locked) {
+    if (confirming !== null) {
+      if (confirming.row.dataset.edge !== key) {
+        confirming.pending = { links, locked };
+        [...items.children].find(row => row.dataset.edge === key)?.remove();
+        count.textContent = items.childElementCount;
+        return;
+      }
+      confirming.draft.discard();
+      confirming = null;
+    }
+    paint(links, locked);
+  }
 
   function linkRow({ edge, peer }) {
-    const relation = relationOf(ref.id, edge);
-    const open = () => peer.type === "decision" ? ui.dialogs.openDecision({ project: ref.project, id: peer.id }) : ui.dialogs.openTask({ project: ref.project, id: peer.id });
-    const key = JSON.stringify([ref.project, edge.source, edge.relation, edge.target]);
+    const relation = relationOf(ui.vocabulary.relations, ref.id, edge);
+    const open = () => ui.dialogs.openTask({ project: ref.project, id: peer.id, type: peer.type });
+    const key = linkKey(ref.project, edge);
     const row = el("li", { "data-task-id": peer.id, "data-edge": key },
       el("span", { class: "task-relation" }, relation),
       button([el("span", { class: "id" }, peer.id), " ", peer.title], open, "link-btn"),
@@ -589,57 +600,78 @@ export function linkSection(ui, ref, add) {
     row.querySelector("button").dataset.focus = "peer:" + key;
     if (readOnly || peer.archived || peer.ancestor_historical) return row;
     const remove = button("Remove", () => {
+      if (blocked() || busy()) return;
       if (confirming !== null) confirming.cancel();
-      const controls = [...row.children];
+      // Cancelling another prompt can apply a newer page and replace this row.
+      const target = row.isConnected ? row : [...items.children].find(item => item.dataset.edge === key);
+      const removeButton = target?.querySelector(".task-remove");
+      if (!removeButton) return;
+      const controls = [...target.children];
       const removeText = relation.toLowerCase() + " " + peer.id;
-      const panel = composer(ui, "task_unlink", "Ori did not remove the link from " + ref.id + ".", () => {
+      const panel = composer(ui, "task_unlink", "Ori did not remove the link from " + ref.id + ".", receipt => {
         confirming = null;
-        row.remove();
+        onUnlink(receipt);
         heading.focus();
         ui.toast("Removed the link " + removeText + " from " + ref.id + ".");
       });
       const cancel = () => {
         panel.draft.discard();
-        row.replaceChildren(...controls);
+        target.replaceChildren(...controls);
+        removeButton.focus();
+        const { pending } = confirming;
         confirming = null;
-        remove.focus();
+        if (pending !== null) paint(pending.links, pending.locked);
       };
-      confirming = { cancel };
-      const submit = el("button", { type: "submit", class: "btn small danger" }, "Remove link");
+      confirming = { cancel, form: panel.form, draft: panel.draft, row: target, pending: null };
+      const submit = el("button", { type: "submit", class: "btn small danger", "data-write": true,
+        "data-return-focus": heading.dataset.focus }, "Remove link");
       panel.form.dataset.unlinkPanel = "";
+      panel.form.addEventListener("keydown", blockShortcuts);
       const cancelButton = button("Cancel", cancel, "btn small");
       cancelButton.dataset.panelCancel = "";
       panel.form.append(el("span", {}, "Remove the link ", el("b", {}, relation.toLowerCase() + " " + peer.id),
         "? " + peer.id + " itself is not changed."),
       cancelButton, submit);
-      panel.connect(submit, () => ({ project: ref.project, task: edge.source, relation: edge.relation, targets: [edge.target] }));
-      row.replaceChildren(panel.form);
-      panel.form.dispatchEvent(new row.ownerDocument.defaultView.Event("input", { bubbles: true }));
+      panel.connect(submit, () => blocked() ? null :
+        { project: ref.project, task: edge.source, relation: edge.relation, targets: [edge.target] });
+      target.replaceChildren(panel.form);
+      panel.form.dispatchEvent(new target.ownerDocument.defaultView.Event("input", { bubbles: true }));
       panel.form.querySelector("button").focus();
     }, "task-remove");
     remove.dataset.focus = "remove:" + key;
     remove.dataset.write = "true";
     remove.setAttribute("aria-label", "Remove link " + relation.toLowerCase() + " " + peer.id);
+    bindShortcut(row, "x", () => remove.click());
     row.append(remove);
     return row;
   }
 
-  return { root, paint(links, locked) {
-    if (confirming !== null) return;
+  function paint(links, locked) {
+    if (confirming !== null) {
+      confirming.pending = { links, locked };
+      return;
+    }
     readOnly = locked;
     if (add) add.hidden = locked;
     root.hidden = !links.length && (!add || locked);
     count.textContent = links.length;
     const focused = items.contains(root.ownerDocument.activeElement);
-    arrangeChildren(items, links.map(linkRow));
+    const previous = new Map([...items.children].map(row => [row.dataset.edge, row]));
+    arrangeChildren(items, links.map(link => {
+      const row = linkRow(link);
+      const old = previous.get(row.dataset.edge);
+      return old?.isEqualNode(row) ? old : row;
+    }));
     if (focused && !items.contains(root.ownerDocument.activeElement)) heading.focus();
-  } };
+  }
+  return { root, paint, busy, removed };
 }
 
-function link(scope, task) {
+function link(ui, scope, task) {
+  const relations = RELATION_KEYS.map((key) => [key, ui.vocabulary.relations[key]]);
   return {
     title: "Link " + task.id, submit: "Add link", refusal: "Ori did not link " + task.id + ".",
-    body: el("div", { class: "form-grid" }, field("Relation", select("relation", Object.entries(RELATIONS)), false),
+    body: el("div", { class: "form-grid" }, field("Relation", select("relation", relations), false),
       field("Target tasks", el("input", { name: "targets", required: true, placeholder: "BCN-M-3, BCN-T-1" }), false)),
     save(data, write) {
       return write("task_link", { ...scope, relation: data.get("relation"), targets: data.get("targets").split(/[\s,]+/).filter(Boolean) });
@@ -655,13 +687,13 @@ async function unlink(ui, scope, task) {
     body: el("fieldset", { class: "form-choices" }, el("legend", {}, "Link to remove"),
       links.length ? links.map(({ edge, peer }, i) => el("label", {},
         el("input", { type: "radio", name: "link", value: i, checked: i === 0 }),
-        el("span", { class: "muted" }, relationOf(task.id, edge)),
+        el("span", { class: "muted" }, relationOf(ui.vocabulary.relations, task.id, edge)),
         el("span", { class: "id" }, peer.id), peer.title)) : el("p", { class: "muted" }, "No links.")),
     async save(data, write) {
-      const { edge } = links[Number(data.get("link"))];
-      const peer = edge.source === task.id ? edge.target : edge.source;
+      const { edge, peer } = links[Number(data.get("link"))];
       const result = await write("task_unlink", { project: scope.project, task: edge.source, relation: edge.relation, targets: [edge.target] });
-      return { result, toast: "Removed the link " + relationOf(task.id, edge).toLowerCase() + " " + peer + " from " + task.id + "." };
+      const relation = relationOf(ui.vocabulary.relations, task.id, edge);
+      return { result, toast: "Removed the link " + relation.toLowerCase() + " " + peer.id + " from " + task.id + "." };
     },
   };
 }
@@ -687,9 +719,7 @@ function moveResult(ui, form, result, { to, members }) {
   };
   const open = async (row) => {
     if (!await done()) return;
-    const ref = { project: to, id: row.destination_id };
-    if (sources.get(row.source_id).type === "decision") ui.dialogs.openDecision(ref);
-    else ui.dialogs.openTask(ref);
+    ui.dialogs.openTask({ project: to, id: row.destination_id, type: sources.get(row.source_id).type });
   };
   form.replaceChildren(heading, el("div", { class: "dlg-body" },
     el("p", { class: "form-intro muted" }, "Every moved task has a new ID in " + name +
@@ -711,7 +741,7 @@ async function taskForm(ui, host, kind, context) {
   try {
     if (context.task === null && kind !== "new-task") throw ui.api.notFound("Open a task to use this form.");
     const task = context.task === null ? null : kind === "edit" ? await readEditable(ui, scope) : await ui.api.call(TASK_SHOW, scope);
-    if (task?.type === "decision" && (kind === "archive" || kind === "restore" || kind === "edit" && task.resolution === "answered")) {
+    if (task !== null && task.type === "decision" && (kind === "archive" || kind === "restore" || kind === "edit" && task.resolution === "answered")) {
       throw ui.api.notFound("This form is not available for decisions.");
     }
     switch (kind) {
@@ -720,8 +750,8 @@ async function taskForm(ui, host, kind, context) {
       case "edit": spec = edit(ui, scope, task); break;
       case "move": spec = await move(ui, scope, task); break;
       case "archive": spec = await archive(ui, scope, task); break;
-      case "restore": spec = await restore(ui, scope, task); break;
-      case "link": spec = link(scope, task); break;
+      case "restore": spec = restore(ui, scope, task); break;
+      case "link": spec = link(ui, scope, task); break;
       case "unlink": spec = await unlink(ui, scope, task); break;
       default: throw new RangeError("Unknown task form: " + kind);
     }
@@ -733,7 +763,7 @@ async function taskForm(ui, host, kind, context) {
   }
   const errors = el("div", { class: "form-errors" });
   const submit = el("button", { type: "submit", class: "btn " + (spec.danger ? "danger" : "you"),
-    disabled: spec.disabled }, spec.submit);
+    "data-write": true, disabled: spec.disabled }, spec.submit);
   const form = frame(ui, kind, spec.title, [errors, spec.body], submit);
   if (kind === "edit") form.addEventListener("keydown", (event) => {
     if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat || event.isComposing) return;
@@ -766,11 +796,17 @@ async function taskForm(ui, host, kind, context) {
       } catch (error) {
         if (!ui.api.isError(error, null)) throw error;
         if (form.isConnected) errors.replaceChildren(operationError(spec.refusal, error));
+        else if (kind === "unlink") resolve({ dismissed: true, receipt: null,
+          notice: spec.refusal + " " + error.message + (error.fix ? " " + error.fix : "") });
         return;
       } finally {
         unlock();
       }
-      if (outcome.cancelled || !form.isConnected) return;
+      if (outcome.cancelled) return;
+      if (!form.isConnected) {
+        if (kind === "unlink") resolve({ dismissed: true, receipt: outcome.result, notice: outcome.toast });
+        return;
+      }
       completed = true;
       draft.clear();
       const result = outcome.result ?? outcome;

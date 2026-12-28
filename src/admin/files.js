@@ -1,5 +1,6 @@
 // Read-only file lists and artifact details.
-import { actor, ancestorPath, button, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, readPages, relativeTime, zoneLabel } from "/admin/dom.js";
+import { bindShortcut, listKeys, actor, ancestorPath, button, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, relativeTime, zoneLabel } from "/admin/dom.js";
+import { CURSOR_STALE, readLeadingPages, readPages } from "/admin/paging.js";
 
 const HASH_DIGITS = 8;
 
@@ -7,11 +8,11 @@ const LIST = "artifact_list";
 const SHOW = "artifact_show";
 const READ_ONLY = "Files are read-only here. Agents store and link files over MCP or the CLI.";
 const WEB_LINK = /^(https?|ftp|mailto):/i;
-const PREVIEW_BYTES = 65536;
 const MARKDOWN = /\.(md|markdown)$/i;
 const TEXT = /\.(txt|text|csv|tsv|log|jsonl?|toml|ya?ml|ini|xml|html?|css|m?js|jsx|tsx?|py|rs|go|java|c|h|cpp|sh|sql|diff|patch)$/i;
 const BYTES_PER_UNIT = 1000;
-const SIZE_UNITS = Object.freeze(["B", "KB", "MB", "GB", "TB", "PB", "EB"]);
+const SIZE_UNITS = Object.freeze(["B", "KB", "MB"]);
+const TENTHS = 10;
 
 function argsFor(scope) {
   return scope.task === null ? { project: scope.project } : { project: scope.project, task: scope.task };
@@ -21,16 +22,22 @@ function label(file) {
   return file.source === "stored" ? "Stored by Ori" : file.url ? "Linked URL" : "Linked path";
 }
 
-function size(bytes, locale) {
-  if (bytes === null) return "—";
+export function fileSize(bytes, locale) {
+  const rounded = unit => Math.round(bytes * TENTHS / BYTES_PER_UNIT ** unit) / TENTHS;
   let unit = 0;
-  let amount = bytes;
+  let amount = rounded(unit);
   while (amount >= BYTES_PER_UNIT && unit < SIZE_UNITS.length - 1) {
-    amount /= BYTES_PER_UNIT;
     unit += 1;
+    amount = rounded(unit);
   }
-  const display = amount.toLocaleString(locale, { maximumFractionDigits: 1 }) + " " + SIZE_UNITS[unit];
-  return el("span", { class: "file-size", title: bytes.toLocaleString(locale) + " bytes" }, display);
+  const display = amount + " " + SIZE_UNITS[unit];
+  return { display, title: bytes.toLocaleString(locale) + " bytes" };
+}
+
+function size(bytes, locale) {
+  if (bytes === null) return el("span", { class: "file-size" }, "—");
+  const { display, title } = fileSize(bytes, locale);
+  return el("span", { class: "file-size", title }, display);
 }
 
 function download(ui, scope, file, title, className) {
@@ -67,14 +74,46 @@ function versionRows(ui, scope, file, detailed) {
   });
 }
 
-function versions(ui, scope, file, detailed) {
-  const rows = versionRows(ui, scope, file, detailed);
-  const more = file.more ? el("p", { class: "muted" }, "Showing the newest " + file.versions.length + " revisions.") : null;
-  if (!detailed) return el("div", { class: "file-revisions" }, rows, more);
+function revisionPage(api, scope, name, cursor) {
+  const args = { ...argsFor(scope), name, versions: true };
+  if (scope.revision !== undefined) args.revision = scope.revision;
+  return api.call(SHOW, cursor === null ? args : { ...args, cursor });
+}
+
+async function readVersions(api, scope, name, depth, active) {
+  let file;
+  const result = await readLeadingPages(api, async (cursor) => {
+    // A stale cursor can restart the read even after disposal.
+    if (!active()) return { items: [], next_cursor: null, unavailable: [] };
+    const page = await revisionPage(api, scope, name, cursor);
+    if (cursor === null) file = page;
+    return { items: page.versions, next_cursor: page.next_cursor, unavailable: [] };
+  }, depth, active);
+  return { ...file, versions: result.items, more: result.cursor !== null, next_cursor: result.cursor, pages: result.pages };
+}
+
+async function extendVersions(api, scope, file, active) {
+  try {
+    const next = await revisionPage(api, scope, file.name, file.next_cursor);
+    return { ...file, versions: [...file.versions, ...next.versions], next_cursor: next.next_cursor,
+      more: next.next_cursor !== null, pages: file.pages + 1 };
+  } catch (failure) {
+    if (!api.isError(failure, CURSOR_STALE)) throw failure;
+    return readVersions(api, scope, file.name, file.pages + 1, active);
+  }
+}
+
+function setLoading(more, loading) {
+  more.disabled = loading;
+  more.textContent = loading ? "Loading…" : "Load more";
+}
+
+function versions(ui, scope, file, count, more) {
+  count.textContent = file.versions.length + (file.more ? "+" : "");
   const headings = ["Revision", "Recorded", "Size", "By", "SHA-256", "Download"];
   return el("div", { class: "file-versions" },
     el("table", {}, el("thead", {}, el("tr", {}, headings.map((heading) => el("th", { scope: "col" }, heading)))),
-      el("tbody", {}, rows)), more);
+      el("tbody", {}, versionRows(ui, scope, file, true))), file.more ? more : null);
 }
 
 function versionsDisclosure(ui, scope, file, key, restoreDownload) {
@@ -82,25 +121,31 @@ function versionsDisclosure(ui, scope, file, key, restoreDownload) {
   const details = disclosure(file.version_count + " revisions", content);
   const summary = details.firstElementChild;
   summary.dataset.focus = "file-versions:" + key;
-  let loading = false;
-  let loaded = false;
-  details.addEventListener("toggle", async () => {
-    if (!details.open || loading || loaded) return;
-    loading = true;
+  let page = null;
+  const error = el("div", {});
+  const more = button("Load more", load, "btn small");
+  const active = () => true;
+  async function load() {
+    if (more.disabled) return;
+    setLoading(more, true);
+    error.replaceChildren();
     try {
-      const all = await ui.api.call(SHOW, { ...argsFor(scope), name: file.name, versions: true });
-      content.replaceChildren(versions(ui, scope, all, false));
+      page = page ? await extendVersions(ui.api, scope, page, active) : await readVersions(ui.api, scope, file.name, 1, active);
+      content.replaceChildren(el("div", { class: "file-revisions" },
+        el("div", {}, versionRows(ui, scope, page, false)), el("div", {}, error, page.more ? more : null)));
       if (restoreDownload && summary === details.ownerDocument.activeElement) {
         const link = [...content.querySelectorAll("a")].find((item) => item.href === restoreDownload);
         link?.focus({ preventScroll: true });
       }
-      loaded = true;
-    } catch (error) {
-      if (!ui.api.isError(error, null)) throw error;
-      content.replaceChildren(operationError("Ori did not read revisions of " + file.name + ".", error));
+    } catch (failure) {
+      if (!ui.api.isError(failure, null)) throw failure;
+      (page ? error : content).replaceChildren(operationError("Ori did not read revisions of " + file.name + ".", failure));
     } finally {
-      loading = false;
+      setLoading(more, false);
     }
+  }
+  details.addEventListener("toggle", () => {
+    if (details.open && !page) return load();
   });
   return details;
 }
@@ -113,7 +158,7 @@ function renderRow(ui, project, file, withTask, restoreDownload) {
   const open = () => ui.dialogs.openArtifact({ ...scope, name: file.name });
   const stored = file.source === "stored";
   const source = stored ? (file.sha256 ? "sha256:" + file.sha256.slice(0, HASH_DIGITS) + "…" : "Stored by Ori") : file.url || file.location;
-  return el("div", { class: "file-row", "data-file": file.name,
+  const row = el("div", { class: "file-row", "data-file": file.name,
     onClick: (event) => { if (!event.target.closest("button,a,details")) open(); } },
     el("div", { class: "file-main" },
       el("span", { class: "file-icon", "data-storage": file.source, "aria-hidden": "true" }, stored ? "▤" : "↗"),
@@ -134,14 +179,24 @@ function renderRow(ui, project, file, withTask, restoreDownload) {
         control.setAttribute("aria-expanded", String(!panel.hidden));
       } }, "r" + file.revision),
     el("span", {}, relativeTime(ui.clock, file.recorded_at)),
-    el("span", { class: "file-size" }, file.size === null ? "—" : size(file.size, ui.clock.locale)),
+    size(file.size, ui.clock.locale),
     el("div", { class: "file-actions", hidden: true }, action,
       file.version_count > 1 ? versionsDisclosure(ui, scope, file, key, restoreDownload) : null));
+  bindDownload(row, () => action);
+  return row;
+}
+
+function bindDownload(root, current) {
+  bindShortcut(root, "s", (event) => {
+    const link = event.target.closest("a[download]") ?? current();
+    if (link.hasAttribute("download")) link.click();
+  });
 }
 
 export function fileList(ui, scope) {
   const withTask = scope.task === null;
   const root = el("div", { class: "file-table", "data-component": "file-list", "data-project": scope.project, "data-owner": String(withTask) });
+  listKeys(root, ".file-name", ".file-row");
   const panel = el("div", { class: "panel" });
   const header = el("div", { class: "file-header" }, ["File", ...withTask ? ["Task"] : [], "Storage", "Rev", "Updated", "Size"]
     .map((text) => el("span", {}, text)));
@@ -195,7 +250,7 @@ export function fileList(ui, scope) {
 }
 
 /** The head of a file dialog: the path row above the file name. The loading frame builds the same head, so Close stays put. */
-export function fileDialogHead(name, onClose, options) {
+function fileDialogHead(name, onClose, options) {
   const heading = dialogHead(name, null, onClose, options);
   const path = el("div", { class: "file-path" });
   heading.querySelector("h2").before(path);
@@ -223,46 +278,61 @@ export function fileLoadingHead(ui, ref, onClose) {
 }
 
 export async function openArtifactDialog(ui, host, ref) {
-  const read = () => Promise.all([
-    ui.api.call(SHOW, { ...argsFor(ref), name: ref.name, versions: true }),
-    ref.task === null ? null : ui.api.call("task_show", argsFor(ref)),
-  ]);
-  const [initial, initialOwner] = await read();
+  let disposed = false;
+  const active = () => !disposed;
+  async function read(depth) {
+    const file = await readVersions(ui.api, ref, ref.name, depth, active);
+    const owner = ref.task === null || disposed ? null : await ui.api.call("task_show", argsFor(ref));
+    return [file, owner];
+  }
+  const [initial, initialOwner] = await read(1);
   const popup = fileDialogFrame({ "data-dialog": "artifact", "data-artifact": ref.name, class: "dlg-frame" });
   const { heading, path } = fileDialogHead(ref.name, () => ui.dialogs.close(), { focusTitle: true });
   const controls = el("div", { class: "file-actions" });
   const body = el("div", { class: "dlg-body" });
+  const refreshError = el("div", {});
+  const moreError = el("div", {});
   const close = button("Close", () => ui.dialogs.close(), "btn");
   popup.append(heading, body, el("div", { class: "dlg-foot" }, close, controls));
   let current = null;
-  let generation = 0;
+  let pendingRefresh = null;
+  let pendingMore = false;
+  let running = null;
+  const more = button("Load more", () => {
+    if (disposed || pendingMore) return;
+    pendingMore = true;
+    moreError.replaceChildren();
+    setLoading(more, true);
+    running ??= drain();
+  }, "btn small");
 
-  async function preview(file, box, version) {
+  async function preview(file, box) {
     const win = box.ownerDocument.defaultView;
-    const truncated = file.size > PREVIEW_BYTES;
+    let truncated;
     const markdown = MARKDOWN.test(file.name);
     const url = ui.api.downloadUrl(ref, file.name, file.revision);
     let text;
     try {
-      const response = await win.fetch(url, truncated ? { headers: { Range: "bytes=0-" + (PREVIEW_BYTES - 1) } } : {});
-      if (response.status !== (truncated ? 206 : 200)) throw new Error("Preview unavailable");
-      const bytes = await response.arrayBuffer();
+      const result = await ui.api.preview(url, file.size);
+      truncated = result.truncated;
+      const bytes = result.bytes;
       const decoder = new win.TextDecoder("utf-8", { fatal: true });
       text = truncated ? decoder.decode(bytes, { stream: true }) : decoder.decode(bytes);
       if (text.includes("\0")) throw new Error("Binary file");
     } catch {
-      if (version === generation) box.replaceChildren(el("p", { class: "muted" }, "Preview unavailable. Download the file to read it."));
+      if (!disposed && body.contains(box)) box.replaceChildren(el("p", { class: "muted" }, "Preview unavailable. Download the file to read it."));
       return;
     }
-    if (version !== generation) return;
+    if (disposed || !body.contains(box)) return;
     box.replaceChildren(el("div", { class: "file-preview-head" }, markdown ? "Preview (Markdown)" : "Preview (Plain text)",
       truncated ? " · Truncated to the first 64 KiB" : null),
     el("div", { class: "file-preview-body" }, markdown ? renderMarkdown(text) : el("pre", {}, text)));
   }
 
   function paint(file, owner) {
+    if (current && JSON.stringify(current) === JSON.stringify({ file, owner })) return;
     const open = (item) => ui.dialogs.openTask({ project: ref.project, id: item.id });
-    const latest = file.versions.find((version) => version.revision === file.revision);
+    const selected = ref.revision === undefined ? file.versions[0] : file;
     const zone = zoneLabel(ui.clock);
     const updateZone = () => {
       zone.hidden = ![...popup.querySelectorAll("time")].some((node) => node.checkVisibility());
@@ -275,46 +345,85 @@ export async function openArtifactDialog(ui, host, ref) {
     arrangeChildren(controls, [action]);
     const facts = factsGrid([
       ["Source", label(file)], ["Revision", el("span", { class: "id", "data-revision": file.revision }, "r" + file.revision)], ["Size", size(file.size, ui.clock.locale)],
-      ["Author", actor(latest.author)],
+      ["Author", actor(selected.author)],
       ["Owner", owner === null ? "The project " + ui.projects.name(ref.project) :
         button(["On ", el("span", { class: "id" }, owner.id), " ", owner.title], () => open(owner), "link-btn")],
-      ["Updated", relativeTime(ui.clock, latest.recorded_at)],
+      ["Updated", relativeTime(ui.clock, selected.recorded_at)],
     ]);
     const source = file.source === "stored"
       ? el("p", { class: "file-digest" }, "SHA-256 ", el("code", { class: "file-sha256" }, file.sha256))
       : el("div", { class: "file-location" },
         file.url ? "External link. Ori does not fetch or keep the target." : "Local path. Ori reads the file but keeps no copy.",
         el("code", { title: file.location }, file.url ?? file.location));
-    const revisions = disclosure(["Revisions and checksums ",
-      el("span", { class: "faint" }, file.versions.length, file.more ? "+" : null)], [
-      el("dl", { class: "file-facts" }, el("dt", {}, "Current revision"), el("dd", {}, "r" + file.revision),
+    const count = el("span", { class: "faint" });
+    const revisions = disclosure(["Revisions and checksums ", count], [
+      el("dl", { class: "file-facts" }, el("dt", {}, ref.revision === undefined ? "Current revision" : "Pinned revision"), el("dd", {}, "r" + file.revision),
         file.sha256 === null ? null : [el("dt", {}, "SHA-256"), el("dd", {}, el("code", {}, file.sha256))]),
-      versions(ui, ref, file, true),
+      versions(ui, ref, file, count, more),
     ]);
     revisions.open = body.querySelector("details")?.open === true;
     revisions.addEventListener("toggle", updateZone);
-    body.replaceChildren(facts, source, revisions, el("p", { class: "file-read-only muted" }, READ_ONLY));
-    generation += 1;
+    const previous = file.sha256 && current?.file.sha256 === file.sha256 ? body.querySelector(".file-preview") : null;
+    body.replaceChildren(facts, source, revisions, refreshError, moreError, el("p", { class: "file-read-only muted" }, READ_ONLY));
     if (file.source === "stored" && (TEXT.test(file.name) || MARKDOWN.test(file.name))) {
-      const box = el("div", { class: "file-preview" }, "Loading preview…");
+      const box = previous ?? el("div", { class: "file-preview" }, "Loading preview…");
       revisions.before(box);
-      preview(file, box, generation);
+      if (!previous) preview(file, box);
     }
-    zone.hidden = latest.recorded_at === null && !(revisions.open && revisions.querySelector("time"));
-    current = JSON.stringify([file, owner?.revision]);
+    zone.hidden = selected.recorded_at === null && !(revisions.open && revisions.querySelector("time"));
+    current = { file, owner };
   }
 
+  async function drain() {
+    try {
+      while (!disposed && (pendingMore || pendingRefresh)) {
+        const extending = pendingMore;
+        try {
+          if (extending) {
+            if (current.file.more) {
+              const file = await extendVersions(ui.api, ref, current.file, active);
+              if (!disposed) paint(file, current.owner);
+            }
+            pendingMore = false;
+          } else {
+            const change = pendingRefresh;
+            pendingRefresh = null;
+            const [file, owner] = await read(current.file.pages);
+            if (!disposed && change.canApply()) {
+              refreshError.replaceChildren();
+              paint(file, owner);
+            }
+          }
+        } catch (failure) {
+          if (!ui.api.isError(failure, null) || (!extending && ui.api.isUnreachable(failure))) throw failure;
+          pendingMore = false;
+          const error = extending ? moreError : refreshError;
+          if (!disposed) error.replaceChildren(operationError("Ori did not read revisions of " + ref.name + ".", failure));
+        }
+        if (!disposed && pendingRefresh && !pendingMore) setLoading(more, false);
+      }
+    } finally {
+      running = null;
+      pendingRefresh = null;
+      pendingMore = false;
+      if (!disposed) setLoading(more, false);
+    }
+  }
+
+  bindDownload(popup, () => controls.firstElementChild);
   paint(initial, initialOwner);
   host.show(popup, { size: "artifact" });
   return {
-    dispose() { generation += 1; },
+    dispose() {
+      disposed = true;
+    },
     update() {
       return true;
     },
     async refresh(change) {
-      if (change.initial) return;
-      const [file, owner] = await read();
-      if (change.canApply() && current !== JSON.stringify([file, owner?.revision])) paint(file, owner);
+      if (change.initial || disposed) return;
+      pendingRefresh = change;
+      return running ??= drain();
     },
   };
 }

@@ -6,9 +6,9 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { startDaemon, stopProcess } from "./support/daemon.mjs";
 import { DESKTOP_VIEWPORT_WIDTH, PHONE_DEVICE_WIDTH, STAGE_MAX_WIDTH, TABLET_VIEWPORT_WIDTH } from "./support/design.mjs";
-import { pressKey } from "./support/input.mjs";
+import { mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
-import { adminApi, finishSuite, readRequest, methodPath, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
+import { adminApi, finishSuite, readRequest, methodPath, calls as bodies, pageProgress, ownerWrites, portalSession, startFixture } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-admin-timeline-")));
@@ -59,16 +59,13 @@ async function fill(selector, value, type) {
   })()`);
 }
 
-function bodies(requests, operation) {
-  return requests.filter(({ url }) => new URL(url).pathname === methodPath(operation))
-    .map(({ postData }) => readRequest(postData));
-}
 
 function reply(status, body) {
   return { fulfill: { status, headers: { "Content-Type": "application/json" }, body: js(body) } };
 }
 
 async function events(api, selection) {
+  const progress = pageProgress();
   let cursor = null;
   const result = [];
   do {
@@ -76,6 +73,7 @@ async function events(api, selection) {
     const page = await api("timeline", cursor === null ? args : { ...args, cursor });
     result.push(...page.items);
     cursor = page.next_cursor;
+    if (cursor) progress([cursor]);
   } while (cursor !== null);
   return result;
 }
@@ -131,10 +129,52 @@ function expectedVerb(event) {
   }
 }
 
+async function walkOlder(until) {
+  const progress = pageProgress();
+  while (await exists(LOAD) && !await until()) {
+    progress(await evaluate(`[...document.querySelectorAll(${js(ROWS)})].map(row=>row.dataset.eventId)`));
+    await ready(LOAD);
+    await loadOlder();
+  }
+}
+
 async function loadOlder() {
   const previous = await count();
   await click(LOAD);
   await wait(async () => await count() > previous, "Load older appends events");
+}
+
+async function pointerLoadOlder(base, fixture) {
+  const project = fixture.projects.BCN;
+  const task = fixture.ids.BCN.spec;
+  const pages = {};
+  for (const [panel, route] of [
+    [VIEW, { view: "timeline" }],
+    ["#project-panel", { project, tab: "timeline" }],
+    [".task-dialog", { project, tproject: project, task, dtab: "timeline" }],
+  ]) {
+    const load = panel + ' [data-focus="timeline-load-older"]';
+    const rows = () => evaluate("document.querySelectorAll(" + js(panel + " .timeline-event") + ").length");
+    await navigate(base + "?" + new URLSearchParams(route));
+    await ready(load);
+    assert.equal(await rows(), 50);
+    const path = methodPath("timeline");
+    const cursors = [];
+    const hold = await interceptRequests("*" + path, ({ postData }) => {
+      cursors.push(typeof readRequest(postData).cursor);
+      return "hold";
+    });
+    try {
+      await mousePress(session.cdp, evaluate, wait, load);
+      await wait(hold.held, "Load older requests a page in " + panel);
+      await session.releaseResponse(hold, "text", path);
+      pages[panel] = { cursors, rows: await rows() };
+    } finally {
+      await hold.remove();
+    }
+  }
+  const appended = { cursors: ["string"], rows: 100 };
+  assert.deepEqual(pages, { [VIEW]: appended, "#project-panel": appended, ".task-dialog": appended });
 }
 
 async function projectTabs(base, fixture) {
@@ -142,9 +182,13 @@ async function projectTabs(base, fixture) {
   const task = fixture.ids.BCN.spec;
   const filters = { tl_task: task, tl_project: project, types: "note", period: "custom",
     since: "2098-01-01T00:00:00.000Z", until: "2099-01-01T00:00:00.000Z" };
-  await navigate(base + "?" + new URLSearchParams({ project, tab: "timeline", filter: "open", ...filters }));
   const empty = "#project-panel .timeline-empty";
-  await contains(empty, "No events match");
+  const requests = await captureRequests(async () => {
+    await navigate(base + "?" + new URLSearchParams({ project, tab: "timeline", filter: "open", ...filters }));
+    await contains(empty, "No events match");
+  });
+  assert.deepEqual(bodies(requests, "task_projects"), [{ project, task }]);
+  assert.deepEqual(bodies(requests, "task_show"), []);
   for (const tab of ["tasks", "decisions", "files"]) {
     const selector = "#project-tab-" + tab;
     await ready(selector);
@@ -194,16 +238,20 @@ async function dayBoundaries(base, fixture) {
     })()`);
     await evaluate("document.querySelector(" + js(root + " .timeline-event summary") + ").focus()");
     for (const modifiers of [0, 8]) {
+      const seen = new Set();
       for (let i = 0; i < 30; i++) {
         await pressKey(session.cdp, "Tab", modifiers);
-        const obscured = await evaluate(`(()=>{
+        const { id, obscured } = await evaluate(`(()=>{
           const el=document.activeElement;
-          if(!el.closest(".timeline-event"))return null;
+          const id=el.closest(".timeline-event")?.dataset.eventId;
+          if(!id)return {obscured:null};
           const box=el.getBoundingClientRect(),hit=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
-          return el.contains(hit)?null:[el.tagName,el.className,box.y,hit?.className];
+          return {id,obscured:el.contains(hit)?null:[el.tagName,el.className,box.y,hit?.className]};
         })()`);
+        if (id) seen.add(id);
         assert.equal(obscured, null, js({ params, modifiers, i, obscured }));
       }
+      assert(seen.size > 1, "Traversal reached distinct events in direction " + modifiers);
     }
     for (const { delta, hit } of offsets) {
       assert(Math.abs(delta) <= 1 && hit, "Sticky date flush to scrollport " + js({ params, delta, hit }));
@@ -320,15 +368,13 @@ async function defaultTimeline(base, fixture, expected) {
   });
   const timeline = bodies(request, "timeline");
   assert(timeline.length > 0 && timeline.every((body) => body.all &&
-    ["event", "since", "until"].every((key) => !Object.hasOwn(body, key))), js(timeline));
+    ["event", "groups", "since", "until"].every((key) => !Object.hasOwn(body, key))), js(timeline));
   assert.equal(await pressed(LOGS), "false");
   assert.equal(await exists(ROWS + '[data-event-type="log"]'), false);
 
   const status = expected.find((event) => event.type === "status" && event.task_id === fixture.ids.BCN.defect);
-  while (!await exists(row(status))) {
-    await ready(LOAD);
-    await loadOlder();
-  }
+  await walkOlder(() => exists(row(status)));
+  assert(await exists(row(status)));
   assert.match(await text(row(status) + " blockquote, " + row(status) + " .timeline-quote"), /^Waiting for the replacement motor\.$/);
   const line = await evaluate(`(()=>{
     const e=document.querySelector(${js(row(status))}), l=e.querySelector('.timeline-line'), q=e.querySelector('.timeline-quote');
@@ -354,6 +400,8 @@ async function defaultTimeline(base, fixture, expected) {
     assert(details.includes(String(field)), "Details holds " + field);
   }
   assert.equal(await value(row(status) + " .actor", "title"), "Session " + status.author.session);
+  assert.equal(await evaluate(`[...document.querySelectorAll(${js(row(status) + " details dt")})]
+    .find(dt=>dt.textContent==="Revision").nextElementSibling.textContent`), "r" + status.revision);
   await checkScreen(fixture.known);
   assert.equal(await evaluate("document.querySelectorAll('#view [data-zone]:not([hidden])').length"), 1);
   await previewsActivate();
@@ -371,11 +419,32 @@ async function defaultTimeline(base, fixture, expected) {
   assert.equal(await query("types"), ALL_TYPES);
 }
 
+const eventOrder = panel => evaluate(`[...document.querySelectorAll(${js(panel + " .timeline-event")})]
+  .map(e=>[e.dataset.project,e.dataset.eventId])`);
+
 async function allHistory(base, fixture, expected, dateOnly) {
   await navigate(address(base, { types: ALL_TYPES }));
   await ready(LOAD);
-  while (await exists(LOAD)) await loadOlder();
+  const dayCounts = () => evaluate(`[...document.querySelectorAll('.timeline-day')].map(day =>
+    [day.querySelector('.timeline-day-heading .count-neutral').textContent, day.querySelectorAll('.timeline-event').length])`);
+  const first = await dayCounts();
+  assert(first.length > 0);
+  for (const [index, [label, count]] of first.entries()) {
+    assert.equal(label, count + (index === first.length - 1 ? "+ events" : count === 1 ? " event" : " events"));
+  }
+  await walkOlder(() => false);
+  for (const [label, count] of await dayCounts()) assert.equal(label, count + (count === 1 ? " event" : " events"));
   await contains(VIEW, "Start of the history.");
+  assert.deepEqual(await eventOrder(VIEW), expected.map(event => [event.project, event.event_id]));
+  const projectEvent = expected.findIndex((event, index) => !event.task_id && index > 0 && index + 1 < expected.length);
+  assert(projectEvent > 0, "Project events appear between other events");
+  const target = (index) => row(expected[index]) + (expected[index].task_id ? " button.timeline-target" : " summary");
+  await evaluate("document.querySelector(" + js(target(projectEvent - 1)) + ").focus()");
+  for (const [key, offset] of [["ArrowDown", 0], ["j", 1], ["ArrowUp", 0], ["k", -1]]) {
+    await pressKey(session.cdp, key, 0);
+    assert(await evaluate("document.activeElement===document.querySelector(" + js(target(projectEvent + offset)) + ")"),
+      key + " visits the adjacent event");
+  }
   const seen = await evaluate(`Object.fromEntries([...document.querySelectorAll(${js(ROWS)})].map(e=>[e.dataset.eventId,
     [...e.querySelectorAll('.timeline-line .actor,.timeline-verb,.timeline-target')].map(n=>n.querySelector('[data-status]')
       ?[...n.querySelectorAll('[data-status]')].map(c=>c.dataset.status).join(' to '):n.innerText.replace(/\\s+/g,' '))]))`);
@@ -387,21 +456,22 @@ async function allHistory(base, fixture, expected, dateOnly) {
 
   const headings = await evaluate(`[...document.querySelectorAll('.timeline-day-heading time')].map(t=>[t.dateTime,t.textContent])`);
   // The page labels days by its clock, which may have passed midnight since the seeding: the headings follow the clock now.
-  const expectedDays = await evaluate(`(()=>{
+  const { expectedDays, seededToday } = await evaluate(`(()=>{
     const day=d=>d.toLocaleDateString('en-GB');
     const now=new Date(), yesterday=new Date(now);
     yesterday.setDate(now.getDate()-1);
-    return [${js(fixture.dates.start)}, ...new Set(Object.values(${js(fixture.dates.events)}))].map(value=>{
+    const expectedDays = [${js(fixture.dates.start)}, ...new Set(Object.values(${js(fixture.dates.events)}))].map(value=>{
       const date=new Date(value);
       const label=day(date)===day(now)?'Today':day(date)===day(yesterday)?'Yesterday':
         date.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'});
       return [day(date),label];
     });
+    return { expectedDays, seededToday:day(now)===day(new Date(${js(fixture.dates.start)})) };
   })()`);
   const actualDays = await evaluate(`${js(headings)}.filter(([at])=>at.includes('T')).map(([at,label])=>[new Date(at).toLocaleDateString('en-GB'),label])`);
   for (const day of expectedDays) assert(actualDays.some((actual) => js(actual) === js(day)), "Day header " + js(day));
   // All three label kinds appear while the page's date is still the seeding's.
-  if (await evaluate(`new Date().toDateString()===new Date(${js(fixture.dates.start)}).toDateString()`)) {
+  if (seededToday) {
     assert(actualDays.some(([, label]) => label === "Today"), "The page labels a day Today");
     assert(actualDays.some(([, label]) => label === "Yesterday"), "The page labels a day Yesterday");
     assert(actualDays.some(([, label]) => !["Today", "Yesterday"].includes(label)), "The page labels a day by its date");
@@ -439,18 +509,25 @@ async function allHistory(base, fixture, expected, dateOnly) {
 }
 
 async function decisionsAndStale(base, api) {
-  const firstPage = await api.wire("timeline", { all: true, event: ["created", "task_answer", "task_reopen"], limit: 1 });
+  const empty = await captureRequests(async () => {
+    await navigate(address(base, { types: "" }));
+    await contains(VIEW, "No events match these filters.");
+  });
+  assert.deepEqual(bodies(empty, "timeline"), [{ all: true, groups: [], limit: 50 }]);
+  assert.equal(await exists(LOAD), false);
+  const firstPage = await api.wire("timeline", { all: true, groups: ["decisions"], limit: 1 });
   assert(firstPage.nextCursor !== null);
   let short = true;
   const paging = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
     const args = readRequest(postData);
-    if (short && args.event?.includes("task_answer") && !args.cursor) return reply(200, firstPage);
+    if (short && args.groups?.includes("decisions") && !args.cursor) return reply(200, firstPage);
   });
   try {
     await navigate(address(base, { types: "decision" }));
     await ready(LOAD);
     assert.equal(await pressed(chip("decision")), "true");
-    assert.equal(await count(), 0, "Load older is available when the client filter removes the whole page");
+    assert.equal(await count(), 1, "The first page contains the selected decision event");
+    assert.equal(await exists(ROWS + '[data-category="decision"]'), true);
     assert.equal(await exists(ROWS + '[data-category="structure"]'), false);
     short = false;
     const requests = await captureRequests(async () => {
@@ -458,7 +535,7 @@ async function decisionsAndStale(base, api) {
       await ready(ROWS + '[data-event-type="task_answer"]');
       await contains(ROWS + '[data-event-type="created"] .timeline-verb', "asked");
     });
-    assert.deepEqual(bodies(requests, "timeline")[0].cursor, firstPage.nextCursor);
+    assert.deepEqual(bodies(requests, "timeline"), [{ all: true, groups: ["decisions"], cursor: firstPage.nextCursor, limit: 50 }]);
     assert.match(await text(ROWS + '[data-event-type="task_answer"] .timeline-verb'), /^answered$/);
   } finally {
     await paging.remove();
@@ -470,10 +547,12 @@ async function decisionsAndStale(base, api) {
     if (readRequest(postData).cursor) return reply(409, { code: "cursor_stale", message: "timeline changed", fix: "Restart" });
   });
   try {
+    const ordered = await eventOrder(VIEW);
     const previous = await count();
     await click(LOAD);
     await contains(".timeline-stale", STALE);
     assert.equal(await count(), previous, "A stale cursor retains the loaded rows");
+    assert.deepEqual(await eventOrder(VIEW), ordered);
     const request = await captureRequests(async () => {
       await session.clickByName("button", "Restart from newest");
       await ready(LOAD);
@@ -538,11 +617,11 @@ async function periodAndTasks(base, fixture) {
   const spec = fixture.ids.BCN.spec;
   await ready(ROWS + "[data-task-id=" + js(spec) + "]");
   assert.deepEqual(await evaluate(`[...new Set([...document.querySelectorAll(${js(ROWS)})].map(e=>e.dataset.taskId))]`), [spec]);
-  const ids = () => evaluate(`[...document.querySelectorAll(${js(ROWS)})].map(e=>e.dataset.eventId).sort()`);
-  const previous = await ids();
+  const previous = await eventOrder(VIEW);
+  assert(previous.length > 0, "The selected task has Timeline events");
   await fill(TASK, "BCN-T-", "input");
   await contains(".timeline-project-choice", "Type a full task ID, like BCN-T-1.");
-  assert.deepEqual(await ids(), previous);
+  assert.deepEqual(await eventOrder(VIEW), previous);
   const exact = await captureRequests(async () => {
     await evaluate(`(()=>{
       const input=document.querySelector(${js(TASK)});
@@ -554,10 +633,17 @@ async function periodAndTasks(base, fixture) {
     })()`);
     await ready(ROWS + "[data-task-id=" + js(fixture.ids.BCN.defect) + "]");
   });
+  assert.deepEqual(bodies(exact, "task_projects"), [{ all: true, task: fixture.ids.BCN.defect }]);
+  assert.deepEqual(bodies(exact, "task_show"), []);
   assert.deepEqual(bodies(exact, "timeline").map(({ project, task }) => [project, task]), [[fixture.projects.BCN, fixture.ids.BCN.defect]]);
 
-  await fill(TASK, "ATL-T-1", "input");
-  await contains(".timeline-project-choice", "ATL-T-1 exists in 2 projects with the key ATL.");
+  const duplicate = await captureRequests(async () => {
+    await fill(TASK, "ATL-T-1", "input");
+    await contains(".timeline-project-choice", "ATL-T-1 exists in 2 projects with the key ATL.");
+  });
+  assert.deepEqual(bodies(duplicate, "task_projects"), [{ all: true, task: "ATL-T-1" }]);
+  assert.deepEqual(bodies(duplicate, "task_show"), []);
+  assert.deepEqual(bodies(duplicate, "timeline"), []);
   assert.equal(await count(), 0, "Choosing a project is required for duplicate IDs");
   const choices = await evaluate(`[...document.querySelectorAll('.timeline-project-choice button')].map(e=>e.innerText)`);
   assert(choices.some((label) => label.includes(fixture.projects.ATL)) &&
@@ -575,6 +661,9 @@ async function periodAndTasks(base, fixture) {
 
 async function history(base, fixture) {
   const task = fixture.ids.BCN.spec;
+  // Chrome keeps at most 50 history entries. Earlier checks fill the history, and entries this check traverses were
+  // then dropped, so it starts from an empty one.
+  await session.cdp("Page.resetNavigationHistory");
   await navigate(address(base, { types: "note", period: "7d", tl_task: task }));
   await ready(LOAD);
   await loadOlder();
@@ -664,13 +753,12 @@ async function reloadScroll(base) {
 }
 
 async function projectPills() {
-  const rows = await evaluate(`[...document.querySelectorAll('.timeline-event .timeline-project')].map(pill=>{
-    const row=pill.closest('.timeline-event');
-    const target=row.querySelector('.timeline-target');
-    const first=(target.querySelector('.id') ?? target).getBoundingClientRect();
+  const rows = await evaluate(`[...document.querySelectorAll('.timeline-event')].map(row=>{
+    const pill=row.querySelector('.timeline-project');
+    if(!pill)return {id:row.dataset.eventId,single:false};
     const box=pill.getBoundingClientRect();
     return { id: row.dataset.eventId, single: row.querySelectorAll(".timeline-project").length === 1 && pill.closest("summary") !== null,
-      fits: row.scrollWidth <= row.clientWidth && box.right <= innerWidth };
+      fits: row.scrollWidth <= row.clientWidth && box.left>=0 && box.right <= innerWidth };
   })`);
   assert(rows.length > 0);
   for (const row of rows) assert(row.single && row.fits, "One project in the metadata control without overflow " + js(row));
@@ -771,7 +859,7 @@ async function eventSentenceLiterals(base, api, fixture) {
   await api("task_update", { ...scope, task, status: "closed", disposition: "rejected", reason: "No longer needed." });
   await navigate(address(base, { tl_task: task, tl_project: project, types: ALL_TYPES }));
   await ready(ROWS);
-  while (await exists(LOAD)) await loadOlder();
+  await walkOlder(() => false);
   const lines = await evaluate(`[...document.querySelectorAll(${js(ROWS)})].map((e)=>
     [e.dataset.eventType,e.querySelector(".timeline-verb").innerText.replace(/\\s+/g," ")])`);
   const sentences = Object.fromEntries(lines.map(([type, verb]) => [type + "|" + verb, true]));
@@ -840,6 +928,7 @@ async function emptyStates(empty) {
   const panel = "#view [role=tabpanel][data-tab=timeline] [data-component=timeline-panel]";
   try {
     await navigate(empty.base + "?" + new URLSearchParams({ project: empty.project, tab: "timeline" }));
+    await wait(() => held.held() > 0, "The project Timeline status reply is held");
     await contains(panel, "Nothing has happened in this project yet.");
     assert.equal(await evaluate(`getComputedStyle(document.querySelector(${js(panel)})).maxWidth`), "none", "Timeline uses the shared stage width");
     assert.equal(await exists(panel + " .timeline-event"), false);
@@ -866,52 +955,146 @@ async function workspaceFailure(base) {
   assert.deepEqual(session.errors, []);
 }
 
+async function watchChanges(base, route, panel, check) {
+  const { identifier } = await session.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+    window.panelChanges = 0;
+    const controller = new AbortController();
+    const source = window.EventSource;
+    window.EventSource = class extends source {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("change", () => { window.panelChanges++; }, { signal: controller.signal });
+      }
+    };
+    window.stopPanelWatch = () => {
+      controller.abort();
+      window.EventSource = source;
+      delete window.panelChanges;
+      delete window.stopPanelWatch;
+    };` });
+  try {
+    await navigate(base + "?" + new URLSearchParams(route));
+  } finally {
+    await session.cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+  try {
+    await ready(panel + " [data-event-id]");
+    await check();
+  } finally {
+    await evaluate("window.stopPanelWatch()");
+  }
+}
+
+async function releaseUnderPointer(panel, hold, path, before) {
+  const selector = panel + " .timeline-tag";
+  const [tag] = await session.rects(selector);
+  const point = { x: tag.left + tag.width / 2, y: tag.top + tag.height / 2 };
+  assert(await evaluate(`document.elementFromPoint(${point.x},${point.y}).matches(${js(selector)})`), "Timeline tag receives the press");
+  const mouse = type => session.cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+  await mouse("mousePressed");
+  try {
+    await session.releaseResponse(hold, "text", path);
+    assert.deepEqual(await eventOrder(panel), before, "The held pointer prevents the previous read applying");
+  } finally {
+    await mouse("mouseReleased");
+  }
+}
+
+async function livePaging(base, api, fixture, outcome) {
+  const project = fixture.projects.BCN;
+  const failed = outcome === "failed";
+  const panel = failed ? VIEW : "#project-panel";
+  const route = failed ? { view: "timeline" } : { project, tab: "timeline" };
+  await watchChanges(base, route, panel, async () => {
+    const rows = panel + " .timeline-event";
+    const load = panel + ' [data-focus="timeline-load-older"]';
+    const head = { ...failed ? { all: true } : { project }, limit: 50 };
+    const pairs = page => page.items.map(item => [item.project, item.event_id]);
+    const original = await api("timeline", head);
+    const before = pairs(original);
+    assert.equal(before.length, 50);
+    assert.equal(typeof original.next_cursor, "string");
+    await ready(load);
+    assert.deepEqual(await eventOrder(panel), before);
+    const note = "Live note after " + outcome + " Load older";
+    const path = methodPath("timeline");
+    const requests = [];
+    const hold = await interceptRequests("*" + path, ({ postData }) => {
+      const args = readRequest(postData);
+      if (args.task || (failed ? !args.all : args.project !== project)) return "continue";
+      requests.push(args);
+      return "hold";
+    });
+    try {
+      await click(load);
+      await wait(hold.held, "Load older response held");
+      assert.deepEqual(requests, [{ ...head, cursor: original.next_cursor }]);
+      if (failed) {
+        await hold.release(reply(500, { code: "internal", message: "Older events unavailable", fix: "Retry" }));
+        await contains(panel + " .refusal", "Older events unavailable");
+        assert.deepEqual(await eventOrder(panel), before);
+      }
+      const changes = await evaluate("window.panelChanges");
+      await api("task_note", { project, task: fixture.ids.BCN.spec, text: note, author: OWNER });
+      await wait(() => evaluate("window.panelChanges > " + changes), "Ledger change delivered");
+      if (!failed) await releaseUnderPointer(panel, hold, path, before);
+      await wait(hold.held, "Live refresh reads the timeline");
+      assert.deepEqual(await eventOrder(panel), before);
+      assert.deepEqual(requests.slice(1), [head]);
+      const fresh = await api("timeline", head);
+      assert.equal(fresh.items[0].text, note);
+      assert.equal(typeof fresh.next_cursor, "string");
+      assert.notEqual(fresh.next_cursor, original.next_cursor);
+      await hold.release();
+      await wait(hold.held, "Live refresh loads the second page");
+      assert.deepEqual(requests.slice(2), [{ ...head, cursor: fresh.next_cursor }]);
+    } finally {
+      await hold.remove();
+    }
+    await wait(async () => (await eventOrder(panel)).length === PAGE_LIMIT, "Two pages after " + outcome + " Load older");
+    const expected = await api("timeline", { ...head, limit: PAGE_LIMIT });
+    assert.equal(expected.items[0].text, note);
+    assert.equal(await value(rows, "querySelector('.timeline-quote')?.innerText"), note, outcome);
+    assert.deepEqual(await eventOrder(panel), pairs(expected), outcome);
+    assert.equal(await exists(panel + " .refusal"), false);
+    assert.equal(await exists(panel + " .timeline-stale"), false);
+  });
+}
+
 async function livePanel(base, api, fixture, dialog) {
   const project = fixture.projects.BCN;
   const task = fixture.ids.BCN.root;
   const panel = (dialog ? "dialog[open]" : "#view") + " [data-component=timeline-panel]";
   const route = dialog ? { project, tproject: project, task, dtab: "timeline" } : { project, tab: "timeline" };
-  const { identifier } = await session.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
-    window.panelChanges = 0;
-    window.EventSource = class extends EventSource {
-      constructor(...args) {
-        super(...args);
-        this.addEventListener("change", () => { window.panelChanges++; });
-      }
-    };` });
-  try {
-    await navigate(base + "?" + new URLSearchParams(route));
-    await ready(panel + " [data-event-id]");
-  } finally {
-    await session.cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
-  }
-  const calls = [];
-  const capture = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
-    const args = readRequest(postData);
-    if (args.project !== project || Boolean(args.descendants) !== dialog) return "continue";
-    calls.push(args.event);
-    return calls.length === 1 ? "hold" : "continue";
+  await watchChanges(base, route, panel, async () => {
+    const calls = [];
+    const capture = await interceptRequests("*/api/ActivityService/timeline", ({ postData }) => {
+      const args = readRequest(postData);
+      if (args.project !== project || Boolean(args.descendants) !== dialog) return "continue";
+      calls.push(args.groups);
+      return calls.length === 1 ? "hold" : "continue";
+    });
+    try {
+      const note = (text) => api("task_note", { project, task, text, author: OWNER });
+      await note("Start live refresh");
+      await wait(() => calls.length === 1, "First live timeline read held");
+      await click(panel + " " + chip("status"));
+      assert.equal(await pressed(panel + " " + chip("status")), "false");
+      const changes = await evaluate("window.panelChanges");
+      const second = dialog ? "Second dialog change" : "Second project change";
+      await note(second);
+      await wait(async () => await evaluate("window.panelChanges") > changes, "Second live change delivered");
+      await capture.release();
+      await contains(panel, second);
+      // A different filter in the next part bounds the completed part's request count.
+      await click(panel + " " + LOGS);
+      await wait(() => calls.some(types => types?.includes("logs")), "Next part includes logs");
+      assert.equal(calls.findIndex(types => types?.includes("logs")), 2);
+      assert(calls[1].includes("notes") && !calls[1].includes("status"));
+    } finally {
+      await capture.remove();
+    }
   });
-  try {
-    const note = (text) => api("task_note", { project, task, text, author: OWNER });
-    await note("Start live refresh");
-    await wait(() => calls.length === 1, "First live timeline read held");
-    await click(panel + " " + chip("status"));
-    assert.equal(await pressed(panel + " " + chip("status")), "false");
-    const changes = await evaluate("window.panelChanges");
-    const second = dialog ? "Second dialog change" : "Second project change";
-    await note(second);
-    await wait(async () => await evaluate("window.panelChanges") > changes, "Second live change delivered");
-    await capture.release();
-    await contains(panel, second);
-    // A different filter in the next part bounds the completed part's request count.
-    await click(panel + " " + LOGS);
-    await wait(() => calls.some(types => types?.includes("log")), "Next part includes logs");
-    assert.equal(calls.findIndex(types => types?.includes("log")), 2);
-    assert(calls[1].includes("note") && !calls[1].includes("status"));
-  } finally {
-    await capture.remove();
-  }
 }
 
 async function live(base, api, fixture, text) {
@@ -934,9 +1117,9 @@ try {
   const base = "http://127.0.0.1:" + fixture.port + "/";
   const api = adminApi(fixture.port);
   const dateOnly = await importDateOnly(api, fixture);
-  const expected = [...await events(api, {}), ...await events(api, { event: ["log"] })];
   const empty = await startEmpty();
   await session.start();
+  await pointerLoadOlder(base, fixture);
   await projectHistory(base, fixture);
   await projectTabs(base, fixture);
   await markdownRows();
@@ -950,6 +1133,7 @@ try {
       assert.deepEqual(session.errors, []);
       return;
     }
+    const expected = await events(api, { groups: ["status", "notes", "logs", "decisions", "files", "flows", "lifecycle"] });
     await defaultTimeline(base, fixture, expected);
     if (width === TABLET_VIEWPORT_WIDTH) {
       await projectPills();
@@ -1004,6 +1188,8 @@ try {
   await workspaceFailure(base);
   await livePanel(base, api, fixture, false);
   await livePanel(base, api, fixture, true);
+  await livePaging(base, api, fixture, "superseded");
+  await livePaging(base, api, fixture, "failed");
   const agent = "developer-with-a-very-long-name-in-team".repeat(3);
   await api("task_add", {project:fixture.projects.BCN, type:"task", title:"Read every author name",
     author:{kind:"agent", agent, session:"survey"}});
@@ -1016,9 +1202,18 @@ try {
   }
   const target = fixture.ids.BCN.root;
   const project = fixture.projects.BCN;
-  await api("artifact_link", {project,task:target,name:"Long source label".repeat(6),location:"https://example.test/source.md",author:OWNER});
+  const fileName = "Long source label".repeat(6);
+  await api("artifact_link", {project,task:target,name:fileName,location:"https://example.test/source.md",author:OWNER});
   await navigate(base + "?" + new URLSearchParams({project,tproject:project,task:target,dtab:"timeline"}));
   await ready(".task-dialog .timeline-verb .id");
+  const linked = ".task-dialog [data-event-type=artifact_link][data-task-id=" + js(target) + "] .timeline-verb .id";
+  assert(await evaluate(`[...document.querySelectorAll(${js(linked)})].some(el=>{
+    if(el.textContent!==${js(fileName)})return false;
+    const line=el.closest(".timeline-line").getBoundingClientRect();
+    const range=document.createRange();range.selectNodeContents(el);
+    const boxes=[...range.getClientRects()];
+    return boxes.length>1&&boxes.every(r=>r.left>=line.left-1&&r.right<=line.right+1&&r.top>=line.top-1&&r.bottom<=line.bottom+1);
+  })`), "The newly linked file wraps within its own activity line");
   assert(await evaluate(`[...document.querySelectorAll(".task-dialog .timeline-line")].every(el=>
     el.scrollWidth<=el.clientWidth+1)`), "Timeline wraps long file names at 320px");
   await eventSentenceLiterals(base, api, fixture);
