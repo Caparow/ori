@@ -1,11 +1,13 @@
 use super::super::theme::{actor_role, id_role};
+use super::widgets::{status_chip, tag_spans};
 use super::workspace::{file_location, file_size};
 use super::*;
 use crate::tui::app::{
-    Entry, Inspector, InspectorAction, InspectorDetail, TaskTab, author_label, history_row,
-    task_rows, task_text as text,
+    ColumnAnchor, Inspector, InspectorAction, InspectorDetail, RevisionPosition, TaskTab,
+    author_label, history_row, task_rows, task_text as text,
 };
-use crate::vocabulary::status_label;
+use crate::tui::bindings::{DETAILS, SAVE_COPY};
+use crate::tui::service::TaskList;
 use ratatui::layout::Margin;
 use serde_json::Value;
 
@@ -14,8 +16,6 @@ const HORIZONTAL_MARGIN: u16 = 2;
 
 const FLOW_NOTICE: &str = "Read-only here. Agents run flows over MCP or the CLI.";
 const FILES_NOTICE: &str = "Read-only here. Agents store and link files over MCP or the CLI.";
-
-struct Part(String, Role, bool);
 
 /// Splits `value` into parts, painting every record identifier such as `BCN-T-3` as an Ident.
 fn parts_with_ids(value: &str, role: Role) -> Vec<Part> {
@@ -67,9 +67,10 @@ struct Row {
     index: Option<usize>,
     wrap: bool,
     indent: u16,
-    chip: Option<(String, Role)>,
+    chip: Vec<Span<'static>>,
+    continuation: bool,
     boxed: bool,
-    glow: Option<(std::ops::Range<usize>, crate::tui::animation::Glow)>,
+    mark: Option<Style>,
     /// Tag text drawn after the label; continuation lines start under it.
     hanging: Option<String>,
 }
@@ -82,9 +83,10 @@ impl Row {
             index: None,
             wrap: true,
             indent: 0,
-            chip: None,
+            chip: Vec::new(),
+            continuation: false,
             boxed: false,
-            glow: None,
+            mark: None,
             hanging: None,
         }
     }
@@ -134,91 +136,78 @@ impl Row {
         Paragraph::new(lines)
     }
 
-    fn entry(entry: Entry, index: &mut usize) -> Self {
-        let mut row = match &entry.action {
-            Some(InspectorAction::OpenPeer(task)) => {
-                let closed = task["status"] == "closed";
-                let flow_state = crate::vocabulary::flow_state(task);
-                let mark = crate::vocabulary::flow_glyph(flow_state);
-                let mark_role = if flow_role(flow_state) == Role::Text {
-                    Role::Muted
-                } else {
-                    flow_role(flow_state)
-                };
-                let mut row = Self::parts(vec![
-                    id_part(
-                        format!("{:<10}", task_label(task)),
-                        task["type"].as_str().unwrap_or(""),
-                    ),
-                    part(format!("{mark} "), mark_role),
-                    part(
-                        text(&task["title"]),
-                        if closed { Role::Muted } else { Role::Text },
-                    ),
-                ]);
-                row.chip = crate::vocabulary::display_status(task).map(status_chip);
-                row.wrap = false;
-                row
-            }
-            Some(InspectorAction::Decision(task)) => {
-                let label = task_label(task);
-                let mut row = Self::parts(vec![
-                    part(format!("{label:<10}"), Role::Needs),
-                    part(text(&task["title"]), Role::Text),
-                ]);
-                row.chip = Some(if let Some((_, meta)) = entry.text.split_once('\n') {
-                    let (head, age) = meta.rsplit_once(", ").unwrap_or((meta, ""));
-                    if let Some(who) = head
-                        .strip_prefix(label.as_str())
-                        .filter(|who| !who.is_empty())
-                    {
-                        row.parts.push(part(who.to_owned(), Role::Muted));
-                    }
-                    (age.to_owned(), Role::Muted)
-                } else if task["resolution"] == "answered" {
-                    ("✓ Answered".to_owned(), Role::Success)
-                } else {
-                    ("? Open".to_owned(), Role::Needs)
-                });
-                row.wrap = false;
-                row
-            }
-            Some(InspectorAction::Link(_)) => {
-                let mut parts = parts_with_ids(&entry.text, Role::Text);
-                for relation in parts
-                    .iter_mut()
-                    .take_while(|Part(_, role, _)| *role != Role::Ident)
-                {
-                    relation.1 = Role::Muted;
-                }
-                Self::parts(parts)
-            }
-            Some(InspectorAction::OlderNotes) => Self::muted(entry.text),
-            Some(InspectorAction::Tab(_)) | None => {
-                Self::parts(vec![part(entry.text, Role::Accent)])
-            }
-            _ => Self::plain(entry.text),
-        };
-        if entry.action.is_some() {
-            row.index = Some(*index);
-            *index += 1;
+    fn more(index: usize, loading: bool) -> Self {
+        Self {
+            index: Some(index),
+            continuation: true,
+            ..Self::parts(vec![part(
+                crate::tui::picker::ListPage::continuation_label(loading),
+                Role::Accent,
+            )])
         }
+    }
+
+    fn decision(task: &Value, work: Option<(&Value, Timestamp)>, p: &Palette) -> Self {
+        let mut row = Self::parts(vec![
+            part(format!("{:<9} ", task_label(task)), Role::Needs),
+            part(text(&task["title"]), Role::Text),
+        ]);
+        let (label, role) = if let Some((owner, now)) = work {
+            if task["parent"] != owner["id"] {
+                let parent = task["parent_title"]
+                    .as_str()
+                    .unwrap_or(text(&task["parent"]));
+                row.parts.push(part(format!(" for {parent}"), Role::Muted));
+            }
+            (age(&task["created_at"], now), Role::Muted)
+        } else if task["resolution"] == "answered" {
+            ("✓ Answered".into(), Role::Success)
+        } else {
+            ("? Open".into(), Role::Needs)
+        };
+        row.chip.push(styled(label, p.style(role)));
+        row.wrap = false;
         row
     }
+
+    fn subtask(task: &Value, app: &App, animated: &mut bool, p: &Palette) -> Self {
+        let (mark, style) =
+            workspace::flow_mark(app, animated, p, crate::presentation::flow_state(task));
+        let mut row = Self::parts(vec![
+            id_part(format!("{:<9} ", task_label(task)), text(&task["type"])),
+            part(format!("{mark} "), Role::Muted),
+            part(
+                text(&task["title"]),
+                if task["status"] == "closed" {
+                    Role::Muted
+                } else {
+                    Role::Text
+                },
+            ),
+        ]);
+        row.mark = Some(style);
+        if let Some(status) = crate::presentation::display_status(task) {
+            row.chip = workspace::status_spans(app, animated, p, status, false, false);
+        }
+        row.wrap = false;
+        row
+    }
+
     fn paragraph(&self, width: u16, p: &DrawContext<'_>) -> Paragraph<'static> {
         if let Some(value) = &self.hanging {
             return self.hanging_field(value, width, p);
         }
         let mut lines = vec![Line::default()];
-        let limit = if self.chip.is_some() {
-            width.saturating_sub(14)
+        let limit = if !self.chip.is_empty() {
+            width.saturating_sub(if self.chip.len() > 1 { 16 } else { 14 })
         } else {
             width
         };
         for (index, Part(value, role, strong)) in self.parts.iter().enumerate() {
-            let base = match &self.glow {
-                Some((range, glow)) if range.contains(&index) => p.glow(*role, *glow),
-                _ => p.style(*role),
+            let base = if index == 1 {
+                self.mark.unwrap_or_else(|| p.style(*role))
+            } else {
+                p.style(*role)
             };
             let style = if *strong { base.bold() } else { base };
             for (i, s) in clean(value).split('\n').enumerate() {
@@ -231,18 +220,18 @@ impl Row {
                 let value = if self.wrap {
                     s.to_owned()
                 } else {
-                    tree::summary_line(s, limit.saturating_sub(line.width() as u16))
+                    widgets::summary_line(s, limit.saturating_sub(line.width() as u16))
                 };
                 line.push_span(styled(value, style));
             }
         }
-        if let Some((chip, role)) = &self.chip
+        if !self.chip.is_empty()
             && let Some(line) = lines.first_mut()
         {
             line.push_span(Span::raw(
                 " ".repeat(usize::from(limit + 1).saturating_sub(line.width())),
             ));
-            line.push_span(styled(chip.clone(), p.style(*role)));
+            line.spans.extend_from_slice(&self.chip);
         }
         let paragraph = Paragraph::new(lines);
         if self.wrap {
@@ -253,64 +242,24 @@ impl Row {
     }
 }
 
-/// Tag text as drawn: each `#` prefix muted, the names as identifiers. Tag names hold no `#`,
-/// so an already wrapped or truncated line splits the same way.
-pub(super) fn tag_spans(text: &str, p: &Palette) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (index, name) in text.split('#').enumerate() {
-        if index > 0 {
-            spans.push(styled("#", p.style(Role::Muted)));
-        }
-        if !name.is_empty() {
-            spans.push(styled(name, p.style(Role::Ident)));
-        }
-    }
-    spans
-}
-
-pub(super) fn status_chip(status: &str) -> (String, Role) {
-    (status_label(status).to_owned(), status_role(status))
-}
-
 fn age(value: &Value, now: Timestamp) -> String {
     super::super::time::relative(text(value), now)
 }
 
-fn section(rows: &mut Vec<Row>, label: impl Into<String>) {
+fn section(rows: &mut Vec<Row>, label: impl Into<String>) -> &mut Row {
     if !rows.is_empty() {
         rows.push(Row::plain(""));
     }
     let label = label.into();
     let (name, caption) = label.split_once("  ").unwrap_or((&label, ""));
     let mut row = Row::heading(name);
+    row.wrap = false;
     row.section = Some(name.into());
-    if let Some(progress) = progress_parts(caption) {
-        row.parts.push(part("  ", Role::Muted));
-        row.parts.extend(progress);
-    } else if !caption.is_empty() {
+    if !caption.is_empty() {
         row.parts.push(part(format!("  {caption}"), Role::Muted));
     }
     rows.push(row);
-}
-
-/// `[done/total]`: finished children in Success, the rest Muted; complete is Success throughout.
-fn progress_parts(caption: &str) -> Option<Vec<Part>> {
-    let (done, total) = caption
-        .strip_prefix('[')?
-        .strip_suffix(']')?
-        .split_once('/')?;
-    let (finished, all) = (done.parse::<u64>().ok()?, total.parse::<u64>().ok()?);
-    Some(if finished == all {
-        vec![part(caption, Role::Success)]
-    } else if finished == 0 {
-        vec![part(caption, Role::Muted)]
-    } else {
-        vec![
-            part("[", Role::Muted),
-            Part(done.to_owned(), Role::Success, true),
-            part(format!("/{total}]"), Role::Muted),
-        ]
-    })
+    rows.last_mut().unwrap()
 }
 
 fn path(record: &Value, project: &str, tail: Option<&str>, width: u16) -> String {
@@ -319,31 +268,7 @@ fn path(record: &Value, project: &str, tail: Option<&str>, width: u16) -> String
         .map(|row| text(&row["title"]))
         .collect::<Vec<_>>();
     ancestors.extend(tail);
-    let mut omitted = record["ancestors_omitted"].as_u64().unwrap_or(0) > 0;
-    loop {
-        let trail: Vec<_> = [project]
-            .into_iter()
-            .chain(omitted.then_some("…"))
-            .chain(ancestors.iter().copied())
-            .collect();
-        let value = trail.join(" / ");
-        if value.width() <= usize::from(width) {
-            return value;
-        }
-        if ancestors.len() <= 1 {
-            return tree::middle(&value, width);
-        }
-        ancestors.remove(0);
-        omitted = true;
-    }
-}
-
-fn take_rows(area: &mut Rect, height: u16) -> Rect {
-    let height = height.min(area.height);
-    let slice = Rect::new(area.x, area.y, area.width, height);
-    area.y += height;
-    area.height -= height;
-    slice
+    overview::fit_path(record, Some(project), &ancestors, width)
 }
 
 fn write(frame: &mut Frame, area: Rect, row: Row, p: &DrawContext<'_>) {
@@ -369,14 +294,17 @@ fn head(
 ) -> Summary {
     let record = &task.record;
     let mut summary = Summary::default();
-    let breadcrumb = path(record, project, None, area.width);
-    write(
-        frame,
-        take_rows(area, 1),
-        Row::parts(vec![part(breadcrumb, Role::Ident)]),
-        p,
-    );
-    let status = crate::vocabulary::display_status(record).unwrap_or("");
+    let compact = area.height <= MIN_ROWS;
+    if !compact {
+        let breadcrumb = path(record, project, None, area.width);
+        write(
+            frame,
+            take_rows(area, 1),
+            Row::parts(vec![part(breadcrumb, Role::Ident)]),
+            p,
+        );
+    }
+    let status = crate::presentation::display_status(record).unwrap_or("");
     let (chip, role) = status_chip(status);
     let chip_width = chip.width() as u16;
     let title = record["title"]
@@ -399,12 +327,15 @@ fn head(
             );
         }
     }
+    if compact {
+        return summary;
+    }
     let record_type = text(&record["type"]);
     let mut segments: Vec<Vec<Part>> = Vec::new();
     if is_short(frame.area()) || task_label(record).width() > 18 {
         segments.push(vec![part(task_label(record), Role::Muted)]);
     }
-    let kind = crate::vocabulary::kind_label(record_type);
+    let kind = crate::presentation::kind_label(record_type);
     if !kind.is_empty() {
         segments.push(vec![id_part(kind, record_type)]);
     }
@@ -418,10 +349,17 @@ fn head(
             "Closed as"
         };
         segments.push(vec![part(format!("{label} {disposition}"), Role::Muted)]);
-        task_rows(&task.work["history"]["events"])
-            .iter()
-            .find(|event| event["type"] == "archive" || event["new_status"] == "closed")
-            .map(|event| (crate::tui::app::event_author(event), &event["recorded_at"]))
+        if record["archived"] == true {
+            let archive = &record["archive"];
+            archive["author"]
+                .is_object()
+                .then_some((&archive["author"], &archive["recorded_at"]))
+        } else {
+            task_rows(&task.work["history"]["events"])
+                .iter()
+                .find(|event| event["new_status"] == "closed")
+                .map(|event| (crate::tui::app::event_author(event), &event["recorded_at"]))
+        }
     } else if record["archived"] == true {
         segments.push(vec![part("Archived", Role::Muted)]);
         None
@@ -439,7 +377,11 @@ fn head(
         segments.push(vec![
             part(verb, Role::Muted),
             actor_part(author_label(author), author),
-            part(format!(" {}", age(at, now)), Role::Muted),
+            part(
+                at.as_str()
+                    .map_or_else(String::new, |_| format!(" {}", age(at, now))),
+                Role::Muted,
+            ),
         ]);
     }
     if let Some(assignee) = record["assignee"].as_str() {
@@ -532,7 +474,14 @@ fn work(task: &Inspector, summary: &Summary) -> Vec<Row> {
         record[key]
             .as_str()
             .filter(|value| !value.is_empty())
-            .map(|value| Row::field(label, format!(" {value}"), Role::Text))
+            .map(|value| {
+                let value = if key == "severity" {
+                    crate::tui::model::severity_label(value)
+                } else {
+                    value.to_owned()
+                };
+                Row::field(label, format!(" {value}"), Role::Text)
+            })
     })
     .collect::<Vec<_>>();
     if !details.is_empty() || record["blocking"] == true {
@@ -568,9 +517,10 @@ pub(super) fn history_details(
         detail.insert_str(end, &format!("\n{body}"));
     }
     format!(
-        "Technical details ({})\n{}\n{detail}",
+        "Technical details ({})\n{}{}\n{detail}",
         time.zone_name(now),
-        time.exact_with_utc(event_time)
+        time.exact_with_utc(event_time),
+        super::timeline::status_keys(event)
     )
 }
 
@@ -608,7 +558,7 @@ impl History {
             .saturating_sub(self.event_width)
             .max(Self::MIN_ACTOR);
         let width = self.actor_width.min(limit);
-        let actor = tree::summary_line(&history.actor, width as u16);
+        let actor = widgets::summary_line(&history.actor, width as u16);
         let gap = " ".repeat(width.saturating_sub(actor.width()) + 1);
         let mut parts = vec![
             actor_part(actor, crate::tui::app::event_author(event)),
@@ -657,14 +607,22 @@ fn work_columns(
     task: &Inspector,
     now: Timestamp,
     width: u16,
-    history: &History,
+    app: &App,
+    p: &Palette,
+    animated: &mut bool,
     summary: &Summary,
 ) -> (Vec<Row>, Vec<Row>) {
+    let loading = app.task_page_list();
+    let history = History::measure(
+        task_rows(&task.work["history"]["events"]),
+        &task.record,
+        now,
+    );
     use crate::tui::app::WorkSection;
     let mut left = work(task, summary);
     let mut right = Vec::new();
     let mut index = 0;
-    for (kind, entries) in task.work_sections(now) {
+    for (kind, entries) in task.work_sections() {
         let rows = if matches!(kind, WorkSection::History) {
             &mut right
         } else {
@@ -675,56 +633,85 @@ fn work_columns(
         }
         let count = entries
             .iter()
-            .filter(|entry| entry.action.is_some())
+            .filter(|entry| !matches!(entry, InspectorAction::More(..) | InspectorAction::Tab(_)))
             .count();
         let title = match kind {
-            WorkSection::OpenDecisions => task.record["branch_counts"]["open_decisions"]
-                .as_u64()
-                .map_or_else(
-                    || "Open decisions".into(),
-                    |total| format!("Open decisions  {total} in this branch"),
-                ),
+            WorkSection::OpenDecisions => {
+                let total = task.open_decisions();
+                format!("Open decisions  {total} in this branch")
+            }
             WorkSection::Subtasks
                 if task.record["counts"]["child_total"]
                     .as_u64()
                     .is_some_and(|n| n > 0) =>
             {
-                format!("Subtasks  {}", child_progress(&task.record["counts"]))
+                "Subtasks".into()
             }
             WorkSection::Subtasks if count > 0 => format!("Subtasks  {count}"),
             WorkSection::Subtasks => "Subtasks".into(),
-            WorkSection::Links if count > 0 => format!("Links  {count}"),
+            WorkSection::Links if count > 0 => format!(
+                "Links  {}",
+                task.record["counts"]["links"]
+                    .as_u64()
+                    .unwrap_or(count as u64)
+            ),
             WorkSection::Links => "Links".into(),
             WorkSection::History => "History".into(),
             WorkSection::Notes => {
-                let notes = task_rows(&task.record["notes"]);
-                if notes.is_empty() {
+                if entries.is_empty() {
                     continue;
                 }
-                format!("Notes  {}", notes.len())
+                format!(
+                    "Notes  {}",
+                    task.record["counts"]["notes"]
+                        .as_u64()
+                        .unwrap_or(count as u64)
+                )
             }
         };
-        section(rows, title);
-        if matches!(kind, WorkSection::Notes) {
-            let notes = task_rows(&task.record["notes"]);
-            let shown = if task.show_older_notes {
-                notes.len()
-            } else {
-                crate::tui::app::RECENT_NOTES
-            };
-            for note in notes.iter().rev().take(shown) {
-                rows.push(Row::parts(vec![
-                    actor_part(author_label(&note["author"]), &note["author"]),
-                    part(format!(" {}", age(&note["recorded_at"], now)), Role::Muted),
-                ]));
-                rows.push(Row::plain(text(&note["text"])));
+        let heading = section(rows, title);
+        if matches!(kind, WorkSection::Subtasks) {
+            let progress = child_progress(&task.record["counts"]);
+            if !progress.is_empty() {
+                heading.parts.push(part("  ", Role::Muted));
+                heading.parts.extend(progress);
             }
         }
         rows.extend(entries.into_iter().map(|entry| {
-            let Some(InspectorAction::History(event)) = &entry.action else {
-                return Row::entry(entry, &mut index);
+            let mut row = match entry {
+                InspectorAction::History(event) => history.row(&event, &task.record, now, width),
+                InspectorAction::OpenPeer(child) => Row::subtask(&child, app, animated, p),
+                InspectorAction::Decision(question) => {
+                    Row::decision(&question, Some((&task.record, now)), p)
+                }
+                InspectorAction::Tab(TaskTab::Decisions) => Row::parts(vec![part(
+                    format!("{} more in Decisions", task.open_decisions() - count as u64),
+                    Role::Accent,
+                )]),
+                InspectorAction::More(list, _) => Row::more(index, loading == Some(list)),
+                InspectorAction::Note(note) => Row::plain(format!(
+                    "{} {}\n{}",
+                    author_label(&note["author"]),
+                    age(&note["recorded_at"], now),
+                    text(note["note"].get("text").unwrap_or(&note["text"]))
+                )),
+                InspectorAction::Link(edge) => {
+                    let text = format!(
+                        "{} {}",
+                        crate::tui::form::link_text(&edge, &task.record["id"]),
+                        edge["peer"]["title"].as_str().expect("link peer title")
+                    );
+                    let mut parts = parts_with_ids(text.trim_end(), Role::Text);
+                    for relation in parts
+                        .iter_mut()
+                        .take_while(|Part(_, role, _)| *role != Role::Ident)
+                    {
+                        relation.1 = Role::Muted;
+                    }
+                    Row::parts(parts)
+                }
+                _ => unreachable!("work section"),
             };
-            let mut row = history.row(event, &task.record, now, width);
             row.index = Some(index);
             index += 1;
             row
@@ -733,12 +720,19 @@ fn work_columns(
     if let Some(heading) = right.first_mut() {
         heading.parts.push(part("  ", Role::Muted));
         heading.parts.extend(technical_details_hint().parts);
+        heading.parts.push(part(
+            format!("  {}", app.time.label(now, width)),
+            Role::Muted,
+        ));
     }
     (left, right)
 }
 
 fn technical_details_hint() -> Row {
-    Row::parts(vec![bold("i"), part(" details", Role::Muted)])
+    Row::parts(vec![
+        bold(DETAILS.chord()),
+        part(format!(" {}", DETAILS.label()), Role::Muted),
+    ])
 }
 
 const FLOW_TIMELINE_HEADING: &str = "Flow timeline";
@@ -761,33 +755,23 @@ fn break_between_facts(facts: &[String], width: usize) -> Vec<Row> {
     lines.into_iter().map(Row::muted).collect()
 }
 
-/// The glyph part of the state line, which glows alone.
-const STATE_PARTS: std::ops::Range<usize> = 1..2;
-
 fn flow(
-    time: &super::super::time::LocalTime,
-    (animation, animated_on_screen): (crate::tui::animation::Animation, &std::cell::Cell<bool>),
+    app: &App,
+    (p, animated_on_screen): (&Palette, &mut bool),
     task: &Inspector,
     now: Timestamp,
     width: u16,
+    loading: Option<TaskList>,
 ) -> Vec<Row> {
+    let time = &app.time;
     let status = &task.flow;
     let flow_state = text(&status["state"]);
     let (state, role) = workspace::flow_badge(flow_state);
     if state.is_empty() {
         return vec![];
     }
-    let (still_glyph, word) = state.split_once(' ').expect("flow badge glyph and word");
-    let motion = crate::vocabulary::flow_motion(flow_state);
-    let moving = animation.enabled() && motion != crate::vocabulary::Motion::Still;
-    animated_on_screen.set(animated_on_screen.get() || moving);
-    let glyph = if moving && motion == crate::vocabulary::Motion::Spin {
-        animation.spin()
-    } else {
-        still_glyph
-    };
-    let glow = (moving && motion == crate::vocabulary::Motion::Glow)
-        .then(|| (STATE_PARTS, animation.glow()));
+    let (_, word) = state.split_once(' ').expect("flow badge glyph and word");
+    let (glyph, style) = workspace::flow_mark(app, animated_on_screen, p, flow_state);
     let budget = &status["budget"];
     let progress = task_rows(&status["open_passes"]);
     let mut title = vec![
@@ -795,13 +779,13 @@ fn flow(
         part(glyph, role),
         part(format!(" {word}"), role),
         part(
-            format!(" ({})", shell::revision_label(&status["revision"])),
+            format!(" ({})", chrome::revision_label(&status["revision"])),
             Role::Muted,
         ),
     ];
-    if budget["used"].is_u64() {
-        if budget["cap"].is_u64() {
-            let [done, open, empty] = meter(budget, 10);
+    if let Some(rounds) = BudgetRounds::of(budget) {
+        if rounds.has_meter() {
+            let [done, open, empty] = meter(budget, BUDGET_METER_CELLS);
             title.extend([
                 part(" [", Role::Muted),
                 part(done, Role::Success),
@@ -810,24 +794,29 @@ fn flow(
                 part("]", Role::Muted),
             ]);
         }
-        let cap = budget["cap"]
-            .as_u64()
-            .map_or_else(|| "∞".into(), |cap| cap.to_string());
+        let used = rounds.used.to_string();
+        let suffix = match rounds.cap {
+            Some(cap) => format!("/{cap} rounds"),
+            None => crate::presentation::counted(rounds.used, "round").split_off(used.len()),
+        };
         title.extend([
             part(" ", Role::Muted),
-            Part(budget["used"].to_string(), Role::Text, true),
-            part(format!("/{cap} rounds"), Role::Muted),
+            Part(used, Role::Text, true),
+            part(suffix, Role::Muted),
         ]);
     }
     let mut rows = vec![Row {
-        glow,
+        mark: Some(style),
         ..Row::parts(title)
     }];
     if let Some(reason) = status["wait"]["reason"].as_str() {
-        rows.push(Row::parts(vec![part(
-            format!("WAIT [{}]: {reason}", text(&status["wait"]["key"])),
-            Role::Needs,
-        )]));
+        let key = text(&status["wait"]["key"]);
+        let wait = if key.is_empty() {
+            format!("WAIT: {reason}")
+        } else {
+            format!("WAIT [{key}]: {reason}")
+        };
+        rows.push(Row::parts(vec![part(wait, Role::Needs)]));
     }
     for (field, label) in [
         ("checkpoint", "CHECKPOINT"),
@@ -854,7 +843,7 @@ fn flow(
         if below > 0 && task.budget_root().is_none() {
             facts.push(format!(
                 "{} below this task",
-                crate::vocabulary::counted(below, "pass")
+                crate::presentation::counted(below, "pass")
             ));
         }
     }
@@ -873,13 +862,14 @@ fn flow(
     rows.push(Row::parts(vec![part(format!("└{border}┘"), Role::Faint)]));
     let events = &task.questions;
     let suffix = if task.next.is_null() { "" } else { "+" };
-    let mut heading = Row::heading(FLOW_TIMELINE_HEADING);
-    heading.section = Some(FLOW_TIMELINE_HEADING.into());
-    heading.parts.push(part(
-        format!("  {}{suffix}  ·  {}", events.len(), time.label(now, width)),
-        Role::Muted,
-    ));
-    rows.push(heading);
+    section(
+        &mut rows,
+        format!(
+            "{FLOW_TIMELINE_HEADING}  {}{suffix}  ·  {}",
+            events.len(),
+            time.label(now, width)
+        ),
+    );
     let latest_wait = events
         .iter()
         .position(|event| event["type"] == "flow_await");
@@ -953,14 +943,14 @@ fn flow(
         ]
         .iter()
         .find_map(|field| event[*field].as_str())
-        .unwrap_or_else(|| crate::vocabulary::event_label(kind));
+        .unwrap_or_else(|| crate::presentation::event_label(kind));
         let lead = format!("{round:<round_width$}");
         let clock = format!("{clock:<CLOCK_COLUMNS$} ");
         let tag = format!("{tag:<tag_width$} ");
         let prefix_width = lead.width() + clock.width() + tag.width();
         let key_width = (key.width() as u16).min(width / 3);
         let title_width = width.saturating_sub(prefix_width as u16 + key_width + 1);
-        let label = tree::summary_line(value, title_width);
+        let label = widgets::summary_line(value, title_width);
         let gap = usize::from(width)
             .saturating_sub(prefix_width + label.width() + usize::from(key_width));
         let mut row = Row::parts(vec![
@@ -969,7 +959,11 @@ fn flow(
             part(tag.clone(), flow_tag_role(tags[index])),
             part(label, Role::Text),
             part(
-                format!("{}{}", " ".repeat(gap), tree::summary_line(key, key_width)),
+                format!(
+                    "{}{}",
+                    " ".repeat(gap),
+                    widgets::summary_line(key, key_width)
+                ),
                 Role::Muted,
             ),
         ]);
@@ -990,8 +984,8 @@ fn flow(
             text(&pass["assignment"])
         )));
     }
-    if let Some(entry) = task.page_entry() {
-        rows.push(Row::entry(entry, &mut events.len()));
+    if let Some(InspectorAction::More(list, _)) = task.page_entry() {
+        rows.push(Row::more(events.len(), loading == Some(list)));
     }
     rows
 }
@@ -1034,7 +1028,7 @@ type FileFacts = [String; 4];
 fn fact_parts(file: &Value, now: Timestamp) -> FileFacts {
     [
         file_kind_label(file).to_owned(),
-        super::shell::revision_label(&file["revision"]),
+        super::chrome::revision_label(&file["revision"]),
         age(&file["recorded_at"], now),
         file_size(file),
     ]
@@ -1066,24 +1060,46 @@ fn file_facts(file: &Value, now: Timestamp, widths: [usize; 4]) -> String {
 }
 
 /// The line under a file's name: the author in full, then the hash or the address, cut with an ellipsis.
-fn file_detail_line(file: &Value, width: usize) -> String {
+fn file_detail_line(file: &Value, width: usize, facts: &str) -> String {
     let author = author_label(&file["author"]);
     let tail = match file["sha256"].as_str() {
         Some(digest) if file["source"] == "stored" => digest_label(digest),
         _ => file_location(file).to_owned(),
     };
-    if tail.is_empty() {
-        return author;
+    let mut line = String::new();
+    if !facts.is_empty() {
+        let room = width.saturating_sub(author.width() + usize::from(!tail.is_empty()) * 2);
+        if facts.width() + 3 <= room {
+            line = format!("{facts} · ");
+        } else if room > 1 {
+            let compact = facts.split_whitespace().collect::<Vec<_>>().join(" ");
+            line = format!("{} ", widgets::summary_line(&compact, (room - 1) as u16));
+        }
     }
-    let room = width.saturating_sub(author.width() + 3);
-    format!("{author} · {}", tree::summary_line(&tail, room as u16))
+    line.push_str(&author);
+    let room = width.saturating_sub(line.width());
+    if !tail.is_empty() && room > 0 {
+        let separator = if room >= 4 {
+            " · "
+        } else if room >= 2 {
+            " "
+        } else {
+            ""
+        };
+        line.push_str(separator);
+        line.push_str(&widgets::summary_line(
+            &tail,
+            (room - separator.width()) as u16,
+        ));
+    }
+    line
 }
 
 /// First-line columns of a file row: name width and whether the facts fit beside the owner.
 fn file_name_room(width: usize, owner: &str, facts: &str) -> Option<usize> {
     let used = owner.width() + facts.width() + 6;
     let room = width.saturating_sub(used);
-    (room >= MIN_FILE_NAME_COLUMNS).then_some(room.min(MAX_FILE_NAME_COLUMNS + 20))
+    (room >= MIN_FILE_NAME_COLUMNS).then_some(room.min(MAX_FILE_NAME_COLUMNS))
 }
 
 fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Vec<Row> {
@@ -1107,7 +1123,7 @@ fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Ve
         let facts = file_facts(file, now, widths);
         let wide = file_name_room(inner, &" ".repeat(owner_width), &facts);
         let name_width = wide.map_or(name_column, |room| name_column.min(room));
-        let name = tree::summary_line(text(&file["name"]), name_width as u16);
+        let name = widgets::summary_line(text(&file["name"]), name_width as u16);
         let name = format!(
             "{name}{}",
             " ".repeat(name_width.saturating_sub(name.width()))
@@ -1115,11 +1131,13 @@ fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Ve
         let (first, second) = if wide.is_some() {
             (
                 format!("{name}  {owner:<owner_width$}  {facts}"),
-                file_detail_line(file, inner),
+                file_detail_line(file, inner, ""),
             )
         } else {
-            let detail = file_detail_line(file, inner.saturating_sub(facts.width() + 3));
-            (format!("{name}  {owner}"), format!("{facts} · {detail}"))
+            (
+                format!("{name}  {owner}"),
+                file_detail_line(file, inner, &facts),
+            )
         };
         rows.push(Row {
             index: Some(index),
@@ -1136,12 +1154,12 @@ fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Ve
                 let count = file["version_count"].as_u64().unwrap_or(1);
                 parts.extend([
                     part(
-                        format!("\n  {}", crate::vocabulary::counted(count, "revision")),
+                        format!("\n  {}", crate::presentation::counted(count, "revision")),
                         Role::Accent,
                     ),
                     part(SEPARATOR, Role::Muted),
-                    bold("s"),
-                    part(" save a copy", Role::Muted),
+                    bold(SAVE_COPY.chord()),
+                    part(format!(" {}", SAVE_COPY.label()), Role::Muted),
                 ]);
             }
         }
@@ -1152,24 +1170,31 @@ fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Ve
     rows
 }
 
+pub(super) const PROJECT_FILE_ROWS: u16 = 2;
+
 pub(super) fn project_files(
     frame: &mut Frame,
     app: &App,
     area: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &DrawContext<'_>,
     now: Timestamp,
 ) {
-    let selected = app.loc.index;
-    if app.rows.is_empty() {
-        write(frame, row_within(area, 0), Row::muted("No files yet."), p);
-        return;
-    }
     let widths = fact_widths(&app.rows, now);
-    for (index, y) in workspace::window(app.rows.len(), selected, area.height, |_| 2) {
-        let row = &app.rows[index];
+    let height = |index| {
+        if index == app.rows.len() {
+            1
+        } else {
+            PROJECT_FILE_ROWS
+        }
+    };
+    for (index, y) in widgets::paged_window(frame, app, area, height, p) {
+        let Some(row) = app.rows.get(index) else {
+            widgets::load_more_row(frame, app, row_within(area, y), 2, output, p);
+            continue;
+        };
         let cell = Rect {
-            height: 2,
+            height: PROJECT_FILE_ROWS.min(area.height - y),
             ..row_within(area, y)
         };
         let inner = usize::from(cell.width).saturating_sub(4);
@@ -1180,18 +1205,18 @@ pub(super) fn project_files(
         let second = row_within(cell, 1);
         let detail_width = inner;
         if let Some(room) = file_name_room(inner, owner, &facts) {
-            let name_width = (name.width()).min(room.min(MAX_FILE_NAME_COLUMNS));
-            workspace::text(
+            let name_width = name.width().min(room);
+            widgets::text(
                 frame,
-                workspace::columns(first, 2, name_width as u16),
-                &tree::summary_line(name, name_width as u16),
+                widgets::columns(first, 2, name_width as u16),
+                &widgets::summary_line(name, name_width as u16),
                 p.style(Role::Text),
             );
             let right = format!("{owner}  {facts}");
             let right_width = right.width() as u16;
-            workspace::text(
+            widgets::text(
                 frame,
-                workspace::columns(
+                widgets::columns(
                     first,
                     first.width.saturating_sub(right_width + 2),
                     right_width,
@@ -1199,23 +1224,23 @@ pub(super) fn project_files(
                 &right,
                 p.style(Role::Muted),
             );
-            workspace::text(
+            widgets::text(
                 frame,
-                workspace::columns(second, 2, detail_width as u16),
-                &file_detail_line(row, detail_width),
+                widgets::columns(second, 2, detail_width as u16),
+                &file_detail_line(row, detail_width, ""),
                 p.style(Role::Muted),
             );
         } else {
             let owner_width = owner.width() as u16;
-            workspace::text(
+            widgets::text(
                 frame,
-                workspace::columns(first, 2, first.width.saturating_sub(owner_width + 5)),
-                &tree::summary_line(name, first.width.saturating_sub(owner_width + 5)),
+                widgets::columns(first, 2, first.width.saturating_sub(owner_width + 5)),
+                &widgets::summary_line(name, first.width.saturating_sub(owner_width + 5)),
                 p.style(Role::Text),
             );
-            workspace::text(
+            widgets::text(
                 frame,
-                workspace::columns(
+                widgets::columns(
                     first,
                     first.width.saturating_sub(owner_width + 2),
                     owner_width,
@@ -1223,18 +1248,16 @@ pub(super) fn project_files(
                 owner,
                 p.style(Role::Muted),
             );
-            workspace::text(
+            widgets::text(
                 frame,
-                workspace::columns(second, 2, detail_width as u16),
-                &format!(
-                    "{facts} · {}",
-                    file_detail_line(row, detail_width.saturating_sub(facts.width() + 3))
-                ),
+                widgets::columns(second, 2, detail_width as u16),
+                &file_detail_line(row, detail_width, &facts),
                 p.style(Role::Muted),
             );
         }
-        p.select(frame.buffer_mut(), first, index == selected);
-        hits.push((cell, Hit::Open(index)));
+        p.select(frame.buffer_mut(), first, index == app.loc.index);
+        output.placement.row(index, cell);
+        output.targets.push((cell, Hit::Open(index)));
     }
 }
 
@@ -1242,6 +1265,7 @@ fn file_details(
     time: &crate::tui::time::LocalTime,
     row: &Value,
     details: bool,
+    more_label: &str,
     project: &str,
     now: Timestamp,
     width: u16,
@@ -1297,12 +1321,9 @@ fn file_details(
     if row["revision"].is_u64() {
         rows.push(Row::field(
             "Revision",
-            shell::revision_label(&row["revision"]),
+            chrome::revision_label(&row["revision"]),
             Role::Text,
         ));
-    }
-    if let Some(mime) = published["mime"].as_str().or(row["mime"].as_str()) {
-        rows.push(Row::field("MIME", mime, Role::Text));
     }
     if let Some(digest) = published["sha256"].as_str().or(row["sha256"].as_str()) {
         rows.push(Row::field("SHA-256", digest, Role::Text));
@@ -1315,7 +1336,7 @@ fn file_details(
                 time.exact_with_utc(text(&published["recorded_at"])),
             ));
         }
-        for version in versions {
+        for (i, version) in versions.iter().enumerate() {
             let number = &version["revision"];
             let digest = version["sha256"]
                 .as_str()
@@ -1326,11 +1347,13 @@ fn file_details(
                 time.exact_with_utc(text(&version["recorded_at"])),
                 author_label(&version["author"])
             )));
+            rows.last_mut().unwrap().index = Some(i);
         }
-        if row["more"] == true {
-            rows.push(Row::muted(
-                "Older revisions are available over MCP or the CLI.",
-            ));
+        if !row["next_cursor"].is_null() {
+            let mut more = Row::parts(vec![part(more_label, Role::Accent)]);
+            more.index = Some(versions.len());
+            more.continuation = true;
+            rows.push(more);
         }
     }
     rows
@@ -1338,6 +1361,7 @@ fn file_details(
 
 fn log(
     task: &Inspector,
+    loading: Option<TaskList>,
     time: &super::super::time::LocalTime,
     now: Timestamp,
     width: u16,
@@ -1369,8 +1393,9 @@ fn log(
     if rows.is_empty() {
         rows.push(Row::muted("No log entries yet."));
     }
-    if let Some(entry) = task.page_entry() {
-        rows.push(Row::entry(entry, &mut task.questions.len()));
+    if let Some(InspectorAction::More(list, _)) = task.page_entry() {
+        rows.push(Row::plain(""));
+        rows.push(Row::more(task.questions.len(), loading == Some(list)));
     }
     rows
 }
@@ -1421,7 +1446,7 @@ impl Column<'_> {
         &self,
         frame: &mut Frame,
         p: &DrawContext<'_>,
-        hits: &mut Hits,
+        output: &mut Output,
         rows: Vec<LaidOutRow>,
         top: usize,
         selected: Option<usize>,
@@ -1456,13 +1481,15 @@ impl Column<'_> {
                     rect,
                     Some(index) == selected && first == row.start,
                 );
-                hits.push((
-                    Rect {
-                        height: text.height,
-                        ..rect
-                    },
-                    Hit::InspectorIndex(index),
-                ));
+                let rect = Rect {
+                    height: text.height,
+                    ..rect
+                };
+                output.placement.row(index, rect);
+                if selected == Some(index) {
+                    output.placement.selected = Some(rect);
+                }
+                output.targets.push((rect, Hit::InspectorIndex(index)));
             }
         }
     }
@@ -1471,65 +1498,28 @@ impl Column<'_> {
 fn draw_scrolling(
     frame: &mut Frame,
     columns: &[Column<'_>],
-    task: &mut Inspector,
-    hits: &mut Hits,
+    task: &Inspector,
+    reveal: bool,
+    output: &mut Output,
     p: &DrawContext<'_>,
 ) -> Option<Vec<String>> {
     let layouts = columns
         .iter()
         .map(|column| column.layout(p))
         .collect::<Vec<_>>();
-    let column_max = |column: &Column<'_>, rows: &[LaidOutRow]| {
-        rows.last().map_or(0, |row| {
-            (row.start + row.height).saturating_sub(usize::from(column.area.height))
-        })
-    };
-    let max_scroll = columns
-        .iter()
-        .zip(&layouts)
-        .map(|(column, rows)| column_max(column, rows))
-        .max()
-        .unwrap_or(0);
-    let selected = (task.tab != TaskTab::Work || task.work_selected).then_some(task.index);
-    let mut top = usize::from(task.scroll).min(max_scroll);
-    if std::mem::take(&mut task.restore_scroll)
-        && let Some((index, offset)) = task.scroll_row
-        && let Some(row) = layouts.iter().flatten().find(|r| r.index == Some(index))
-    {
-        top = row.start.saturating_add_signed(offset).min(max_scroll);
-    }
-    if task.reveal {
-        if let Some((column, row, limit)) =
-            columns.iter().zip(&layouts).find_map(|(column, rows)| {
-                let row = rows
-                    .iter()
-                    .find(|row| row.index.is_some() && row.index == selected)?;
-                Some((column, row, column_max(column, rows)))
-            })
-        {
-            let height = usize::from(column.area.height);
-            top = top.min(row.start).min(limit).max(
-                (row.start + 1 + usize::from(task.tab == TaskTab::Work))
-                    .saturating_sub(height)
-                    .min(limit),
-            );
-        }
-        task.reveal = false;
-    }
-    task.scroll_row = layouts
-        .iter()
-        .zip(columns)
-        .flat_map(|(rows, column)| {
-            let bottom = top + usize::from(column.area.height);
-            rows.iter().take_while(move |row| row.start < bottom)
-        })
-        .filter(|row| row.index.is_some() && row.start + row.height > top)
-        .min_by_key(|row| (row.index != selected, row.start))
-        .and_then(|row| {
-            row.index
-                .map(|index| (index, top as isize - row.start as isize))
-        });
-    task.scroll = top.min(u16::MAX as usize) as u16;
+    let selected = Some(task.index);
+    let mut scroll = task.scroll;
+    let mut anchor = task.anchor;
+    let max_scroll = scroll_columns(
+        columns,
+        &layouts,
+        &mut scroll,
+        &mut anchor,
+        selected.filter(|_| reveal),
+        |_| 1 + usize::from(task.tab == TaskTab::Work),
+    );
+    output.outcome.task_scroll = Some((scroll, anchor));
+    let top = usize::from(scroll);
     let hidden = (top < max_scroll).then(|| {
         let mut titles = Vec::new();
         for (column, layout) in columns.iter().zip(&layouts) {
@@ -1550,23 +1540,98 @@ fn draw_scrolling(
         titles
     });
     for (column, rows) in columns.iter().zip(layouts) {
-        column.draw(frame, p, hits, rows, top, selected);
+        column.draw(frame, p, output, rows, top, selected);
     }
     hidden
 }
 
-fn footer_row(area: &mut Rect) -> Rect {
+fn scroll_columns(
+    columns: &[Column<'_>],
+    layouts: &[Vec<LaidOutRow>],
+    scroll: &mut u16,
+    anchor: &mut ColumnAnchor,
+    selected: Option<usize>,
+    reveal_height: impl Fn(&LaidOutRow) -> usize,
+) -> usize {
+    let column_max = |column: &Column<'_>, rows: &[LaidOutRow]| {
+        rows.last().map_or(0, |row| {
+            (row.start + row.height).saturating_sub(usize::from(column.area.height))
+        })
+    };
+    let max_scroll = columns
+        .iter()
+        .zip(layouts)
+        .map(|(column, rows)| column_max(column, rows))
+        .max()
+        .unwrap_or(0);
+    let mut top = usize::from(*scroll).min(max_scroll);
+    let restored = anchor.restored();
+    if let Some((index, offset)) = restored
+        && *scroll > 0
+        && let Some(row) = layouts.iter().flatten().find(|r| r.index == Some(index))
+    {
+        top = row.start.saturating_add_signed(offset).min(max_scroll);
+    }
+    if let Some(index) = selected
+        && let Some((column, rows, position)) =
+            columns.iter().zip(layouts).find_map(|(column, rows)| {
+                let position = rows.iter().position(|row| row.index == Some(index))?;
+                Some((column, rows, position))
+            })
+    {
+        let height = usize::from(column.area.height);
+        let row = &rows[position];
+        let continuation = rows
+            .iter()
+            .enumerate()
+            .skip(position + 1)
+            .find(|(_, r)| r.index.is_some())
+            .filter(|(i, _)| column.rows[*i].continuation);
+        let visible = continuation
+            .map(|(_, next)| next.start + next.height - row.start)
+            .filter(|&need| restored.is_none() && need <= height)
+            .unwrap_or_else(|| reveal_height(row));
+        let limit = column_max(column, rows);
+        top = top
+            .min(row.start)
+            .min(limit)
+            .max((row.start + visible).saturating_sub(height).min(limit));
+    }
+    let first = layouts
+        .iter()
+        .zip(columns)
+        .flat_map(|(rows, column)| {
+            let bottom = top + usize::from(column.area.height);
+            rows.iter().take_while(move |row| row.start < bottom)
+        })
+        .filter(|row| top > 0 && row.index.is_some() && row.start + row.height > top)
+        .min_by_key(|row| row.start)
+        .and_then(|row| {
+            row.index
+                .map(|index| (index, top as isize - row.start as isize))
+        });
+    anchor.remember(first);
+    *scroll = top.min(u16::MAX as usize) as u16;
+    max_scroll
+}
+
+fn footer_row(area: &mut Rect, required: u16) -> Rect {
+    if area.height <= required {
+        return Rect::default();
+    }
     let y = area.height.saturating_sub(1);
     let row = row_within(*area, y);
     area.height = y;
     row
 }
 
+pub(super) const MIN_ROWS: u16 = 5; // Gap, title, section, selection and more.
+
 pub(super) fn render(
     frame: &mut Frame,
-    app: &mut App,
-    outer: Rect,
-    hits: &mut Hits,
+    app: &App,
+    (outer, body): (Rect, Rect),
+    output: &mut Output,
     p: &DrawContext<'_>,
     now: Timestamp,
     background: bool,
@@ -1575,68 +1640,61 @@ pub(super) fn render(
     let inline_remove = app.top_layer() == Layer::RemoveLink
         && !app.has_layer(Layer::Actions)
         && !fits_modal(outer);
-    let paging = app.task_page_pending();
+    let loading = app.task_page_list();
+    let revision_label = app.revision_label();
     let discarding = app.top_layer() == super::Layer::Discard;
     let panel_focused = app.top_layer() == super::Layer::Form;
-    let project = app
-        .inspector
-        .as_ref()
-        .map(|task| app.label(&task.project).to_owned())
-        .expect("task layer");
-    let Some(task) = &mut app.inspector else {
-        return;
-    };
-    let mut area = workspace::below(outer.inner(Margin::new(HORIZONTAL_MARGIN, 0)), 1);
-    let history = History::measure(
-        task_rows(&task.work["history"]["events"]),
-        &task.record,
-        now,
-    );
+    let task = app.inspector.as_ref().expect("task layer");
+    let project = app.label(&task.project);
+    let mut area = body.inner(Margin::new(HORIZONTAL_MARGIN, 0));
     let wide = outer.width >= TWO_COLUMNS;
 
     if area.is_empty() {
         return;
     }
-    if let Some(file) = &mut task.file {
+    if let Some(file) = &task.file {
         let rows = file_details(
             &app.time,
             &file.row,
             file.details,
-            &project,
+            revision_label,
+            project,
             now,
             area.width,
         );
-        draw_file(frame, area, &rows, &mut file.scroll, p);
+        draw_file(
+            frame,
+            Column { area, rows: &rows },
+            file.scroll,
+            &file.position,
+            p,
+            output,
+        );
         return;
     }
-    if let super::Mode::Form(form) = &app.mode
-        && form.is_write(super::TaskWrite::Status)
-        && !background
-        && area.height < 12
-    {
-        hits.clear();
-        super::task_write::status_panel(frame, form, area, hits, p, panel_focused);
-        return;
-    }
-    let summary = if area.height >= 12 && outer.width >= 60 {
+    let status = match &app.mode {
+        super::Mode::Form(form) if form.is_write(super::TaskWrite::Status) && !background => {
+            Some(form)
+        }
+        _ => None,
+    };
+    let compact = area.height < 12 && status.is_some();
+    let summary = if compact {
+        Summary::default()
+    } else if area.height >= 12 && outer.width >= 60 {
         let outer = area;
-        let mut inner =
-            workspace::columns(workspace::below(outer, 1), 1, outer.width.saturating_sub(2));
+        let mut inner = widgets::columns(below(outer, 1), 1, outer.width.saturating_sub(2));
         inner.height = inner.height.saturating_sub(1);
-        let summary = head(frame, &mut inner, task, &project, p, now);
+        let summary = head(frame, &mut inner, task, project, p, now);
         let used = inner.y - outer.y + 1;
         let rect = Rect::new(outer.x, outer.y, outer.width, used.min(outer.height));
         outline(frame, rect, Role::Faint, p);
         take_rows(&mut area, rect.height);
         summary
     } else {
-        head(frame, &mut area, task, &project, p, now)
+        head(frame, &mut area, task, project, p, now)
     };
-    let status_panel = if let super::Mode::Form(form) = &app.mode
-        && form.is_write(super::TaskWrite::Status)
-        && !background
-    {
-        hits.clear();
+    let status_panel = if let Some(form) = status {
         if discarding {
             write(
                 frame,
@@ -1645,21 +1703,36 @@ pub(super) fn render(
                 p,
             );
         }
-        let height = super::task_write::status_panel(frame, form, area, hits, p, panel_focused);
+        let height = super::task_write::status_panel(frame, form, area, output, p, panel_focused);
+        if compact {
+            return;
+        }
         take_rows(&mut area, height);
         true
     } else {
         false
     };
-    if !task.error.is_empty() {
-        let text = format!("{} Press r to retry.", task.error);
+    // Reserve the entry and its heading. Error detail takes priority over
+    // notices, counts and the trailing scroll indicator.
+    let required = if !task.loaded {
+        0
+    } else {
+        match task.tab {
+            TaskTab::Timeline => super::timeline::task_minimum_rows(task),
+            TaskTab::Work => 2,
+            _ => 1,
+        }
+    };
+    if let Some(error) = task.visible_error(app) {
+        let text = format!("{error} Press {} to retry.", HintId::Retry.chord());
         let row = Row::parts(vec![part(text, Role::Failure)]);
         let lines = row
             .paragraph(area.width.max(1), p)
             .line_count(area.width.max(1)) as u16;
+        let lines = optional_rows(area.height, required, lines);
         write(frame, take_rows(&mut area, lines), row, p);
     }
-    if task.tab != TaskTab::Flow {
+    if task.tab != TaskTab::Flow && area.height > 3 && area.height > required + 1 {
         take_rows(&mut area, 1);
     }
     if area.is_empty() {
@@ -1674,40 +1747,54 @@ pub(super) fn render(
         let max = body
             .line_count(area.width)
             .saturating_sub(usize::from(area.height));
-        task.detail_scroll = task.detail_scroll.min(max as u16);
-        frame.render_widget(body.scroll((task.detail_scroll, 0)), area);
+        let scroll = task.detail_scroll.min(max as u16);
+        output.outcome.detail_scroll = Some(scroll);
+        frame.render_widget(body.scroll((scroll, 0)), area);
         return;
     }
     if !task.loaded {
         if task.error.is_empty() {
-            write(frame, row_within(area, 0), Row::muted("Loading task…"), p);
+            let message = if task.awaiting_retry() {
+                "Task not loaded."
+            } else {
+                "Loading task…"
+            };
+            write(frame, row_within(area, 0), Row::muted(message), p);
         }
         return;
     }
     if task.tab == TaskTab::Work {
-        let mut ignored_hits = Vec::new();
-        let hits = if status_panel {
-            &mut ignored_hits
+        let mut ignored_output = Output::default();
+        let work_output = if status_panel {
+            &mut ignored_output
         } else {
-            hits
+            &mut *output
         };
         let width = if wide {
             (u32::from(area.width) * 58 / 100) as u16
         } else {
             area.width
         };
-        let (mut left, mut right) = work_columns(task, now, width, &history, &summary);
+        let (mut left, mut right) = work_columns(
+            task,
+            now,
+            width,
+            app,
+            p,
+            &mut work_output.outcome.animated,
+            &summary,
+        );
         if inline_remove
             && let Some(pos) = left.iter().position(|row| row.index == Some(task.index))
         {
             left.insert(pos + 1, Row::plain(""));
-            task.reveal = true;
         }
-        let mut last = footer_row(&mut area);
+        let reveal = task.reveal || inline_remove;
+        let mut last = footer_row(&mut area, required);
         let more = if wide {
             let split = area.width.saturating_sub(width + 2);
             let rule = Rect::new(area.x + split, area.y - 1, 1, area.height + 2);
-            let mut side = workspace::columns(area, split + 2, width);
+            let mut side = widgets::columns(area, split + 2, width);
             if !right.is_empty() && side.height > 1 {
                 let heading = right.remove(0);
                 if let Some(first) = right.first_mut() {
@@ -1726,7 +1813,7 @@ pub(super) fn render(
                 .sum::<usize>()
                 <= usize::from(area.height)
             {
-                last = workspace::columns(last, split + 2, last.width);
+                last = widgets::columns(last, split + 2, last.width);
             }
             for y in 0..rule.height {
                 write(
@@ -1746,7 +1833,8 @@ pub(super) fn render(
                     },
                 ],
                 task,
-                hits,
+                reveal,
+                work_output,
                 p,
             )
         } else {
@@ -1754,34 +1842,33 @@ pub(super) fn render(
                 left.push(Row::plain(""));
             }
             left.extend(right);
-            draw_scrolling(frame, &[Column { area, rows: &left }], task, hits, p)
-        };
-        if paging {
-            write(frame, last, Row::muted("Loading…"), p);
-        } else if let Some(titles) = more {
-            let message = if titles.is_empty() {
-                "↓ more".into()
-            } else {
-                format!("↓ more: {}", titles.join(", "))
-            };
-            write(
+            draw_scrolling(
                 frame,
-                last,
-                Row {
-                    wrap: false,
-                    ..Row::muted(message)
-                },
+                &[Column { area, rows: &left }],
+                task,
+                reveal,
+                work_output,
                 p,
-            );
+            )
+        };
+        if status_panel {
+            output.outcome.task_scroll = ignored_output.outcome.task_scroll;
         }
+        continuation_message(frame, last, loading, more, p);
         return;
     }
     match task.tab {
         TaskTab::Files => {
-            write(frame, footer_row(&mut area), Row::muted(FILES_NOTICE), p);
+            write(
+                frame,
+                footer_row(&mut area, required),
+                Row::muted(FILES_NOTICE),
+                p,
+            );
             if let Some(total) = task.tab_count(TaskTab::Files)
                 && let Some(direct) = task.record["counts"]["artifacts"].as_u64()
                 && total != direct
+                && area.height > required
             {
                 write(
                     frame,
@@ -1792,12 +1879,17 @@ pub(super) fn render(
             }
         }
         TaskTab::Flow => {
-            write(frame, footer_row(&mut area), Row::muted(FLOW_NOTICE), p);
+            write(
+                frame,
+                footer_row(&mut area, required),
+                Row::muted(FLOW_NOTICE),
+                p,
+            );
         }
         _ => {}
     }
     if task.tab == TaskTab::Timeline {
-        super::timeline::render_task(frame, app, area, hits, p, now);
+        super::timeline::render_task(frame, app, area, output, p, now);
         return;
     }
     let rows = match task.tab {
@@ -1808,36 +1900,61 @@ pub(super) fn render(
                 area.width.saturating_sub(2),
                 now,
             );
-            if let Some(entry) = task.page_entry() {
-                rows.push(Row::entry(entry, &mut task.questions.len()));
+            if let Some(InspectorAction::More(list, _)) = task.page_entry() {
+                rows.push(Row::more(task.questions.len(), loading == Some(list)));
             }
             rows
         }
         TaskTab::Flow => flow(
-            &app.time,
-            (app.animation, &app.animated_on_screen),
+            app,
+            (p, &mut output.outcome.animated),
             task,
             now,
             area.width,
+            loading,
         ),
-        TaskTab::Log => log(task, &app.time, now, area.width),
+        TaskTab::Log => log(task, loading, &app.time, now, area.width),
         TaskTab::Decisions => {
-            let mut index = 0;
-            if task.questions.is_empty() {
-                vec![Row::muted("No decisions yet.")]
-            } else {
-                task.entries(now)
-                    .into_iter()
-                    .map(|entry| Row::entry(entry, &mut index))
-                    .collect()
+            let mut rows = task
+                .questions
+                .iter()
+                .enumerate()
+                .map(|(index, question)| Row {
+                    index: Some(index),
+                    ..Row::decision(question, None, p)
+                })
+                .collect::<Vec<_>>();
+            if rows.is_empty() {
+                rows.push(Row::muted("No decisions yet."));
             }
+            if let Some(InspectorAction::More(list, _)) = task.page_entry() {
+                rows.push(Row::more(task.questions.len(), loading == Some(list)));
+            }
+            rows
         }
         TaskTab::Work | TaskTab::Timeline => unreachable!(),
     };
-    let more = footer_row(&mut area);
-    let hidden = draw_scrolling(frame, &[Column { area, rows: &rows }], task, hits, p);
-    if paging {
-        write(frame, more, Row::muted("Loading…"), p);
+    let more = footer_row(&mut area, required);
+    let hidden = draw_scrolling(
+        frame,
+        &[Column { area, rows: &rows }],
+        task,
+        task.reveal,
+        output,
+        p,
+    );
+    continuation_message(frame, more, loading, hidden, p);
+}
+
+fn continuation_message(
+    frame: &mut Frame,
+    area: Rect,
+    loading: Option<TaskList>,
+    hidden: Option<Vec<String>>,
+    p: &DrawContext<'_>,
+) {
+    if loading.is_some() {
+        write(frame, area, Row::muted("Loading…"), p);
     } else if let Some(titles) = hidden {
         let message = if titles.is_empty() {
             "↓ more".into()
@@ -1846,7 +1963,7 @@ pub(super) fn render(
         };
         write(
             frame,
-            more,
+            area,
             Row {
                 wrap: false,
                 ..Row::muted(message)
@@ -1856,27 +1973,48 @@ pub(super) fn render(
     }
 }
 
-fn draw_file(frame: &mut Frame, area: Rect, rows: &[Row], scroll: &mut u16, p: &DrawContext<'_>) {
-    let column = Column { area, rows };
+fn draw_file(
+    frame: &mut Frame,
+    column: Column<'_>,
+    mut scroll: u16,
+    position: &RevisionPosition,
+    p: &DrawContext<'_>,
+    output: &mut Output,
+) {
     let layout = column.layout(p);
-    let max = layout
-        .last()
-        .map_or(0, |row| row.start + row.height)
-        .saturating_sub(usize::from(area.height));
-    *scroll = (*scroll).min(max as u16);
+    let selected = position.selected;
+    let mut anchor = position.anchor;
+    scroll_columns(
+        std::slice::from_ref(&column),
+        std::slice::from_ref(&layout),
+        &mut scroll,
+        &mut anchor,
+        selected,
+        |row| row.height,
+    );
+    output.outcome.file_scroll = Some((scroll, anchor));
+    let mut targets = Output::default();
     column.draw(
         frame,
         p,
-        &mut Vec::new(),
+        &mut targets,
         layout,
-        usize::from(*scroll),
-        None,
+        usize::from(scroll),
+        selected,
     );
+    for (rect, hit) in targets.targets {
+        if let Hit::InspectorIndex(i) = hit {
+            output.targets.push((rect, Hit::Revision(i)));
+        }
+    }
 }
+
+pub(super) const FILE_MIN_ROWS: u16 = 4; // Vertical margins, path and file name.
 
 pub(super) fn project_file(
     frame: &mut Frame,
-    app: &mut App,
+    output: &mut Output,
+    app: &App,
     outer: Rect,
     p: &DrawContext<'_>,
     now: Timestamp,
@@ -1893,16 +2031,65 @@ pub(super) fn project_file(
         &app.time,
         row,
         row["show_details"] == true,
+        app.revision_label(),
         project,
         now,
         area.width,
     );
-    draw_file(frame, area, &rows, &mut app.scroll, p);
+    draw_file(
+        frame,
+        Column { area, rows: &rows },
+        app.scroll,
+        &app.file_position,
+        p,
+        output,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_captions_fit_one_display_line() {
+        let palette = crate::tui::theme::Theme::Terminal.palette();
+        let p = DrawContext::new(&palette, false);
+        let mut rows = Vec::new();
+        let heading = section(&mut rows, "History  燈籠の記録");
+        let paragraph = heading.paragraph(14, &p);
+        assert_eq!(paragraph.line_count(14), 1);
+        let area = Rect::new(0, 0, 14, 1);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(paragraph, area, &mut buffer);
+        assert!(buffer.content.iter().any(|c| c.symbol() == "…"));
+    }
+
+    #[test]
+    fn flow_timeline_heading_fits_one_display_line() {
+        let mut app = crate::tui::tests::ready();
+        app.open().unwrap();
+        let task = app.inspector.as_mut().unwrap();
+        task.flow = serde_json::json!({"state":"running","revision":3,"open_passes":[]});
+        task.questions = vec![serde_json::json!({"type":"flow_start"}); 16];
+        task.next = "more".into();
+        let width = 22;
+        let palette = crate::tui::theme::Theme::Terminal.palette();
+        let rows = flow(
+            &app,
+            (&palette, &mut false),
+            app.inspector.as_ref().unwrap(),
+            Timestamp::UNIX_EPOCH,
+            width,
+            None,
+        );
+        let heading = rows
+            .iter()
+            .find(|row| row.section.as_deref() == Some(FLOW_TIMELINE_HEADING))
+            .unwrap();
+        let p = DrawContext::new(&palette, false);
+        assert_eq!(heading.paragraph(width, &p).line_count(width), 1);
+        assert!(heading.parts[1].0.contains("16+  ·  UTC"));
+    }
 
     fn packed(facts: &[&str], width: usize) -> Vec<String> {
         let facts: Vec<String> = facts.iter().map(|fact| (*fact).into()).collect();

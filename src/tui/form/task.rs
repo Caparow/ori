@@ -1,10 +1,10 @@
-use super::{ArgumentMapping, CHOICE_HINT, Editor, Field, FieldKind, Focus, Form, LINK_TYPES};
-use crate::vocabulary::{
-    ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, kind_label, status_glyph,
-    status_label,
-};
+use super::{ArgumentMapping, Editor, Field, FieldKind, Focus, Form, LINK_TYPES, choice_hint};
+use crate::presentation::{kind_label, status_glyph, status_label};
+use crate::tui::model::TaskWrite;
+use crate::vocabulary::{ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 
 pub(in crate::tui) fn statuses() -> &'static [&'static str] {
     let field = crate::operations::lookup("task_update")
@@ -17,32 +17,6 @@ pub(in crate::tui) fn statuses() -> &'static [&'static str] {
     statuses
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::tui) enum TaskWrite {
-    Edit,
-    Status,
-    Add,
-    Move,
-    Archive,
-    Restore,
-    Link,
-    Note,
-}
-
-impl TaskWrite {
-    pub(in crate::tui) fn operation(self) -> &'static str {
-        match self {
-            Self::Edit | Self::Status => "task_update",
-            Self::Add => "task_add",
-            Self::Move => "task_move",
-            Self::Archive => "task_archive",
-            Self::Restore => "task_reopen",
-            Self::Link => "task_link",
-            Self::Note => "task_note",
-        }
-    }
-}
-
 pub(in crate::tui) struct TaskForm {
     pub write: TaskWrite,
     pub record: Value,
@@ -50,11 +24,22 @@ pub(in crate::tui) struct TaskForm {
     pub blockers: Vec<String>,
     pub projects: Vec<(String, String)>,
     pub candidates: Vec<Value>,
+    pub link_target: Option<String>,
+    pub attempted_links: HashSet<String>,
     pub parent_index: usize,
+    pub picker: crate::tui::picker::Picker,
     pub parent_chosen: bool,
     pub more: bool,
     pub conflict: Option<EditConflict>,
     pub overwrite: bool,
+}
+
+impl TaskForm {
+    pub(in crate::tui) fn branch_tasks(&self) -> u64 {
+        self.record["branch_counts"]["tasks"]
+            .as_u64()
+            .expect("branch task count")
+    }
 }
 
 pub(in crate::tui) struct EditConflict {
@@ -82,37 +67,13 @@ pub(in crate::tui) fn status_choice(value: &str) -> String {
     format!("{} {}", status_glyph(value), status_label(value))
 }
 
-pub(in crate::tui) fn link_peer<'a>(edge: &'a Value, owner: &Value) -> &'a Value {
-    &edge[if edge["target"] == *owner {
-        "source"
-    } else {
-        "target"
-    }]
-}
-
-pub(in crate::tui) fn link_relation<'a>(edge: &'a Value, owner: &Value) -> &'a str {
-    let relation = edge["relation"].as_str().expect("link relation");
-    let incoming = edge["target"] == *owner;
-    LINK_TYPES
-        .iter()
-        .find(|(_, kind, reversed)| {
-            *kind == relation && (relation == "relate" || *reversed == incoming)
-        })
-        .map_or(relation, |(label, _, _)| *label)
-}
-
-pub(in crate::tui) fn link_text(edge: &Value, owner: &Value) -> String {
-    let peer = link_peer(edge, owner).as_str().expect("link peer");
-    format!("{} {peer}", link_relation(edge, owner))
-}
-
 fn parse_tags(value: &str, enforce_limit: bool) -> Result<Vec<String>> {
     let tags = value
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|part| !part.is_empty())
         .map(|part| part.strip_prefix('#').unwrap_or(part).to_owned())
         .collect::<Vec<_>>();
-    crate::ledger::normalize(&tags, enforce_limit)
+    crate::vocabulary::normalize(&tags, enforce_limit)
 }
 
 impl Field {
@@ -165,7 +126,10 @@ impl Form {
             blockers: Vec::new(),
             projects: Vec::new(),
             candidates: Vec::new(),
+            link_target: None,
+            attempted_links: HashSet::new(),
             parent_index: 0,
+            picker: Default::default(),
             parent_chosen: false,
             more: false,
             conflict: None,
@@ -184,7 +148,7 @@ impl Form {
         if let Some(id) = parent_id {
             base.insert("parent".into(), json!(id));
         }
-        let kinds = crate::operations::KINDS
+        let kinds = crate::vocabulary::KINDS
             .into_iter()
             .filter(|key| *key != "decision");
         let mut form = Self::task_form(
@@ -203,14 +167,14 @@ impl Form {
                     true,
                 )
                 .choice(kinds)
-                .with_hint(CHOICE_HINT),
+                .with_hint(choice_hint()),
                 Field::text("title", "Title", "", true).with_hint("required"),
                 Field::text("desc", "Description", "", false)
                     .with_multiline()
                     .with_hint("optional"),
                 Field::text("status", "Status", "planned", true)
                     .choice(statuses().iter().copied())
-                    .with_hint(CHOICE_HINT),
+                    .with_hint(choice_hint()),
                 Field::text("tags", "Tags", "", false).with_hint("optional, comma-separated"),
             ],
         );
@@ -223,7 +187,6 @@ impl Form {
             );
         } else {
             form.subtitle = Some("Top-level task".into());
-            form.enter_newline = true;
         }
         form.submit_label = "create";
         form
@@ -294,7 +257,7 @@ impl Form {
                 format!("Move {id}"),
                 "move",
                 vec![
-                    Field::text("to_project", "Project", "", true).with_hint(CHOICE_HINT),
+                    Field::text("to_project", "Project", "", true).with_hint(choice_hint()),
                     saved("parent", "Parent", false).with_hint("type to filter"),
                 ],
             ),
@@ -304,7 +267,7 @@ impl Form {
                 vec![
                     Field::text("archive_disposition", "Archived as", "completed", true)
                         .choice(ARCHIVE_DISPOSITIONS.iter().copied())
-                        .with_hint(CHOICE_HINT),
+                        .with_hint(choice_hint()),
                     reason(),
                 ],
             ),
@@ -319,7 +282,10 @@ impl Form {
                 vec![
                     Field::text("relation", "Relation", LINK_TYPES[0].0, true)
                         .choice(LINK_TYPES.iter().map(|(label, _, _)| *label))
-                        .with_hint("←→ blocks, duplicates, relates to"),
+                        .with_hint(format!(
+                            "{} blocks, duplicates, relates to",
+                            crate::tui::command::hints::HintId::Change.chord()
+                        )),
                     Field::text("targets", "Tasks", "", true).with_hint("IDs, comma-separated"),
                 ],
             ),
@@ -365,6 +331,16 @@ impl Form {
     pub(in crate::tui) fn toggle_more(&mut self) {
         let task = self.task.as_mut().expect("edit form");
         task.more = !task.more;
+        if let Focus::Field(index) = self.focus
+            && !self.visible_field(index)
+        {
+            self.focus = Focus::Field(
+                self.fields
+                    .iter()
+                    .position(|field| field.kind == FieldKind::Disclosure)
+                    .expect("edit disclosure"),
+            );
+        }
     }
 
     pub(in crate::tui) fn visible_field(&self, index: usize) -> bool {
@@ -385,9 +361,25 @@ impl Form {
         let value = field.input.value.as_str();
         match field.key.as_str() {
             "type" => kind_label(value).into(),
+            "severity" => crate::tui::model::severity_label(value),
             "status" if self.is_write(TaskWrite::Status) => status_choice(value),
             "status" => status_label(value).into(),
             "disposition" | "archive_disposition" => disposition_label(value),
+            "project" if self.kind == super::FormKind::TimelineFilter => {
+                let ArgumentMapping::Timeline(projects) = &self.mapping else {
+                    unreachable!("timeline project")
+                };
+                if value.is_empty() {
+                    "All Projects".into()
+                } else {
+                    projects
+                        .iter()
+                        .find(|(path, _)| path == value)
+                        .expect("timeline project")
+                        .1
+                        .clone()
+                }
+            }
             "to_project" => self
                 .task
                 .as_ref()
@@ -406,34 +398,48 @@ impl Form {
         let project = self.base["project"].as_str().expect("move source");
         self.fields[0] = Field::text("to_project", "Project", project, true)
             .choice(projects.iter().map(|(path, _)| path))
-            .with_hint(CHOICE_HINT);
+            .with_hint(choice_hint());
         self.task.as_mut().expect("move form").projects = projects;
     }
 
     pub(in crate::tui) fn parent_matches(&self) -> impl Iterator<Item = &Value> {
-        let task = self.task.as_ref().expect("move form");
-        let project = &self.fields[0].input.value;
-        let query = self.fields[1].input.value.trim().to_lowercase();
-        task.candidates.iter().filter(move |row| {
-            row["project"] == *project
-                && row["type"] != "decision"
-                && !task.branch.iter().any(|member| {
-                    member["id"] == row["id"] && row["project"] == self.base["project"]
-                })
-                && ["id", "title"].iter().any(|key| {
-                    row[key]
-                        .as_str()
-                        .is_some_and(|text| text.to_lowercase().contains(&query))
-                })
-        })
+        self.task
+            .as_ref()
+            .expect("move form")
+            .candidates
+            .iter()
+            .filter(|row| self.matches_parent(row))
     }
 
-    pub(in crate::tui) fn reset_parent_selection(&mut self) {
+    pub(in crate::tui) fn matches_parent(&self, row: &Value) -> bool {
+        let task = self.task.as_ref().expect("move form");
+        row["project"] == self.fields[0].input.value
+            && row["type"] != "decision"
+            && !task
+                .branch
+                .iter()
+                .any(|member| member["id"] == row["id"] && row["project"] == self.base["project"])
+    }
+
+    pub(in crate::tui) fn text_changed(&mut self) {
+        if self.is_write(TaskWrite::Link) {
+            let task = self.task.as_mut().unwrap();
+            task.attempted_links.clear();
+            task.picker.edit();
+            self.advance_link_target();
+        } else {
+            self.reset_parent_selection();
+        }
+    }
+
+    fn reset_parent_selection(&mut self) {
         if let Some(task) = &mut self.task
             && task.write == TaskWrite::Move
         {
             task.parent_index = 0;
             task.parent_chosen = false;
+            task.candidates.clear();
+            task.picker.edit();
         }
     }
     pub(in crate::tui) fn choosing_parent(&self) -> bool {
@@ -442,15 +448,15 @@ impl Form {
             && !self.task.as_ref().unwrap().parent_chosen
             && !self.fields[1].input.value.trim().is_empty()
             && self.fields[1].input.value != self.fields[1].initial
-            && self.parent_matches().next().is_some()
+            && (self.parent_matches().next().is_some() || {
+                let picker = &self.task.as_ref().unwrap().picker;
+                picker.more() || picker.first_page_pending()
+            })
     }
     pub(in crate::tui) fn move_parent(&mut self, delta: isize) {
         let count = self.parent_matches().count();
         let task = self.task.as_mut().expect("move form");
-        task.parent_index = task
-            .parent_index
-            .saturating_add_signed(delta)
-            .min(count.saturating_sub(1));
+        task.picker.step(&mut task.parent_index, count, delta);
     }
     pub(in crate::tui) fn choose_parent(&mut self) {
         let index = self.task.as_ref().expect("move form").parent_index;
@@ -462,7 +468,7 @@ impl Form {
     }
     pub(in crate::tui) fn select_parent(&mut self, parent: &str) {
         let task = self.task.as_mut().unwrap();
-        task.parent_index = 0;
+        task.picker.select(&mut task.parent_index, 0);
         task.parent_chosen = true;
         self.fields[1].input = Editor::from(parent);
         self.focus = Focus::Field(1);
@@ -475,6 +481,48 @@ impl Form {
             .split(',')
             .map(str::trim)
             .filter(|id| !id.is_empty())
+    }
+
+    fn selected_relation(&self) -> (&'static str, bool) {
+        let (_, relation, incoming) = LINK_TYPES
+            .iter()
+            .find(|(label, _, _)| self.fields[0].input.value == *label)
+            .expect("selected relation");
+        (relation, *incoming)
+    }
+
+    pub(super) fn incoming_link(&self) -> bool {
+        self.is_write(TaskWrite::Link) && self.selected_relation().1
+    }
+
+    pub(super) fn link_source(&self) -> Option<&Value> {
+        let mut targets = self.link_targets();
+        let id = targets.next()?;
+        if targets.next().is_some() {
+            return None;
+        }
+        self.task
+            .as_ref()?
+            .candidates
+            .iter()
+            .find(|row| row["id"] == id)
+    }
+
+    pub(in crate::tui) fn advance_link_target(&mut self) -> bool {
+        let task = self.task.as_ref().expect("link form");
+        let next = self
+            .link_targets()
+            .find(|id| {
+                !task.attempted_links.contains(*id)
+                    && !task.candidates.iter().any(|row| row["id"] == *id)
+            })
+            .map(str::to_owned);
+        let task = self.task.as_mut().unwrap();
+        task.link_target = next;
+        if task.link_target.is_none() {
+            task.picker.due = None;
+        }
+        task.link_target.is_some()
     }
 
     pub(super) fn task_choice_changed(&mut self, index: usize) {
@@ -566,13 +614,10 @@ impl Form {
                 );
             }
             TaskWrite::Link => {
-                let (_, relation, incoming) = LINK_TYPES
-                    .iter()
-                    .find(|(label, _, _)| args["relation"] == *label)
-                    .expect("selected relation");
+                let (relation, incoming) = self.selected_relation();
                 let targets = self.link_targets().collect::<Vec<_>>();
                 ensure!(!targets.is_empty(), "Enter at least one task ID");
-                if *incoming {
+                if incoming {
                     ensure!(
                         targets.len() == 1,
                         "Enter one source task ID for this relation"
@@ -581,7 +626,11 @@ impl Form {
                         .insert("task".into(), json!(targets[0]))
                         .expect("link owner");
                     args.insert("targets".into(), json!([owner]));
-                    args.remove("if_revision");
+                    let revision = self
+                        .link_source()
+                        .and_then(|row| row["revision"].as_u64())
+                        .context("Read the source task before adding this link")?;
+                    args.insert("if_revision".into(), revision.into());
                 } else {
                     args.insert("targets".into(), json!(targets));
                 }
@@ -590,6 +639,7 @@ impl Form {
             TaskWrite::Move => {
                 let query = self.fields[1].input.value.trim();
                 if query.is_empty() {
+                    args.remove("parent");
                     args.insert("root".into(), json!(true));
                 } else {
                     let mut matches = self.parent_matches();
@@ -599,7 +649,12 @@ impl Form {
                     } else if let Some(exact) = matches.find(|row| row["id"] == query) {
                         exact
                     } else {
-                        ensure!(self.parent_matches().count() == 1, "Choose one parent task");
+                        ensure!(
+                            !task.picker.more()
+                                && !task.picker.first_page_pending()
+                                && self.parent_matches().count() == 1,
+                            "Choose one parent task"
+                        );
                         candidate
                     };
                     args.insert("parent".into(), row["id"].clone());
@@ -607,9 +662,6 @@ impl Form {
                 if args["to_project"] == args["project"] {
                     args.remove("to_project");
                 }
-            }
-            TaskWrite::Restore => {
-                args.remove("if_revision");
             }
             _ => {}
         }

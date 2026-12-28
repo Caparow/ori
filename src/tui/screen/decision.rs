@@ -1,19 +1,15 @@
 use super::*;
 use crate::tui::app::author_label;
+use crate::tui::bindings::{DIFFERENT_ANSWER, WHOLE_CONTEXT};
 
 const NARROW_CARD_LIMIT: u16 = 60;
 const BY_PREFIX: &str = "by ";
 pub(super) const PANEL_COLUMNS: u16 = 72;
-const PANEL_ROWS: u16 = 5;
+const PANEL_CHROME_ROWS: u16 = 4;
 const ANSWER_LABEL: &str = "Answer  ";
 
 fn line(frame: &mut Frame, area: Rect, y: u16, value: &str, style: Style) {
-    workspace::text(frame, row_within(area, y), value, style);
-}
-
-fn remaining(area: Rect, y: u16) -> Rect {
-    let y = y.min(area.height);
-    Rect::new(area.x, area.y + y, area.width, area.height - y)
+    widgets::text(frame, row_within(area, y), value, style);
 }
 
 #[derive(Default)]
@@ -44,31 +40,11 @@ struct CardRows {
     fields: u16,
 }
 
-pub(super) fn overview_limit(height: u16) -> usize {
-    const SUMMARY_AND_GAPS: u16 = 8;
-    let available = height.saturating_sub(SUMMARY_AND_GAPS) / 2;
-    usize::from(
-        allocate_rows(
-            available.max(5) + 1,
-            CardRows {
-                heading: 1,
-                options: 12,
-                ..CardRows::default()
-            },
-        )
-        .options,
-    )
-}
-
 fn allocate_rows(height: u16, want: CardRows) -> CardRows {
-    fn grant(left: &mut u16, wanted: u16) -> u16 {
-        let rows = wanted.min(*left);
-        *left -= rows;
-        rows
-    }
     let mut left = height;
     let mut rows = CardRows {
         title: grant(&mut left, want.title.min(1)),
+        panel: grant(&mut left, want.panel.min(2)),
         warning: grant(&mut left, want.warning),
         answer: grant(&mut left, want.answer.min(1)),
         choice: grant(&mut left, want.choice.min(1)),
@@ -89,7 +65,6 @@ fn allocate_rows(height: u16, want: CardRows) -> CardRows {
         rows.heading = u16::from(group >= 2);
         rows.options = group - rows.heading;
     }
-    rows.panel = grant(&mut left, want.panel.min(2));
     rows.fields = grant(&mut left, want.fields);
     rows.notice = grant(&mut left, want.notice);
     rows.context = grant(&mut left, want.context.min(1));
@@ -171,7 +146,7 @@ const TAGS_LABEL: &str = "Tags        ";
 
 fn tags_line(tags: &str, p: &Palette) -> Line<'static> {
     let mut spans = vec![styled(TAGS_LABEL, p.style(Role::Muted))];
-    spans.extend(super::task::tag_spans(&clean(tags), p));
+    spans.extend(super::widgets::tag_spans(&clean(tags), p));
     Line::from(spans)
 }
 
@@ -193,11 +168,13 @@ fn draw_text(frame: &mut Frame, rect: Rect, widget: Paragraph<'_>, style: Style)
     }
 }
 
+pub(super) const MIN_ROWS: u16 = 4; // Title, heading and two choices.
+
 pub(super) fn render(
     frame: &mut Frame,
-    app: &mut App,
+    app: &App,
     content: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &DrawContext<'_>,
     now: Timestamp,
     background: bool,
@@ -216,14 +193,14 @@ pub(super) fn render(
     let age = decision["created_at"]
         .as_str()
         .map_or_else(String::new, |at| super::super::time::relative(at, now));
-    let asker_value = if decision["asker"].is_null() {
+    let loaded = app.view_loaded();
+    let asker_value = if loaded {
         &decision["author"]
     } else {
         &decision["asker"]
     };
     let asker = author_label(asker_value);
     let title = wrapped(title, text.bold());
-    let loaded = decision["detail_loaded"] == true;
     let expanded = app.decision_expanded && loaded;
     let preview = loaded && !expanded;
     let editor = match &app.mode {
@@ -268,11 +245,14 @@ pub(super) fn render(
     } else if app.top_layer() == Layer::Discard {
         Some(("Discard changes?".into(), 1))
     } else if editing && app.deferred.is_some() {
-        app.deferred
-            .as_ref()
-            .map(|message| (format!("{message}  ctrl-r reload"), 2))
+        app.deferred.as_ref().map(|message| {
+            (
+                format!("{message}  {}", crate::tui::bindings::RELOAD.caption()),
+                2,
+            )
+        })
     } else if reviewing && app.review().form.refusal.is_some() {
-        Some((super::form::refusal(&app.review().form), 3))
+        Some((super::controls::refusal(&app.review().form), 3))
     } else if preview && !editing {
         app.deferred.clone().map(|draft| (draft, 2))
     } else {
@@ -332,14 +312,18 @@ pub(super) fn render(
         .answer_conflict
         .as_ref()
         .filter(|_| answered)
-        .map(|choice| {
+        .map(|answer| {
+            let choice = &answer.choice;
             let ago = decision["answered_at"]
                 .as_str()
                 .map_or_else(String::new, |at| super::super::time::relative(at, now));
-            let message = format!(
+            let mut message = format!(
                 "{} answered this decision {ago}, before your answer arrived.\nYour choice: “{choice}”",
                 author_label(&decision["answerer"])
             );
+            if let Some(reason) = &answer.reason {
+                message.push_str(&format!("\nYour reason: {reason}"));
+            }
             (choice, wrapped(&message, text))
         });
     let tags = crate::tui::app::tag_text(&decision["tags"]);
@@ -352,6 +336,17 @@ pub(super) fn render(
         .as_ref()
         .map_or(0, |widget| height(widget, area.width));
     let more_context = continued || count > context_rows || tag_height > 2;
+    let panel_width = area.width.min(PANEL_COLUMNS);
+    let prompt = reviewing.then(|| {
+        let message = format!(
+            "Record “{}” for {}?",
+            app.review().answer,
+            task_label(decision)
+        );
+        let prompt = wrapped(&message, text.bold());
+        let lines = height(&prompt, panel_width);
+        (prompt, lines)
+    });
     let rows = allocate_rows(
         area.height,
         CardRows {
@@ -388,20 +383,22 @@ pub(super) fn render(
             options: options.len().min(usize::from(u16::MAX)) as u16,
             write: u16::from(writable && !reviewing),
             fields: if let Some(form) = editor {
-                let error = form::refusal(form);
+                let error = controls::refusal(form);
                 form::ANSWER_ROWS
                     + if error.is_empty() {
                         0
                     } else {
                         height(
-                            &form::error_block(&error, p),
+                            &controls::error_block(&error, p),
                             area.width.saturating_sub(1).max(1),
                         )
                     }
             } else {
                 0
             },
-            panel: if reviewing { PANEL_ROWS } else { 0 },
+            panel: prompt.as_ref().map_or(0, |(_, lines)| {
+                lines.saturating_add(PANEL_CHROME_ROWS).min(area.height)
+            }),
         },
     );
     let mut y = 0;
@@ -438,24 +435,20 @@ pub(super) fn render(
     }
     if let Some(widget) = tag_rows {
         if rows.tags < tag_height && !background {
-            app.decision_context_hint = true;
+            output.outcome.decision_context_hint = true;
         }
         draw_text(frame, section(rows.tags), widget, p.style(Role::Ident));
     }
     section(rows.before_context);
     if !loaded {
-        if app.busy() {
+        if app.view_loading() {
             line(frame, area, y, "Loading…", muted);
         }
         return;
     }
     if app.decision_expanded {
-        let section = remaining(area, y);
-        let expanded = app
-            .decision_context
-            .as_ref()
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(desc);
+        let section = below(area, y);
+        let expanded = app.decision_context().unwrap_or(desc);
         let mut content = clean(expanded);
         if !tags.is_empty() {
             content.push_str("\n\n");
@@ -470,8 +463,11 @@ pub(super) fn render(
         let height = widget.line_count(section.width);
         let offset =
             usize::from(app.scroll).min(height.saturating_sub(usize::from(section.height)));
-        app.scroll = offset.min(usize::from(u16::MAX)) as u16;
-        frame.render_widget(widget.scroll((app.scroll, 0)), section);
+        let offset = offset as u16;
+        if !background {
+            output.outcome.scroll = Some(offset);
+        }
+        frame.render_widget(widget.scroll((offset, 0)), section);
         return;
     }
 
@@ -486,8 +482,8 @@ pub(super) fn render(
         draw_text(frame, preview_area, context, context_style);
     } else {
         if rows.context_link == 0 && rows.context > 0 && (rows.context < count || more_context) {
-            let width = "… + whole context".width() as u16;
-            preview_area.width -= width;
+            let width = format!("… {}", WHOLE_CONTEXT.caption()).width() as u16;
+            preview_area.width = preview_area.width.saturating_sub(width);
             cell = Rect::new(preview_area.right(), preview_area.y, width, 1);
         }
         frame.render_widget(context, preview_area);
@@ -495,13 +491,17 @@ pub(super) fn render(
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     styled("… ", muted),
-                    styled("+", text).bold(),
-                    styled(" whole context", muted),
+                    styled(WHOLE_CONTEXT.chord(), text).bold(),
+                    styled(format!(" {}", WHOLE_CONTEXT.label()), muted),
                 ])),
                 cell,
             );
-            app.decision_context_hint = !background;
-            hits.push((cell, Hit::Cmd(Command::Context)));
+            if !background {
+                output.outcome.decision_context_hint = true;
+            }
+            output
+                .targets
+                .push((cell, Hit::Cmd(WHOLE_CONTEXT.command())));
         }
     }
     let bottom = section(rows.after_context);
@@ -513,6 +513,7 @@ pub(super) fn render(
         draw_text(frame, section(rows.notice), widget, notice_style);
         section(rows.after_notice);
     }
+    let focused = app.top_layer() == Layer::Form;
     if let Some(form) = editor {
         form::fields(
             frame,
@@ -523,10 +524,10 @@ pub(super) fn render(
                 rect.width += 1;
                 rect
             },
-            hits,
+            output,
             p,
             0,
-            app.top_layer() == Layer::Form,
+            focused,
         );
         return;
     }
@@ -551,7 +552,7 @@ pub(super) fn render(
                 frame,
                 rect,
                 0,
-                &format!("{prefix}{}”.", tree::summary_line(choice, cells)),
+                &format!("{prefix}{}”.", widgets::summary_line(choice, cells)),
                 text,
             );
         }
@@ -598,7 +599,7 @@ pub(super) fn render(
                 Line::from(vec![
                     styled(BY_PREFIX, muted),
                     styled(
-                        tree::summary_line(&who, width.saturating_sub(BY_PREFIX.width() as u16)),
+                        widgets::summary_line(&who, width.saturating_sub(BY_PREFIX.width() as u16)),
                         name_style,
                     ),
                 ]),
@@ -624,42 +625,40 @@ pub(super) fn render(
         outline(frame, rect, Role::Success, p);
     }
     let capacity = usize::from(rows.options);
-    app.visible_options = 0;
-    app.last_option_offset = 0;
+    let mut visible_options = 0;
+    let mut last_option_offset = 0;
+    let mut scroll = app.scroll;
     let size = (content.width, content.height);
-    if answered && app.option_area != size {
-        app.position_chosen = true;
-    }
-    app.option_area = size;
+    let mut position_chosen = app.position_chosen || (answered && app.option_area != size);
     if capacity > 0 {
         let (start, end) = if answered {
             let last = option_window(options.len() - 1, options.len(), capacity).0;
-            app.last_option_offset = u16::try_from(last).unwrap_or(u16::MAX);
-            if app.position_chosen {
+            last_option_offset = u16::try_from(last).unwrap_or(u16::MAX);
+            if position_chosen {
                 let chosen = decision["chosen_option"]
                     .as_u64()
                     .unwrap_or(1)
                     .saturating_sub(1) as usize;
                 let offset =
                     option_window(chosen.min(options.len() - 1), options.len(), capacity).0;
-                app.scroll = u16::try_from(offset).unwrap_or(u16::MAX);
-                app.position_chosen = false;
+                scroll = u16::try_from(offset).unwrap_or(u16::MAX);
+                position_chosen = false;
             }
-            app.scroll = app.scroll.min(app.last_option_offset);
-            let start = usize::from(app.scroll);
+            scroll = scroll.min(last_option_offset);
+            let start = usize::from(scroll);
             let up = usize::from(start > 0 && capacity > 1);
             let down = usize::from(start < last && capacity > up + 1);
             (start, start + capacity - up - down)
         } else {
             option_window(selected, options.len(), capacity)
         };
-        app.visible_options = end - start;
+        visible_options = end - start;
         let up = start > 0 && capacity > 1;
         let down = end < options.len() && end - start + usize::from(up) < capacity;
         let more = || {
             format!(
                 "  ↓ {}",
-                crate::vocabulary::counted((options.len() - end) as u64, "more option")
+                crate::presentation::counted((options.len() - end) as u64, "more option")
             )
         };
         if rows.heading > 0 {
@@ -678,7 +677,7 @@ pub(super) fn render(
                 Paragraph::new(Line::from(vec![
                     styled("Options", text).bold(),
                     styled(
-                        tree::summary_line(
+                        widgets::summary_line(
                             &count,
                             area.width.saturating_sub("Options".width() as u16),
                         ),
@@ -708,7 +707,7 @@ pub(super) fn render(
             } else {
                 String::new()
             };
-            let title = tree::summary_line(
+            let title = widgets::summary_line(
                 option.as_str().unwrap_or(""),
                 rect.width
                     .saturating_sub((suffix.width() + number.width() + count.width()) as u16),
@@ -727,14 +726,14 @@ pub(super) fn render(
                 styled(count, muted),
             ]);
             frame.render_widget(Paragraph::new(option), rect);
-            let rect = super::workspace::columns(rect, 1, rect.width - 1);
+            let rect = super::widgets::columns(rect, 1, rect.width - 1);
             p.select(
                 frame.buffer_mut(),
                 rect,
                 writable && !reviewing && index == selected,
             );
             if writable && !reviewing {
-                hits.push((rect, Hit::Open(index)));
+                output.targets.push((rect, Hit::Open(index)));
             }
         }
 
@@ -742,11 +741,18 @@ pub(super) fn render(
             line(frame, section(1), 0, &more(), muted);
         }
     }
+    if !background {
+        output.outcome.visible_options = visible_options;
+        output.outcome.last_option_offset = last_option_offset;
+        output.outcome.scroll = Some(scroll);
+        output.outcome.position_chosen = position_chosen;
+        output.outcome.option_area = Some(size);
+    }
     if rows.write > 0 {
         let rect = section(rows.write);
-        let key = styled("   w", text).bold();
-        let label = tree::summary_line(
-            "  Write a different answer",
+        let key = styled(format!("   {}", DIFFERENT_ANSWER.chord()), text).bold();
+        let label = widgets::summary_line(
+            &format!("  {}", DIFFERENT_ANSWER.label()),
             rect.width.saturating_sub(key.width() as u16),
         );
         frame.render_widget(
@@ -754,35 +760,56 @@ pub(super) fn render(
             rect,
         );
         if !reviewing {
-            hits.push((rect, Hit::Cmd(Command::Answer)));
+            output
+                .targets
+                .push((rect, Hit::Cmd(DIFFERENT_ANSWER.command())));
         }
     }
-    if reviewing {
-        hits.clear();
+    if let Some((prompt, lines)) = prompt {
         let panel = Rect {
-            width: area.width.min(PANEL_COLUMNS),
+            width: panel_width,
             ..section(rows.panel)
         };
         let review = app.review();
         let reason = &review.form.fields[0];
-        if rows.panel >= 4 {
+        let end = rows
+            .panel
+            .saturating_sub(if rows.panel >= 3 { 2 } else { 1 });
+        let visible = lines.min(end.saturating_sub(u16::from(rows.panel >= 4)));
+        let start = end - visible;
+        let max_scroll = lines - visible;
+        if !background {
+            output.outcome.review = Some(crate::tui::app::TextViewport {
+                max_scroll,
+                height: visible,
+            });
+        }
+        if start > 0 {
             line(
                 frame,
                 panel,
-                rows.panel - 4,
+                start - 1,
                 &"─".repeat(usize::from(panel.width)),
                 p.style(Role::Faint),
             );
+            if max_scroll > 0 {
+                line(
+                    frame,
+                    panel,
+                    start - 1,
+                    &format!(
+                        " {} {} ",
+                        HintId::Scroll.chord(),
+                        HintId::Scroll.spec().label
+                    ),
+                    muted,
+                );
+            }
         }
-        if rows.panel >= 2 {
-            line(
-                frame,
-                panel,
-                rows.panel - 2 - u16::from(rows.panel >= 3),
-                &format!("Record “{}” for {}?", review.answer, task_label(decision)),
-                text.bold(),
-            );
-        }
+        frame.render_widget(
+            prompt.scroll((review.scroll.min(max_scroll), 0)),
+            Rect::new(panel.x, panel.y + start, panel.width, visible),
+        );
         if rows.panel >= 3 {
             line(frame, panel, rows.panel - 2, &reason.label, muted);
         }
@@ -791,7 +818,7 @@ pub(super) fn render(
             if rows.panel == 2 {
                 let label = "Reason  ";
                 line(frame, input, 0, label, muted);
-                input = super::workspace::columns(input, label.width() as u16, input.width);
+                input = super::widgets::columns(input, label.width() as u16, input.width);
             }
             render_input(
                 frame,
@@ -806,7 +833,8 @@ pub(super) fn render(
                 p,
             );
             if app.top_layer() != Layer::Discard {
-                super::form::render_focus_bar(frame, input, p);
+                super::controls::render_focus_bar(frame, input, p);
+                output.targets.push((input, Hit::Field(0)));
             }
         }
     }

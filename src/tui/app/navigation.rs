@@ -1,17 +1,8 @@
-use super::{App, View, owner_id};
-use crate::vocabulary::{DECISION_EVENT_VERBS, EVENT_VERBS, OWNER_EVENT_VERBS};
+use super::{App, View};
+use crate::presentation::{DECISION_EVENT_VERBS, EVENT_VERBS, OWNER_EVENT_VERBS};
+use crate::tui::model::{NEEDS_SECTIONS, event_author};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-
-const DECISIONS_OPEN: &str = "decisions_open";
-const IN_PROGRESS_ROOTS: &str = "in_progress_roots";
-
-pub(in crate::tui) const NEEDS_SECTIONS: [(&str, &str); 4] = [
-    (DECISIONS_OPEN, "Decisions"),
-    ("blocked", "Blocked"),
-    ("waiting", "Waiting on a reply"),
-    (IN_PROGRESS_ROOTS, "In progress"),
-];
 
 pub(in crate::tui) fn artifact_summary(event: &Value) -> Option<String> {
     let change = &event["artifact_change"];
@@ -22,21 +13,20 @@ pub(in crate::tui) fn artifact_summary(event: &Value) -> Option<String> {
     Some(format!("Revision {revision}  {name}"))
 }
 
-pub(in crate::tui) fn event_name(kind: &str) -> &str {
-    crate::vocabulary::event_label(kind)
+pub(in crate::tui) fn event_name(event: &Value) -> &str {
+    let kind = event["type"].as_str().unwrap_or("Event");
+    if kind == "created" && event["task_type"] == "decision" {
+        "Decision created"
+    } else {
+        crate::presentation::event_label(kind)
+    }
 }
 
 pub(in crate::tui) fn event_summary(e: &Value) -> String {
-    if let Some(edit) = crate::human::tag_edit(e, e["task_id"].as_str().unwrap_or("")) {
+    if let Some(edit) = crate::presentation::tag_edit(e, e["task_id"].as_str().unwrap_or("")) {
         return edit.trim_end().into();
     }
-    let kind = e["type"].as_str().unwrap_or("Event");
-    let verb = if kind == "created" && e["task_type"] == "decision" {
-        "Decision created"
-    } else {
-        event_name(kind)
-    };
-    describe_event(e, verb)
+    describe_event(e, event_name(e))
 }
 fn describe_event(e: &Value, verb: &str) -> String {
     let kind = e["type"].as_str().unwrap_or("Event");
@@ -53,14 +43,14 @@ fn describe_event(e: &Value, verb: &str) -> String {
                 "Open"
             }
         } else {
-            crate::vocabulary::status_label(value)
+            crate::presentation::status_label(value)
         }
     };
-    let mut label = match (e["previous_status"].as_str(), status) {
-        (Some(old), Some(new)) if state_label(old) != state_label(new) => {
+    let mut label = match status.map(|new| status_transition(e, new)) {
+        Some((Some(old), new)) if state_label(old) != state_label(new) => {
             format!("{} → {}", state_label(old), state_label(new))
         }
-        (_, Some(new)) => format!("{verb}   {}", state_label(new)),
+        Some((_, new)) => format!("{verb}   {}", state_label(new)),
         _ => verb.replace('_', " "),
     };
     let mut parts = Vec::new();
@@ -101,24 +91,30 @@ fn with_age(e: &Value, now: Option<jiff::Timestamp>, summary: String) -> String 
     let age = super::super::time::relative(e["recorded_at"].as_str().unwrap_or(""), now);
     format!("{age}  {summary}")
 }
-pub(in crate::tui) fn event_author(event: &Value) -> &Value {
-    if event["type"] == "note" && !event["note"]["author"].is_null() {
-        &event["note"]["author"]
-    } else {
-        &event["author"]
-    }
-}
 pub(in crate::tui) fn status_event_target<'a>(status: &'a str, disposition: &Value) -> &'a str {
     let row = serde_json::json!({"status": status, "disposition": disposition});
-    if crate::vocabulary::display_status(&row) == Some("rejected") {
+    if crate::presentation::display_status(&row) == Some("rejected") {
         "rejected"
     } else {
         status
     }
 }
+fn status_transition<'a>(event: &'a Value, new: &'a str) -> (Option<&'a str>, &'a str) {
+    let old = event["previous_status"].as_str();
+    if event["task_type"] == "decision"
+        || matches!(event["type"].as_str(), Some("task_answer" | "task_reopen"))
+    {
+        return (old, new);
+    }
+    (
+        old.map(|status| status_event_target(status, &event["previous_disposition"])),
+        status_event_target(new, &event["patch"]["disposition"]),
+    )
+}
+
 pub(in crate::tui) fn timeline_action(item: &Value) -> String {
     // The timeline draws its own target with a separate style.
-    if let Some(edit) = crate::human::tag_edit(item, "") {
+    if let Some(edit) = crate::presentation::tag_edit(item, "") {
         return edit.trim_end().into();
     }
     let kind = item["type"].as_str().unwrap_or_default();
@@ -130,17 +126,12 @@ pub(in crate::tui) fn timeline_action(item: &Value) -> String {
     if kind == "status"
         && let Some(new) = item["new_status"].as_str()
     {
-        let new = crate::vocabulary::status_label(status_event_target(
-            new,
-            &item["patch"]["disposition"],
-        ));
-        return match item["previous_status"].as_str() {
+        let (previous, new) = status_transition(item, new);
+        let new = crate::presentation::status_label(new);
+        return match previous {
             Some(old) => format!(
                 "changed status from {} to {new} on",
-                crate::vocabulary::status_label(status_event_target(
-                    old,
-                    &item["previous_disposition"]
-                ))
+                crate::presentation::status_label(old)
             ),
             None => format!("changed status to {new} on"),
         };
@@ -155,7 +146,7 @@ pub(in crate::tui) fn timeline_action(item: &Value) -> String {
         .or_else(|| lookup(DECISION_EVENT_VERBS).filter(|_| item["task_type"] == "decision"))
         .or_else(|| lookup(EVENT_VERBS))
     else {
-        return crate::vocabulary::event_label(kind).replace('_', " ");
+        return crate::presentation::event_label(kind).replace('_', " ");
     };
     match (kind, item["artifact_change"]["name"].as_str()) {
         ("artifact_add" | "artifact_replace" | "artifact_link", Some(name)) => {
@@ -225,7 +216,7 @@ pub(in crate::tui) fn history_row<'a>(
         Some("updated" | "status") if event["previous_status"] != event["new_status"] => {
             event["new_status"]
                 .as_str()
-                .map(|new| (event["previous_status"].as_str(), new))
+                .map(|new| status_transition(event, new))
         }
         _ => None,
     };
@@ -278,8 +269,8 @@ fn history_action(
         let chip = |state: &str| {
             format!(
                 "{} {}",
-                crate::vocabulary::status_glyph(state),
-                crate::vocabulary::status_label(state)
+                crate::presentation::status_glyph(state),
+                crate::presentation::status_label(state)
             )
         };
         let new = chip(new);
@@ -303,7 +294,10 @@ fn history_action(
     {
         return format!(
             "changed status to {}",
-            crate::vocabulary::status_label(state)
+            crate::presentation::status_label(status_event_target(
+                state,
+                &event["patch"]["disposition"]
+            ))
         );
     }
     verb.to_owned()
@@ -324,6 +318,7 @@ pub(in crate::tui) fn event_detail(e: &Value, now: Option<jiff::Timestamp>) -> S
                     | "status"
                     | "previous_status"
                     | "new_status"
+                    | "continuations"
                     | "recorded_date"
                     | "recorded_at"
             ) || value.is_null()
@@ -362,102 +357,36 @@ impl App {
         let projects = d["projects"]
             .as_array()
             .context("Missing workspace projects")?;
-        self.loc.owner = json!({"projects":projects,"counts":d["counts"]});
-        let unavailable: Vec<_> = projects
-            .iter()
-            .filter(|p| p["error"]["code"].is_string())
-            .collect();
-        if !unavailable.is_empty() {
-            for row in &unavailable {
-                if let Some(path) = row["project"].as_str() {
-                    self.loc.owner["unavailable_projects"][path] = true.into();
-                }
-            }
-            let names = unavailable
-                .iter()
-                .take(3)
-                .filter_map(|p| p["project"].as_str())
-                .map(|p| self.label(p))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let and_more = if unavailable.len() > 3 { ", …" } else { "" };
-            let total = projects.len();
-            let projects = crate::vocabulary::counted(total as u64, "project");
-            let mut message = format!(
-                "{} of {projects} unavailable: {names}{and_more}.",
-                unavailable.len()
-            );
-            for row in &unavailable {
-                let name = self.label(row["project"].as_str().context("Missing project path")?);
-                let message_text = row["error"]["message"]
-                    .as_str()
-                    .context("Missing read error message")?;
-                let fix = row["error"]["fix"]
-                    .as_str()
-                    .context("Missing read error fix")?;
-                message.push_str(&format!("\n{name}: {message_text}\n{fix}"));
-            }
-            message.push_str("  r retry");
-            if total == unavailable.len() {
-                if !self.rows.is_empty() {
-                    message.push_str(" Showing previously loaded work.");
-                }
-                self.loc.owner["unavailable_notice"] = message.into();
-                return Ok(());
-            }
-            self.loc.owner["unavailable_notice"] = message.into();
+        let unavailable =
+            !projects.is_empty() && projects.iter().all(|row| row["error"].is_object());
+        self.loc.owner = json!({"projects":projects,"counts":d["counts"],
+            "stale_work":unavailable && !self.rows.is_empty()});
+        if unavailable {
+            return Ok(());
         }
-        self.rows.clear();
-        self.needs_you(d)?;
+        let previous = std::mem::take(&mut self.rows);
+        self.needs_you(d);
+        self.viewport.remap(&previous, &self.rows);
         self.loc.index = self.loc.index.min(self.rows.len().saturating_sub(1));
         Ok(())
     }
-    fn needs_you(&mut self, data: &Value) -> Result<()> {
-        let open_decisions = data["counts"]["open_decisions"]
-            .as_u64()
-            .context("Missing or invalid counts.open_decisions in workspace overview")?;
-        data["counts"]["blocked"]
-            .as_u64()
-            .context("Missing or invalid counts.blocked in workspace overview")?;
-        let mut seen = std::collections::HashSet::new();
-        let mut counts = [0; NEEDS_SECTIONS.len()];
-        for (group, (key, title)) in NEEDS_SECTIONS.into_iter().enumerate() {
-            let decisions = key == DECISIONS_OPEN;
-            let roots = key == IN_PROGRESS_ROOTS;
+    fn needs_you(&mut self, data: &Value) {
+        for (index, section) in NEEDS_SECTIONS.into_iter().enumerate() {
             let first = self.rows.len();
-            for value in data[key].as_array().into_iter().flatten() {
-                if roots && value["type"] == "decision" {
-                    continue;
-                }
-                let project = &value["project"];
-                let id = owner_id(value);
-                if !seen.insert((project, id)) {
-                    continue;
-                }
-                counts[group] += 1;
-                if decisions && counts[group] > self.decision_limit {
-                    continue;
-                }
+            for value in data[section.key].as_array().into_iter().flatten() {
                 let mut row = value.clone();
-                row["queue"] = if roots { "in_progress" } else { key }.into();
+                row["queue"] = section.queue.into();
                 self.rows.push(row);
             }
-            let count = counts[group];
-            if decisions {
-                counts[group] = open_decisions as usize;
+            if !data["needs_next"][section.key].is_null() {
+                self.rows.push(
+                    json!({"needs_more":index,"queue":section.queue,"title":crate::tui::picker::LOAD_MORE}),
+                );
             }
-            if first == self.rows.len() {
-                continue;
-            }
-            self.rows[first]["section"] = title.into();
-            if decisions && open_decisions > count.min(self.decision_limit) as u64 {
-                let more = open_decisions - count.min(self.decision_limit) as u64;
-                self.rows
-                    .push(json!({"title":format!("{more} more in {title}"),"more_decisions":true}));
+            if first < self.rows.len() {
+                self.rows[first]["section"] = section.heading.into();
             }
         }
-        self.loc.owner["needs_counts"] = json!(counts);
-        Ok(())
     }
 
     pub(super) fn open_navigation(&mut self, row: &Value) -> Result<bool> {
@@ -469,26 +398,29 @@ impl App {
             self.choose_decision(row)?;
             return Ok(true);
         }
-        if self.loc.view == View::Workspace && row["more_decisions"] == true {
-            self.location(
-                View::Inbox(crate::tui::app::DecisionFilter::Open),
-                self.loc.project.clone(),
-                Value::Null,
-            );
-            return Ok(true);
-        }
         if self.loc.view == View::History {
-            let mut event = row
-                .get("event")
-                .filter(|e| e.is_object())
-                .unwrap_or(row)
-                .clone();
-            if event["type"] == "created" && self.loc.owner["type"] == "decision" {
-                event["task_type"] = json!("decision");
+            if row["continuations"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            {
+                self.open_history(row.clone());
+            } else {
+                self.open_history_event(row);
             }
-            self.location(View::HistoryEvent, self.loc.project.clone(), event);
             return Ok(true);
         }
         Ok(false)
+    }
+
+    pub(super) fn open_history_event(&mut self, row: &Value) {
+        let mut event = row
+            .get("event")
+            .filter(|e| e.is_object())
+            .unwrap_or(row)
+            .clone();
+        if event["type"] == "created" && self.loc.owner["type"] == "decision" {
+            event["task_type"] = json!("decision");
+        }
+        self.location(View::HistoryEvent, self.loc.project.clone(), event);
     }
 }

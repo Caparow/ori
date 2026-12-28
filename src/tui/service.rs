@@ -1,10 +1,20 @@
+mod reply;
+use reply::response_error;
+pub(super) use reply::{
+    EditLatest, NeedsRequest, Overview, Reply, Resolution, ServiceError, Settings, TaskWriteDetails,
+};
+#[cfg(test)]
+pub(super) use validate::validate_operation;
+use validate::{Client, completed};
+pub(super) mod validate;
+pub(super) use super::model::TaskList;
 mod http;
-use super::app::CHOOSE_PROJECT_FIRST;
-use super::form::TaskWrite;
+use super::model::TaskWrite;
+use super::model::{CHOOSE_PROJECT_FIRST, NEEDS_SECTIONS, NeedsQuery};
+use crate::client_transfer::{FileTransfer, transfer_file};
 use crate::error::ErrorCode;
-use crate::native_client::{FileTransfer, OperationClient, transfer_file};
 use crate::operations::into_arguments;
-pub(super) use crate::rpc_client::Unreachable;
+pub(super) use crate::rpc_client::{Unreachable, disconnected};
 use anyhow::{Context, Result, ensure};
 use http::Http;
 use serde_json::{Map, Value, json};
@@ -13,16 +23,25 @@ use tokio::{
     time::{Duration, timeout},
 };
 
+pub(super) const LIST_LIMIT: usize = 50;
+pub(super) const EVENT_LIMIT: usize = 25;
 pub(super) const TASK_PAGE_SIZE: u16 = 16;
+pub(super) const REVISION_LIMIT: u16 = 20;
+const NEEDS_LIMIT: usize = 10;
 const OVERVIEW_LIMIT: u16 = 100;
 
 pub(super) enum Query {
     Overview {
-        needs_you: bool,
+        directory: Option<std::path::PathBuf>,
+        needs_you: Option<NeedsRequest>,
+    },
+    Needs {
+        request: NeedsRequest,
+        section: NeedsQuery,
+        cursor: Value,
     },
     Settings,
     TaskTags(Map<String, Value>),
-    WorkspaceTasks(Map<String, Value>),
     ProjectPage(String),
     RowPreview {
         args: Map<String, Value>,
@@ -34,7 +53,7 @@ pub(super) enum Query {
     Task {
         project: String,
         id: Value,
-        tab: super::app::TaskTab,
+        tab: super::model::TaskTab,
         loaded: TaskPages,
     },
     TaskPage {
@@ -46,11 +65,15 @@ pub(super) enum Query {
     TaskWriteDetails {
         write: TaskWriteRequest,
         scope: Map<String, Value>,
-        projects: Vec<String>,
     },
     EditLatest(Map<String, Value>),
     SaveCopy(Map<String, Value>),
     FileDetails(Map<String, Value>),
+    Continue {
+        name: &'static str,
+        args: Map<String, Value>,
+        pages: usize,
+    },
     History {
         owner: Map<String, Value>,
         entry: Value,
@@ -66,14 +89,6 @@ pub(super) enum Query {
         edit_fields: Option<&'static [&'static str]>,
     },
 }
-pub(super) fn is_active_flow(flow: &Value) -> bool {
-    flow["state"] != "closed"
-}
-
-pub(super) struct Overview {
-    pub status: Value,
-    pub flows: Vec<Value>,
-}
 
 impl Overview {
     pub fn projects(&self) -> &[Value] {
@@ -82,14 +97,19 @@ impl Overview {
             .expect("overview projects")
     }
 
-    pub fn active_flows<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a Value> {
-        self.flows.iter().filter(move |flow| {
-            is_active_flow(flow) && project.is_none_or(|path| flow["project"] == path)
-        })
-    }
-
-    pub fn waiting(&self) -> impl Iterator<Item = &Value> {
-        self.flows.iter().filter(|row| row["state"] == "waiting")
+    pub fn flow_count(
+        &self,
+        scope: Option<&str>,
+        segment: super::model::FlowSegment,
+    ) -> Option<u64> {
+        let data = match scope {
+            Some(path) => self
+                .projects()
+                .iter()
+                .find(|row| row["project"] == path && row["error"].is_null())?,
+            None => &self.status,
+        };
+        Some(segment.count(data))
     }
 
     pub fn badge(&self) -> u64 {
@@ -97,84 +117,88 @@ impl Overview {
             .as_u64()
             .expect("overview attention count")
     }
+
+    pub fn open_decisions(&self) -> u64 {
+        self.status["counts"]["open_decisions"]
+            .as_u64()
+            .expect("overview open decision count")
+    }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TaskWriteRequest {
     Form(TaskWrite),
+    AppendLog,
     Unlink,
-}
-
-pub(super) struct EditLatest {
-    pub record: Value,
-    pub author: Value,
-}
-
-#[derive(Default)]
-pub(super) struct TaskWriteDetails {
-    pub record: Value,
-    pub branch: Vec<Value>,
-    pub candidates: Vec<Value>,
-    pub passes: Vec<Value>,
-    pub unlisted_passes: u64,
-    pub flows: Vec<Value>,
-    pub archive: Option<Value>,
-    pub links: Vec<Value>,
-}
-
-#[derive(serde::Deserialize, PartialEq, Eq)]
-pub(super) struct Settings {
-    pub semantic_search: bool,
-    pub semantic_fix: Option<String>,
 }
 
 impl Settings {
     fn parse(value: Value) -> Result<Self> {
-        let settings: Self = serde_json::from_value(value).context("Invalid search settings")?;
-        ensure!(
-            settings.semantic_search
-                || settings
-                    .semantic_fix
-                    .as_deref()
-                    .is_some_and(|fix| !fix.is_empty()),
-            "Invalid search settings: missing semantic search fix"
-        );
-        Ok(settings)
+        serde_json::from_value(value).context("Invalid search settings")
     }
-}
-
-pub(super) enum Reply {
-    Settings(Settings),
-    Overview(Overview),
-    TaskWriteDetails(TaskWriteDetails),
-    EditLatest(EditLatest),
-    Data(Value),
 }
 
 pub(super) async fn worker(
     port: u16,
+    requests: mpsc::Receiver<(u64, Query)>,
+    replies: mpsc::Sender<(u64, Result<Reply>)>,
+) {
+    worker_with(Http::new(port), requests, replies).await;
+}
+
+pub(super) async fn worker_with(
+    client: impl Client + Clone + Send + 'static,
     mut requests: mpsc::Receiver<(u64, Query)>,
     replies: mpsc::Sender<(u64, Result<Reply>)>,
 ) {
-    let client = Http::new(port);
     while let Some((id, request)) = requests.recv().await {
         let client = client.clone();
         let replies = replies.clone();
         tokio::spawn(async move {
             let result = timeout(Duration::from_secs(30), async {
                 match request {
-                    Query::Overview { needs_you } => {
-                        Ok(Reply::Overview(overview(&client, needs_you).await?))
+                    Query::Overview {
+                        directory,
+                        needs_you,
+                    } => {
+                        let resolution = match directory {
+                            Some(path) => Some(match path.to_str() {
+                                Some(directory) => {
+                                    match resolve_directory(&client, directory).await {
+                                        Err(e) if disconnected(e.as_ref()) => return Err(e),
+                                        result => result,
+                                    }
+                                }
+                                None => Err(anyhow::anyhow!("project path must be UTF-8")),
+                            }),
+                            None => None,
+                        };
+                        let mut overview = overview(&client, needs_you).await?;
+                        overview.resolution = resolution;
+                        Ok(Reply::Overview(overview))
                     }
-                    Query::TaskTags(args) => {
-                        Ok(Reply::Data(client.operation("task_tags", args).await?))
+                    Query::Needs {
+                        request,
+                        section,
+                        cursor,
+                    } => {
+                        let pages = request.pages[section.index()];
+                        let page =
+                            needs_page(&client, request.project.as_deref(), section, cursor, pages)
+                                .await?;
+                        if page["restarted"] == true {
+                            Ok(Reply::Overview(
+                                read_overview(&client, Some(request), Some((section, page)))
+                                    .await?,
+                            ))
+                        } else {
+                            Ok(Reply::Data(page))
+                        }
                     }
-                    Query::WorkspaceTasks(args) => {
-                        Ok(Reply::Data(all_items(&client, "task_list", args).await?))
-                    }
+                    Query::TaskTags(args) => Ok(Reply::Data(client.call("task_tags", args).await?)),
                     Query::ProjectPage(project) => Ok(Reply::Data(
                         client
-                            .operation(
+                            .call(
                                 "project_status",
                                 into_arguments(serde_json::json!({
                                     "project":project,"limit":100
@@ -191,32 +215,29 @@ pub(super) async fn worker(
                     } => Ok(Reply::Data(
                         row_preview(&client, args, file, flow, blocked, needs_input).await?,
                     )),
-                    Query::TaskWriteDetails {
-                        write,
-                        scope,
-                        projects,
-                    } => Ok(Reply::TaskWriteDetails(
-                        task_write_details(&client, write, scope, projects).await?,
+                    Query::TaskWriteDetails { write, scope } => Ok(Reply::TaskWriteDetails(
+                        task_write_details(&client, write, scope).await?,
                     )),
                     Query::EditLatest(scope) => {
-                        let mut record = client.operation("task_show", scope.clone()).await?;
-                        complete_fields(&client, &scope, &mut record, &[]).await?;
+                        let record = completed(&client, "task_show", &scope, &[]).await?;
                         let mut history = scope;
                         history.insert("limit".into(), json!(1));
-                        let events = client.operation("task_history", history).await?;
+                        let events = client.call("task_history", history).await?;
                         Ok(Reply::EditLatest(EditLatest {
                             record,
-                            author: super::app::event_author(&events["events"][0]).clone(),
+                            author: super::model::event_author(&events["events"][0]).clone(),
                         }))
                     }
                     Query::SaveCopy(args) => Ok(Reply::Data(
                         transfer(&client, FileTransfer::SaveArtifact, args).await?,
                     )),
+                    Query::Continue { name, args, pages } => Ok(Reply::Data(
+                        continue_list(&client, name, args, pages).await?,
+                    )),
                     Query::FileDetails(args) => Ok(Reply::Data(read_file(&client, args).await?)),
-                    Query::History { owner, mut entry } => {
-                        complete_fields(&client, &owner, &mut entry, &[]).await?;
-                        Ok(Reply::Data(entry))
-                    }
+                    Query::History { owner, entry } => Ok(Reply::Data(
+                        validate::history_entry(&client, &owner, entry).await?,
+                    )),
                     Query::Task {
                         project,
                         id,
@@ -234,33 +255,21 @@ pub(super) async fn worker(
                         list.read(&client, &project, &id, cursor, 0).await?,
                     )),
                     Query::Decision(owner) => Ok(Reply::Data(decision(&client, owner).await?)),
-                    Query::DecisionContext { owner, mut record } => {
-                        complete_fields(&client, &owner, &mut record, &["/desc"]).await?;
-                        Ok(Reply::Data(record["desc"].take()))
-                    }
+                    Query::DecisionContext { owner, record } => Ok(Reply::Data(
+                        validate::decision_context(&client, &owner, record).await?,
+                    )),
                     Query::Settings => Ok(Reply::Settings(Settings::parse(
-                        client.operation("settings", Map::new()).await?,
+                        client.call("settings", Map::new()).await?,
                     )?)),
                     Query::Operation {
                         name,
                         args,
                         edit_fields,
                         ..
-                    } => {
-                        let completion = edit_fields.map(|fields| (args.clone(), fields));
-                        let project_text = (name == "task_list"
-                            && args.get("project").is_some_and(Value::is_string))
-                        .then(|| args.get("text").and_then(Value::as_str).map(str::to_owned))
-                        .flatten();
-                        let mut value = client.operation(&name, args).await?;
-                        if let Some(text) = project_text {
-                            mark_tree_context(&client, &mut value, &text).await?;
-                        }
-                        if let Some((owner, fields)) = completion {
-                            complete_fields(&client, &owner, &mut value, fields).await?;
-                        }
-                        Ok(Reply::Data(value))
-                    }
+                    } => Ok(Reply::Data(match edit_fields {
+                        Some(fields) => completed(&client, &name, &args, fields).await?,
+                        None => client.call(&name, args).await?,
+                    })),
                 }
             })
             .await
@@ -278,24 +287,13 @@ pub(super) struct TaskPages {
     pub links: usize,
     pub all_links: bool,
     pub history: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TaskList {
-    Children,
-    OpenDecisions,
-    Decisions,
-    Files,
-    Log,
-    FlowEvents,
-    Timeline,
-    Links,
-    History,
+    pub notes: usize,
 }
 
 impl TaskList {
     pub fn page_path(self) -> &'static str {
         match self {
+            Self::Notes => "/work/notes",
             Self::History => "/work/history",
             Self::Children => "/work/children",
             Self::Links => "/work/links",
@@ -310,23 +308,54 @@ impl TaskList {
         }
     }
 
+    pub fn work_key(self) -> &'static str {
+        self.page_path()
+            .strip_prefix("/work/")
+            .expect("work section")
+    }
+
+    fn known_empty(self, record: &Value) -> bool {
+        let field = match self {
+            Self::Children => &record["counts"]["children"],
+            Self::Links => &record["counts"]["links"],
+            Self::Notes => &record["counts"]["notes"],
+            Self::Log => &record["counts"]["logs"],
+            Self::OpenDecisions => &record["branch_counts"]["open_decisions"],
+            Self::Decisions => &record["branch_counts"]["decisions"],
+            Self::Files => &record["branch_counts"]["artifacts"],
+            Self::History | Self::Timeline | Self::FlowEvents => return false,
+        };
+        field.as_u64() == Some(0)
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Children => "task_list",
+            Self::Decisions | Self::OpenDecisions => "task_decisions",
+            Self::Files => "artifact_list",
+            Self::Links => "task_links",
+            Self::History => "task_history",
+            Self::Notes | Self::Log | Self::Timeline | Self::FlowEvents => "timeline",
+        }
+    }
+
     async fn read(
         self,
-        client: &impl OperationClient,
+        client: &impl Client,
         project: &str,
         id: &Value,
         cursor: Value,
         loaded: usize,
     ) -> Result<Value> {
         let mut args = json!({"project":project,"task":id,"limit":TASK_PAGE_SIZE});
-        let tool = match self {
+        match self {
             Self::Children => {
+                args["exclude_decisions"] = true.into();
                 args["parent"] = args
                     .as_object_mut()
                     .expect("task arguments")
                     .remove("task")
                     .expect("task ID");
-                "task_list"
             }
             Self::OpenDecisions | Self::Decisions => {
                 args["state"] = if self == Self::OpenDecisions {
@@ -335,111 +364,87 @@ impl TaskList {
                     "any"
                 }
                 .into();
-                "task_decisions"
             }
-            Self::Files => "artifact_list",
-            Self::Log | Self::Timeline | Self::FlowEvents => {
-                match self {
-                    Self::Log => args["event"] = json!(["log"]),
-                    Self::FlowEvents => args["event"] = json!(super::form::group_events("flows")),
-                    Self::Timeline => args["descendants"] = true.into(),
-                    _ => unreachable!(),
-                }
-                "timeline"
-            }
-            Self::Links => "task_links",
-            Self::History => "task_history",
-        };
+            Self::Notes => args["event"] = json!(["note"]),
+            Self::Log => args["event"] = json!(["log"]),
+            Self::FlowEvents => args["groups"] = json!(["flows"]),
+            Self::Timeline => args["descendants"] = true.into(),
+            Self::Files | Self::Links | Self::History => {}
+        }
         if !cursor.is_null() {
             args["cursor"] = cursor;
         }
-        let mut page = read_loaded(client, tool, into_arguments(args), self.rows(), loaded).await?;
+        let args = into_arguments(args);
         if self == Self::FlowEvents {
             let scope = into_arguments(json!({"project":project,"task":id}));
-            for event in page["items"]
-                .as_array_mut()
-                .context("missing flow events")?
-            {
-                if event["truncated"] == true {
-                    let cursor = event.get("cursor").context("missing event cursor")?;
-                    let mut text = String::new();
-                    read_continuation(client, &scope, cursor.clone(), &mut text).await?;
-                    *event = serde_json::from_str(&text)?;
-                }
-            }
+            return read_pages(
+                |args| validate::flow_events(client, &scope, args),
+                args,
+                self.rows(),
+                loaded,
+            )
+            .await;
         }
-        if self == Self::Links {
-            for edge in page["items"].as_array_mut().context("missing task links")? {
-                let peer = super::form::link_peer(edge, id);
-                let record = client
-                    .operation(
-                        "task_show",
-                        into_arguments(json!({"project":project,"task":peer})),
-                    )
-                    .await?;
-                ensure!(record["id"] == *peer, "Different linked task in response");
-                edge["title"] = record["title"].clone();
-            }
-        }
-        Ok(page)
+        read_loaded(client, self.operation(), args, self.rows(), loaded).await
     }
 }
 
+async fn read_flow(client: &impl Client, args: &Map<String, Value>) -> Result<Value> {
+    completed(
+        client,
+        "flow_status",
+        args,
+        &[
+            "/checkpoint",
+            "/next",
+            "/wait/key",
+            "/wait/reason",
+            "/outcome",
+            "/open_passes",
+        ],
+    )
+    .await
+}
+
 async fn read_task(
-    client: &impl OperationClient,
+    client: &impl Client,
     project: &str,
     id: &Value,
-    tab: super::app::TaskTab,
+    tab: super::model::TaskTab,
     loaded: TaskPages,
 ) -> Result<Value> {
-    use super::app::TaskTab;
+    use super::model::TaskTab;
     let args = into_arguments(json!({"project":project,"task":id}));
-    let read = |list: TaskList, loaded| list.read(client, project, id, Value::Null, loaded);
-    let read_head = async {
-        let mut record = client.operation("task_show", args.clone()).await?;
-        complete_fields(
-            client,
-            &args,
-            &mut record,
-            &[
-                "/title",
-                "/desc",
-                "/requirements",
-                "/next",
-                "/assignee",
-                "/notes",
-                "/acceptance",
-            ],
-        )
-        .await?;
-        Ok::<_, anyhow::Error>(record)
+    let read_head = completed(
+        client,
+        "task_show",
+        &args,
+        &[
+            "/title",
+            "/desc",
+            "/requirements",
+            "/next",
+            "/assignee",
+            "/acceptance",
+            "/evidence",
+            "/working_revision",
+            "/pr_url",
+            "/position",
+            "/reason",
+            "/observed",
+            "/expected",
+            "/reproduction",
+            "/location",
+        ],
+    );
+    let (record, flow) = tokio::try_join!(read_head, read_flow(client, &args))?;
+    let read = async |list: TaskList, pages| {
+        if pages <= 1 && list.known_empty(&record) {
+            return Ok(json!({"items":[],"unavailable":[]}));
+        }
+        list.read(client, project, id, Value::Null, pages).await
     };
-    let read_flow = async {
-        let mut flow = client.operation("flow_status", args.clone()).await?;
-        complete_fields(
-            client,
-            &args,
-            &mut flow,
-            &[
-                "/checkpoint",
-                "/next",
-                "/wait/key",
-                "/wait/reason",
-                "/outcome",
-                "/open_passes",
-            ],
-        )
-        .await?;
-        Ok(flow)
-    };
-    let (record, flow) = tokio::try_join!(read_head, read_flow)?;
-    let tab = if tab == TaskTab::Flow && flow["state"] == "absent"
-        || tab == TaskTab::Log && !record["parent"].is_null()
-    {
-        TaskTab::Work
-    } else {
-        tab
-    };
+    let tab = tab.for_record(&record, &flow);
     let links = if loaded.all_links {
         usize::MAX
     } else {
@@ -447,12 +452,18 @@ async fn read_task(
     };
     let (page, work) = tokio::try_join!(read(tab.list(), loaded.active), async {
         if tab == TaskTab::Work {
-            let (children, links, history) = tokio::try_join!(
+            let (notes, children, links, history) = tokio::try_join!(
+                read(TaskList::Notes, loaded.notes),
                 read(TaskList::Children, loaded.children),
                 read(TaskList::Links, links),
                 read(TaskList::History, loaded.history),
             )?;
-            Ok(json!({"children":children,"links":links,"history":history}))
+            Ok(json!({
+                (TaskList::Notes.work_key()):notes,
+                (TaskList::Children.work_key()):children,
+                (TaskList::Links.work_key()):links,
+                (TaskList::History.work_key()):history
+            }))
         } else if loaded.all_links {
             Ok(json!({"links":read(TaskList::Links, links).await?}))
         } else {
@@ -462,16 +473,101 @@ async fn read_task(
     Ok(json!({"record":record,"flow":flow,"page":page,"work":work}))
 }
 
-async fn read_file(client: &impl OperationClient, args: Map<String, Value>) -> Result<Value> {
+#[derive(Default)]
+pub(super) struct ReplayDepth {
+    pub pages: usize,
+    pub wanted: usize,
+    pub restarted: bool,
+}
+
+impl ReplayDepth {
+    pub fn new(wanted: usize, append: bool) -> Self {
+        Self {
+            wanted,
+            pages: if append { wanted.saturating_sub(1) } else { 0 },
+            restarted: false,
+        }
+    }
+
+    pub fn restart(&mut self, stale: bool) -> bool {
+        if !stale || self.restarted {
+            return false;
+        }
+        self.pages = 0;
+        self.restarted = true;
+        true
+    }
+
+    pub fn complete(&self) -> bool {
+        self.pages >= self.wanted
+    }
+
+    fn advance(&mut self, previous: Option<&Value>, next: &Value, kind: &str) -> Result<()> {
+        ensure!(
+            next.is_null() || previous != Some(next),
+            "Non-advancing {kind} cursor"
+        );
+        self.pages += 1;
+        Ok(())
+    }
+}
+
+pub(super) fn stale_cursor(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ServiceError>()
+        .is_some_and(|e| e.code == Some(ErrorCode::CursorStale))
+}
+
+async fn continue_list(
+    client: &impl Client,
+    name: &str,
+    mut args: Map<String, Value>,
+    pages: usize,
+) -> Result<Value> {
+    let field = if name == "artifact_show" {
+        "versions"
+    } else {
+        "items"
+    };
+    let mut rows = Vec::new();
+    let mut unavailable = Vec::new();
+    let mut depth = ReplayDepth::new(pages + 1, true);
+    loop {
+        let mut data = match client.call(name, args.clone()).await {
+            Err(e) if args.contains_key("cursor") && depth.restart(stale_cursor(&e)) => {
+                args.remove("cursor");
+                rows.clear();
+                unavailable.clear();
+                continue;
+            }
+            result => result?,
+        };
+        if name == "task_list" {
+            unavailable.extend(take_unavailable(&mut data));
+        }
+        if let Some(batch) = data[field].as_array_mut() {
+            rows.append(batch);
+        }
+        let cursor = data["next_cursor"].take();
+        depth.advance(args.get("cursor"), &cursor, "list")?;
+        if cursor.is_null() || depth.complete() {
+            return Ok(
+                json!({field:rows,"unavailable":unavailable,"next_cursor":cursor,"restarted":depth.restarted,"pages":depth.pages}),
+            );
+        }
+        args.insert("cursor".into(), cursor);
+    }
+}
+
+async fn read_file(client: &impl Client, args: Map<String, Value>) -> Result<Value> {
     let owner = args
         .get("task")
         .filter(|task| task.is_string())
         .map(|task| into_arguments(json!({"project":args["project"],"task":task})));
-    let (mut file, task) = tokio::try_join!(client.operation("artifact_show", args), async {
+    let (mut file, task) = tokio::try_join!(client.call("artifact_show", args), async {
         if let Some(owner) = owner {
-            let mut record = client.operation("task_show", owner.clone()).await?;
-            complete_fields(client, &owner, &mut record, &["/title"]).await?;
-            Ok(Some(record))
+            Ok(Some(
+                completed(client, "task_show", &owner, &["/title"]).await?,
+            ))
         } else {
             Ok(None)
         }
@@ -485,186 +581,58 @@ async fn read_file(client: &impl OperationClient, args: Map<String, Value>) -> R
 }
 
 async fn read_loaded(
-    client: &impl OperationClient,
+    client: &impl Client,
     tool: &str,
+    args: Map<String, Value>,
+    field: &str,
+    loaded: usize,
+) -> Result<Value> {
+    read_pages(|args| client.call(tool, args), args, field, loaded).await
+}
+
+async fn read_pages<F: Future<Output = Result<Value>>>(
+    read: impl Fn(Map<String, Value>) -> F,
     mut args: Map<String, Value>,
     field: &str,
     loaded: usize,
 ) -> Result<Value> {
-    let mut data = client.operation(tool, args.clone()).await?;
-    ensure!(data[field].is_array(), "Missing task rows from {tool}");
-    ensure!(
-        data["next_cursor"].is_null() || args.get("cursor") != data.get("next_cursor"),
-        "Non-advancing task cursor"
-    );
-    while data[field]
-        .as_array()
-        .is_some_and(|items| items.len() < loaded)
-        && !data["next_cursor"].is_null()
-    {
+    let mut depth = ReplayDepth::new(loaded, false);
+    let mut data = read(args.clone()).await?;
+    depth.advance(args.get("cursor"), &data["next_cursor"], "task")?;
+    while !depth.complete() && !data["next_cursor"].is_null() {
         args.insert("cursor".into(), data["next_cursor"].take());
-        let mut page = client.operation(tool, args.clone()).await?;
+        let mut page = read(args.clone()).await?;
         let rows = page[field].as_array_mut().context("Missing task rows")?;
         data[field].as_array_mut().expect("task rows").append(rows);
-        ensure!(
-            page["next_cursor"].is_null() || args.get("cursor") != page.get("next_cursor"),
-            "Non-advancing task cursor"
-        );
+        depth.advance(args.get("cursor"), &page["next_cursor"], "task")?;
         data["next_cursor"] = page["next_cursor"].take();
     }
+    data["pages"] = depth.pages.into();
     Ok(data)
 }
 
-async fn decision(client: &impl OperationClient, owner: Map<String, Value>) -> Result<Value> {
-    let mut record = client.operation("task_show", owner.clone()).await?;
-    ensure!(record["type"] == "decision", "Expected a decision");
-    complete_fields(
+async fn decision(client: &impl Client, owner: Map<String, Value>) -> Result<Value> {
+    let record = completed(
         client,
+        "task_show",
         &owner,
-        &mut record,
         &["/options", "/answer", "/reason"],
     )
     .await?;
-    if record["resolution"] == "answered" || record["created_at"].is_null() {
-        let mut args = owner;
-        args.extend(into_arguments(
-            serde_json::json!({"direct":true,"state":"any","limit":1}),
-        ));
-        let listed = client.operation("task_decisions", args).await?;
-        let latest = &listed["items"][0];
-        ensure!(
-            latest["id"] == record["id"] && latest["revision"] == record["revision"],
-            "The decision changed while it was being read. Press r to retry."
-        );
-        for key in [
-            "asker",
-            "created_at",
-            "answered_at",
-            "answerer",
-            "chosen_option",
-            "reason",
-        ] {
-            if record[key].is_null() {
-                record[key] = latest[key].clone();
-            }
-        }
-    }
+    ensure!(record["type"] == "decision", "Expected a decision");
     Ok(record)
 }
 
-async fn all_items(
-    client: &impl OperationClient,
-    tool: &str,
-    mut args: Map<String, Value>,
-) -> Result<Value> {
-    let mut restarted = false;
-    let mut data = client.operation(tool, args.clone()).await?;
-    while !data["next_cursor"].is_null() {
-        args.insert("cursor".into(), data["next_cursor"].take());
-        let mut page = match client.operation(tool, args.clone()).await {
-            Err(error)
-                if !restarted
-                    && error
-                        .downcast_ref::<ServiceError>()
-                        .is_some_and(|error| error.code == Some(ErrorCode::CursorStale)) =>
-            {
-                restarted = true;
-                args.remove("cursor");
-                data = client.operation(tool, args.clone()).await?;
-                continue;
-            }
-            result => result?,
-        };
-        data["items"]
+pub(super) fn take_unavailable(data: &mut Value) -> Vec<Value> {
+    std::mem::take(
+        data["unavailable"]
             .as_array_mut()
-            .context("Missing list rows")?
-            .append(
-                page["items"]
-                    .as_array_mut()
-                    .context("Missing list page rows")?,
-            );
-        if let Some(unavailable) = page["unavailable"].as_array_mut()
-            && let Some(previous) = data["unavailable"].as_array_mut()
-        {
-            for error in unavailable.drain(..) {
-                if !previous.contains(&error) {
-                    previous.push(error);
-                }
-            }
-        }
-        ensure!(
-            page["next_cursor"].is_null() || args.get("cursor") != page.get("next_cursor"),
-            "Non-advancing list cursor"
-        );
-        data["next_cursor"] = page["next_cursor"].take();
-    }
-    Ok(data)
-}
-
-async fn mark_tree_context(
-    client: &impl OperationClient,
-    data: &mut Value,
-    text: &str,
-) -> Result<()> {
-    use serde_json::json;
-    let needle = crate::records::fold(text);
-    let contains = |value: &Value| {
-        value
-            .as_str()
-            .is_some_and(|value| crate::records::fold(value).contains(&needle))
-    };
-    let matches = data["items"]
-        .as_array_mut()
-        .context("Missing matching tasks")?;
-    for row in matches {
-        // task_list includes ancestors in a text match and exposes has_children on each row.
-        if row["has_children"] != true
-            || contains(&row["id"])
-            || contains(&row["title"])
-            || contains(&row["desc"])
-            || row["tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .any(|tag| format!("#{tag}").contains(&needle))
-        {
-            continue;
-        }
-        let args = into_arguments(json!({"project":row["project"],"task":row["id"]}));
-        let mut record = client.operation("task_show", args.clone()).await?;
-        ensure!(
-            record["id"] == row["id"],
-            "Different task in filter response"
-        );
-        complete_fields(
-            client,
-            &args,
-            &mut record,
-            &["/title", "/desc", "/notes", "/requirements"],
-        )
-        .await?;
-        let direct = contains(&record["title"])
-            || contains(&record["desc"])
-            || record["notes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|note| contains(&note["text"]))
-            || record["requirements"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(contains);
-        if !direct {
-            row["context"] = true.into();
-        }
-    }
-    Ok(())
+            .expect("page availability"),
+    )
 }
 
 async fn row_preview(
-    client: &impl OperationClient,
+    client: &impl Client,
     args: Map<String, Value>,
     file: bool,
     flow: bool,
@@ -673,97 +641,72 @@ async fn row_preview(
 ) -> Result<Value> {
     use serde_json::json;
 
-    let record = client.operation("task_show", args.clone()).await?;
+    let mut preview = if file {
+        client.call("task_show", args.clone()).await?
+    } else {
+        completed(
+            client,
+            "task_show",
+            &args,
+            &[
+                "/title",
+                "/desc",
+                "/next",
+                "/assignee",
+                "/options",
+                "/answer",
+            ],
+        )
+        .await?
+    };
     ensure!(
-        args.get("task") == record.get("id")
-            && (record["project"].is_null() || args.get("project") == record.get("project")),
+        args.get("task") == preview.get("id")
+            && (preview["project"].is_null() || args.get("project") == preview.get("project")),
         "Different task in preview response"
     );
     if file {
-        return Ok(json!({"title":record["title"]}));
+        return Ok(json!({"title":preview["title"]}));
     }
-    let mut preview = record;
-    complete_fields(
-        client,
-        &args,
-        &mut preview,
-        &["/title", "/desc", "/next", "/assignee", "/options"],
-    )
-    .await?;
     if flow {
-        let mut status = client.operation("flow_status", args.clone()).await?;
-        complete_fields(
-            client,
-            &args,
-            &mut status,
-            &[
-                "/checkpoint",
-                "/next",
-                "/wait/key",
-                "/wait/reason",
-                "/open_passes",
-                "/outcome",
-            ],
-        )
-        .await?;
-        ensure!(
-            status["revision"].is_u64(),
-            "Selected flow changed before preview was read"
-        );
-        ensure!(
-            status["open_passes"].is_array(),
-            "Invalid flow preview passes"
-        );
-        preview["flow"] = status;
+        preview["flow"] = read_flow(client, &args).await?;
     }
     if blocked {
         let mut history = args.clone();
         history.insert("event".into(), json!(["status"]));
         history.insert("limit".into(), 1.into());
-        let page = client.operation("timeline", history).await?;
+        let page = client.call("timeline", history).await?;
         if let Some(event) = page["items"].get(0) {
             preview["reason"] = event.get("reason").unwrap_or(&event["description"]).clone();
             preview["blocked_at"] = event["recorded_at"].clone();
         }
     }
     if needs_input {
-        let mut decisions = args;
-        decisions.insert("state".into(), "open".into());
-        decisions.insert("limit".into(), 100.into());
-        let data = all_items(client, "task_decisions", decisions).await?;
-        preview["decisions"] = data["items"]
-            .as_array()
-            .context("Missing decision rows")?
-            .len()
-            .into();
+        preview["decisions"] = preview["branch_counts"]["open_decisions"].clone();
     }
     Ok(preview)
 }
 
 pub(super) async fn task_write_details(
-    client: &impl OperationClient,
+    client: &impl Client,
     write: TaskWriteRequest,
     scope: Map<String, Value>,
-    projects: Vec<String>,
 ) -> Result<TaskWriteDetails> {
     use TaskWriteRequest::Form;
 
-    let mut record = client.operation("task_show", scope.clone()).await?;
-    if matches!(
+    let record = if matches!(
         write,
         Form(TaskWrite::Edit | TaskWrite::Status | TaskWrite::Note)
     ) {
-        complete_fields(client, &scope, &mut record, &[]).await?;
-    }
+        completed(client, "task_show", &scope, &[]).await?
+    } else {
+        client.call("task_show", scope.clone()).await?
+    };
     let project = &scope["project"];
     let mut details = TaskWriteDetails {
         record,
         ..TaskWriteDetails::default()
     };
-    if matches!(
-        write,
-        Form(TaskWrite::Move | TaskWrite::Archive | TaskWrite::Restore)
-    ) {
+    if matches!(write, Form(TaskWrite::Move | TaskWrite::Archive)) {
         let mut branch = read_loaded(
             client,
             "task_list",
@@ -778,10 +721,7 @@ pub(super) async fn task_write_details(
     }
     match write {
         Form(TaskWrite::Archive) => {
-            if let Err(error) = client
-                .operation("flow_pass_assert_idle", scope.clone())
-                .await
-            {
+            if let Err(error) = client.call("flow_pass_assert_idle", scope.clone()).await {
                 let refusal = error
                     .downcast_ref::<ServiceError>()
                     .filter(|error| error.code == Some(ErrorCode::OpenPasses));
@@ -800,57 +740,12 @@ pub(super) async fn task_write_details(
                     None => return Err(error),
                 }
             }
-            let mut flows = read_loaded(
-                client,
-                "flow_list",
-                into_arguments(json!({"project":project,"limit":200})),
-                "items",
-                usize::MAX,
-            )
-            .await?;
-            details.flows = items(&mut flows)?;
-        }
-        Form(TaskWrite::Restore) => {
-            let mut args = scope.clone();
-            args.insert("limit".into(), json!(100));
-            loop {
-                let history = client.operation("task_history", args.clone()).await?;
-                let events = history["events"]
-                    .as_array()
-                    .context("Missing task history")?;
-                if let Some(event) = events.iter().find(|event| event["type"] == "archive") {
-                    details.archive = Some(event.clone());
-                    break;
-                }
-                if history["next_cursor"].is_null() {
-                    break;
-                }
-                ensure!(
-                    args.get("cursor") != history.get("next_cursor"),
-                    "Non-advancing task history cursor"
-                );
-                args.insert("cursor".into(), history["next_cursor"].clone());
-            }
-        }
-        Form(kind @ (TaskWrite::Move | TaskWrite::Link)) => {
-            for path in projects {
-                let mut page = read_loaded(
-                    client, "task_list",
-                    into_arguments(json!({"project":path,"view":if kind == TaskWrite::Move {"current"} else {"all"},"limit":256})),
-                    "items", usize::MAX,
-                ).await?;
-                let mut rows = items(&mut page)?;
-                for row in &mut rows {
-                    ensure!(row["id"].is_string(), "Missing task candidate ID");
-                    row["project"] = json!(path);
-                }
-                details.candidates.append(&mut rows);
-            }
         }
         TaskWriteRequest::Unlink => {
             let mut args = scope;
-            args.insert("limit".into(), json!(200));
-            let mut links = read_loaded(client, "task_links", args, "items", usize::MAX).await?;
+            args.insert("limit".into(), json!(LIST_LIMIT));
+            let mut links = client.call("task_links", args).await?;
+            details.next_cursor = links["next_cursor"].take();
             details.links = items(&mut links)?;
         }
         _ => {}
@@ -865,190 +760,151 @@ fn items(data: &mut Value) -> Result<Vec<Value>> {
         .context("Missing items")
 }
 
-pub(super) async fn overview(client: &impl OperationClient, needs_you: bool) -> Result<Overview> {
+async fn resolve_directory(client: &impl Client, directory: &str) -> Result<Resolution> {
+    let response = client
+        .call(
+            "project_resolve",
+            into_arguments(json!({"directory":directory})),
+        )
+        .await?;
+    Ok(serde_json::from_value(response)?)
+}
+
+pub(super) async fn overview(
+    client: &impl Client,
+    needs_you: Option<NeedsRequest>,
+) -> Result<Overview> {
+    match read_overview(client, needs_you.clone(), None).await {
+        Err(error) if needs_you.is_some() && stale_cursor(&error) => {
+            read_overview(client, needs_you, None).await
+        }
+        result => result,
+    }
+}
+
+async fn read_overview(
+    client: &impl Client,
+    mut needs_you: Option<NeedsRequest>,
+    mut replayed: Option<(NeedsQuery, Value)>,
+) -> Result<Overview> {
     use serde_json::json;
 
     let mut status = client
-        .operation(
+        .call(
             "project_status",
             into_arguments(json!({"all": true, "limit": OVERVIEW_LIMIT})),
         )
         .await?;
-    ensure!(
-        status["projects"].is_array() && status["counts"]["open_decisions"].is_u64(),
-        "Invalid workspace overview"
-    );
-    let flows = overview_rows(
-        client,
-        "flow_list",
-        json!({"all":true,"limit":OVERVIEW_LIMIT}),
-    );
-    let flows = if needs_you {
-        let (flows, roots) = tokio::try_join!(
-            flows,
-            overview_rows(
-                client,
-                "task_list",
-                json!({"all":true,"root":true,"status":"in-progress","limit":OVERVIEW_LIMIT})
-            )
-        )?;
-        status["in_progress_roots"] = roots.into();
-        flows
-    } else {
-        flows.await?
-    };
-    Ok(Overview { status, flows })
-}
-
-async fn overview_rows(
-    client: &impl OperationClient,
-    name: &str,
-    args: Value,
-) -> Result<Vec<Value>> {
-    let mut args = into_arguments(args);
-    let mut rows = Vec::new();
-    loop {
-        let mut page = client.operation(name, args.clone()).await?;
-        rows.append(
-            page["items"]
-                .as_array_mut()
-                .context("Missing overview rows")?,
-        );
-        let cursor = page["next_cursor"].take();
-        if cursor.is_null() {
-            return Ok(rows);
+    if let Some(request) = &mut needs_you {
+        let project = request.project.as_deref();
+        let pages =
+            futures_util::future::try_join_all(NEEDS_SECTIONS.iter().zip(request.pages).map(
+                |(section, n)| {
+                    let ready = replayed.take_if(|(query, _)| *query == section.query);
+                    async move {
+                        if let Some((_, page)) = ready {
+                            return Ok(page);
+                        }
+                        needs_page(client, project, section.query, Value::Null, n).await
+                    }
+                },
+            ))
+            .await?;
+        for (i, (section, mut page)) in NEEDS_SECTIONS.iter().zip(pages).enumerate() {
+            status[section.key] = page["items"].take();
+            status["needs_unavailable"][section.key] = page["unavailable"].take();
+            status["needs_next"][section.key] = page["next_cursor"].take();
+            request.pages[i] = page["pages"].as_u64().expect("served depth") as usize;
         }
-        ensure!(
-            args.get("cursor") != Some(&cursor),
-            "Non-advancing overview cursor"
-        );
-        args.insert("cursor".into(), cursor);
     }
+    Ok(Overview {
+        resolution: None,
+        status,
+        needs: needs_you,
+    })
 }
 
-#[derive(Debug, serde::Deserialize)]
-pub(super) struct ServiceError {
-    #[serde(deserialize_with = "service_code")]
-    pub code: Option<ErrorCode>,
-    pub message: String,
-    pub fix: String,
-    #[serde(default)]
-    pub detail: Value,
-}
-fn service_code<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> Result<Option<ErrorCode>, D::Error> {
-    let code = <String as serde::Deserialize>::deserialize(decoder)?;
-    Ok(serde_json::from_value(Value::String(code)).ok())
-}
-impl std::fmt::Display for ServiceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.message, self.fix)
-    }
-}
-impl std::error::Error for ServiceError {}
-fn response_error(
-    status: reqwest::StatusCode,
-    envelope: Result<ServiceError>,
-) -> Box<dyn std::error::Error + Send + Sync> {
-    match envelope {
-        Ok(error) if error.code == Some(ErrorCode::DaemonUnreachable) => Unreachable.into(),
-        Ok(error) => error.into(),
-        Err(_) if status == reqwest::StatusCode::SERVICE_UNAVAILABLE => Unreachable.into(),
-        Err(error) => error.into(),
-    }
+pub(super) const MAX_EMPTY_PAGES: usize = 15;
+
+pub(super) fn continue_empty(count: &mut usize) -> bool {
+    *count += 1;
+    *count < MAX_EMPTY_PAGES
 }
 
-pub(super) fn validate_operation(name: &str, data: &Value) -> Result<()> {
-    ensure!(data.is_object(), "Invalid {name} response");
-    if matches!(
-        name,
-        "task_list"
-            | "task_tags"
-            | "task_decisions"
-            | "task_links"
-            | "flow_list"
-            | "timeline"
-            | "artifact_list"
-            | "task_history"
-    ) {
-        let field = if name == "task_history" {
-            "events"
-        } else {
-            "items"
-        };
-        let rows = data[field]
-            .as_array()
-            .with_context(|| format!("Missing {name} rows"))?;
-        ensure!(rows.iter().all(Value::is_object), "Invalid {name} row");
-        ensure!(
-            data["next_cursor"].is_null()
-                || data["next_cursor"]
-                    .as_str()
-                    .is_some_and(|token| !token.is_empty()),
-            "Invalid {name} cursor"
-        );
-    }
-    Ok(())
-}
-
-async fn complete_fields(
-    client: &impl OperationClient,
-    owner: &Map<String, Value>,
-    record: &mut Value,
-    fields: &[&str],
-) -> Result<()> {
-    let Some(cursors) = record["continuations"].as_array().cloned() else {
-        return Ok(());
-    };
-    for mut cursor in cursors {
-        let path = cursor["field"]
-            .as_str()
-            .context("missing field path")?
-            .to_string();
-        if !fields.is_empty() && !fields.contains(&path.as_str()) {
-            continue;
-        }
-        let is_json = cursor["encoding"] == "json";
-        let value = record.pointer_mut(&path).context("missing field")?;
-        let mut text = value.as_str().unwrap_or("").to_string();
-        read_continuation(client, owner, cursor["cursor"].take(), &mut text).await?;
-        *value = if is_json {
-            serde_json::from_str(&text)?
-        } else {
-            Value::String(text)
-        };
-    }
-    Ok(())
-}
-
-async fn read_continuation(
-    client: &impl OperationClient,
-    owner: &Map<String, Value>,
+async fn needs_page(
+    client: &impl Client,
+    project: Option<&str>,
+    section: NeedsQuery,
     mut cursor: Value,
-    text: &mut String,
-) -> Result<()> {
-    let mut args = owner.clone();
-    while !cursor.is_null() {
-        args.insert("cursor".into(), cursor.clone());
-        let part = client.operation("task_read", args.clone()).await?;
-        text.push_str(
-            part["text"]
-                .as_str()
-                .context("missing field continuation")?,
-        );
-        let next = &part["next_cursor"];
-        ensure!(
-            next.is_null() || next != &cursor,
-            "non-advancing field continuation"
-        );
-        cursor = next.clone();
+    wanted: usize,
+) -> Result<Value> {
+    let (name, mut args) = match section {
+        NeedsQuery::Decisions => ("task_decisions", json!({"state":"open"})),
+        NeedsQuery::Blocked => ("task_list", json!({"attention":"blocked"})),
+        NeedsQuery::Waiting => ("flow_list", json!({"attention":"waiting"})),
+        NeedsQuery::InProgress => (
+            "task_list",
+            json!({"root":true,"attention":"in_progress_roots","exclude_decisions":true}),
+        ),
+    };
+    if let Some(project) = project {
+        args["project"] = json!(project);
+    } else {
+        args["all"] = true.into();
+        if section == NeedsQuery::Decisions {
+            args["interleave"] = true.into();
+        }
     }
-    Ok(())
+    args["limit"] = NEEDS_LIMIT.into();
+    // Only an extension can start a replay. Inside an overview all queues restart together.
+    let extending = !cursor.is_null();
+    let mut depth = ReplayDepth::new(wanted, extending);
+    let mut rows = Vec::new();
+    let mut unavailable = Vec::new();
+    let mut empty = 0;
+    loop {
+        let mut fields = into_arguments(args.clone());
+        if !cursor.is_null() {
+            fields.insert("cursor".into(), cursor.clone());
+        }
+        let mut page = match client.call(name, fields).await {
+            Err(e) if extending && depth.restart(stale_cursor(&e)) => {
+                cursor = Value::Null;
+                rows.clear();
+                unavailable.clear();
+                empty = 0;
+                continue;
+            }
+            result => result?,
+        };
+        unavailable.extend(take_unavailable(&mut page));
+        let mut batch = items(&mut page)?;
+        if let Some(path) = project
+            && section == NeedsQuery::Waiting
+        {
+            for row in &mut batch {
+                row["project"] = json!(path);
+            }
+        }
+        let next = page["next_cursor"].take();
+        depth.advance(Some(&cursor), &next, "section")?;
+        cursor = next;
+        let added = !batch.is_empty();
+        rows.append(&mut batch);
+        if cursor.is_null() {
+            break;
+        }
+        if depth.complete() && (added || !continue_empty(&mut empty)) {
+            break;
+        }
+    }
+    Ok(
+        json!({"items":rows,"pages":depth.pages,"next_cursor":cursor,"restarted":depth.restarted,"unavailable":unavailable}),
+    )
 }
 
 async fn transfer(
-    client: &Http,
+    client: &impl Client,
     kind: FileTransfer,
     mut args: Map<String, Value>,
 ) -> Result<Value> {
@@ -1062,14 +918,543 @@ async fn transfer(
         .context("Enter a local file path")?;
     anyhow::ensure!(file != "-", "Enter a file path in the terminal interface");
     let path = std::path::PathBuf::from(file);
-    transfer_file(client, project, kind, args, &path).await
+    transfer_file(&validate::Download(client), project, kind, args, &path).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client_transfer::OperationClient;
     use serde_json::json;
     use std::sync::Mutex;
+
+    fn mock_page(name: &str, id: &str, cursor: Value) -> Value {
+        use crate::tui::tests::{flow_page, list_fixture, listed_link};
+        let item = match name {
+            "artifact_list" => json!({"name":id}),
+            "flow_list" => json!({"task_id":id,"state":"waiting"}),
+            "task_links" => listed_link("T", id, "block", "Lamp"),
+            "timeline" => json!({"type":"note","event_id":id}),
+            "artifact_show" => {
+                return json!({"name":"report","project":"/a","source":"managed","path":"report","location":"report","revision":1,
+                "versions":[{"revision":1,"source":"managed"}],"next_cursor":cursor});
+            }
+            _ => json!({"id":id}),
+        };
+        let page = json!({"items":[item],"next_cursor":cursor});
+        let list = match name {
+            "flow_list" => return flow_page(page),
+            "task_links" => TaskList::Links,
+            "task_list" => TaskList::Children,
+            "task_decisions" => TaskList::Decisions,
+            "artifact_list" => TaskList::Files,
+            "timeline" => TaskList::Timeline,
+            _ => panic!("unexpected fixture {name}"),
+        };
+        list_fixture(page, list, "/a")
+    }
+
+    #[derive(Clone)]
+    struct Malformed;
+    impl OperationClient for Malformed {
+        async fn operation(&self, name: &str, _: Map<String, Value>) -> Result<Value> {
+            Ok(match name {
+                "task_show" => crate::tui::tests::task_detail(json!({"id":"T"}), "/a"),
+                "flow_status" => {
+                    json!({"state":"running","task_id":"T","project":"/a","revision":1,"open_passes":[],"budget":{"used":1,"cap":4}})
+                }
+                "task_list" => json!({"items":[{"id":"T"}],"unavailable":[]}),
+                "project_status" => {
+                    json!({"project":"/a","projects":[],"counts":{},"recent":[],"decisions_open":[]})
+                }
+                "artifact_show" => {
+                    json!({"project":"/a","name":"report","revision":1,"path":"p","source":"managed","location":"p","versions":false})
+                }
+                _ => json!({}),
+            })
+        }
+    }
+
+    async fn worker_result(
+        client: impl Client + Clone + Send + 'static,
+        query: Query,
+    ) -> Result<Reply> {
+        let (send, requests) = mpsc::channel(1);
+        let (replies, mut receive) = mpsc::channel(1);
+        send.send((1, query)).await.unwrap();
+        drop(send);
+        worker_with(client, requests, replies).await;
+        receive.recv().await.expect("worker must send a reply").1
+    }
+
+    #[derive(Clone)]
+    struct Continued {
+        field: &'static str,
+        value: Value,
+    }
+
+    impl Continued {
+        fn record(&self) -> Value {
+            crate::tui::tests::task_detail(
+                json!({
+                    "id":"T","type":"decision","resolution":"open","options":[],"options_total":2,
+                    "desc":"","status":"","continuations":self.cursors()
+                }),
+                "/a",
+            )
+        }
+
+        fn cursors(&self) -> Value {
+            json!([{"field":self.field,"encoding":"json","cursor":"part"}])
+        }
+
+        fn owner() -> Map<String, Value> {
+            into_arguments(json!({"project":"/a","task":"T"}))
+        }
+
+        async fn rejects(&self, query: Query, expected: &str) {
+            let error = worker_result(self.clone(), query)
+                .await
+                .err()
+                .expect("worker forwarded a malformed record");
+            assert!(error.to_string().contains(expected), "{error:#}");
+        }
+    }
+
+    impl OperationClient for Continued {
+        async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+            assert_eq!(args["task"], "T");
+            assert_eq!(args["project"], "/a");
+            Ok(match name {
+                "task_show" => self.record(),
+                "flow_status" => {
+                    json!({"state":"running","task_id":"T","project":"/a","revision":1,
+                    "open_passes":[],"continuations":self.cursors()})
+                }
+                "timeline" => json!({"items":[],"unavailable":[]}),
+                "task_history" => json!({"events":[]}),
+                "task_read" => {
+                    assert_eq!(args["cursor"], "part");
+                    json!({"text":self.value.to_string(),"eof":true})
+                }
+                other => panic!("unexpected operation {other}"),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_replies_are_checked_even_without_continuations() {
+        let client = Continued {
+            field: "/desc",
+            value: Value::Null,
+        };
+        let mut record =
+            crate::tui::tests::task_detail(json!({"id":"T","type":"decision","options":[]}), "/a");
+        record["desc"] = json!(42);
+        client
+            .rejects(
+                Query::DecisionContext {
+                    owner: Continued::owner(),
+                    record,
+                },
+                "decision context",
+            )
+            .await;
+        client
+            .rejects(
+                Query::History {
+                    owner: Continued::owner(),
+                    entry: json!({"type":"note","id":"wrong"}),
+                },
+                "history ID",
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn completed_history_checks_replaced_event() {
+        let client = Continued {
+            field: "",
+            value: json!({"type":"note","id":"wrong"}),
+        };
+        client
+            .rejects(
+                Query::History {
+                    owner: Continued::owner(),
+                    entry: json!({"id":1,"type":"note","continuations":client.cursors()}),
+                },
+                "history ID",
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn completed_context_checks_description() {
+        let client = Continued {
+            field: "/desc",
+            value: json!(42),
+        };
+        client
+            .rejects(
+                Query::DecisionContext {
+                    owner: Continued::owner(),
+                    record: client.record(),
+                },
+                "decision context",
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn completed_decision_checks_option_types() {
+        let client = Continued {
+            field: "/options",
+            value: json!([false]),
+        };
+        client
+            .rejects(Query::Decision(Continued::owner()), "decision options")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn completed_flow_checks_open_passes() {
+        let client = Continued {
+            field: "/open_passes",
+            value: json!(false),
+        };
+        for query in [
+            Query::RowPreview {
+                args: Continued::owner(),
+                file: false,
+                flow: true,
+                blocked: false,
+                needs_input: false,
+            },
+            Query::Task {
+                project: "/a".into(),
+                id: json!("T"),
+                tab: crate::tui::model::TaskTab::Flow,
+                loaded: TaskPages::default(),
+            },
+        ] {
+            client.rejects(query, "flow preview passes").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn inspector_refresh_completes_editable_text() -> Result<()> {
+        struct Edit;
+        impl OperationClient for Edit {
+            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                Ok(match name {
+                    "task_show" => {
+                        let mut row = crate::tui::tests::task_detail(
+                            json!({"id":"T","revision":5,"type":"defect","title":"Updated"}),
+                            "/a",
+                        );
+                        let mut cursors = vec![];
+                        for field in [
+                            "evidence",
+                            "working_revision",
+                            "pr_url",
+                            "position",
+                            "reason",
+                            "observed",
+                            "expected",
+                            "reproduction",
+                            "location",
+                        ] {
+                            row[field] = "x".repeat(4096).into();
+                            cursors.push(json!({"field":format!("/{field}"),"cursor":field}));
+                        }
+                        row["continuations"] = cursors.into();
+                        row
+                    }
+                    "task_read" => json!({"text":args["cursor"],"eof":true}),
+                    "flow_status" => {
+                        json!({"state":"absent","task_id":"T","project":"/a","open_passes":[],"revision":0})
+                    }
+                    "timeline" => json!({"items":[],"unavailable":[]}),
+                    _ => panic!("{name}"),
+                })
+            }
+        }
+        let data = read_task(
+            &Edit,
+            "/a",
+            &json!("T"),
+            crate::tui::model::TaskTab::Timeline,
+            TaskPages::default(),
+        )
+        .await?;
+        let mut form = crate::tui::form::Form::for_task(
+            TaskWrite::Edit,
+            Continued::owner(),
+            data["record"].clone(),
+        )?;
+        for key in ["reason", "observed", "expected", "reproduction", "location"] {
+            assert_eq!(data["record"][key].as_str().unwrap().get(4096..), Some(key));
+        }
+        let fields = ["evidence", "working_revision", "pr_url", "position"];
+        for field in fields {
+            let editor = &mut form
+                .fields
+                .iter_mut()
+                .find(|f| f.key == field)
+                .unwrap()
+                .input;
+            editor.insert("!");
+        }
+        let args = form.arguments()?;
+        for field in fields {
+            assert_eq!(
+                args[field].as_str().unwrap().get(4096..),
+                Some(format!("{field}!").as_str())
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn completed_edit_checks_all_fields() {
+        let client = Continued {
+            field: "/status",
+            value: json!(false),
+        };
+        for query in [
+            Query::EditLatest(Continued::owner()),
+            Query::TaskWriteDetails {
+                write: TaskWriteRequest::Form(TaskWrite::Edit),
+                scope: Continued::owner(),
+            },
+            Query::Operation {
+                name: "task_show".into(),
+                args: Continued::owner(),
+                edit_fields: Some(&[]),
+            },
+        ] {
+            client.rejects(query, "status").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn decision_card_and_preview_complete_the_answer() -> Result<()> {
+        struct Answer;
+        impl OperationClient for Answer {
+            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                Ok(match name {
+                    "task_show" => crate::tui::tests::task_detail(
+                        json!({"id":"T","type":"decision","resolution":"answered","answer":"a".repeat(4096),
+                            "continuations":[{"field":"/answer","cursor":"tail"}]}),
+                        "/a",
+                    ),
+                    "task_read" => {
+                        assert_eq!(args["cursor"], "tail");
+                        json!({"text":" finished","eof":true})
+                    }
+                    other => panic!("unexpected operation {other}"),
+                })
+            }
+        }
+        let card = decision(&Answer, Continued::owner()).await?;
+        assert!(card["answer"].as_str().unwrap().ends_with(" finished"));
+        let preview = row_preview(&Answer, Continued::owner(), false, false, false, false).await?;
+        assert_eq!(preview["answer"], card["answer"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn preview_reads_continued_decision_options() {
+        let options = json!(["Golden lamp", "Blue globe".repeat(500)]);
+        let client = Continued {
+            field: "/options",
+            value: options.clone(),
+        };
+        let Reply::Data(preview) = worker_result(
+            client,
+            Query::RowPreview {
+                args: Continued::owner(),
+                file: false,
+                flow: false,
+                blocked: false,
+                needs_input: false,
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected preview")
+        };
+        assert_eq!(preview["options"][0], "Golden lamp");
+        assert_eq!(preview["options"], options);
+    }
+
+    async fn worker_error(query: Query) -> String {
+        worker_result(Malformed, query)
+            .await
+            .err()
+            .expect("worker forwarded malformed data")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn worker_checks_each_operation_before_delivery() {
+        for name in ["task_list", "unknown_operation"] {
+            worker_error(Query::Operation {
+                name: name.into(),
+                args: Map::new(),
+                edit_fields: None,
+            })
+            .await;
+        }
+        worker_error(Query::TaskPage {
+            project: "/a".into(),
+            id: json!("T"),
+            list: TaskList::Children,
+            cursor: Value::Null,
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn worker_rejects_incomplete_preview_budget() {
+        let message = worker_error(Query::RowPreview {
+            args: into_arguments(json!({"task":"T","project":"/a"})),
+            file: false,
+            flow: true,
+            blocked: false,
+            needs_input: false,
+        })
+        .await;
+        assert!(message.contains("budget"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn worker_rejects_incomplete_project_page() {
+        worker_error(Query::ProjectPage("/a".into())).await;
+    }
+
+    #[tokio::test]
+    async fn worker_rejects_invalid_artifact_versions() {
+        worker_error(Query::FileDetails(Map::new())).await;
+    }
+
+    #[test]
+    fn unrecognized_operations_cannot_skip_validation() {
+        assert!(validate_operation("missing", &json!({})).is_err());
+    }
+
+    #[derive(Default)]
+    struct DetailReads(Mutex<Vec<String>>);
+
+    impl OperationClient for DetailReads {
+        async fn operation(&self, name: &str, _: Map<String, Value>) -> Result<Value> {
+            self.0.lock().unwrap().push(name.into());
+            Ok(match name {
+                "task_show" => crate::tui::tests::task_detail(
+                    json!({"type":"decision","id":"D","revision":1,"resolution":"answered","answered_at":"2026-12-01T00:00:00Z","options_total":2}),
+                    "/a",
+                ),
+                "task_decisions" => crate::tui::tests::list_fixture(
+                    json!({"items":[{"id":"D","revision":1}]}),
+                    TaskList::Decisions,
+                    "/a",
+                ),
+                "task_list" => crate::tui::tests::list_fixture(
+                    json!({"items":[{"id":"D","flow_state":"running"}]}),
+                    TaskList::Children,
+                    "/a",
+                ),
+                "flow_pass_assert_idle" => json!({}),
+                "flow_list" => json!({"items":[],"unavailable":[]}),
+                "task_history" => json!({"events":[]}),
+                "task_links" => {
+                    json!({"items":[{"edge":{"source":"D","target":"T","relation":"block"},"peer":{"id":"T","type":"task","title":"Light","status":"planned","archived":false,"ancestor_historical":false}}]})
+                }
+                _ => panic!("{name}"),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn listed_links_need_no_peer_reads() {
+        let client = DetailReads::default();
+        let page = TaskList::Links
+            .read(&client, "/a", &json!("D"), Value::Null, 0)
+            .await;
+        assert_eq!(*client.0.lock().unwrap(), ["task_links"]);
+        assert_eq!(page.unwrap()["items"][0]["peer"]["title"], "Light");
+    }
+
+    #[tokio::test]
+    async fn answered_detail_needs_no_summary_read() {
+        let client = DetailReads::default();
+        let data = decision(&client, into_arguments(json!({"project":"/a","task":"D"})))
+            .await
+            .unwrap();
+        assert_eq!(*client.0.lock().unwrap(), ["task_show"]);
+        assert_eq!(data["options_total"], 2);
+        assert_eq!(data["answered_at"], "2026-12-01T00:00:00Z");
+    }
+
+    async fn preflight_calls(write: TaskWrite) -> Vec<String> {
+        let client = DetailReads::default();
+        task_write_details(
+            &client,
+            TaskWriteRequest::Form(write),
+            into_arguments(json!({"project":"/a","task":"D"})),
+        )
+        .await
+        .unwrap();
+        client.0.into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn archive_needs_no_flow_scan() {
+        assert_eq!(
+            preflight_calls(TaskWrite::Archive).await,
+            ["task_show", "task_list", "flow_pass_assert_idle"]
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_needs_no_branch_or_history_scan() {
+        assert_eq!(preflight_calls(TaskWrite::Restore).await, ["task_show"]);
+    }
+
+    #[tokio::test]
+    async fn link_needs_only_the_source_task() {
+        assert_eq!(preflight_calls(TaskWrite::Link).await, ["task_show"]);
+    }
+
+    #[tokio::test]
+    async fn composite_reads_reject_missing_availability() {
+        struct Client;
+        impl OperationClient for Client {
+            async fn operation(&self, _: &str, _: Map<String, Value>) -> Result<Value> {
+                Ok(json!({"items":[]}))
+            }
+        }
+        assert!(
+            needs_page(&Client, None, NeedsQuery::Blocked, Value::Null, 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            needs_page(&Client, None, NeedsQuery::Waiting, Value::Null, 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            continue_list(&Client, "task_list", Map::new(), 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            read_loaded(&Client, "timeline", Map::new(), "items", 1)
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn paged_operations_accept_only_wire_cursors() {
@@ -1087,7 +1472,7 @@ mod tests {
             } else {
                 "items"
             };
-            let mut page = json!({field:[]});
+            let mut page = json!({field:[],"unavailable":[]});
             validate_operation(name, &page).unwrap();
             for cursor in [Value::Null, json!("opaque")] {
                 page["next_cursor"] = cursor;
@@ -1101,36 +1486,93 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_tasks_restarts_stale_page_once() {
+    async fn needs_you_stops_after_fifteen_empty_pages() {
         struct Client(Mutex<usize>);
         impl OperationClient for Client {
-            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
-                assert_eq!(name, "task_list");
-                assert_eq!(args["all"], true);
+            async fn operation(&self, _: &str, _: Map<String, Value>) -> Result<Value> {
                 let mut count = self.0.lock().unwrap();
                 *count += 1;
-                match *count {
-                    1 | 3 => {
-                        assert!(!args.contains_key("cursor"));
-                        Ok(json!({"items":[*count],"next_cursor":"more"}))
-                    }
-                    2 | 4 => {
-                        assert_eq!(args["cursor"], "more");
-                        Err(serde_json::from_value::<ServiceError>(json!({"code":"cursor_stale","message":"project or filters changed","fix":"Restart"})).unwrap().into())
-                    }
-                    _ => panic!("extra retry"),
-                }
+                Ok(json!({"items":[],"unavailable":[],"next_cursor":count.to_string()}))
             }
         }
         let client = Client(Mutex::new(0));
-        let err = all_items(&client, "task_list", into_arguments(json!({"all":true})))
+        let page = needs_page(&client, None, NeedsQuery::Decisions, Value::Null, 1)
             .await
-            .unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<ServiceError>().unwrap().code,
-            Some(ErrorCode::CursorStale)
-        );
-        assert_eq!(*client.0.lock().unwrap(), 4);
+            .unwrap();
+        assert_eq!(*client.0.lock().unwrap(), 15);
+        assert_eq!(page["next_cursor"], "15");
+    }
+
+    #[tokio::test]
+    async fn second_stale_reply_discards_buffered_rows() {
+        struct Client(Mutex<usize>);
+        impl OperationClient for Client {
+            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                let mut calls = self.0.lock().unwrap();
+                *calls += 1;
+                assert!(*calls <= 3);
+                if args.contains_key("cursor") {
+                    return Err(ServiceError {
+                        code: Some(ErrorCode::CursorStale),
+                        message: "changed".into(),
+                        fix: "retry".into(),
+                        detail: Value::Null,
+                    }
+                    .into());
+                }
+                Ok(mock_page(name, "uncommitted", json!("second")))
+            }
+        }
+        for name in ["section", "task_list", "artifact_show"] {
+            let client = Client(Mutex::new(0));
+            let result = if name == "section" {
+                needs_page(&client, None, NeedsQuery::Blocked, json!("old"), 2).await
+            } else {
+                continue_list(&client, name, into_arguments(json!({"cursor":"old"})), 1).await
+            };
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .downcast_ref::<ServiceError>()
+                    .unwrap()
+                    .code,
+                Some(ErrorCode::CursorStale)
+            );
+            assert_eq!(*client.0.lock().unwrap(), 3);
+        }
+    }
+    #[tokio::test]
+    async fn stale_picker_and_revision_pages_replay_once() {
+        struct Client;
+        impl OperationClient for Client {
+            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                match args.get("cursor").and_then(Value::as_str) {
+                    Some("stale") => Err(serde_json::from_value::<ServiceError>(
+                        json!({"code":"cursor_stale","message":"changed","fix":"restart"}),
+                    )
+                    .unwrap()
+                    .into()),
+                    None => Ok(mock_page(name, "A", json!("new"))),
+                    Some("new") => Ok(mock_page(name, "B", Value::Null)),
+                    _ => panic!("unexpected cursor"),
+                }
+            }
+        }
+        for section in NEEDS_SECTIONS {
+            let page = needs_page(&Client, None, section.query, json!("stale"), 2)
+                .await
+                .unwrap();
+            assert_eq!(page["items"].as_array().unwrap().len(), 2);
+            assert!(page["next_cursor"].is_null());
+        }
+        for name in ["task_list", "task_links", "artifact_show"] {
+            let page = continue_list(&Client, name, into_arguments(json!({"cursor":"stale"})), 1)
+                .await
+                .unwrap();
+            assert_eq!(page["pages"], 2);
+            assert_eq!(page["restarted"], true);
+            assert!(page["next_cursor"].is_null());
+        }
     }
 
     #[test]
@@ -1158,6 +1600,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restored_flow_event_must_still_be_an_event() {
+        struct Parts;
+        impl OperationClient for Parts {
+            async fn operation(&self, name: &str, _: Map<String, Value>) -> Result<Value> {
+                Ok(match name {
+                    "timeline" => crate::tui::tests::list_fixture(
+                        json!({"items":[{"type":"flow_pause","truncated":true,"cursor":"part"}]}),
+                        TaskList::FlowEvents,
+                        "/a",
+                    ),
+                    "task_read" => json!({"text":"[]"}),
+                    _ => panic!("{name}"),
+                })
+            }
+        }
+        assert!(
+            TaskList::FlowEvents
+                .read(&Parts, "/a", &json!("T"), Value::Null, 0)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn flow_events_restore_truncated_payloads_without_consuming_the_page_cursor() -> Result<()>
     {
         struct Client;
@@ -1166,12 +1632,16 @@ mod tests {
                 assert_eq!(args["project"], "/work/Alpha");
                 assert_eq!(args["task"], "T1");
                 match (name, args.get("cursor").and_then(Value::as_str)) {
-                    ("timeline", None) => {
-                        Ok(json!({"items":[{"type":"flow_pause","truncated":true,
-                        "cursor":"first"}],"next_cursor":"older"}))
-                    }
-                    ("task_read", Some("first")) => Ok(json!({"text":"{\"type\":\"flow_pause\",",
-                        "next_cursor":"last"})),
+                    ("timeline", None) => Ok(crate::tui::tests::list_fixture(
+                        json!({"items":[{"type":"flow_pause","truncated":true,
+                        "cursor":"first"}],"next_cursor":"older"}),
+                        TaskList::FlowEvents,
+                        "/work/Alpha",
+                    )),
+                    ("task_read", Some("first")) => Ok(
+                        json!({"text":"{\"type\":\"flow_pause\",\"event_id\":\"1\",",
+                        "next_cursor":"last"}),
+                    ),
                     ("task_read", Some("last")) => Ok(json!({"text":"\"checkpoint\":\"done\"}",
                         "next_cursor":null})),
                     _ => panic!("Unexpected request {name} {args:?}"),
@@ -1184,8 +1654,122 @@ mod tests {
         assert_eq!(page["next_cursor"], "older");
         assert_eq!(
             page["items"][0],
-            json!({"type":"flow_pause","checkpoint":"done"})
+            json!({"type":"flow_pause","event_id":"1","checkpoint":"done"})
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inspector_initial_reads_respect_counts() -> Result<()> {
+        use crate::tui::model::TaskTab::*;
+        #[derive(Default)]
+        struct Reads {
+            populated: bool,
+            children: Option<u64>,
+            child_total: u64,
+            calls: Mutex<Vec<String>>,
+        }
+        impl OperationClient for Reads {
+            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                self.calls.lock().unwrap().push(name.to_owned());
+                crate::operations::lookup(name)?.validate(&args)?;
+                Ok(match name {
+                    "task_show" => {
+                        let n = u64::from(self.populated);
+                        let mut counts =
+                            json!({"logs":n,"links":n,"notes":n,"child_total":self.child_total});
+                        if let Some(children) = self.children {
+                            counts["children"] = children.into();
+                        }
+                        crate::tui::tests::task_detail(
+                            json!({"id":"T","counts":counts,
+                            "branch_counts":{"open_decisions":n,"decisions":n,"artifacts":n}}),
+                            "/a",
+                        )
+                    }
+                    "flow_status" => json!({"state":"running","revision":1,"open_passes":[]}),
+                    "task_history" => json!({"events":[]}),
+                    "task_list" => {
+                        assert_eq!(args["parent"], "T");
+                        assert_eq!(args["exclude_decisions"], true);
+                        mock_page(name, "C", Value::Null)
+                    }
+                    _ if self.populated => mock_page(name, "A", Value::Null),
+                    _ => json!({"items":[],"unavailable":[]}),
+                })
+            }
+        }
+        for (populated, children, child_total) in [
+            (false, Some(0), 0),
+            (true, Some(1), 1),
+            (true, Some(1), 0),
+            (true, None, 0),
+        ] {
+            let client = Reads {
+                populated,
+                children,
+                child_total,
+                ..Reads::default()
+            };
+            for (tab, expected) in [
+                (Work, 3),
+                (Decisions, 2),
+                (Files, 2),
+                (Log, 2),
+                (Timeline, 3),
+                (Flow, 3),
+            ] {
+                let expected = if populated {
+                    if tab == Work { 7 } else { 3 }
+                } else {
+                    expected
+                };
+                let data = read_task(&client, "/a", &json!("T"), tab, TaskPages::default()).await?;
+                validate::validate_task(&data, tab.list())?;
+                if tab == Work {
+                    let items = &data["work"]["children"]["items"];
+                    if populated {
+                        assert_eq!(
+                            items[0]["id"], "C",
+                            "children={children:?} child_total={child_total}"
+                        );
+                    } else {
+                        assert_eq!(items, &json!([]));
+                    }
+                }
+                assert_eq!(
+                    data["page"]["items"].as_array().unwrap().len(),
+                    usize::from(populated)
+                );
+                let calls = std::mem::take(&mut *client.calls.lock().unwrap());
+                assert_eq!(calls.len(), expected, "{tab:?} {calls:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inspector_replays_pages_even_when_row_sizes_change() -> Result<()> {
+        struct History;
+        impl OperationClient for History {
+            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                assert_eq!(name, "task_history");
+                let start = match args.get("cursor").and_then(Value::as_str) {
+                    None => 1,
+                    Some("second") => 17,
+                    _ => panic!("unexpected cursor"),
+                };
+                let events = (start..start + 16)
+                    .map(|id| json!({"id":id,"type":"note"}))
+                    .collect::<Vec<_>>();
+                Ok(json!({"events":events,"next_cursor":if start == 1 {"second"} else {"third"}}))
+            }
+        }
+        let data = TaskList::History
+            .read(&History, "/a", &json!("T"), Value::Null, 2)
+            .await?;
+        assert_eq!(data["next_cursor"], "third");
+        assert_eq!(data["events"][31]["id"], 32);
         Ok(())
     }
 
@@ -1199,15 +1783,19 @@ mod tests {
                 let cursor = args.get("cursor").cloned();
                 self.0.lock().unwrap().push(json!([name, args]));
                 if name == "task_links" {
-                    Ok(json!({"items":[{"source":"T1","target":"T2","relation":"block"}]}))
-                } else if name == "task_show" {
-                    Ok(json!({"id":"T2","title":"Lamp"}))
+                    Ok(json!({"items":[crate::tui::tests::listed_link("T1","T2","block","Lamp")]}))
                 } else if name == "task_history" {
-                    Ok(json!({"events":[{"id":1}],"next_cursor":null}))
+                    Ok(json!({"events":[{"id":1,"type":"note"}],"next_cursor":null}))
                 } else {
-                    Ok(
-                        json!({"items":[{"id":1}],"next_cursor":if cursor.is_some() { Value::Null } else { json!("more") }}),
-                    )
+                    Ok(mock_page(
+                        name,
+                        "A",
+                        if cursor.is_some() {
+                            Value::Null
+                        } else {
+                            json!("more")
+                        },
+                    ))
                 }
             }
         }
@@ -1222,6 +1810,7 @@ mod tests {
             TaskList::Log,
             TaskList::FlowEvents,
             TaskList::Timeline,
+            TaskList::Notes,
             TaskList::Links,
             TaskList::History,
         ] {
@@ -1236,15 +1825,12 @@ mod tests {
         assert_eq!(data["items"].as_array().unwrap().len(), 2);
         let calls = client.0.into_inner().unwrap();
         assert_eq!(calls[0][1]["parent"], id);
+        assert_eq!(calls[0][1]["exclude_decisions"], true);
+        assert_eq!(calls[7][1]["event"], json!(["note"]));
         assert_eq!(calls[1][1]["state"], "open");
         assert_eq!(calls[4][0], "timeline");
         assert_eq!(calls[4][1]["event"], json!(["log"]));
-        assert!(
-            calls[5][1]["event"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("flow_await"))
-        );
+        assert_eq!(calls[5][1]["groups"], json!(["flows"]));
         assert_eq!(calls[6][1]["descendants"], true);
         assert_eq!(
             calls.last().unwrap()[1],
@@ -1257,6 +1843,17 @@ mod tests {
         struct Local(crate::ledger::Ledger);
         impl OperationClient for Local {
             async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
+                if name == "timeline" {
+                    let search = crate::search::memory_tests::Memory::new(
+                        std::sync::Weak::<crate::ledger::Ledger>::new(),
+                        String::new(),
+                    );
+                    return self.0.execute_operation(
+                        crate::operations::lookup(name)?,
+                        args,
+                        &search,
+                    );
+                }
                 let project = args["project"].as_str().context("test project")?.to_owned();
                 let args = Value::Object(args);
                 self.0.native_call(&project, name, &args).map_err(|error| {
@@ -1314,24 +1911,29 @@ mod tests {
             "author":owner
         }))).await?;
         let scope = into_arguments(json!({"project":project,"task":root["id"]}));
+        client.operation("task_note",into_arguments(json!({"project":project,"task":root["id"],"text":"Test the beacon","author":owner}))).await?;
+        let notes = TaskList::Notes
+            .read(&client, &project, &root["id"], Value::Null, 0)
+            .await?;
+        assert_eq!(notes["items"][0]["text"], "Test the beacon");
         let archive = task_write_details(
             &client,
             TaskWriteRequest::Form(TaskWrite::Archive),
             scope.clone(),
-            vec![],
         )
         .await?;
         assert_eq!(archive.branch.len(), 2);
+        assert_eq!(archive.record["branch_counts"]["tasks"], 2);
         assert_eq!(
             archive.passes,
             vec![json!({"key":"lens-check","task_id":child["id"]})]
         );
-        let flows = archive.flows;
         for task in [&root, &child] {
             assert!(
-                flows
+                archive
+                    .branch
                     .iter()
-                    .any(|flow| flow["task_id"] == task["id"] && flow["state"] == "running")
+                    .any(|row| row["id"] == task["id"] && row["flow_state"] == "running")
             );
         }
 
@@ -1390,10 +1992,10 @@ mod tests {
             &client,
             TaskWriteRequest::Form(TaskWrite::Restore),
             scope.clone(),
-            vec![],
         )
         .await?;
-        let archive = restore.archive.context("Missing archive event")?;
+        let archive = &restore.record["archive"];
+        assert_eq!(restore.record["branch_counts"]["tasks"], 1);
         assert_eq!(archive["disposition"], "cancelled");
         assert_eq!(archive["previous_status"], "planned");
         let mut reopen = scope;
@@ -1427,92 +2029,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overview_follows_every_flow_cursor() {
-        #[derive(Default)]
+    async fn overview_reads_one_page_per_section() {
         struct Client(Mutex<Vec<Value>>);
         impl OperationClient for Client {
             async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
-                let mut requests = self.0.lock().unwrap();
-                requests.push(json!([name, args]));
-                Ok(match name {
-                    "project_status" => {
-                        json!({"projects": [], "counts": {"open_decisions": 15, "blocked": 0, "attention": 16}})
-                    }
-                    "task_list" => json!({"items":[{"id":"C"}]}),
-                    "flow_list" => match args
-                        .get("cursor")
-                        .map(|v| &v["after"])
-                        .and_then(Value::as_u64)
-                    {
-                        None => {
-                            json!({"items": [{"task_id": "A", "state": "running"}], "next_cursor": {"after": 1}})
-                        }
-                        Some(1) => {
-                            json!({"items": [{"task_id": "B", "state": "waiting"}], "next_cursor": {"after": 2}})
-                        }
-                        Some(2) => {
-                            json!({"items": [{"task_id": "C", "state": "paused"}], "next_cursor": null})
-                        }
-                        _ => panic!("Unexpected flow cursor"),
-                    },
-                    _ => panic!("Unexpected operation {name}"),
-                })
+                self.0.lock().unwrap().push(json!([name, args]));
+                if name == "project_status" {
+                    return Ok(crate::tui::tests::workspace_status(12));
+                }
+                assert_eq!(args["limit"], 10);
+                assert_eq!(args["all"], true);
+                if name == "task_decisions" {
+                    assert_eq!(args["interleave"], true);
+                }
+                Ok(mock_page(name, "A", json!("next")))
             }
         }
-        let client = Client::default();
-        let overview = overview(&client, true).await.unwrap();
+        let client = Client(Mutex::new(vec![]));
+        let data = overview(
+            &client,
+            Some(NeedsRequest {
+                project: None,
+                pages: [1; 4],
+            }),
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            overview
-                .flows
-                .iter()
-                .map(|row| row["task_id"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["A", "B", "C"]
+            data.status["needs_next"],
+            json!({"decisions_open":"next","blocked":"next","waiting":"next","in_progress_roots":"next"})
         );
-        assert_eq!(overview.badge(), 16);
-        assert_eq!(overview.status["in_progress_roots"], json!([{"id":"C"}]));
-        let requests = client.0.into_inner().unwrap();
-        assert!(requests.contains(&json!(["task_list", {"all": true, "root": true, "status":"in-progress", "limit": OVERVIEW_LIMIT}])));
-        assert_eq!(
-            requests
-                .into_iter()
-                .filter(|request| request[0] != "task_list")
-                .collect::<Vec<_>>(),
-            [
-                json!(["project_status", {"all": true, "limit": OVERVIEW_LIMIT}]),
-                json!(["flow_list", {"all": true, "limit": OVERVIEW_LIMIT}]),
-                json!(["flow_list", {"all": true, "limit": OVERVIEW_LIMIT, "cursor": {"after": 1}}]),
-                json!(["flow_list", {"all": true, "limit": OVERVIEW_LIMIT, "cursor": {"after": 2}}]),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn project_text_marks_only_ancestors_without_direct_matches() {
-        struct Client;
-        impl OperationClient for Client {
-            async fn operation(&self, name: &str, args: Map<String, Value>) -> Result<Value> {
-                assert_eq!(name, "task_show");
-                Ok(match args["task"].as_str().unwrap() {
-                    "BCN-T-3" => json!({"id":"BCN-T-3","title":"Release the harbour beacon"}),
-                    "BCN-M-4" => json!({"id":"BCN-M-4","title":"Commission the lens",
-                        "notes":[{"text":"Check the LANTERN."}]}),
-                    task => panic!("Unexpected preview for {task}"),
-                })
-            }
-        }
-        let mut page = json!({"items":[
-            {"project":"/beacon","id":"BCN-T-3","has_children":true},
-            {"project":"/beacon","id":"BCN-M-4","has_children":true},
-            {"project":"/beacon","id":"BCN-D-7","has_children":false},
-            {"project":"/beacon","id":"BCN-T-8","has_children":true,"title":"Lantern"},
-            {"project":"/beacon","id":"BCN-T-9","has_children":true,"desc":"Lantern"},
-            {"project":"/beacon","id":"BCN-T-10","has_children":true,"tags":["lantern"]}
-        ]});
-        mark_tree_context(&Client, &mut page, "lantern")
-            .await
-            .unwrap();
-        assert_eq!(page["items"][0]["context"], true);
-        assert!(page["items"][1]["context"].is_null() && page["items"][2]["context"].is_null());
+        assert_eq!(client.0.lock().unwrap().len(), 5);
     }
 }

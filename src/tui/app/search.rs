@@ -1,10 +1,12 @@
-use super::{App, Layer, Pending, Query, Reply, TaskTab, View};
+use super::{App, Layer, PageAction, Pending, Query, ReadRequest, Reply, TaskTab, View};
 use crate::operations::into_arguments;
+use crate::tui::model::search_file;
 use crate::tui::{
+    command::hints::HintId,
     form::Editor,
-    service::{ServiceError, Settings},
+    service::{ReplayDepth, ServiceError, Settings},
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -17,7 +19,7 @@ const MODES: [(&str, &str); 4] = [
 const SEMANTIC_MODE: usize = 3;
 const MAX_FIELDS: usize = 2;
 const CLOSED_STATUS: &str = "closed";
-const MAX_EMPTY_PAGES: usize = 15;
+use crate::tui::service::continue_empty;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::tui) enum Focus {
@@ -85,25 +87,20 @@ pub(in crate::tui) fn title_field(hit: &Value) -> bool {
     }
 }
 
-fn same_file(a: &Value, b: &Value) -> bool {
-    a["project"] == b["project"] && a["task_id"] == b["task_id"] && a["artifact"] == b["artifact"]
+fn identity(hit: &Value) -> (&Value, &Value, Option<&Value>) {
+    (&hit["project"], &hit["task_id"], search_file(hit))
 }
 
 impl Results {
-    fn append(&mut self, hits: Vec<Value>) -> Result<()> {
-        for hit in &hits {
-            anyhow::ensure!(
-                hit["project"].is_string()
-                    && (hit["task_id"].is_string() || hit["artifact"].is_string()),
-                "Invalid search hit"
-            );
-        }
+    fn append(&mut self, hits: Vec<Value>) {
         for hit in hits {
-            let project = hit["project"]
-                .as_str()
-                .context("Missing search hit project")?;
-            if hit["artifact"].is_string() {
-                if let Some(existing) = self.files.iter_mut().find(|file| same_file(file, &hit)) {
+            let project = &hit["project"];
+            if search_file(&hit).is_some() {
+                if let Some(existing) = self
+                    .files
+                    .iter_mut()
+                    .find(|file| identity(file) == identity(&hit))
+                {
                     if existing["field"] != "file" && hit["field"] == "file" {
                         *existing = hit;
                     }
@@ -111,9 +108,10 @@ impl Results {
                     self.files.push(hit);
                 }
             } else if let Some(task) = hit["task_id"].as_str() {
-                let index = self.tasks.iter().position(|row| {
-                    row.record["project"] == project && row.record["task_id"] == task
-                });
+                let index = self
+                    .tasks
+                    .iter()
+                    .position(|row| identity(&row.record) == identity(&hit));
                 let row = if let Some(index) = index {
                     &mut self.tasks[index]
                 } else {
@@ -121,7 +119,7 @@ impl Results {
                         record: json!({
                             "project": project, "task_id": task, "title": hit["task_title"],
                             "status": hit["task_status"], "type": hit["task_type"],
-                            "archived": hit["task_archived"],
+                            "archived": hit["task_archived"], "disposition": hit["task_disposition"],
                             "flow_state": hit["flow_state"], "wait_key": hit["wait_key"],
                         }),
                         tab: if hit["field"] == "log" {
@@ -143,10 +141,6 @@ impl Results {
                         hit["field"].as_str(),
                         Some("id" | "session" | "working_revision")
                     )
-                    && !(hit["field"] == "location"
-                        && hit["location"]
-                            .as_str()
-                            .is_some_and(|location| location.starts_with("storage/")))
                     && !row
                         .fields
                         .iter()
@@ -156,7 +150,6 @@ impl Results {
                 }
             }
         }
-        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -174,18 +167,12 @@ impl Results {
         }
     }
 
-    fn index_of(&self, selection: &Selection) -> Option<usize> {
-        match selection {
-            Selection::Task(record, _) => self.tasks.iter().position(|row| {
-                row.record["project"] == record["project"]
-                    && row.record["task_id"] == record["task_id"]
-            }),
-            Selection::File(hit) => self
-                .files
-                .iter()
-                .position(|row| same_file(row, hit))
-                .map(|index| self.tasks.len() + index),
-        }
+    fn identities(&self) -> impl Iterator<Item = (&Value, &Value, Option<&Value>)> {
+        self.tasks
+            .iter()
+            .map(|row| &row.record)
+            .chain(&self.files)
+            .map(identity)
     }
 }
 
@@ -194,11 +181,6 @@ pub(super) struct FileActivation {
     task: Option<String>,
     name: String,
 }
-
-const NO_MATCH_CLOSED_HIDDEN: &str = "Tab to the filters and choose closed shown or archived shown, or clear the type, status, field and tag filters; ctrl-r resets them.";
-const NO_MATCH_CLOSED_SHOWN: &str = "Tab to the filters and choose archived shown, or clear the type, status, field and tag filters; ctrl-r resets them.";
-const NO_MATCH_ARCHIVED_SHOWN: &str =
-    "Clear the type, status, field and tag filters; ctrl-r resets them.";
 
 /// Which finished work a search includes; archived items stay hidden unless asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -267,6 +249,11 @@ impl Facet {
     }
 }
 
+struct QueryTarget {
+    id: u64,
+    revision: u64,
+}
+
 pub(in crate::tui) struct Search {
     pub editor: Editor,
     pub focus: Focus,
@@ -291,16 +278,19 @@ pub(in crate::tui) struct Search {
     settings_request: Option<u64>,
     settings_error: Option<String>,
     query_error: Option<String>,
+    activation_error: Option<String>,
     coverage_error: Option<String>,
-    query_request: Option<(u64, u64)>,
+    query_request: ReadRequest<Option<QueryTarget>>,
     pub(super) file_activation: Option<FileActivation>,
-    revision: u64,
+    pub(super) revision: u64,
     needs_query: bool,
     cursor: Value,
     empty_pages: usize,
+    pub viewport: super::ListViewport,
     pub results: Results,
     pub selected: usize,
-    pub first: usize,
+    depth: ReplayDepth,
+    replay: Option<(Results, Value)>,
 }
 
 impl Search {
@@ -327,16 +317,22 @@ impl Search {
             settings_request: None,
             settings_error: None,
             query_error: None,
+            activation_error: None,
             coverage_error: None,
-            query_request: None,
+            query_request: ReadRequest {
+                target: None,
+                action: None,
+            },
             file_activation: None,
             revision: 0,
             needs_query: false,
             cursor: Value::Null,
             empty_pages: 0,
+            viewport: Default::default(),
             results: Results::default(),
             selected: 0,
-            first: 0,
+            depth: ReplayDepth::new(1, false),
+            replay: None,
         }
     }
 
@@ -393,18 +389,18 @@ impl Search {
     }
 
     pub fn facets(&self) -> [(Focus, String); 4] {
-        let focused = |focus| self.focus == focus;
+        let focused = |focus| self.inside_filter && self.focus == focus;
         [
             (
                 Focus::Type,
                 self.kind.label("Type", focused(Focus::Type), |i| {
-                    crate::vocabulary::kind_label(crate::operations::KINDS[i]).into()
+                    crate::presentation::kind_label(crate::vocabulary::KINDS[i]).into()
                 }),
             ),
             (
                 Focus::Status,
                 self.status.label("Status", focused(Focus::Status), |i| {
-                    crate::vocabulary::status_label(crate::tui::form::statuses()[i]).into()
+                    crate::presentation::status_label(crate::tui::form::statuses()[i]).into()
                 }),
             ),
             (
@@ -421,10 +417,9 @@ impl Search {
                         "Tag: None".into()
                     }
                 } else {
-                    self.tag
-                        .label("Tag", focused(Focus::Tag) && self.inside_filter, |i| {
-                            format!("#{}", self.known_tags[i])
-                        })
+                    self.tag.label("Tag", focused(Focus::Tag), |i| {
+                        format!("#{}", self.known_tags[i])
+                    })
                 },
             ),
         ]
@@ -517,10 +512,12 @@ impl Search {
                         .retain(|index| statuses[*index] != CLOSED_STATUS);
                 }
             }
-            Focus::Type => self.kind.step(delta, crate::operations::KINDS.len()),
-            Focus::Status => self.status.step(delta, crate::tui::form::statuses().len()),
-            Focus::Field => self.field.step(delta, FIELDS.len()),
-            Focus::Tag if self.can_change_setting() => self.tag.step(delta, self.known_tags.len()),
+            Focus::Type => return self.kind.step(delta, crate::vocabulary::KINDS.len()),
+            Focus::Status => return self.status.step(delta, crate::tui::form::statuses().len()),
+            Focus::Field => return self.field.step(delta, FIELDS.len()),
+            Focus::Tag if self.can_change_setting() => {
+                return self.tag.step(delta, self.known_tags.len());
+            }
             Focus::Tag => return,
         }
         self.restart();
@@ -536,6 +533,7 @@ impl Search {
 
     fn restart(&mut self) {
         self.file_activation = None;
+        self.activation_error = None;
         self.revision += 1;
         self.needs_query = !self.editor.value.trim().is_empty();
         self.query_error = None;
@@ -543,22 +541,51 @@ impl Search {
         self.unavailable_sources = 0;
         self.cursor = Value::Null;
         self.empty_pages = 0;
+        self.query_request.action = None;
+        self.viewport = Default::default();
         self.results = Results::default();
         self.selected = 0;
-        self.first = 0;
+        self.depth = ReplayDepth::new(1, false);
+        self.replay = None;
     }
 
+    pub(in crate::tui) fn page(&self) -> crate::tui::picker::ListPage {
+        crate::tui::picker::ListPage::new(
+            self.selected,
+            self.results.len(),
+            !self.cursor.is_null(),
+            self.needs_query || self.query_request.target.is_some(),
+        )
+    }
     pub fn move_by(&mut self, delta: isize) {
-        let last = self.results.len().saturating_sub(1);
-        let next = self.selected.saturating_add_signed(delta);
-        if next > last && self.selected == last {
-            self.more();
-        }
-        self.selected = next.min(last);
+        let len = self.results.len() + usize::from(self.page().more());
+        self.select(
+            self.selected
+                .saturating_add_signed(delta)
+                .min(len.saturating_sub(1)),
+        );
     }
 
-    pub fn more(&mut self) {
-        self.needs_query |= !self.cursor.is_null() && self.query_request.is_none();
+    pub fn select(&mut self, index: usize) {
+        if index != self.selected {
+            PageAction::cancel(self.query_request.action.as_mut());
+        }
+        self.selected = index;
+    }
+
+    fn interrupt_query(&mut self) {
+        if self.replay.take().is_some() {
+            self.depth = ReplayDepth::new(self.depth.wanted, true);
+        }
+        self.query_request.action = None;
+    }
+
+    fn load_more(&mut self, action: PageAction) {
+        if !self.cursor.is_null() && self.query_request.target.is_none() && !self.needs_query {
+            self.needs_query = true;
+            self.depth = ReplayDepth::new(self.depth.pages + 1, true);
+            self.query_request.action = Some(action);
+        }
     }
 
     fn scope_args(&self) -> Value {
@@ -594,27 +621,24 @@ impl Search {
     }
 
     fn receive_tags(&mut self, reply: Result<Reply>) {
-        self.tag_request = None;
         // Input can change the scope before the next dispatch installs a new request ID.
         if self.tag_scope != Some((self.all, self.visibility)) {
             return;
         }
-        let tags = reply.and_then(|reply| {
+        let tags = reply.map(|reply| {
             let Reply::Data(data) = reply else {
                 unreachable!("task tags reply")
             };
-            self.tag_unavailable = data["unavailable"].as_array().map_or(0, Vec::len);
+            self.tag_unavailable = data["unavailable"]
+                .as_array()
+                .expect("tag availability")
+                .len();
             data["items"]
                 .as_array()
-                .context("Missing task tags")?
+                .expect("task tags")
                 .iter()
-                .map(|item| {
-                    item["tag"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .context("Missing task tag")
-                })
-                .collect::<Result<Vec<_>>>()
+                .map(|item| item["tag"].as_str().expect("task tag").to_owned())
+                .collect::<Vec<_>>()
         });
         match tags {
             Ok(mut tags) => {
@@ -645,7 +669,7 @@ impl Search {
     fn query(&mut self) -> Option<Query> {
         if !self.needs_query
             || (self.tag_request.is_some() && !self.tag.chosen.is_empty())
-            || self.query_request.is_some()
+            || self.query_request.target.is_some()
             || (self.mode == SEMANTIC_MODE
                 && (self.settings_request.is_some()
                     || self.settings_error.is_some()
@@ -663,6 +687,7 @@ impl Search {
         args["text"] = self.editor.value.trim().into();
         args["mode"] = MODES[self.mode].0.into();
         args["verbose"] = true.into();
+        args["limit"] = crate::tui::service::EVENT_LIMIT.into();
         if !self.tag.chosen.is_empty() {
             args["tag"] = json!(self.selected_tags());
         }
@@ -671,7 +696,7 @@ impl Search {
                 self.kind
                     .chosen
                     .iter()
-                    .map(|index| crate::operations::KINDS[*index])
+                    .map(|index| crate::vocabulary::KINDS[*index])
                     .collect::<Vec<_>>()
             );
         }
@@ -695,8 +720,9 @@ impl Search {
             }
             args["field"] = json!(fields);
         }
-        if !self.cursor.is_null() {
-            args["cursor"] = self.cursor.clone();
+        let cursor = self.replay.as_ref().map_or(&self.cursor, |(_, c)| c);
+        if !cursor.is_null() {
+            args["cursor"] = cursor.clone();
         }
         Some(Query::Operation {
             name: "search_query".into(),
@@ -706,7 +732,6 @@ impl Search {
     }
 
     fn receive_settings(&mut self, reply: Result<Reply>) {
-        self.settings_request = None;
         match reply {
             Ok(Reply::Settings(settings)) => {
                 self.settings_error = None;
@@ -726,8 +751,12 @@ impl Search {
         }
     }
 
-    fn receive_results(&mut self, reply: Result<Reply>, labels: &HashMap<String, String>) {
-        let (_, revision) = self.query_request.take().expect("pending search query");
+    fn receive_results(
+        &mut self,
+        reply: Result<Reply>,
+        labels: &HashMap<String, String>,
+        revision: u64,
+    ) {
         if revision != self.revision {
             return;
         }
@@ -738,20 +767,65 @@ impl Search {
             let Value::Array(hits) = super::take_field(&mut data, "items") else {
                 anyhow::bail!("Missing search results.");
             };
-            let empty = hits.is_empty();
             let selected = self.results.selection(self.selected);
-            self.results.append(hits)?;
-            if let Some(selected) = selected {
-                self.selected = self
-                    .results
-                    .index_of(&selected)
-                    .expect("retained search result");
-            }
-            self.cursor = data["next_cursor"].take();
-            if empty && self.empty_pages < MAX_EMPTY_PAGES && !self.cursor.is_null() {
-                self.empty_pages += 1;
-                self.more();
+            let first = self
+                .viewport
+                .scrolled_first()
+                .and_then(|i| self.results.selection(i));
+            let tasks = self.results.tasks.len();
+            let count = self.results.len();
+            let cursor = data["next_cursor"].take();
+            let added = if let Some((mut results, _)) = self.replay.take() {
+                results.append(hits);
+                self.depth.pages += 1;
+                if !self.depth.complete() && !cursor.is_null() {
+                    self.replay = Some((results, cursor));
+                    self.needs_query = true;
+                    return Ok(());
+                }
+                let added = super::first_added(self.results.identities(), results.identities());
+                self.results = results;
+                added
             } else {
+                self.results.append(hits);
+                self.depth.pages += 1;
+                (self.results.len() > count).then_some(if self.results.tasks.len() > tasks {
+                    tasks
+                } else {
+                    count
+                })
+            };
+            let action = self
+                .query_request
+                .action
+                .take()
+                .unwrap_or(PageAction { select_added: true });
+            self.cursor = cursor;
+            let position = |selection| match selection {
+                Some(Selection::Task(old, _) | Selection::File(old)) => self
+                    .results
+                    .identities()
+                    .position(|id| id == identity(&old)),
+                _ => None,
+            };
+            self.viewport.first = position(first).unwrap_or(self.viewport.first);
+            self.selected = if selected.is_some() {
+                position(selected).unwrap_or(self.selected)
+            } else if action.select_added {
+                added.unwrap_or(self.results.len())
+            } else if self.cursor.is_null() {
+                count
+            } else {
+                self.results.len()
+            };
+            self.selected = self
+                .selected
+                .min((self.results.len() + usize::from(!self.cursor.is_null())).saturating_sub(1));
+            if added.is_none() && !self.cursor.is_null() && continue_empty(&mut self.empty_pages) {
+                self.load_more(action);
+            } else {
+                self.viewport
+                    .clamp(self.results.len() + usize::from(!self.cursor.is_null()));
                 self.empty_pages = 0;
             }
             self.unavailable_sources = data["unavailable_count"]
@@ -764,9 +838,7 @@ impl Search {
                 .filter(|row| row["error"].is_object())
                 .map(|row| {
                     let path = row["project"].as_str().expect("coverage project");
-                    let name = labels
-                        .get(path)
-                        .map_or_else(|| super::project_name(path), String::as_str);
+                    let name = super::project_label(labels, path);
                     format!(
                         "{name} could not be searched: {}",
                         search_error(
@@ -785,6 +857,16 @@ impl Search {
             Ok(())
         });
         if let Err(error) = result {
+            if !self.cursor.is_null()
+                && self
+                    .depth
+                    .restart(crate::tui::service::stale_cursor(&error))
+            {
+                self.replay = Some((Results::default(), Value::Null));
+                self.needs_query = true;
+                return;
+            }
+            self.interrupt_query();
             let detail = error.downcast_ref::<ServiceError>().map_or_else(
                 || format!("{error:#}"),
                 |error| search_error(&error.message, &error.fix),
@@ -793,14 +875,19 @@ impl Search {
         }
     }
 
+    pub(super) fn file_opened(&mut self) {
+        self.activation_error = None;
+    }
+
     pub(super) fn file_error(&mut self, error: &str) {
-        self.query_error = Some(format!("Could not open the project file. {error}"));
+        self.activation_error = Some(format!("Could not open the project file. {error}"));
     }
 
     pub fn message(&self) -> Option<(std::borrow::Cow<'_, str>, bool)> {
         if let Some(error) = self
             .settings_error
             .as_deref()
+            .or(self.activation_error.as_deref())
             .or(self.query_error.as_deref())
             .or(self.tag_error.as_deref())
         {
@@ -822,16 +909,29 @@ impl Search {
                 Some(_) => {}
             }
         }
-        if self.query_request.is_some() || self.needs_query {
+        if self.query_request.target.is_some() || self.needs_query {
             Some(("Searching…".into(), false))
-        } else if !self.editor.value.trim().is_empty() && self.results.len() == 0 {
+        } else if !self.editor.value.trim().is_empty()
+            && self.depth.pages > 0
+            && self.results.len() == 0
+            && self.cursor.is_null()
+        {
             let query = self.editor.value.trim();
             let recovery = match self.visibility {
-                Visibility::ClosedHidden => NO_MATCH_CLOSED_HIDDEN,
-                Visibility::ClosedShown => NO_MATCH_CLOSED_SHOWN,
-                Visibility::ArchivedShown => NO_MATCH_ARCHIVED_SHOWN,
+                Visibility::ClosedHidden => format!(
+                    "{} to the filters and choose closed shown or archived shown, or clear",
+                    HintId::Filters.chord()
+                ),
+                Visibility::ClosedShown => format!(
+                    "{} to the filters and choose archived shown, or clear",
+                    HintId::Filters.chord()
+                ),
+                Visibility::ArchivedShown => "Clear".into(),
             };
-            let no_match = format!("No matches for “{query}”. {recovery}");
+            let no_match = format!(
+                "No matches for “{query}”. {recovery} the type, status, field and tag filters; {} resets them.",
+                HintId::Reset.chord()
+            );
             Some(match self.coverage_error.as_deref() {
                 Some(errors) if self.project().is_some() => (errors.into(), true),
                 Some(errors) => (format!("{errors}\n{no_match}").into(), true),
@@ -879,7 +979,7 @@ impl App {
     }
 
     pub fn close_search(&mut self) {
-        if matches!(self.pending, Some(Pending::SearchFile(_))) {
+        if matches!(self.pending, Some(Pending::SearchFile { .. })) {
             self.generation += 1;
             self.pending = None;
         }
@@ -904,11 +1004,21 @@ impl App {
             .chain(self.search.as_mut())
         {
             search.settings_request = requests.pop();
+            if search.depth.pages == 0
+                && search.query_error.is_none()
+                && search.query_request.target.is_none()
+            {
+                search.needs_query = !search.editor.value.trim().is_empty();
+            }
         }
     }
 
     pub fn open_search_result(&mut self) -> Result<()> {
-        let search = self.search.as_ref().expect("search layer");
+        let search = self.search.as_mut().expect("search layer");
+        if search.selected == search.results.len() {
+            self.more_search_results();
+            return Ok(());
+        }
         match search.results.selection(search.selected) {
             Some(Selection::Task(record, tab)) => {
                 if record["type"] != "decision" {
@@ -917,7 +1027,7 @@ impl App {
                 self.inspect_tab(record, tab)
             }
             Some(Selection::File(hit)) => {
-                if !matches!(self.pending, Some(Pending::SearchFile(_))) {
+                if !matches!(self.pending, Some(Pending::SearchFile { .. })) {
                     self.search.as_mut().expect("search layer").file_activation =
                         Some(FileActivation {
                             project: hit["project"]
@@ -935,6 +1045,13 @@ impl App {
         }
     }
 
+    pub(in crate::tui) fn search_message(&self) -> Option<(std::borrow::Cow<'_, str>, bool)> {
+        if matches!(self.pending, Some(Pending::SearchFile { .. })) {
+            return None;
+        }
+        self.search.as_ref()?.message()
+    }
+
     pub(super) fn request_search_file(&mut self) {
         if self.busy() {
             return;
@@ -947,17 +1064,28 @@ impl App {
             return;
         };
         let mut args = into_arguments(json!({
-            "project": file.project, "name": file.name, "versions": true,
+            "project": file.project, "name": file.name, "versions": true,"limit":crate::tui::service::REVISION_LIMIT,
         }));
         if let Some(task) = file.task {
             args.insert("task".into(), task.into());
         }
         let query = Query::FileDetails(args);
-        let status = std::mem::take(&mut self.status);
-        let error = self.error;
-        self.request(Pending::SearchFile(file.project), query);
-        self.status = status;
-        self.error = error;
+        let revision = self.search.as_ref().expect("search layer").revision;
+        self.request(
+            Pending::SearchFile {
+                project: file.project,
+                revision,
+            },
+            query,
+        );
+    }
+
+    pub(in crate::tui) fn more_search_results(&mut self) {
+        let select_added = self.load_more_focused();
+        self.search
+            .as_mut()
+            .expect("search layer")
+            .load_more(PageAction { select_added });
     }
 
     pub fn request_search(&mut self) {
@@ -971,7 +1099,24 @@ impl App {
         if let Some(query) = self.search.as_mut().and_then(|search| search.query()) {
             let id = self.background(query);
             let search = self.search.as_mut().expect("search layer");
-            search.query_request = Some((id, search.revision));
+            search.query_request.target = Some(QueryTarget {
+                id,
+                revision: search.revision,
+            });
+        }
+    }
+
+    pub(super) fn drop_queued_search(&mut self) {
+        for search in self.search.iter_mut().chain(
+            self.trail
+                .iter_mut()
+                .filter_map(|layer| layer.search.as_mut()),
+        ) {
+            search.file_activation = None;
+            search.needs_query = false;
+            if search.query_request.target.is_none() {
+                search.interrupt_query();
+            }
         }
     }
 
@@ -982,21 +1127,46 @@ impl App {
                 .iter_mut()
                 .filter_map(|layer| layer.search.as_mut()),
         ) {
-            if search.tag_request == Some(id) {
-                search.receive_tags(reply);
-                return None;
+            enum Read {
+                Tags,
+                Settings,
+                Results(QueryTarget),
             }
-            if search.settings_request == Some(id) {
-                search.receive_settings(reply);
-                return None;
-            }
-            if search
-                .query_request
-                .is_some_and(|(request, _)| request == id)
+            let read = if search
+                .tag_request
+                .take_if(|request| *request == id)
+                .is_some()
             {
-                search.receive_results(reply, labels);
+                Read::Tags
+            } else if search
+                .settings_request
+                .take_if(|request| *request == id)
+                .is_some()
+            {
+                Read::Settings
+            } else if let Some(request) = search
+                .query_request
+                .target
+                .take_if(|request| request.id == id)
+            {
+                Read::Results(request)
+            } else {
+                continue;
+            };
+            if let Err(error) = &reply
+                && super::disconnected(error.as_ref())
+            {
+                let more =
+                    matches!(read, Read::Results(_)) && search.query_request.action.is_some();
+                self.read_unreachable(more);
                 return None;
             }
+            match read {
+                Read::Tags => search.receive_tags(reply),
+                Read::Settings => search.receive_settings(reply),
+                Read::Results(request) => search.receive_results(reply, labels, request.revision),
+            }
+            return None;
         }
         Some(reply)
     }

@@ -26,7 +26,10 @@ fn queued_search_file_activation() -> (App, u64) {
 }
 
 fn assert_search_file_activation_cancelled(mut app: App, refresh: u64) {
-    app.accept(refresh, Ok(Reply::Data(json!({"items":[]}))));
+    app.accept(
+        refresh,
+        Ok(Reply::Data(json!({"unavailable":[],"items":[]}))),
+    );
     assert!(
         app.requests
             .iter()
@@ -85,13 +88,58 @@ fn all_project_search_results_label_the_project_not_its_key() {
 }
 
 #[test]
+fn search_stops_after_fifteen_empty_pages() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    for n in 1..=15 {
+        respond(&mut app, json!({"items":[],"next_cursor":n.to_string()}));
+        app.request_search();
+    }
+    assert!(app.requests.is_empty());
+    assert!(app.list_page().unwrap().more());
+}
+
+#[test]
+fn search_moves_to_more_without_reading_and_replays_stale_pages() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    let first = json!({"items":[{"project":PROJECT,"task_id":"A","task_title":"Opal","field":"title","snippet":"opal"}],"next_cursor":"next"});
+    respond(&mut app, first.clone());
+    press(&mut app, KeyCode::Down);
+    app.request_search();
+    assert!(app.requests.is_empty());
+    assert_eq!(app.search.as_ref().unwrap().selected, 1);
+    let screen = render(&mut app, 100, 24).0;
+    assert!(
+        screen.contains("Load more") && !footer_row(&screen).contains("] load more"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Enter);
+    app.request_search();
+    let (id, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["limit"], 25);
+    app.accept(id, Err(service_failure("cursor_stale", "stale")));
+    app.request_search();
+    respond(&mut app, first);
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"B","task_title":"Opal","field":"title","snippet":"opal"}]}),
+    );
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.results.len(), 2);
+    assert_eq!(search.selected, 1);
+    assert!(!render(&mut app, 100, 24).0.contains("Load more"));
+}
+
+#[test]
 fn search_log_hit_opens_the_log_tab() {
     let mut app = ready();
     find(&mut app, "opal");
     respond(
         &mut app,
         json!({"items":[
-            {"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"log","snippet":"opal"},
+            {"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"log","artifact":"measurements","source":null,"snippet":"opal"},
             {"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"title","snippet":"Beacon opal"}
         ]}),
     );
@@ -112,7 +160,9 @@ fn search_file_group_keeps_owner_when_another_page_adds_a_task() {
     );
     assert_eq!(app.search.as_ref().unwrap().results.files.len(), 3);
     press(&mut app, KeyCode::Down);
-    app.search.as_mut().unwrap().more();
+    press(&mut app, KeyCode::Tab);
+    assert!(footer_row(&render(&mut app, 120, 40).0).contains("] load more"));
+    press(&mut app, KeyCode::Char(']'));
     app.request_search();
     respond(
         &mut app,
@@ -182,9 +232,10 @@ fn search_ranked_markdown_preserves_unicode_highlights_and_literal_modes() {
     let start = raw.find("Lighthouseaudit").unwrap();
     hits["items"][0]["highlights"] =
         json!([{"start_byte":start,"end_byte":start+"Lighthouseaudit".len()}]);
-    for _ in ["exact", "regex"] {
+    for mode in ["exact", "regex"] {
         press(&mut app, KeyCode::Right);
         app.request_search();
+        assert_eq!(pending_operation(&app, "search_query")["mode"], mode);
         respond(&mut app, hits.clone());
         for width in [80, 120, 160] {
             let screen = render(&mut app, width, 24).0;
@@ -226,14 +277,20 @@ fn search_closed_visibility_and_status_never_contradict_each_other() {
     );
 }
 
-#[test]
-fn search_visibility_order_is_hidden_shown_archived_without_wrapping() {
+fn closed_search_filter() -> App {
     let mut app = ready();
     find(&mut app, "opal");
     respond(&mut app, json!({"items":[]}));
     for _ in 0..3 {
         press(&mut app, KeyCode::Tab);
     }
+    assert!(app.search.as_ref().unwrap().focus == app::search::Focus::Closed);
+    app
+}
+
+#[test]
+fn search_visibility_order_is_hidden_shown_archived_without_wrapping() {
+    let mut app = closed_search_filter();
     let query = |app: &mut App, key: KeyCode| {
         press(app, key);
         app.request_search();
@@ -281,12 +338,7 @@ fn search_visibility_order_is_hidden_shown_archived_without_wrapping() {
 
 #[test]
 fn search_status_closed_returns_closed_hidden_to_closed_shown_and_archived_keeps_status() {
-    let mut app = ready();
-    find(&mut app, "opal");
-    respond(&mut app, json!({"items":[]}));
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Tab);
-    }
+    let mut app = closed_search_filter();
     press(&mut app, KeyCode::Left);
     assert!(render(&mut app, 120, 36).0.contains("closed hidden"));
     for _ in 0..2 {
@@ -328,7 +380,7 @@ fn no_match_hint_depends_on_the_visibility_state() {
     };
     assert_eq!(
         hint(&app),
-        "No matches for “zzz”. Tab to the filters and choose archived shown, or clear the type, status, field and tag filters; ctrl-r resets them."
+        "No matches for “zzz”. Tab to the filters and choose archived shown, or clear the type, status, field and tag filters; Ctrl+R resets them."
     );
     for _ in 0..3 {
         press(&mut app, KeyCode::Tab);
@@ -342,13 +394,13 @@ fn no_match_hint_depends_on_the_visibility_state() {
     settle(&mut app, KeyCode::Left);
     assert_eq!(
         hint(&app),
-        "No matches for “zzz”. Tab to the filters and choose closed shown or archived shown, or clear the type, status, field and tag filters; ctrl-r resets them."
+        "No matches for “zzz”. Tab to the filters and choose closed shown or archived shown, or clear the type, status, field and tag filters; Ctrl+R resets them."
     );
     settle(&mut app, KeyCode::Right);
     settle(&mut app, KeyCode::Right);
     assert_eq!(
         hint(&app),
-        "No matches for “zzz”. Clear the type, status, field and tag filters; ctrl-r resets them."
+        "No matches for “zzz”. Clear the type, status, field and tag filters; Ctrl+R resets them."
     );
     let screen = render(&mut app, 160, 36).0;
     assert!(
@@ -359,12 +411,7 @@ fn no_match_hint_depends_on_the_visibility_state() {
 
 #[test]
 fn ctrl_r_resets_search_visibility_to_closed_shown() {
-    let mut app = ready();
-    find(&mut app, "opal");
-    respond(&mut app, json!({"items":[]}));
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Tab);
-    }
+    let mut app = closed_search_filter();
     press(&mut app, KeyCode::Left);
     control(&mut app, 'r');
     assert!(render(&mut app, 120, 36).0.contains("closed shown"));
@@ -383,7 +430,7 @@ fn search_groups_tasks_and_project_files_and_restores_selection() {
     let (id, args) = take_tool(&mut app, "search_query");
     assert_eq!(
         args,
-        json!({"project":PROJECT,"text":"目標","mode":"ranked","verbose":true,"active_only":false,"archived":false})
+        json!({"project":PROJECT,"text":"目標","mode":"ranked","limit":25,"verbose":true,"active_only":false,"archived":false})
     );
     let hit = |project: &str, task: &str, field: &str| {
         json!({
@@ -400,7 +447,7 @@ fn search_groups_tasks_and_project_files_and_restores_selection() {
     ],"next_cursor":"next"})))),
     );
     press(&mut app, KeyCode::Down);
-    app.search.as_mut().unwrap().more();
+    app.more_search_results();
     app.request_search();
     let (id, args) = take_tool(&mut app, "search_query");
     assert_eq!(args["cursor"], "next");
@@ -460,6 +507,121 @@ fn search_groups_tasks_and_project_files_and_restores_selection() {
 }
 
 #[test]
+fn changing_search_after_file_dispatch_cancels_its_reply() {
+    for failure in [false, true] {
+        let (mut app, refresh) = queued_search_file_activation();
+        app.accept(
+            refresh,
+            Ok(Reply::Data(json!({"unavailable":[],"items":[]}))),
+        );
+        let (id, Query::FileDetails(_)) = app.requests.pop().unwrap() else {
+            panic!("file activation")
+        };
+        press(&mut app, KeyCode::Char('s'));
+        let reply = if failure {
+            Err(anyhow::anyhow!("obsolete refusal"))
+        } else {
+            Ok(Reply::Data(json!({"name":"plan.md","source":"stored"})))
+        };
+        app.accept(id, reply);
+        assert_eq!(app.top_layer(), Layer::Search);
+        assert_eq!(app.search.as_ref().unwrap().editor.value, "lanterns");
+        assert!(!render(&mut app, 120, 40).0.contains("obsolete refusal"));
+    }
+}
+
+#[test]
+fn opening_a_file_does_not_clear_failed_search_paging() {
+    let mut app = ready();
+    find(&mut app, "lantern");
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"artifact":"plan.md","snippet":"lantern"}],"next_cursor":"next"}),
+    );
+    app.more_search_results();
+    app.request_search();
+    let (id, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["cursor"], "next");
+    app.accept(id, Err(anyhow::anyhow!("paging refusal")));
+    press(&mut app, KeyCode::Enter);
+    respond(&mut app, json!({"name":"plan.md","source":"stored"}));
+    assert!(app.loc.view == View::File);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search_message().unwrap().0.contains("paging refusal"));
+    app.more_search_results();
+    app.request_search();
+    let (_, retry) = take_tool(&mut app, "search_query");
+    assert_eq!(retry, args);
+}
+
+#[test]
+fn interrupted_first_search_waits_for_a_successful_empty_page() {
+    let mut app = ready();
+    find(&mut app, "lantern");
+    let (id, args) = take_tool(&mut app, "search_query");
+    app.accept(id, Err(service::Unreachable.into()));
+    app.changed(changes::Update::Online);
+    settings(&mut app, true, None);
+    assert!(
+        !app.search_message()
+            .is_some_and(|(s, _)| s.contains("No matches"))
+    );
+    app.request_search();
+    let (id, retry) = take_tool(&mut app, "search_query");
+    assert_eq!(retry, args);
+    app.accept(id, Ok(Reply::Data(search_page(json!({"items":[]})))));
+    assert!(app.search_message().unwrap().0.contains("No matches"));
+}
+
+#[test]
+fn unentered_facets_show_selected_values() {
+    let mut app = ready();
+    find(&mut app, "lamp");
+    respond(&mut app, json!({"items":[]}));
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Tab);
+    }
+    for (i, label) in ["Type: Any", "Status: Any", "Field: Any"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(app.search.as_ref().unwrap().facets()[i].1, label);
+        press(&mut app, KeyCode::Tab);
+    }
+}
+
+#[test]
+fn stepping_facets_keeps_the_loaded_selection_and_cursor() {
+    let mut app = ready();
+    find(&mut app, "lamp");
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"T1"}],"next_cursor":"second"}),
+    );
+    app.more_search_results();
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"T2"}],"next_cursor":"third"}),
+    );
+    app.search.as_mut().unwrap().select(1);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Right);
+    app.request_search();
+    assert!(app.requests.is_empty());
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.selected, 1);
+    assert_eq!(search.results.tasks.len(), 2);
+    app.more_search_results();
+    app.request_search();
+    let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["cursor"], "third");
+}
+
+#[test]
 fn search_file_activation_cancelled_by_query_edit() {
     let (mut app, refresh) = queued_search_file_activation();
     press(&mut app, KeyCode::Char('s'));
@@ -479,7 +641,10 @@ fn search_file_activation_cancelled_by_scope_change() {
 #[test]
 fn search_file_activation_waits_for_the_browse_refresh_after_escaping_a_result() {
     let (mut app, refresh) = queued_search_file_activation();
-    app.accept(refresh, Ok(Reply::Data(json!({"items":[]}))));
+    app.accept(
+        refresh,
+        Ok(Reply::Data(json!({"unavailable":[],"items":[]}))),
+    );
     assert!(
         matches!(app.requests.as_slice(), [(_, Query::FileDetails(args))]
             if args["project"] == PROJECT && args["name"] == "plan.md"),
@@ -594,8 +759,8 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
     let (id, _) = take_tool(&mut app, "task_list");
     app.accept(
         id,
-        Ok(Reply::Data(
-            json!({"items":[{"project":PROJECT,"id":"T1","title":"Updated below search"}]}),
+        Ok(tasks_reply(
+            json!({"unavailable":[],"items":[{"project":PROJECT,"id":"T1","title":"Updated below search"}]}),
         )),
     );
     assert_eq!(app.rows[0]["title"], "Updated below search");
@@ -606,13 +771,14 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
                 .draw(|frame| {
-                    screen::draw(
+                    let (_, outcome) = screen::draw(
                         frame,
-                        &mut app,
+                        &app,
                         &palette,
                         jiff::Timestamp::UNIX_EPOCH,
                         std::time::Instant::now(),
                     );
+                    app.apply_frame(outcome);
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer();
@@ -646,6 +812,7 @@ fn search_keeps_the_browse_view_live_and_renders_at_each_design_size() {
                 .position(|line| line.contains("Lantern rotation drifts"))
                 .unwrap();
             let x = lines[y].find("Lantern rotation drifts").unwrap();
+            let x = unicode_width::UnicodeWidthStr::width(&lines[y][..x]);
             let match_cell = &buffer[(x as u16, y as u16)];
             assert!(match_cell.modifier.contains(Modifier::BOLD));
             assert_eq!(
@@ -705,13 +872,14 @@ fn compact_passages_show_the_match_and_word_boundaries_with_display_labels() {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
         .draw(|frame| {
-            screen::draw(
+            let (_, outcome) = screen::draw(
                 frame,
-                &mut app,
+                &app,
                 &theme::Theme::Terminal.palette(),
                 jiff::Timestamp::UNIX_EPOCH,
                 std::time::Instant::now(),
             );
+            app.apply_frame(outcome);
         })
         .unwrap();
     let buf = terminal.backend().buffer();
@@ -803,7 +971,7 @@ fn search_scope_mode_and_closed_controls_refresh_the_query_and_discard_stale_rep
     let (read, args) = take_tool(&mut app, "search_query");
     assert_eq!(
         args,
-        json!({"text":"lamp","all":true,"mode":"exact","active_only":false,"verbose":true})
+        json!({"text":"lamp","all":true,"mode":"exact","active_only":false,"limit":25,"verbose":true})
     );
     app.accept(read, Ok(Reply::Data(search_page(json!({"items":[]})))));
     press(&mut app, KeyCode::Esc);
@@ -820,7 +988,7 @@ fn empty_workspace_search_omits_result_actions() {
     let screen = render(&mut app, 120, 40).0;
     let footer = footer_row(&screen);
     assert!(
-        !footer.contains("enter open") && !footer.contains("↑↓ results"),
+        !footer.contains("Enter open") && !footer.contains("↑↓ results"),
         "{footer}"
     );
     press(&mut app, KeyCode::Tab);
@@ -832,6 +1000,7 @@ fn empty_workspace_search_omits_result_actions() {
         .find(|(_, line)| line.contains("All projects") && line.contains("closed shown"))
         .unwrap();
     let x = line.find("All projects").unwrap();
+    let x = unicode_width::UnicodeWidthStr::width(&line[..x]);
     assert!(
         !buffer[(x as u16, y as u16)]
             .modifier
@@ -845,6 +1014,13 @@ fn live_minimum_search() {
     app.open_search();
     let s = render(&mut app, 28, 9).0;
     assert!(s.contains("Alpha") || s.contains("All projects"), "{s}");
+    assert_eq!(s.lines().nth(3).unwrap().trim(), "In Alpha");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('1'));
+    app.open_search();
+    let s = render(&mut app, 28, 9).0;
+    assert_eq!(s.lines().nth(3).unwrap().trim(), "All projects", "{s}");
 }
 
 #[test]
@@ -875,7 +1051,7 @@ fn search_facets_restart_after_a_pending_page_and_preserve_focus() {
     let (id, args) = take_tool(&mut app, "search_query");
     assert_eq!(
         args,
-        json!({"text":"Lamp","project":PROJECT,"mode":"exact","active_only":false,"verbose":true,"type":[operations::KINDS[0]],"status":[form::statuses()[0]],"field":["question","option","answer","reason"]})
+        json!({"text":"Lamp","project":PROJECT,"mode":"exact","active_only":false,"limit":25,"verbose":true,"type":[crate::vocabulary::KINDS[0]],"status":[form::statuses()[0]],"field":["question","option","answer","reason"]})
     );
     app.accept(
         id,
@@ -883,7 +1059,7 @@ fn search_facets_restart_after_a_pending_page_and_preserve_focus() {
             json!({"items":[{"project":PROJECT,"task_id":"T1"}],"next_cursor":"older"}),
         ))),
     );
-    app.search.as_mut().unwrap().more();
+    app.more_search_results();
     app.request_search();
     let (old, args) = take_tool(&mut app, "search_query");
     assert_eq!(args["cursor"], "older");
@@ -897,7 +1073,7 @@ fn search_facets_restart_after_a_pending_page_and_preserve_focus() {
     app.request_search();
     let (id, args) = take_tool(&mut app, "search_query");
     assert!(args.get("field").is_none() && args.get("cursor").is_none());
-    assert_eq!(args["type"], json!([operations::KINDS[0]]));
+    assert_eq!(args["type"], json!([crate::vocabulary::KINDS[0]]));
     app.accept(
         id,
         Ok(Reply::Data(search_page(
@@ -915,7 +1091,7 @@ fn search_facets_restart_after_a_pending_page_and_preserve_focus() {
     let (_, args) = take_tool(&mut app, "search_query");
     assert_eq!(
         args,
-        json!({"text":"Lamp","project":PROJECT,"mode":"exact","active_only":false,"archived":false,"verbose":true})
+        json!({"text":"Lamp","project":PROJECT,"mode":"exact","active_only":false,"archived":false,"limit":25,"verbose":true})
     );
 }
 
@@ -935,6 +1111,7 @@ fn search_reset_keeps_the_mode_and_the_scope() {
     control(&mut app, 'r');
     app.request_search();
     let (_, args) = take_tool(&mut app, "search_query");
+    assert_eq!(args["all"], true);
     assert_eq!(args["mode"], "exact");
     assert!(args.get("project").is_none(), "{args}");
 }
@@ -948,8 +1125,8 @@ fn search_facets_hold_several_values() {
     for _ in 0..4 {
         press(&mut app, KeyCode::Tab);
     }
-    let label = crate::vocabulary::kind_label;
-    let (first, second) = (operations::KINDS[0], operations::KINDS[1]);
+    let label = crate::presentation::kind_label;
+    let (first, second) = (crate::vocabulary::KINDS[0], crate::vocabulary::KINDS[1]);
     press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Right);
@@ -991,7 +1168,7 @@ fn search_hits_show_flow_marks_only_on_task_rows() {
             {"project":PROJECT,"task_id":"T5","task_title":"Lamp five","field":"note","source_kind":"entry","snippet":"lamp","flow_state":null}
         ]}),
     );
-    for (frame, glyph) in crate::vocabulary::SPIN_FRAMES.iter().enumerate() {
+    for (frame, glyph) in crate::presentation::SPIN_FRAMES.iter().enumerate() {
         app.animation = Animation::at_frame(frame as u64);
         let screen = render(&mut app, 120, 36).0;
         assert!(screen.contains(&format!("T1 {glyph} Lamp one")), "{screen}");
@@ -1030,11 +1207,24 @@ fn search_hit_on_an_archived_task_shows_archived_in_place_of_the_status() {
     }
 }
 
-#[test]
-fn search_uses_the_book_words_for_mode_groups_and_total() {
+fn on_type_filter() -> App {
+    let mut app = lamp_search();
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Tab);
+    }
+    app
+}
+
+fn lamp_search() -> App {
     let mut app = ready();
     find(&mut app, "lamp");
     respond(&mut app, json!({"items":[]}));
+    app
+}
+
+#[test]
+fn search_uses_the_book_words_for_mode_groups_and_total() {
+    let mut app = lamp_search();
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Right);
@@ -1058,9 +1248,7 @@ fn search_uses_the_book_words_for_mode_groups_and_total() {
 
 #[test]
 fn the_search_engine_line_uses_the_book_mode_names() {
-    let mut app = ready();
-    find(&mut app, "lamp");
-    respond(&mut app, json!({"items":[]}));
+    let mut app = lamp_search();
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
     for mode in ["Best match", "Exact text", "Pattern"] {
@@ -1084,30 +1272,15 @@ mod search_filter_hint {
 
     #[test]
     fn the_footer_says_how_a_filter_is_entered() {
-        let mut app = ready();
-        find(&mut app, "lamp");
-        respond(&mut app, json!({"items":[]}));
-        for _ in 0..4 {
-            press(&mut app, KeyCode::Tab);
-        }
+        let mut app = on_type_filter();
         let screen = render(&mut app, 120, 36).0;
         let footer = footer_row(&screen);
-        assert!(footer.contains("space enter a filter"), "{screen}");
+        assert!(footer.contains("Space enter a filter"), "{screen}");
     }
 }
 
 mod search_filter_entry {
     use super::*;
-
-    fn on_type_filter() -> App {
-        let mut app = ready();
-        find(&mut app, "lamp");
-        respond(&mut app, json!({"items":[]}));
-        for _ in 0..4 {
-            press(&mut app, KeyCode::Tab);
-        }
-        app
-    }
 
     fn footer(app: &mut App) -> String {
         footer_row(&render(app, 120, 36).0).to_owned()
@@ -1125,12 +1298,12 @@ mod search_filter_entry {
     #[test]
     fn space_enters_the_filter_without_toggling_a_value() {
         let mut app = on_type_filter();
-        assert!(footer(&mut app).contains("space enter a filter"));
+        assert!(footer(&mut app).contains("Space enter a filter"));
         press(&mut app, KeyCode::Char(' '));
         let cell = type_cell(&mut app);
         assert!(!cell.contains('✓') && !cell.contains("(1)"), "{cell}");
         let hints = footer(&mut app);
-        for hint in ["space toggle", "←→ value", "x clear"] {
+        for hint in ["Space toggle", "←→ value", "x clear"] {
             assert!(hints.contains(hint), "{hint}: {hints}");
         }
         press(&mut app, KeyCode::Char(' '));
@@ -1143,7 +1316,7 @@ mod search_filter_entry {
         press(&mut app, KeyCode::Char(' '));
         press(&mut app, KeyCode::Esc);
         assert!(app.search.is_some());
-        assert!(footer(&mut app).contains("space enter a filter"));
+        assert!(footer(&mut app).contains("Space enter a filter"));
         press(&mut app, KeyCode::Esc);
         assert!(app.search.is_none());
     }
@@ -1158,6 +1331,12 @@ mod search_coverage {
         respond(&mut app, reply);
         let (screen, _) = render(&mut app, width, height);
         screen
+    }
+
+    #[test]
+    fn narrow_search_keeps_the_unavailable_count_whole() {
+        let screen = searched(json!({"items":[],"unavailable_count":13}), 48, 24);
+        assert!(screen.contains("Unavailable sources: 13"), "{screen}");
     }
 
     #[test]
@@ -1314,11 +1493,8 @@ fn tags_visibility_uses_the_same_scope_as_search_and_ignores_stale_replies() {
     app.request_search();
     let (new, args) = tags_request(&mut app);
     assert_eq!(args, json!({"project":PROJECT,"active_only":true}));
-    app.accept(new, Ok(Reply::Data(json!({"items":[]}))));
-    app.accept(
-        old,
-        Ok(Reply::Data(json!({"items":[{"tag":"old","count":1}]}))),
-    );
+    app.accept(new, Ok(page_reply(json!([]))));
+    app.accept(old, Ok(page_reply(json!([{"tag":"old","count":1}]))));
     assert!(render(&mut app, 120, 36).0.contains("Tag: None"));
     for _ in 0..4 {
         press(&mut app, KeyCode::Tab);
@@ -1415,4 +1591,404 @@ fn tags_partial_counts_do_not_claim_absence_or_drop_a_selected_tag() {
         take_tool(&mut app, "search_query").1["tag"],
         json!(["closed-only"])
     );
+}
+
+#[test]
+fn search_replay_compares_task_and_file_identities() {
+    for files in [false, true] {
+        for new_first in [true, false] {
+            let hit = |owner, token| json!({"project":PROJECT,"task_id":owner,"artifact":files.then_some("opal"),"field":"title","hit":token});
+            let mut app = ready();
+            find(&mut app, "opal");
+            respond(&mut app, json!({"items":[hit("A",1)],"next_cursor":"old"}));
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Enter);
+            app.request_search();
+            let (id, _) = take_tool(&mut app, "search_query");
+            app.accept(id, Err(service_failure("cursor_stale", "changed")));
+            app.request_search();
+            respond(
+                &mut app,
+                json!({"items":[hit(if new_first {"X"}else{"A"},2),hit(if new_first {"A"}else{"X"},3)],"next_cursor":"fresh"}),
+            );
+            app.request_search();
+            respond(&mut app, json!({"items":[hit("B",4)],"next_cursor":"more"}));
+            let search = app.search.as_ref().unwrap();
+            if new_first {
+                assert_eq!(app.search.as_ref().unwrap().selected, 0);
+            } else {
+                assert_eq!(search.selected, 1);
+            }
+            let hit = if files {
+                &search.results.files[search.selected]
+            } else {
+                &search.results.tasks[search.selected].record
+            };
+            assert_eq!(hit["task_id"], "X");
+        }
+    }
+}
+
+#[test]
+fn search_bracket_selects_first_added() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"A"}],"next_cursor":"old"}),
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"B"}],"next_cursor":"more"}),
+    );
+    assert_eq!(app.search.as_ref().unwrap().selected, 1);
+    assert_eq!(
+        app.search.as_ref().unwrap().results.tasks[1].record["task_id"],
+        "B"
+    );
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    assert_eq!(pending_operation(&app, "search_query")["cursor"], "more");
+}
+
+#[test]
+fn search_replacement_with_same_count_stops_on_new_file() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    let file =
+        |owner, token| json!({"project":PROJECT,"task_id":owner,"artifact":"opal","hit":token});
+    respond(
+        &mut app,
+        json!({"items":[file("A",1),file("B",2)],"next_cursor":"old"}),
+    );
+    handle_hit(&mut app, Hit::SearchResult(2)).unwrap();
+    app.request_search();
+    let (id, _) = take_tool(&mut app, "search_query");
+    app.accept(id, Err(service_failure("cursor_stale", "changed")));
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[file("A",3)],"next_cursor":"fresh"}),
+    );
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[file("X",4)],"next_cursor":"more"}),
+    );
+    app.request_search();
+    assert!(app.requests.is_empty());
+    assert_eq!(app.search.as_ref().unwrap().selected, 1);
+    assert_eq!(
+        app.search.as_ref().unwrap().results.files[1]["task_id"],
+        "X"
+    );
+}
+
+fn search_continuation(items: Vec<Value>, cursor: &str) -> App {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(&mut app, json!({"items":items,"next_cursor":cursor}));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::End);
+    app
+}
+
+#[test]
+fn search_bracket_preserves_rendered_scroll() {
+    let rows = |start| {
+        (start..start + 20)
+            .map(|i| json!({"project":PROJECT,"task_id":format!("T{i}"),"title":"opal"}))
+            .collect::<Vec<_>>()
+    };
+    let mut app = search_continuation(rows(0), "old");
+    let first = first_visible(&mut app);
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    respond(&mut app, json!({"items":rows(20),"next_cursor":"more"}));
+    assert_eq!(app.search.as_ref().unwrap().selected, 20);
+    assert_eq!(first_visible(&mut app), first + 1);
+    press(&mut app, KeyCode::End);
+    let first = first_visible(&mut app);
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    respond(&mut app, json!({"items":rows(40)}));
+    assert_eq!(first_visible(&mut app), first + 1);
+    assert_eq!(app.search.as_ref().unwrap().selected, 40);
+}
+
+#[test]
+fn returning_to_search_more_cancels_activation() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"artifact":"opal"}],"next_cursor":"old"}),
+    );
+    handle_hit(&mut app, Hit::SearchResult(1)).unwrap();
+    app.request_search();
+    let (id, _) = take_tool(&mut app, "search_query");
+    handle_hit(&mut app, Hit::SearchResult(0)).unwrap();
+    assert_eq!(app.search.as_ref().unwrap().selected, 0);
+    press(&mut app, KeyCode::Down);
+    app.accept(
+        id,
+        Ok(Reply::Data(search_page(
+            json!({"items":[{"project":PROJECT,"artifact":"opal2"}],"next_cursor":"more"}),
+        ))),
+    );
+    assert_eq!(app.search.as_ref().unwrap().selected, 2);
+}
+
+#[test]
+fn search_bracket_keeps_first_file_when_tasks_arrive_above_it() {
+    let files = (0..20)
+        .map(|i| json!({"project":PROJECT,"artifact":format!("opal{i}")}))
+        .collect::<Vec<_>>();
+    let mut app = search_continuation(files, "old");
+    press(&mut app, KeyCode::Up);
+    let first = first_visible(&mut app);
+    let first_file = app.search.as_ref().unwrap().results.files[first].clone();
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"T1"}],"next_cursor":"more"}),
+    );
+    assert_eq!(app.search.as_ref().unwrap().selected, 20);
+    assert_eq!(first_visible(&mut app), first + 1);
+    let visible = first_visible(&mut app);
+    let results = &app.search.as_ref().unwrap().results;
+    assert_eq!(results.files[visible - results.tasks.len()], first_file);
+}
+
+#[test]
+fn search_bracket_last_page_starts_files() {
+    let tasks = (0..20)
+        .map(|i| json!({"project":PROJECT,"task_id":format!("T{i}"),"field":"title"}))
+        .collect::<Vec<_>>();
+    let mut app = search_continuation(tasks, "old");
+    let first = first_visible(&mut app);
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"artifact":"opal.txt"}]}),
+    );
+    let screen = render(&mut app, 80, 16).0;
+    assert!(list_part(&screen, "opal.txt").contains('▌'), "{screen}");
+    assert!(screen.contains("Stored & linked files"), "{screen}");
+    assert!(first_visible(&mut app) > first);
+}
+
+#[test]
+fn unscrolled_search_shows_tasks_inserted_before_files() {
+    let mut app = ready();
+    find(&mut app, "opal");
+    let files = (0..20)
+        .map(|i| json!({"project":PROJECT,"artifact":format!("opal{i}")}))
+        .collect::<Vec<_>>();
+    respond(&mut app, json!({"items":files,"next_cursor":"next"}));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(first_visible(&mut app), 0);
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[{"project":PROJECT,"task_id":"T1","field":"title"}]}),
+    );
+    assert_eq!(app.search.as_ref().unwrap().selected, 1);
+    assert_eq!(first_visible(&mut app), 0);
+}
+
+#[test]
+fn empty_last_search_page_fills_the_continuation_line() {
+    let tasks = (0..20)
+        .map(|i| json!({"project":PROJECT,"task_id":format!("T{i}"),"field":"title"}))
+        .collect::<Vec<_>>();
+    let mut app = search_continuation(tasks, "next");
+    press(&mut app, KeyCode::Up);
+    let first = first_visible(&mut app);
+    press(&mut app, KeyCode::Char(']'));
+    app.request_search();
+    respond(&mut app, json!({"items":[]}));
+    assert_eq!(app.search.as_ref().unwrap().selected, 19);
+    assert_eq!(first_visible(&mut app), first - 1);
+}
+
+#[test]
+fn partial_tag_counts_yield_to_the_result_heading_under_a_wrapped_error() {
+    let mut app = footer_tests::state("search-query");
+    app.search.as_mut().unwrap().tag_unavailable = 1;
+    app.overview_error = Some(wrapped_read_error());
+    for width in [28, 40] {
+        let (screen, _) = render(&mut app, width, 9);
+        assert!(
+            screen.contains("Read failed")
+                && screen.contains("Tasks & decisions")
+                && screen.contains("▌T0"),
+            "{screen}"
+        );
+    }
+    app.overview_error = None;
+    let (screen, _) = render(&mut app, 80, 24);
+    assert!(
+        screen.contains("Partial tag counts") && screen.contains("Tasks & decisions"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn search_continuation_has_one_enter_action_and_none_while_loading() {
+    for settings in [true, false] {
+        let mut app = ready();
+        find(&mut app, "opal");
+        respond(
+            &mut app,
+            json!({"items":[{"project":PROJECT,"task_id":"A","task_title":"Opal","field":"title","snippet":"opal"}],"next_cursor":"next"}),
+        );
+        if settings {
+            press(&mut app, KeyCode::Tab);
+        }
+        press(&mut app, KeyCode::Down);
+        assert!(app.load_more_focused());
+        let footer = footer_row(&render(&mut app, 200, 32).0).to_owned();
+        press(&mut app, KeyCode::Enter);
+        app.request_search();
+        assert!(app.list_page().unwrap().loading());
+        let pending = footer_row(&render(&mut app, 200, 32).0).to_owned();
+        assert!(
+            footer.matches("Enter").count() == 1
+                && footer.contains("Enter load more")
+                && !pending.contains("Enter"),
+            "{footer}\n{pending}"
+        );
+    }
+}
+
+#[test]
+fn pinned_log_keeps_its_task_destination() {
+    let mut app = ready();
+    find(&mut app, "sample");
+    respond(
+        &mut app,
+        json!({"items":[
+            {"project":PROJECT,"task_id":"A","task_title":"Root","field":"log",
+             "artifact":"measurements","source":null,"revision":"43","snippet":"sample"},
+            {"project":PROJECT,"task_id":"A","field":"file","artifact":"measurements",
+             "source":"stored","revision":"2","snippet":"sample"}
+        ]}),
+    );
+    let results = &app.search.as_ref().unwrap().results;
+    assert_eq!((results.tasks.len(), results.files.len()), (1, 1));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.requests.last(),
+        Some((_, Query::Task { id, tab: app::TaskTab::Log, .. })) if id == "A"));
+}
+
+#[test]
+fn interrupted_search_replay_keeps_committed_depth() {
+    let mut app = ready();
+    find(&mut app, "sample");
+    let page = |id: &str| json!({"items":[{"project":PROJECT,"task_id":id,"task_title":"Sample","field":"title"}],"next_cursor":id});
+    for (id, cursor) in [("A", None), ("B", Some("A")), ("C", Some("B"))] {
+        assert!(
+            matches!(app.requests.last(), Some((_, Query::Operation { name, .. })) if name == "search_query"),
+            "initial {id}"
+        );
+        let Some((_, Query::Operation { args, .. })) = app.requests.last() else {
+            panic!("missing {id}")
+        };
+        assert_eq!(args.get("cursor").cloned(), cursor.map(Value::from));
+        respond(&mut app, page(id));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        app.request_search();
+    }
+    for attempt in 0..2 {
+        let (id, args) = take_tool(&mut app, "search_query");
+        assert_eq!(args["cursor"], "C");
+        app.accept(id, Err(service_failure("cursor_stale", "changed")));
+        app.request_search();
+        if attempt == 0 {
+            assert!(!pending_operation(&app, "search_query").contains_key("cursor"));
+            let (id, _) = take_tool(&mut app, "search_query");
+            app.accept(id, Err(service::Unreachable.into()));
+            app.changed(changes::Update::Offline("closed".into()));
+            app.changed(changes::Update::Online);
+            app.refresh_if_changed();
+            overview_reply(
+                &mut app,
+                json!({"projects":[{"project":PROJECT}],"counts":{"blocked":0,"attention":0,"open_decisions":0}}),
+                vec![],
+            );
+            app.refresh_if_changed();
+            press(&mut app, KeyCode::Enter);
+            app.request_search();
+        }
+    }
+    for (id, cursor) in [
+        ("X", None),
+        ("A", Some("X")),
+        ("B", Some("A")),
+        ("C", Some("B")),
+    ] {
+        assert!(
+            matches!(app.requests.last(), Some((_, Query::Operation { name, .. })) if name == "search_query"),
+            "missing page {id}"
+        );
+        let Some((_, Query::Operation { args, .. })) = app.requests.last() else {
+            panic!("missing {id}")
+        };
+        assert_eq!(args.get("cursor").cloned(), cursor.map(Value::from));
+        respond(&mut app, page(id));
+        app.request_search();
+    }
+    assert_eq!(app.search.as_ref().unwrap().results.len(), 4);
+    assert_eq!(
+        app.search
+            .as_ref()
+            .unwrap()
+            .results
+            .tasks
+            .iter()
+            .map(|task| task.record["task_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["X", "A", "B", "C"]
+    );
+}
+
+#[test]
+fn search_replay_ignores_changed_log_pins() {
+    let mut app = ready();
+    find(&mut app, "sample");
+    let log = |pin| {
+        json!({"project":PROJECT, "task_id":"A", "task_title":"Root",
+        "field":"log", "source":null, "artifact":pin, "snippet":"sample"})
+    };
+    respond(
+        &mut app,
+        json!({"items":[log("old")],"next_cursor":"stale"}),
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    app.request_search();
+    let (id, _) = take_tool(&mut app, "search_query");
+    app.accept(id, Err(service_failure("cursor_stale", "changed")));
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[log("new")],"next_cursor":"fresh"}),
+    );
+    app.request_search();
+    respond(
+        &mut app,
+        json!({"items":[log("another"),{"project":PROJECT,"task_id":"B","field":"title"}]}),
+    );
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.results.len(), 2);
+    assert_eq!(search.selected, 1);
 }

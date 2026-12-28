@@ -110,9 +110,15 @@ pub(super) async fn follow(port: u16, updates: mpsc::Sender<Update>) {
                             }
                             "change" => {
                                 let stamp: ProjectGeneration = serde_json::from_str(&data)?;
-                                if known.insert(stamp.project.clone(), Some(stamp.generation))
-                                    != Some(Some(stamp.generation))
+                                let changed = if stamp.generation
+                                    == crate::records::REMOVED_GENERATION.unsigned_abs()
                                 {
+                                    known.remove(&stamp.project).is_some()
+                                } else {
+                                    known.insert(stamp.project.clone(), Some(stamp.generation))
+                                        != Some(Some(stamp.generation))
+                                };
+                                if changed {
                                     updates
                                         .send(Update::Changed {
                                             project: stamp.project,

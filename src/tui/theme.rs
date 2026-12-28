@@ -1,7 +1,6 @@
 use std::ops::Deref;
 
 use super::animation::Glow;
-use clap::ValueEnum;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -14,8 +13,8 @@ const GLOW_MID_PERCENT: u16 = 84;
 const GLOW_BRIGHT_PERCENT: u16 = FULL_PERCENT;
 const FULL_PERCENT: u16 = 100;
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub(crate) enum Theme {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Theme {
     Terminal,
     Light,
     Dark,
@@ -453,6 +452,10 @@ impl<'a> DrawContext<'a> {
             palette,
             selection_visible,
         }
+    }
+
+    pub(super) fn hide_selection(&self, hidden: bool) -> Self {
+        Self::new(self.palette, self.selection_visible && !hidden)
     }
 
     /// Selected-row rule: every cell takes the selection text on the fill, whatever role it had;

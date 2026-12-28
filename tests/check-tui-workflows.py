@@ -4,24 +4,22 @@ from pathlib import Path
 from hashlib import sha256
 import json
 import re
-import runpy
+from support import terminal as tui
+from support import terminal_colors as colors
 import sys
 import tempfile
 from support.harness import invoke
 from support.rpc import post
 
 
-tests = Path(__file__).resolve().parent
-tui = runpy.run_path(str(tests / "check-tui.py"))
-colors = runpy.run_path(str(tests / "check-tui-colors.py"))
 
 
 def inspect(terminal, project, title, task=None):
     terminal.launch(project=project)
-    terminal.wait_row("Open  All  Archived", footer=" shown · ")
+    terminal.wait_row("Open  All  Archived", footer="/")
     if task is not None:
         terminal.filter_tasks(task)
-        terminal.wait_row(f"· {task}", "x clear")
+        terminal.wait_row(f"· {task}", "X clear")
         terminal.wait_row(task, title[:20], "▌")
         terminal.keys("Enter")
     else:
@@ -46,9 +44,9 @@ def inspector(terminal, admin, project, first, peer):
     terminal.wait("Blocked by " + peer)
     terminal.open_row("Blocked by " + peer)
     terminal.wait("Review peer evidence")
-    assert admin.call("task_links", project=project, task=first)["items"] == [
-        {"source": peer, "target": first, "relation": "block"}
-    ]
+    listed, = admin.call("task_links", project=project, task=first)["items"]
+    assert listed["edge"] == {"source": peer, "target": first, "relation": "block"}
+    assert listed["peer"]["id"] == peer
     terminal.wait("Blocks " + first)
     terminal.keys("Home")
     terminal.wait_row("▌", "Blocks " + first)
@@ -114,7 +112,7 @@ def archive(terminal, admin, project, task, child):
     assert admin.call("task_show", project=project, task=child)["archived"]
     terminal.launch(project=project)
     terminal.wait("Peer inspection")
-    terminal.keys("X")
+    terminal.keys("V")
     terminal.open_row("Inspect release")
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
     terminal.keys("a")
@@ -131,12 +129,12 @@ def archive(terminal, admin, project, task, child):
     terminal.ready("Inspect release")
     terminal.wait("Peer inspection")
     terminal.filter_tasks("Transport checks")
-    terminal.wait_row("· Transport checks", "x clear")
+    terminal.wait_row("· Transport checks", "X clear")
     terminal.wait_row(child, "Verify transport")
-    terminal.keys("x")
+    terminal.keys("X")
     terminal.wait("Peer inspection")
     terminal.filter_tasks("Transport checks")
-    terminal.wait_row("· Transport checks", "x clear")
+    terminal.wait_row("· Transport checks", "X clear")
     terminal.wait_row(child, "Verify transport")
     terminal.keys("f")
     terminal.wait("apply filters")
@@ -155,12 +153,12 @@ def link_and_note(terminal, admin, fixture):
     root, peer = ids["root"], ids["closed_flow"]
     other = ids["paused"]
     admin.call("task_link", project=project, task=root, relation="relate",
-               targets=[other], author=tui["OWNER"])
+               targets=[other], author=tui.OWNER)
     inspect(terminal, project, "Release the harbour beacon", root)
-    tui["select_link"](terminal, other)
+    tui.select_link(terminal, other)
     terminal.keys("u")
     confirmation = terminal.wait("Remove this link?")
-    assert confirmation.splitlines()[-1].strip() == "enter remove link · esc keep · ? keys", confirmation
+    assert confirmation.splitlines()[-1].strip() == "Enter remove link · Esc keep · ? keys", confirmation
     terminal.keys("Enter")
     terminal.wait(f"Removed the link relates to {other} from {root}.")
     inspect(terminal, project, "Release the harbour beacon", root)
@@ -174,13 +172,15 @@ def link_and_note(terminal, admin, fixture):
     terminal.wait_row(peer, "Test the fog signal")
     terminal.keys("C-s")
     terminal.wait("Link added.")
-    assert {"source": peer, "target": root, "relation": "block"} in admin.call(
-        "task_links", project=project, task=root)["items"]
-    assert event(admin, project, root, "task_link")["type"] == "task_link"
+    links = admin.call("task_links", project=project, task=root)["items"]
+    assert {"source": peer, "target": root, "relation": "block"} in [row["edge"] for row in links]
+    linked = event(admin, project, root, "task_link")
+    assert linked["type"] == "task_link"
+    assert linked["link"] == {"source": peer, "target": root, "relation": "block"}
 
-    tui["select_link"](terminal, peer)
+    tui.select_link(terminal, peer)
     terminal.keys("u")
-    assert "enter remove link · esc keep · ? keys" in terminal.wait("Remove this link?")
+    assert "Enter remove link · Esc keep · ? keys" in terminal.wait("Remove this link?")
     terminal.keys("Escape")
     terminal.gone("Remove this link?")
     terminal.keys("Escape")
@@ -188,7 +188,7 @@ def link_and_note(terminal, admin, fixture):
 
     terminal.open_row("Release the harbour beacon")
     terminal.wait("Next step")
-    tui["select_link"](terminal, peer)
+    tui.select_link(terminal, peer)
     terminal.keys("a")
     terminal.wait("Edit fields")
     terminal.keys("x")
@@ -196,16 +196,18 @@ def link_and_note(terminal, admin, fixture):
     assert "Remove this link?" not in archive and "Archived as" not in archive, archive
     assert "Archive is not available yet:" in archive, archive
     terminal.keys("Escape")
-    tui["select_link"](terminal, peer)
+    tui.select_link(terminal, peer)
     terminal.keys("u")
     terminal.wait("Remove this link?")
     terminal.keys("Enter")
     terminal.wait(f"Removed the link blocked by {peer} from {root}.")
     assert not admin.call("task_links", project=project, task=root)["items"]
-    assert event(admin, project, root, "task_unlink")["type"] == "task_unlink"
+    unlinked = event(admin, project, root, "task_unlink")
+    assert unlinked["type"] == "task_unlink"
+    assert unlinked["link"] == linked["link"] and unlinked["id"] > linked["id"]
 
     inspect(terminal, project, "Calibrate the lens", ids["pass_child"])
-    tui["select_link"](terminal, ids["defect"])
+    tui.select_link(terminal, ids["defect"])
     terminal.keys("a")
     terminal.wait("Edit fields")
     terminal.keys("x")
@@ -219,7 +221,7 @@ def link_and_note(terminal, admin, fixture):
     terminal.type(peer)
     terminal.keys("C-s")
     terminal.wait("Link added.")
-    tui["select_link"](terminal, peer)
+    tui.select_link(terminal, peer)
     terminal.keys("a")
     terminal.wait("Edit fields")
     terminal.keys("u")
@@ -230,7 +232,10 @@ def link_and_note(terminal, admin, fixture):
     terminal.keys("Enter")
     terminal.wait(f"Removed the link relates to {peer} from {root}.")
     assert not admin.call("task_links", project=project, task=root)["items"]
-    assert event(admin, project, root, "task_unlink")["link"]["relation"] == "relate"
+    removed = event(admin, project, root, "task_unlink")
+    assert removed["link"]["relation"] == "relate"
+    assert {removed["link"]["source"], removed["link"]["target"]} == {root, peer}
+    assert removed["id"] > unlinked["id"]
 
     terminal.keys("c")
     terminal.wait(f"Add note to {root}")
@@ -239,7 +244,9 @@ def link_and_note(terminal, admin, fixture):
     terminal.wait("Note added.")
     task = admin.call("task_show", project=project, task=root)
     assert task["notes"][-1]["text"] == "Retain the peer rationale", task
-    assert event(admin, project, root, "note")["type"] == "note"
+    note = event(admin, project, root, "note")
+    assert note["type"] == "note"
+    assert note["note"]["text"] == "Retain the peer rationale" and note["revision"] == task["revision"]
 
 
 
@@ -255,7 +262,7 @@ def flows(terminal, admin, fixture):
         inspect(terminal, project, title, task_id)
         terminal.click("Flow")
         screen = terminal.wait("Read-only here. Agents run flows over MCP or the CLI.")
-        tui["check_task_controls"](screen)
+        tui.check_task_controls(screen)
         return screen
 
     root = flow("root")
@@ -271,7 +278,7 @@ def flows(terminal, admin, fixture):
     assert "Flow timeline" in closed, closed
     child = flow("pass_child")
     assert f'Budget shared with {ids["root"]}' in child, child
-    assert "i details" in child and child.index("Budget shared") < child.index("Flow timeline"), child
+    assert "i info" in child and child.index("Budget shared") < child.index("Flow timeline"), child
     assert ids["open_pass"] in child and "Check the lens focus." in child, child
     assert f'o open {ids["root"]}' in child.splitlines()[-1], child
     terminal.keys("o")
@@ -286,16 +293,17 @@ def artifacts(terminal, admin, fixture, directory):
     inspect(terminal, project, "Release the harbour beacon", root)
     terminal.click("Files")
     screen = terminal.wait("Read-only here. Agents store and link files over MCP or the CLI.")
-    tui["check_task_controls"](screen)
+    tui.check_task_controls(screen)
     stored = files["stored"]
     for entry in (stored, files["url"], files["path"]):
         assert entry["name"] in screen, screen
     terminal.open_row(stored["name"])
     plain = terminal.wait("Revisions   2")
-    assert "Stored file" in plain and "i details" in plain, plain
-    tui["check_capture"](plain, fixture, 120)
-    terminal.keys("i")
+    assert "Stored file" in plain and "i info" in plain, plain
+    tui.check_capture(plain, fixture, 120)
     current = admin.call("artifact_show", project=project, task=stored["task"], name=stored["name"])
+    tui.check_file_detail(plain, current, 120)
+    terminal.keys("i")
     terminal.wait("sha256:" + current["sha256"][:8])
     destination = directory / "verified.bin"
     terminal.keys("s")
@@ -303,40 +311,40 @@ def artifacts(terminal, admin, fixture, directory):
     terminal.type(str(destination))
     terminal.keys("C-s")
     terminal.wait("Copy saved.")
-    tui["poll"](destination.exists, terminal.screen)
+    tui.poll(destination.exists, terminal.screen)
     assert sha256(destination.read_bytes()).hexdigest() == current["sha256"]
     terminal.keys("Escape")
     terminal.wait("Read-only here. Agents store and link files over MCP or the CLI.")
     terminal.open_row(files["url"]["name"])
     screen = terminal.wait_row("Location", "https://example.test/charts/beacon", full_screen=True)
-    assert "s save a copy" not in screen, screen
+    assert "s save copy" not in screen, screen
     terminal.keys("Escape")
     terminal.wait("Read-only here. Agents store and link files over MCP or the CLI.")
     terminal.keys("Escape")
     terminal.wait(f"· {root}")
-    terminal.keys("A")
+    terminal.keys("6")
     screen = terminal.wait(files["project"]["name"])
     assert any(all(tab in line for tab in ("Tasks", "Decisions", "Timeline", "Files"))
                for line in screen.splitlines()), screen
     terminal.keys("4")
     terminal.wait(f"· {root}")
-    terminal.keys("A")
+    terminal.keys("6")
     terminal.wait(files["project"]["name"])
     terminal.open_row(files["project"]["name"])
     screen = terminal.wait_row("Owner", "project", full_screen=True)
-    tui["check_task_controls"](screen)
+    tui.check_task_controls(screen)
 
 
 def log(terminal, admin, fixture):
     project = fixture["projects"]["BCN"]
     root = fixture["ids"]["BCN"]["root"]
     stored = fixture["artifacts"]["stored"]
-    admin.call("task_log", project=project, task=root, text="Release checklist reviewed.", author=tui["OWNER"])
+    admin.call("task_log", project=project, task=root, text="Release checklist reviewed.", author=tui.OWNER)
     inspect(terminal, project, "Release the harbour beacon", root)
     terminal.click("Log")
     previous = admin.call("timeline", project=project, task=root, event=["log"])["items"][0]["text"]
     terminal.wait(previous.splitlines()[0])
-    terminal.wait("Log 1")
+    terminal.wait("Log (1)")
     terminal.keys("L")
     terminal.wait("Append log entry")
     terminal.type("Verified fixture copy Ω")
@@ -363,10 +371,10 @@ def status_and_archive(terminal, admin, fixture):
     terminal.keys("Tab", "Tab")
     terminal.type("Firmware released to all berths.")
     terminal.keys("Enter")
-    refused = terminal.wait_row(f"Ori did not close {root}.", footer="enter retry", full_screen=True)
+    refused = terminal.wait_row(f"Ori did not close {root}.", footer="Enter retry", full_screen=True)
     assert "Firmware released to all berths." in refused and "Closed as" in refused, refused
     assert "open decision" in refused, refused
-    assert "enter retry" in refused.splitlines()[-1], refused
+    assert "Enter retry" in refused.splitlines()[-1], refused
     terminal.keys("BTab", "BTab", "i")
     terminal.wait_row("conflict")
     assert admin.call("task_show", project=project, task=root)["status"] == "in-progress"
@@ -380,14 +388,14 @@ def status_and_archive(terminal, admin, fixture):
     assert "‹ Completed ›" not in blocked and "▌" not in blocked, blocked
     terminal.wait_row("A pass is still in progress.", ids["open_pass"], child)
     blocked = terminal.wait("Open flows in this branch:")
-    assert "ctrl-s" not in blocked.splitlines()[-1], blocked
+    assert "Ctrl+S" not in blocked.splitlines()[-1], blocked
     assert "Agents close flows over MCP or the CLI." in blocked, blocked
 
     archived = ids["archived"]
     prior = event(admin, project, archived, "archive")["previous_status"]
     terminal.launch(project=project)
     terminal.project_ready()
-    terminal.keys("X")
+    terminal.keys("V")
     terminal.open_row("Retire the old foghorn")
     terminal.wait_row("Work", "Decisions", "Files", "Timeline")
     terminal.keys("a")
@@ -418,6 +426,7 @@ def create_and_edit(terminal, admin, fixture):
     created = terminal.wait("Created ")
     root = re.search(r"Created (BCN-T-\d+)\.", created).group(1)
     original = admin.call("task_show", project=project, task=root)
+    assert original["title"] == "Check the spare reflector"
     assert original["desc"] == "Inspect the reflector and record the condition." and original["status"] == "planned"
     assert event(admin, project, root, "created")["title"] == original["title"]
 
@@ -432,7 +441,10 @@ def create_and_edit(terminal, admin, fixture):
     terminal.keys("C-s")
     created = terminal.wait("Created BCN-S-")
     child = re.search(r"Created (BCN-S-\d+)\.", created).group(1)
-    assert admin.call("task_show", project=project, task=child)["parent"] == root
+    saved = admin.call("task_show", project=project, task=child)
+    assert saved["parent"] == root
+    assert saved["title"] == "Inspect bracket"
+    assert saved["desc"] == "Inspect the spare mounting bracket."
     assert event(admin, project, child, "created")["parent"] == root
 
     inspect(terminal, project, original["title"], root)
@@ -513,19 +525,19 @@ def move(terminal, admin, fixture):
     child = ids["pass_child"]
     # The fixture starts with a reserved pass and a link crossing this subtree.
     admin.call("flow_pass_finish", project=project, task=child, key=ids["open_pass"],
-               outcome="Lens focus verified.", author=tui["OWNER"])
+               outcome="Lens focus verified.", author=tui.OWNER)
     admin.call("task_unlink", project=project, task=ids["defect"], relation="block",
-               targets=[child], author=tui["OWNER"])
+               targets=[child], author=tui.OWNER)
     inspect(terminal, project, "Commission the lantern", branch)
     terminal.keys("m")
     terminal.wait(f"Move {branch} and its")
     def project_choice():
         return next((row for row in terminal.screen().splitlines() if "‹" in row), None)
 
-    previous = tui["poll"](project_choice, terminal.screen)
+    previous = tui.poll(project_choice, terminal.screen)
     for _ in fixture["projects"]:
         terminal.keys("Right")
-        previous = tui["poll"](lambda: row if (row := project_choice()) and row != previous else None,
+        previous = tui.poll(lambda: row if (row := project_choice()) and row != previous else None,
                                terminal.screen)
         if f"‹ {Path(destination).name} ›" in previous:
             break
@@ -543,7 +555,7 @@ def move(terminal, admin, fixture):
     result = terminal.wait_row(branch, "→", "Commission the lantern", full_screen=True)
     mapping = next(row for row in result.splitlines() if branch in row and "→" in row)
     new_id = re.search(r"→ (ATL-M-\d+)", mapping).group(1)
-    assert "enter open " + new_id in result.splitlines()[-1]
+    assert "Enter open " + new_id in result.splitlines()[-1]
     status, body = post(f"http://127.0.0.1:{terminal.port}", "TaskService/taskShow",
                         {"project": project, "task": branch})
     assert status == 404 and body["code"] == "not_found", (status, body)
@@ -560,12 +572,12 @@ def tags(terminal, admin, cli, directory):
     project.mkdir()
     invoke(cli, project, "project", "add")
     project = str(project)
-    owner = tui["OWNER"]
+    owner = tui.OWNER
     root = admin.add(project, "task", "Beacon tagging", owner)
     wire = admin.add(project, "sub_task", "Wire the sensor", owner, parent=root, tags=["api", "auth"])
     paint = admin.add(project, "sub_task", "Paint the sensor", owner, parent=root, tags=["api"])
     crate = admin.add(project, "task", "Store the sensor crate", owner, tags=["docs"])
-    rail = tui["RAIL_DIVIDER_FROM_RIGHT"] - 1
+    rail = tui.rail_columns(terminal.size[0])
 
     def shown(task):
         return json.loads(invoke(cli, project, "task", "show", task, "--json"))
@@ -573,20 +585,10 @@ def tags(terminal, admin, cli, directory):
     def task_count():
         return len(admin.call("task_list", project=project, view="all")["items"])
 
-    def select(title):
-        terminal.keys("Home")
-        screen = terminal.wait("▌")
-        for _ in range(task_count()):
-            if any("▌" in line and title in line for line in screen.splitlines()):
-                return
-            terminal.keys("Down")
-            screen = terminal.frame(lambda s: s != screen and "▌" in s, f"Selection stopped before {title!r}")
-        raise AssertionError(screen)
-
     def preview(title, value):
         terminal.launch(project=project)
         terminal.wait(title)
-        select(title)
+        terminal.select_row(lambda row: title in row, task_count())
 
         def matches(screen):
             context = [line[-rail:] for line in screen.splitlines()]
@@ -676,24 +678,28 @@ def tags(terminal, admin, cli, directory):
     terminal.launch(project=project)
     terminal.wait("Label the housing")
     terminal.keys("3")
-    removed = f"You removed tags #api, #v2, #web from {label}"
-    updated = f"You updated tags (+#web, -#auth) on {label}"
-    terminal.wait_row("▌", removed)
-    terminal.wait(updated)
+    def wait_event(action, *, selected=False):
+        row = tui.timeline_row("You", action, label)
+        terminal.frame(lambda s: any(row.search(line) and (not selected or "▌" in line)
+                                     for line in s.splitlines()), f"Missing {action} {label}")
+
+    updated = "updated tags (+#web, -#auth) on"
+    wait_event("removed tags #api, #v2, #web from", selected=True)
+    wait_event(updated)
     terminal.keys("i")
     screen = terminal.wait_row("Tags removed", "#api #v2 #web", full_screen=True)
     assert "Tags added" not in screen, screen
     terminal.keys("i")
     terminal.gone("Tags removed")
     terminal.keys("Down")
-    terminal.wait_row("▌", updated)
+    wait_event(updated, selected=True)
     terminal.keys("i")
     screen = terminal.wait_row("Tags added", "#web", full_screen=True)
     assert any(line.split()[:3] == ["Tags", "removed", "#auth"] for line in screen.splitlines()), screen
     terminal.keys("i")
 
     def title_styles(ansi, title):
-        for row in colors["cells"](ansi):
+        for row in colors.cells(ansi):
             line = "".join(glyph for glyph, _ in row)
             if title in line[:-rail]:
                 start = line.index(title)
@@ -707,7 +713,7 @@ def tags(terminal, admin, cli, directory):
         terminal.type(value)
         terminal.keys("C-s")
         summary = f"{len(matches)} match, ancestors dimmed"
-        screen = terminal.ready(summary, loaded=lambda s: label_text in s.splitlines()[1] and "apply filters" not in s)
+        screen = terminal.ready(summary, plain=True, loaded=lambda s: label_text in s.splitlines()[1] and "apply filters" not in s)
         listed = [line[:-rail] for line in screen.splitlines()[2:-1]]
         for title in ("Beacon tagging", *matches):
             assert any(title in line for line in listed), (title, screen)
@@ -716,16 +722,16 @@ def tags(terminal, admin, cli, directory):
 
     terminal.launch(project=project)
     terminal.wait("Label the housing")
-    filtered("#API", "· tag:api  x clear", ("Wire the sensor", "Paint the sensor"),
+    filtered("#API", "· tag:api  X clear", ("Wire the sensor", "Paint the sensor"),
              ("Store the sensor crate", "Label the housing"))
-    filtered("auth, api", "· tags:api,auth  x clear", ("Wire the sensor",),
+    filtered("auth, api", "· tags:api,auth  X clear", ("Wire the sensor",),
              ("Paint the sensor", "Store the sensor crate", "Label the housing"))
     terminal.keys("Home", "Down")
     terminal.wait_row("▌", "Wire the sensor")
     ansi = terminal.ready("ancestors dimmed", plain=False)
     assert all(title_styles(ansi, "Beacon tagging")), "Ancestor is not dimmed"
     assert not any(title_styles(ansi, "Wire the sensor")), "Match is dimmed"
-    terminal.keys("x")
+    terminal.keys("X")
     for title in ("Paint the sensor", "Store the sensor crate", "Label the housing"):
         terminal.wait(title)
     assert "tag" not in terminal.screen().splitlines()[1]
@@ -749,7 +755,7 @@ def tags(terminal, admin, cli, directory):
     terminal.type("sensor")
     results("Tag: Any", (wire, paint, crate))
     terminal.keys("BTab", "Space")
-    terminal.wait("esc leave filter")
+    terminal.wait("Esc leave")
     terminal.keys("Space")
     results("Tag: #api ✓ (1)", (wire, paint))
     terminal.keys("Right", "Space")
@@ -766,8 +772,8 @@ def tags(terminal, admin, cli, directory):
 
 
 def verify(binary, directory, stack):
-    cli, admin, fixture = tui["seed"](binary, directory, stack)
-    terminal = tui["Terminal"](stack, directory, binary, cli[2])
+    cli, admin, fixture = tui.seed(binary, directory, stack)
+    terminal = tui.Terminal(stack, directory, binary, cli[2])
     flows(terminal, admin, fixture)
     artifacts(terminal, admin, fixture, directory)
     log(terminal, admin, fixture)
@@ -779,12 +785,12 @@ def verify(binary, directory, stack):
     project.mkdir()
     invoke(cli, project, "project", "add")
     project = str(project)
-    task = admin.add(project, "task", "Inspect release", tui["OWNER"], desc="Release evidence")
-    first = admin.add(project, "sub_task", "Verify transport", tui["OWNER"],
+    task = admin.add(project, "task", "Inspect release", tui.OWNER, desc="Release evidence")
+    first = admin.add(project, "sub_task", "Verify transport", tui.OWNER,
                       desc="Transport checks", parent=task)
-    peer = admin.add(project, "task", "Peer inspection", tui["OWNER"], desc="Review peer evidence")
+    peer = admin.add(project, "task", "Peer inspection", tui.OWNER, desc="Review peer evidence")
     admin.call("task_log", project=project, task=peer,
-               text="Transport transcript begins. " + "Observation. " * 1200, author=tui["OWNER"])
+               text="Transport transcript begins. " + "Observation. " * 1200, author=tui.OWNER)
     inspector(terminal, admin, project, first, peer)
     archive(terminal, admin, project, task, first)
     tags(terminal, admin, cli, directory)

@@ -1,53 +1,155 @@
+pub(super) use super::model::{LINK_TYPES, TaskWrite, link_relation, link_text};
 mod task;
 pub(super) use task::statuses;
 
 use super::time::LocalTime;
-use crate::vocabulary::{CREATED_GROUPS, TIMELINE_GROUPS};
+use crate::presentation::TIMELINE_GROUPS;
 
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
-pub(super) use task::{
-    MoveResult, TaskForm, TaskWrite, disposition_label, link_peer, link_relation, link_text,
-    status_choice,
-};
+pub(super) use task::{MoveResult, TaskForm, disposition_label, status_choice};
 
-pub(super) const CHOICE_HINT: &str = "←→ change";
-pub(super) const LINK_TYPES: [(&str, &str, bool); 5] = [
-    ("Blocks", "block", false),
-    ("Blocked by", "block", true),
-    ("Duplicates", "duplicate", false),
-    ("Duplicated by", "duplicate", true),
-    ("Relates to", "relate", false),
-];
+use ratatui::{style::Style, text::Span};
+use std::ops::Range;
+use unicode_width::UnicodeWidthStr;
 
+pub(super) fn choice_hint() -> String {
+    let change = crate::tui::command::hints::HintId::Change.spec();
+    format!("{} {}", change.help_key, change.label)
+}
+
+struct Unit {
+    start: usize,
+    width: usize,
+}
+
+fn units(value: &str) -> Vec<Unit> {
+    let mut result = Vec::new();
+    let mut offset = 0;
+    for part in value.split_inclusive(char::is_control) {
+        let control = part.chars().next_back().filter(|c| c.is_control());
+        let text = &part[..part.len() - control.map_or(0, char::len_utf8)];
+        for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
+            result.push(Unit {
+                start: offset,
+                width: grapheme.symbol.width(),
+            });
+            offset += grapheme.symbol.len();
+        }
+        if let Some(c) = control {
+            result.push(Unit {
+                start: offset,
+                width: 1,
+            });
+            offset += c.len_utf8();
+        }
+    }
+    result
+}
+
+pub(super) fn visual_lines(value: &str, width: u16) -> Vec<Range<usize>> {
+    let mut lines = Vec::new();
+    let width = usize::from(width);
+    let mut offset = 0;
+    for line in value.split('\n') {
+        let chars = units(line);
+        let mut start = 0;
+        while start < chars.len() && width != 0 {
+            let mut cells = 0;
+            let mut space = None;
+            let mut end = start;
+            while end < chars.len() {
+                let unit = &chars[end];
+                if end > start && cells + unit.width > width {
+                    break;
+                }
+                cells += unit.width;
+                end += 1;
+                if line[unit.start..].starts_with([' ', '\t']) {
+                    space = Some(end);
+                }
+            }
+            if end == chars.len() {
+                break;
+            }
+            end = space.unwrap_or(end);
+            lines.push(offset + chars[start].start..offset + chars[end].start);
+            start = end;
+        }
+        lines.push(offset + chars.get(start).map_or(0, |c| c.start)..offset + line.len());
+        offset += line.len() + 1;
+    }
+    lines
+}
 #[derive(Default, Clone)]
 pub(super) struct Editor {
     pub value: String,
     pub cursor: usize,
+    preferred_col: Option<usize>,
 }
 impl Editor {
     pub fn from(value: &str) -> Self {
         Self {
             value: value.to_owned(),
             cursor: value.len(),
+            preferred_col: None,
         }
     }
     pub fn insert(&mut self, text: &str) {
-        self.value.insert_str(self.cursor, text);
-        self.cursor += text.len();
+        self.preferred_col = None;
+        self.replace(self.cursor..self.cursor, text);
     }
+
+    fn replace(&mut self, range: Range<usize>, text: &str) {
+        let offset = range.start + text.len();
+        self.value.replace_range(range, text);
+        self.cursor = if offset == self.value.len() {
+            offset
+        } else {
+            units(&self.value)
+                .into_iter()
+                .find(|unit| unit.start >= offset)
+                .map_or(self.value.len(), |unit| unit.start)
+        };
+    }
+
+    pub fn move_vertical(&mut self, delta: isize, width: u16) {
+        let lines = visual_lines(&self.value, width);
+        let index = lines.partition_point(|line| line.start <= self.cursor) - 1;
+        let column = *self.preferred_col.get_or_insert_with(|| {
+            units(&self.value[lines[index].start..self.cursor])
+                .iter()
+                .map(|u| u.width)
+                .sum()
+        });
+        let Some(target) = index.checked_add_signed(delta).and_then(|i| lines.get(i)) else {
+            self.cursor = if delta < 0 { 0 } else { self.value.len() };
+            return;
+        };
+        let wrapped = target.end < self.value.len() && self.value.as_bytes()[target.end] != b'\n';
+        let mut cells = 0;
+        self.cursor = target.start;
+        for unit in units(&self.value[target.clone()]) {
+            self.cursor = target.start + unit.start;
+            cells += unit.width;
+            if cells > column {
+                return;
+            }
+        }
+        if !wrapped {
+            self.cursor = target.end;
+        }
+    }
+
     pub fn key(&mut self, key: KeyEvent) {
-        let prev = self.value[..self.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(i, _)| i);
-        let next = self.value[self.cursor..]
-            .chars()
-            .next()
-            .map_or(self.cursor, |c| self.cursor + c.len_utf8());
+        self.preferred_col = None;
+        let chars = units(&self.value);
+        let index = chars.partition_point(|u| u.start < self.cursor);
+        let prev = chars.get(index.wrapping_sub(1)).map_or(0, |u| u.start);
+        let next = chars.get(index + 1).map_or(self.value.len(), |u| u.start);
         match key.code {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 *self = Self::default()
@@ -61,15 +163,16 @@ impl Editor {
             }
             KeyCode::Left => self.cursor = prev,
             KeyCode::Right => self.cursor = next,
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.value.len(),
-            KeyCode::Backspace => {
-                self.value.replace_range(prev..self.cursor, "");
-                self.cursor = prev;
+            KeyCode::Home => {
+                self.cursor = self.value[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
             }
-            KeyCode::Delete => {
-                self.value.replace_range(self.cursor..next, "");
+            KeyCode::End => {
+                self.cursor += self.value[self.cursor..]
+                    .find('\n')
+                    .unwrap_or(self.value.len() - self.cursor)
             }
+            KeyCode::Backspace => self.replace(prev..self.cursor, ""),
+            KeyCode::Delete => self.replace(self.cursor..next, ""),
             _ => {}
         }
     }
@@ -89,11 +192,10 @@ pub(super) enum Focus {
     Refusal,
 }
 
-#[derive(Clone, Copy)]
 enum ArgumentMapping {
     Fields,
     Register,
-    Timeline,
+    Timeline(Vec<(String, String)>),
     Update,
 }
 pub(super) const TIMELINE_TASK_SCOPE: &str = "Open a project to filter by task ID.";
@@ -116,48 +218,15 @@ pub(super) fn timeline_groups(filter: &Value) -> Vec<&'static str> {
         .collect()
 }
 
-pub(super) fn group_events(group: &str) -> &'static [&'static str] {
-    TIMELINE_GROUPS
-        .iter()
-        .find(|entry| entry.key == group)
-        .expect("timeline group")
-        .events
-}
-
-pub(super) fn timeline_events(groups: &[Value]) -> Vec<&'static str> {
-    let mut events = Vec::new();
-    for group in groups {
-        for &event in group_events(group.as_str().expect("timeline group key")) {
-            if !events.contains(&event) {
-                events.push(event);
-            }
-        }
-    }
-    events
-}
-
-pub(super) fn timeline_matches(groups: &[Value], row: &Value) -> bool {
-    let kind = row["type"].as_str().expect("timeline event type");
-    if kind == "created" {
-        let group = if row["task_type"] == "decision" {
-            CREATED_GROUPS.decision
-        } else {
-            CREATED_GROUPS.otherwise
-        };
-        return groups.iter().any(|key| key == group);
-    }
-    groups
-        .iter()
-        .any(|key| group_events(key.as_str().expect("timeline group key")).contains(&kind))
-}
-
 pub(super) fn timeline_categories(groups: &[&str]) -> String {
     let names = TIMELINE_GROUPS
         .iter()
         .filter(|group| group.key != "logs" && groups.contains(&group.key))
         .map(|group| group.label.to_lowercase())
         .collect::<Vec<_>>();
-    if names.is_empty() {
+    if groups.is_empty() {
+        "none".into()
+    } else if names.is_empty() {
         "logs".into()
     } else {
         names.join(", ")
@@ -168,10 +237,9 @@ const TIMELINE_EVENT_OFF: &str = "Off";
 const TIMELINE_EVENT_ON: &str = "On";
 
 fn set_groups(filter: &mut Map<String, Value>, groups: &[&str]) {
-    if groups.is_empty()
-        || TIMELINE_GROUPS
-            .iter()
-            .all(|group| groups.contains(&group.key) == group.default)
+    if TIMELINE_GROUPS
+        .iter()
+        .all(|group| groups.contains(&group.key) == group.default)
     {
         filter.remove("groups");
     } else {
@@ -195,7 +263,7 @@ pub(super) struct Field {
     pub required: bool,
     choices: Vec<String>,
     pub kind: FieldKind,
-    pub hint: Option<&'static str>,
+    pub hint: Option<String>,
     initial: String,
     pub input: Editor,
 }
@@ -229,8 +297,8 @@ impl Field {
         self
     }
 
-    pub fn with_hint(mut self, hint: &'static str) -> Self {
-        self.hint = Some(hint);
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 }
@@ -258,7 +326,7 @@ pub(super) struct Form {
     pub subtitle: Option<String>,
     pub submit_label: &'static str,
     mapping: ArgumentMapping,
-    enter_newline: bool,
+    pub wrap_width: u16,
     base: Map<String, Value>,
     keyed: bool,
     request_key: RequestKey,
@@ -343,7 +411,7 @@ impl Form {
             subtitle: None,
             submit_label: "save",
             mapping: ArgumentMapping::Fields,
-            enter_newline: false,
+            wrap_width: 0,
             base,
             keyed: false,
             request_key: RequestKey::default(),
@@ -374,13 +442,12 @@ impl Form {
         );
         form.submit_label = "record answer";
         form.keyed = true;
-        form.enter_newline = written;
         form
     }
 
     pub fn timeline_filter(
         filter: &Value,
-        project: bool,
+        projects: Option<Vec<(String, String)>>,
         time: &LocalTime,
         now: Timestamp,
     ) -> Self {
@@ -404,7 +471,7 @@ impl Form {
             filter["task"].as_str().unwrap_or(""),
             false,
         );
-        if project {
+        if projects.is_none() {
             fields.push(task);
         }
         let zone = time.label(now, 0);
@@ -413,15 +480,22 @@ impl Form {
                 .as_str()
                 .map_or_else(String::new, |instant| time.period_input(instant));
             let mut field = Field::text(key, label, &value, false);
-            field.hint = Some("YYYY-MM-DD or YYYY-MM-DD HH:MM");
+            field.hint = Some("YYYY-MM-DD or YYYY-MM-DD HH:MM".into());
             field
         };
         fields.extend([
             period_field("since", &format!("Period from ({zone})")),
             period_field("until", &format!("Period to ({zone}, exclusive)")),
         ]);
+        if let Some(projects) = &projects {
+            fields.push(
+                Field::text("project", "Project", "", false).choice(
+                    std::iter::once("").chain(projects.iter().map(|(path, _)| path.as_str())),
+                ),
+            );
+        }
         let mut form = Self::local(FormKind::TimelineFilter, Map::new(), fields);
-        form.mapping = ArgumentMapping::Timeline;
+        form.mapping = ArgumentMapping::Timeline(projects.unwrap_or_default());
         form.title = "Filters".into();
         form.submit_label = "apply";
         form
@@ -440,15 +514,14 @@ impl Form {
         form.title = "Append log entry".into();
         form.submit_label = "append log";
         form.keyed = true;
-        form.enter_newline = true;
         form
     }
 
     pub fn register(directory: &str) -> Self {
         let mut directory = Field::text("project", "Directory", directory, true);
-        directory.hint = Some("required");
+        directory.hint = Some("required".into());
         let mut key = Field::text("key", "Key", "", false);
-        key.hint = Some("optional; letters for task IDs");
+        key.hint = Some("optional; letters for task IDs".into());
         let mut form = Self::local(FormKind::Register, Map::new(), vec![directory, key]);
         form.title = "Register project".into();
 
@@ -457,22 +530,24 @@ impl Form {
         form
     }
 
-    pub fn enter_advances(&self) -> bool {
-        self.kind != FormKind::Answer
-            && self.focused_field().is_some()
-            && ((self.task.is_none() && !matches!(self.mapping, ArgumentMapping::Register))
-                || (self.is_write(TaskWrite::Add) && !self.base.contains_key("parent")))
+    pub fn enter_inserts_newline(&self) -> bool {
+        self.multiline()
     }
-
+    pub fn enter_submits(&self) -> bool {
+        self.is_write(TaskWrite::Status)
+    }
+    pub fn enter_advances(&self) -> bool {
+        !self.multiline()
+            && !self.enter_submits()
+            && !self.disclosure_focus()
+            && !self.choosing_parent()
+            && !self.on_last_field()
+    }
     pub fn on_last_field(&self) -> bool {
         match self.focus {
-            Focus::Field(index) => index + 1 == self.fields.len(),
+            Focus::Field(i) => !(i + 1..self.fields.len()).any(|index| self.visible_field(index)),
             Focus::Refusal => true,
         }
-    }
-
-    pub fn plain_enter_newline(&self) -> bool {
-        self.enter_newline
     }
     fn focused_field(&self) -> Option<&Field> {
         match self.focus {
@@ -549,15 +624,39 @@ impl Form {
         });
         field.input = Editor::from(&field.choices[next]);
         if selected != Some(next) {
-            self.task_choice_changed(index);
+            if self.kind == FormKind::TimelineFilter && field.key == "project" {
+                let scoped = !field.input.value.is_empty();
+                self.fields.truncate(index + 1);
+                if scoped {
+                    self.fields.push(Field::text("task", "Task ID", "", false));
+                }
+            } else {
+                self.task_choice_changed(index);
+            }
         }
     }
     pub(super) fn keep_guard(&mut self, record: &Value) {
+        if self.incoming_link() {
+            let task = self.task.as_mut().expect("link form");
+            let source = task
+                .candidates
+                .iter_mut()
+                .find(|row| row["id"] == record["id"])
+                .expect("loaded source");
+            *source = record.clone();
+            return;
+        }
         self.base
             .insert("if_revision".into(), record["revision"].clone());
     }
 
     pub fn reload_scope(&self) -> Value {
+        if self.incoming_link() {
+            let Some(source) = self.link_source() else {
+                return Value::Null;
+            };
+            return json!({"project":source["project"],"task":source["id"],"if_revision":source["revision"]});
+        }
         Value::Object(self.base.clone())
     }
     pub fn keep_edits(&mut self, previous: &Self) {
@@ -576,8 +675,13 @@ impl Form {
         }
     }
 
+    pub fn event_focus(&self) -> bool {
+        self.kind == FormKind::TimelineFilter
+            && matches!(self.focus, Focus::Field(i) if i < TIMELINE_GROUPS.len())
+    }
+
     pub fn move_event_focus(&mut self, key: KeyCode) -> bool {
-        if self.kind != FormKind::TimelineFilter || !self.choice_focus() {
+        if !self.event_focus() {
             return false;
         }
         let Focus::Field(index) = self.focus else {
@@ -658,7 +762,7 @@ impl Form {
     pub fn arguments(&mut self) -> Result<Map<String, Value>> {
         match self.mapping {
             ArgumentMapping::Register => self.register_arguments(),
-            ArgumentMapping::Timeline => Ok(self.timeline_arguments()),
+            ArgumentMapping::Timeline(_) => Ok(self.timeline_arguments()),
             _ => self.operation_arguments(),
         }
     }

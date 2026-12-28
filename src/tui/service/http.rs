@@ -1,5 +1,6 @@
-use super::{ServiceError, Unreachable, response_error, validate_operation};
-use crate::{native_client::OperationClient, rpc_client, services::camel};
+use super::{ServiceError, Unreachable, response_error};
+use crate::operations::{Field, OPERATIONS};
+use crate::{client_transfer::OperationClient, rpc_client, services::camel};
 use anyhow::{Context, Result, bail};
 use ori_api::{
     baboon_runtime::BaboonCodecContext,
@@ -24,13 +25,6 @@ impl Http {
             transport: rpc_client::Http::new(port),
             schemas: Arc::new(spec["components"]["schemas"].take()),
         }
-    }
-
-    fn failure(&self, failure: Failure) -> Result<ServiceError> {
-        let value = failure.to_json_value()?;
-        Ok(serde_json::from_value(
-            self.view(&self.schemas["ori_api_Failure"], value)?,
-        )?)
     }
 
     // Baboon encodes i64 as strings. Follow the output schema so text IDs stay text.
@@ -87,13 +81,17 @@ fn snake(name: &str) -> String {
 }
 
 fn input(name: &str, args: Map<String, Value>) -> Value {
+    // StatusService methods such as settings have no operation entry.
+    let op = OPERATIONS.iter().find(|op| op.name == name);
     let mut fields = Map::new();
     for (key, value) in args {
         let value = match (name, key.as_str()) {
             ("task_answer", "answer") if value.is_string() => json!({"Literal":{"text":value}}),
             ("task_answer", "answer") => json!({"Choice":{"option":value}}),
-            (_, "next" | "deadline")
-            | ("task_add" | "task_update", "assignee" | "position" | "pr_url") => {
+            _ if op
+                .and_then(|op| op.field(&key))
+                .is_some_and(Field::is_text_change) =>
+            {
                 json!({"value":value})
             }
             _ => value,
@@ -110,16 +108,30 @@ fn result(mut row: Value) -> Value {
             if row["mapping"].is_array() {
                 inner["mapping"] = row["mapping"].take();
             }
+            if let Some(cursor) = row.get_mut("next_cursor") {
+                inner["next_cursor"] = cursor.take();
+            }
             return inner;
         }
     }
     row
 }
 
+fn refusal(status: reqwest::StatusCode, envelope: Result<Failure>) -> rpc_client::TransportError {
+    response_error(
+        status,
+        envelope.and_then(|failure| Ok(rpc_client::decode_failure(&failure)?)),
+    )
+}
+
 fn client_error(error: Box<dyn std::error::Error>) -> anyhow::Error {
     if error.is::<Unreachable>() {
         return Unreachable.into();
     }
+    let error = match error.downcast::<rpc_client::ReplyInterrupted>() {
+        Ok(error) => return (*error).into(),
+        Err(error) => error,
+    };
     match error.downcast::<ServiceError>() {
         Ok(error) => (*error).into(),
         Err(error) => anyhow::anyhow!("{error}"),
@@ -135,10 +147,7 @@ macro_rules! clients {
                     $($(stringify!([<$method:snake>]) => {
                         let client = api::[<$service:snake _client>]::[<$service Client>]::new(
                             rpc_client::json_only,
-                            self.transport.json({
-                                let http = self.clone();
-                                move |status, envelope| response_error(status, envelope.and_then(|failure| http.failure(failure)))
-                            }),
+                            self.transport.json(refusal),
                             BaboonCodecContext::Compact,
                         );
                         let request = api::[<$service:lower>]::[<$method:lower>]::input::In::from_json_value(wire)?;
@@ -148,9 +157,7 @@ macro_rules! clients {
                     },)+)+
                     _ => bail!("Unknown service operation {name}"),
                 };
-                let data = result(value);
-                validate_operation(name, &data)?;
-                Ok(data)
+                Ok(result(value))
             }
         }
     }}
@@ -161,6 +168,76 @@ crate::services::declare!(clients);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operations::into_arguments;
+
+    #[test]
+    fn task_update_sets_review_fields() {
+        let fields =
+            into_arguments(json!({"lens":"design","verdict":"pass","revision_reviewed":"abc"}));
+        assert_eq!(
+            input("task_update", fields),
+            json!({
+                "lens":{"value":"design"},"verdict":{"value":"pass"},"revisionReviewed":{"value":"abc"}
+            })
+        );
+    }
+
+    #[test]
+    fn task_update_clears_review_fields() {
+        let fields = into_arguments(json!({"lens":null,"verdict":null,"revision_reviewed":null}));
+        assert_eq!(
+            input("task_update", fields),
+            json!({
+                "lens":{"value":null},"verdict":{"value":null},"revisionReviewed":{"value":null}
+            })
+        );
+    }
+
+    #[test]
+    fn task_update_omits_unsupplied_review_fields() {
+        let fields = into_arguments(json!({"title":"Review"}));
+        assert_eq!(input("task_update", fields), json!({"title":"Review"}));
+    }
+
+    #[test]
+    fn add_and_log_keep_plain_review_fields_and_answers_keep_their_variants() {
+        for name in ["task_add", "task_log"] {
+            let fields =
+                into_arguments(json!({"lens":"design","verdict":"pass","revision_reviewed":"abc"}));
+            assert_eq!(
+                input(name, fields),
+                json!({"lens":"design","verdict":"pass","revisionReviewed":"abc"})
+            );
+        }
+        assert_eq!(
+            input("task_add", into_arguments(json!({"pr_url":null}))),
+            json!({"prUrl":{"value":null}})
+        );
+        for (answer, wire) in [
+            (json!("Yes"), json!({"Literal":{"text":"Yes"}})),
+            (json!(2), json!({"Choice":{"option":2}})),
+        ] {
+            assert_eq!(
+                input("task_answer", into_arguments(json!({"answer":answer}))),
+                json!({"answer":wire})
+            );
+        }
+    }
+
+    #[test]
+    fn unwrapping_artifact_keeps_versions_cursor() -> Result<()> {
+        let http = Http::new(0);
+        let output = api::artifactservice::artifactshow::out::Out::from_json_value(json!({
+            "artifact":{"project":"/work","name":"log","revision":"3","source":"stored","location":"local","path":"log","versions":[]},
+            "nextCursor":"older"
+        }))?;
+        let data = result(http.view(
+            &http.schemas["ori_api_ArtifactService_artifactShow_out"],
+            output.to_json_value()?,
+        )?);
+        assert_eq!(data["next_cursor"], "older");
+        Ok(())
+    }
 
     #[test]
     fn history_projects_event_ids_and_sparse_changes() -> Result<()> {
@@ -183,10 +260,19 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_reply_preserves_write_error() {
+        let error = client_error(Box::new(rpc_client::ReplyInterrupted(
+            "request interrupted".into(),
+        )));
+        assert!(rpc_client::disconnected(error.as_ref()));
+        assert!(!error.is::<Unreachable>());
+        assert_eq!(error.to_string(), "request interrupted");
+    }
+
+    #[test]
     fn conflict_preserves_error_type_through_generated_client() {
-        let http = Http::new(0);
-        let envelope=http.failure(Failure::from_json(r#"{"code":"conflict","message":"stale","fix":"refresh","detail":{"currentRevision":"9007199254740993","changedFields":["title"]}}"#).unwrap());
-        let error = response_error(reqwest::StatusCode::CONFLICT, envelope);
+        let envelope = Failure::from_json(r#"{"code":"conflict","message":"stale","fix":"refresh","detail":{"currentRevision":"9007199254740993","changedFields":["title"]}}"#).unwrap();
+        let error = refusal(reqwest::StatusCode::CONFLICT, Ok(envelope));
         let refusal = client_error(error);
         let typed = refusal
             .downcast_ref::<ServiceError>()

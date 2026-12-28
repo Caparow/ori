@@ -25,9 +25,9 @@ fn null_task_flow_ignores_a_stale_overview_flow() {
     let mut app = ready();
     app.rows[0]["flow_state"] = Value::Null;
     app.rows[0]["wait_key"] = Value::Null;
-    app.overview.as_mut().unwrap().flows.push(json!({
-        "project":PROJECT,"task_id":"T1","state":"waiting","wait":{"key":"stale"}
-    }));
+    app.overview.as_mut().unwrap().status["flow_states"] = json!({"waiting":1});
+    app.overview.as_mut().unwrap().status["waiting"] =
+        json!([{"task_id":"T1","project":PROJECT,"state":"waiting","wait":{"key":"stale"}}]);
     let screen = render(&mut app, 160, 40).0;
     assert!(list_part(&screen, "Inspect source").contains("T1 ◌ Inspect source"));
     assert!(!screen.contains("await: stale"), "{screen}");
@@ -62,10 +62,13 @@ fn the_preview_shows_the_flow_glyph_word_and_budget_on_one_row_and_no_status_gly
     let mut app = ready();
     app.rows[0]["flow_state"] = json!("waiting");
     app.rows[0]["wait_key"] = json!("pilot");
-    app.overview.as_mut().unwrap().flows.push(json!({
-        "project":PROJECT,"task_id":"T1","state":"waiting","wait":{"key":"pilot"},
-        "budget":{"used":4,"open":0,"cap":6}
-    }));
+    preview_flow(
+        &mut app,
+        json!({
+            "project":PROJECT,"task_id":"T1","state":"waiting","wait":{"key":"pilot"},
+            "budget":{"used":4,"open":0,"cap":6}
+        }),
+    );
     let screen = render(&mut app, 160, 40).0;
     let rail = screen
         .lines()
@@ -94,10 +97,12 @@ fn log_history_is_owner_scoped() {
 fn scrolling_to_end_leaves_the_last_wrapped_line_visible() {
     let mut app = ready();
     app.open().unwrap();
-    let long = (0..65)
+    let mut long = (0..65)
         .map(|i| format!("line {i} work continued"))
         .collect::<Vec<_>>()
         .join("\n");
+    long.push_str(&" more work".repeat(8));
+    long.push_str(" FINAL fragment");
     respond(
         &mut app,
         json!({"record":{"id":"T1","title":"Long text","desc":long,"revision":2},"page":{"items":[]}}),
@@ -105,6 +110,11 @@ fn scrolling_to_end_leaves_the_last_wrapped_line_visible() {
     press(&mut app, KeyCode::End);
     let (screen, _) = render(&mut app, 48, 16);
     assert!(screen.contains("line 64 work continued"), "{screen}");
+    let mut tail = screen
+        .lines()
+        .skip_while(|row| !row.contains("line 64 work continued"))
+        .skip(1);
+    assert!(tail.any(|row| row.contains("FINAL fragment")), "{screen}");
     press(&mut app, KeyCode::Home);
     assert!(render(&mut app, 48, 16).0.contains("Long text"));
 }
@@ -113,7 +123,7 @@ fn scrolling_to_end_leaves_the_last_wrapped_line_visible() {
 fn task_inspector_browses_timeline_with_valid_filters() {
     for (logs, expected_filter) in [
         (false, json!({"task":"T1"})),
-        (true, json!({"task":"T2","event":["log"]})),
+        (true, json!({"task":"T2","groups":["logs"]})),
     ] {
         let mut app = ready();
         app.open().unwrap();
@@ -145,11 +155,17 @@ fn task_inspector_browses_timeline_with_valid_filters() {
         );
         assert_eq!(app.project_tab(), None);
 
-        app.accept(id, Ok(Reply::Data(json!({"items":[]}))));
+        app.accept(id, Ok(Reply::Data(json!({"unavailable":[],"items":[]}))));
         app.loc.owner["query"] = "event=created".into();
         app.load(false);
-        let (_, args) = take_tool(&mut app, "timeline");
+        let (read, args) = take_tool(&mut app, "timeline");
         assert_eq!(args, expected_args);
+        app.accept(read, Ok(page_reply(json!([]))));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.top_layer(), Layer::Task);
+        let restored = app.inspector.as_ref().unwrap();
+        assert_eq!(restored.tab, app::TaskTab::Timeline);
+        assert_eq!(restored.record["id"], "T1");
     }
 }
 
@@ -157,8 +173,12 @@ fn task_inspector_browses_timeline_with_valid_filters() {
 fn inspector_keeps_long_identity_and_title_readable_without_background_actions() {
     let mut app = ready();
     app.project(PROJECT.into());
-    let id = format!("T{}-IdentityEnd", "X".repeat(90));
-    let title = format!("{} TitleEnd", "long title ".repeat(12));
+    let id = format!("T{}IdMiddle{}-IdentityEnd", "X".repeat(56), "X".repeat(34));
+    let title = format!(
+        "{} TitleMiddle {} TitleEnd",
+        "long title ".repeat(6),
+        "long title ".repeat(6)
+    );
     let rec = json!({"project":PROJECT,"parent":null,"id":id,"title":title,"status":"planned","has_children":false,"revision":7});
     respond(&mut app, json!({"items":[rec.clone()],"next_cursor":null}));
     app.open().unwrap();
@@ -170,8 +190,11 @@ fn inspector_keeps_long_identity_and_title_readable_without_background_actions()
     let mut all = String::new();
     for _ in 0..12 {
         let view = render(&mut app, 48, 18).0;
-        assert!(view.contains("? keys") && view.contains("esc back"));
+        assert!(view.contains("? keys") && view.contains("Esc back"));
         assert!(!view.contains("← Parent") && !view.contains("→ Expand"));
+        for caption in ["← parent", "→ expand"] {
+            assert!(!footer_row(&view).contains(caption), "{view}");
+        }
         all.push_str(&view);
         press(&mut app, KeyCode::PageDown);
     }
@@ -179,14 +202,22 @@ fn inspector_keeps_long_identity_and_title_readable_without_background_actions()
         all.contains("IdentityEnd") && all.contains("TitleEnd"),
         "Long identity and title must be readable"
     );
+    assert!(
+        all.contains("IdMiddle") && all.contains("TitleMiddle"),
+        "{all}"
+    );
 }
 
 #[test]
 fn task_layer_keeps_long_identity_and_title_readable_at_80_columns() {
     let mut app = ready();
     app.project(PROJECT.into());
-    let id = format!("T{}-IdentityEnd", "X".repeat(90));
-    let title = format!("{} TitleEnd", "long title ".repeat(12));
+    let id = format!("T{}IdMiddle{}-IdentityEnd", "X".repeat(56), "X".repeat(34));
+    let title = format!(
+        "{} TitleMiddle {} TitleEnd",
+        "long title ".repeat(6),
+        "long title ".repeat(6)
+    );
     let rec = json!({"project":PROJECT,"parent":null,"id":id,"title":title,"status":"planned","has_children":false,"revision":7});
     respond(&mut app, json!({"items":[rec.clone()],"next_cursor":null}));
     app.open().unwrap();
@@ -197,8 +228,11 @@ fn task_layer_keeps_long_identity_and_title_readable_at_80_columns() {
     let mut all = String::new();
     for _ in 0..12 {
         let view = render(&mut app, 80, 24).0;
-        assert!(view.contains("? keys") && view.contains("tab next tab"));
+        assert!(view.contains("? keys") && view.contains("Tab next tab"));
         assert!(!view.contains("← Parent") && !view.contains("→ Expand"));
+        for caption in ["← parent", "→ expand"] {
+            assert!(!footer_row(&view).contains(caption), "{view}");
+        }
         all.push_str(&view);
         press(&mut app, KeyCode::PageDown);
     }
@@ -206,6 +240,35 @@ fn task_layer_keeps_long_identity_and_title_readable_at_80_columns() {
         all.contains("IdentityEnd") && all.contains("TitleEnd"),
         "Long identity and title must be readable"
     );
+    assert!(
+        all.contains("IdMiddle") && all.contains("TitleMiddle"),
+        "{all}"
+    );
+}
+
+#[test]
+fn action_hints_follow_the_record_behind_each_layer() {
+    let mut app = ready();
+    app.rows[0]["archived"] = true.into();
+    app.rows[0]["parent"] = "Root".into();
+    assert!(bindings::action_items(&app).is_empty());
+    let preview = bindings::layer_bindings(&app, bindings::Place::WorkPreview);
+    let record = app.selected();
+    app.open().unwrap();
+    respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+    assert!(bindings::action_items(&app).is_empty());
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.top_layer(), Layer::Task);
+    assert!(!preview.iter().any(|b| b.chord() == "a"));
+}
+
+#[test]
+fn historical_decision_preview_has_no_reopen_target() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('2'));
+    let row = json!({"id":"Q1","project":PROJECT,"type":"decision","title":"Question","parent":"T1","historical":true,"resolution":"answered","answer":"Yes"});
+    respond(&mut app, json!({"items":[decision_summary(&row)]}));
+    assert!(bindings::layer_bindings(&app, bindings::Place::AnsweredPreview).is_empty());
 }
 
 #[test]
@@ -218,7 +281,7 @@ fn inspector_archived_records_display_state_and_decisions_without_mutations() {
     app.open().unwrap();
     respond(
         &mut app,
-        json!({"record":record,"page":{"items":[
+        json!({"record":record,"work":{"notes":{"items":record["notes"]}},"page":{"items":[
             {"id":"Q1","resolution":"open","title":"Still pending?"}
         ]}}),
     );
@@ -227,17 +290,23 @@ fn inspector_archived_records_display_state_and_decisions_without_mutations() {
         assert!(work.contains(label), "{work}");
     }
     assert!(
-        app.inspector
-            .as_ref()
-            .unwrap()
-            .older_notes_entry()
-            .is_none()
-    );
-    assert!(
         !work.contains("s status") && !work.contains("c add note"),
         "{work}"
     );
 
+    let actions = bindings::action_items(&app);
+    assert_eq!(
+        actions
+            .iter()
+            .map(|(binding, _)| binding.label())
+            .collect::<Vec<_>>(),
+        ["Restore branch"]
+    );
+    for key in ['s', 'c', 'e', 'L'] {
+        press(&mut app, KeyCode::Char(key));
+        assert_eq!(app.top_layer(), Layer::Task);
+        assert!(app.requests.is_empty());
+    }
     press(&mut app, KeyCode::Tab);
     respond(
         &mut app,
@@ -302,8 +371,8 @@ fn closed_branch_retains_options_and_answers_without_decision_actions() {
     app.open().unwrap();
     respond(&mut app, json!({"record":record,"page":{"items":[]}}));
     press(&mut app, KeyCode::Tab);
-    let open = json!({"id":"Q1","ancestor_historical":true,"resolution":"open","title":"Earlier open?","options":["First","Second"]});
-    let done = json!({"id":"Q2","ancestor_historical":true,"resolution":"answered","title":"Earlier answered?","answer":"Second","options":["First","Second"]});
+    let open = json!({"id":"Q1","ancestor_historical":true,"resolution":"open","title":"Earlier open?","option_previews":[{"label":"First","truncated":false},{"label":"Second","truncated":false}],"desc_truncated":false,"options_total":2});
+    let done = json!({"id":"Q2","ancestor_historical":true,"resolution":"answered","title":"Earlier answered?","answer":"Second","option_previews":[{"label":"First","truncated":false},{"label":"Second","truncated":false}],"desc_truncated":false,"options_total":2});
     respond(
         &mut app,
         json!({"record":record,"page":{"items":[open,done]}}),
@@ -317,10 +386,40 @@ fn closed_branch_retains_options_and_answers_without_decision_actions() {
         !screen.contains("Write an answer") && !screen.contains("Reopen"),
         "{screen}"
     );
+    for (index, mut row) in [open, done.clone()].into_iter().enumerate() {
+        if index == 1 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            matches!(app.requests.last(),Some((_,Query::Decision(args))) if args["project"]==PROJECT && args["task"]==row["id"])
+        );
+        row["options"] = json!(["First", "Second"]);
+        row["project"] = json!(PROJECT);
+        row["type"] = json!("decision");
+        row["parent"] = json!("A");
+        respond(&mut app, row);
+        let card = render(&mut app, 120, 40).0;
+        assert!(
+            card.contains("1  First") && card.contains("2  Second"),
+            "{card}"
+        );
+        assert_eq!(card.contains("Answer  Second"), index == 1, "{card}");
+        assert!(
+            !card.contains("Write an answer") && !card.contains("Reopen"),
+            "{card}"
+        );
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.top_layer(), Layer::Task);
+    }
     app.close_inspector();
     app.set_view(super::app::View::Decision);
     app.loc.owner = done;
-    assert!(!bindings::hints(&app).iter().any(|hint| hint.chord == "w"));
+    assert!(
+        !bindings::hints(&app)
+            .iter()
+            .any(|hint| hint.id.spec().key == "w")
+    );
     assert!(
         bindings::resolve(&app, KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE)).is_none()
     );
@@ -329,8 +428,10 @@ fn closed_branch_retains_options_and_answers_without_decision_actions() {
 #[test]
 fn empty_history_names_the_view_and_recovery_action() {
     let mut app = ready();
+    app.loc.owner = app.selected();
     app.set_view(app::View::History);
-    app.rows.clear();
+    app.load(false);
+    respond(&mut app, json!({"events":[]}));
 
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
@@ -355,12 +456,16 @@ fn task_header_uses_branch_counts_and_parent_without_hiding_history() {
         json!({"record":task,"page":{"items":[
             {"id":"Q-9","parent":"T1","title":"Choose format?","resolution":"open"}
         ]},"work":{
-            "children":{"items":[{"id":"S1","title":"One"},{"id":"S2","title":"Two"},{"id":"S3","title":"Three"}]},
+            "notes":{"items":notes},"children":{"items":[{"id":"S1","title":"One"},{"id":"S2","title":"Two"},{"id":"S3","title":"Three"}]},
             "history":{"events":[{"id":5,"type":"created","author":{"kind":"owner"}}]}
         }}),
     );
     let (screen, _) = render(&mut app, 80, 40);
-    assert!(!screen.contains("Decisions 2"));
+    assert!(!screen.contains("Decisions (2)"));
+    assert!(
+        screen.contains("Open decisions") && screen.contains("Subtasks"),
+        "{screen}"
+    );
     assert!(screen.find("Open decisions") < screen.find("Subtasks"));
     let summary_end = screen.find('└').unwrap();
     assert!(
@@ -377,13 +482,14 @@ fn task_header_uses_branch_counts_and_parent_without_hiding_history() {
         "Q-9",
         "Subtasks  3",
         "1 in this branch",
-        "↑↓ navigate",
+        "Enter open",
         "Notes  7",
         "History",
-        "s status",
+        "1/1",
     ] {
         assert!(screen.contains(label), "{label}\n{screen}");
     }
+    assert!(footer_row(&render(&mut app, 120, 40).0).contains("s status"));
     press(&mut app, KeyCode::Char('s'));
     respond_to_task_write(
         &mut app,
@@ -398,7 +504,7 @@ fn task_header_uses_branch_counts_and_parent_without_hiding_history() {
         status.contains("‹ ■ Blocked ›") && status.contains("was ■ Blocked"),
         "{status}"
     );
-    assert!(status.contains("enter change status"), "{status}");
+    assert!(status.contains("Enter change status"), "{status}");
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Home);
     press(&mut app, KeyCode::Enter);
@@ -419,7 +525,7 @@ fn task_work_renders_labelled_fields_and_deduplicates_tasks() {
             {"id":"S-12","title":"Duplicated decision","resolution":"open"}
         ]},"work":{
             "children":{"items":[{"id":"S-12","title":"Test the package across every supported architecture","type":"sub_task","status":"in-progress"}]},
-            "links":{"items":[{"source":"T1","target":"S-12","relation":"relate"},{"source":"T1","target":"T2","relation":"block"}]},
+            "links":{"items":[listed_link("T1", "S-12", "relate", ""),listed_link("T1", "T2", "block", "")]},
             "history":{"events":[{"id":5,"type":"created","author":{"kind":"owner"}}]}
         }}),
     );
@@ -433,8 +539,8 @@ fn task_work_renders_labelled_fields_and_deduplicates_tasks() {
         "Review the source",
         "Assignee",
         "Reviewer",
-        "Decisions 2",
-        "Files 1  Timeline",
+        "Decisions (2)",
+        "Files (1)  Timeline",
         "Subtasks",
         "Choose format?",
         "Links",
@@ -462,6 +568,108 @@ fn task_work_renders_labelled_fields_and_deduplicates_tasks() {
     press(&mut app, KeyCode::Home);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.loc.owner["id"], "Q1");
+}
+
+#[test]
+fn inspector_task_rows_separate_long_ids_and_title_metadata() {
+    let mut app = ready();
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":{"id":"T1","title":"Root"},"page":{"items":[{"id":"ALPHA-Q-12345","title":"Choose, please","resolution":"open","parent":"T2","parent_title":"Second, step","created_at":"1970-01-01T00:00:00Z"}]},"work":{"children":{"items":[{"id":"ALPHA-T-12345","title":"Child","type":"sub_task","status":"planned"}]}}}),
+    );
+    let screen = render(&mut app, 120, 40).0;
+    assert!(
+        screen.contains("ALPHA-Q-12345 Choose, please for Second, step")
+            && screen.contains("just now"),
+        "{screen}"
+    );
+    assert!(screen.contains("ALPHA-T-12345 ◌ Child"), "{screen}");
+}
+
+#[test]
+fn inspector_flow_and_blocked_status_follow_the_task_row_clock() {
+    for state in ["running", "waiting", "paused", "closed", "absent"] {
+        let mut app = ready();
+        app.open().unwrap();
+        let status = if state == "waiting" {
+            "blocked"
+        } else {
+            "planned"
+        };
+        let mut item =
+            json!({"id":"S2","title":"Inspect source","type":"sub_task","status":status});
+        if state != "absent" {
+            item["flow_state"] = json!(state);
+        }
+        respond(
+            &mut app,
+            json!({"record":{"id":"T1","title":"Root"},"page":{"items":[]},"work":{"children":{"items":[{"id":"S1","title":"First","type":"sub_task","status":"planned"},item]}}}),
+        );
+        let theme = theme::Theme::Dark;
+        let mut blocked = vec![];
+        for frame in 0..4 {
+            app.animation = Animation::at_frame(frame);
+            let actual = row_cell(&mut app, theme, " Inspect source", -1);
+            let expected = mark_at_frame(state, frame, theme);
+            assert_eq!(
+                (actual.0, actual.1.fg),
+                (expected.0, expected.1.fg),
+                "{state} {frame}"
+            );
+            assert_eq!(
+                app.animated_on_screen,
+                matches!(state, "running" | "waiting" | "paused"),
+                "{state}"
+            );
+            if state == "waiting" {
+                blocked.push(row_cell(&mut app, theme, "■ Blocked", 0).1.fg);
+            }
+        }
+        if state == "waiting" {
+            assert_ne!(blocked[0], blocked[2]);
+        }
+        app.animation = Animation::off();
+        let screen = render(&mut app, 120, 40).0;
+        assert!(
+            !app.animated_on_screen && screen.contains("Inspect source"),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn work_labels_links_by_served_total_before_loading_the_rest() {
+    for count in [1, 16, 17, 33] {
+        let mut app = ready();
+        app.open().unwrap();
+        let links = (0..count.min(16))
+            .map(|i| listed_link("T1", format!("B{i}"), "block", "Peer"))
+            .collect::<Vec<_>>();
+        respond(
+            &mut app,
+            json!({"record":{"id":"T1","title":"Root","counts":{"links":count}},"page":{"items":[]},"work":{"links":{"items":links,"next_cursor":(count>16).then_some("more")}}}),
+        );
+        let screen = render(&mut app, 120, 40).0;
+        assert!(screen.contains(&format!("Links  {count}")), "{screen}");
+    }
+}
+
+#[test]
+fn work_history_names_the_local_zone_alongside_the_hint() {
+    let mut app = work_with_subtasks_and_history(None);
+    for zone in ["UTC", "Europe/Kyiv"] {
+        app.time = super::super::time::LocalTime::new(jiff::tz::TimeZone::get(zone).unwrap());
+        for width in [120, 160] {
+            let screen = render(&mut app, width, 60).0;
+            assert!(
+                screen.lines().any(|line| line.contains("History")
+                    && line.contains(zone)
+                    && line.contains("i info")),
+                "{screen}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -527,8 +735,11 @@ fn task_work_end_selects_and_reveals_the_last_history_row_with_older_notes() {
             &mut app,
             json!({"record":{"id":"T1","title":"Inspect source","desc":description,"notes":[
                 {"text":"An older note"},{"text":"The latest note"}
-            ]},"page":{"items":[]},"work":{"history":{"events":events}}}),
+            ]},"page":{"items":[]},"work":{"notes":{"items":[{"text":"An older note"},{"text":"The latest note"}]},"history":{"events":events}}}),
         );
+        let notes = &app.inspector.as_ref().unwrap().work["notes"]["items"];
+        assert_eq!(notes.as_array().unwrap().len(), 2);
+        assert_eq!(notes[0]["text"], "An older note");
         let (initial, _) = render(&mut app, width, height);
         assert!(!initial.contains("Oldest entry"));
         press(&mut app, KeyCode::End);
@@ -572,9 +783,20 @@ fn task_tabs_and_ancestor_path_fit_the_three_design_sizes() {
             path.contains("Alpha / … /") && !path.contains("Chain level 0"),
             "{screen}"
         );
+        let first = match width {
+            80 => 14,
+            120 => 11,
+            160 => 9,
+            _ => unreachable!(),
+        };
+        assert!(
+            path.contains(&format!("Alpha / … / Chain level {first} /"))
+                && !path.contains("Chain level 1 /"),
+            "{path}"
+        );
         let tabs = screen
             .lines()
-            .find(|row| row.contains("Decisions") && row.contains("Files 1"))
+            .find(|row| row.contains("Decisions") && row.contains("Files (1)"))
             .unwrap();
         assert!(
             tabs.contains("Work")
@@ -583,6 +805,98 @@ fn task_tabs_and_ancestor_path_fit_the_three_design_sizes() {
                 && !tabs.contains("Flow"),
             "{screen}"
         );
+    }
+
+    let mut app = ready();
+    let mut record = app.selected();
+    record["branch_counts"] = json!({"decisions":20,"open_decisions":20,"artifacts":23});
+    record["counts"]["logs"] = json!(0);
+    let data = json!({"record":record,"flow":{"state":"running"},"page":{"items":[]}});
+    app.open().unwrap();
+    respond(&mut app, data.clone());
+    let tabs = app.inspector.as_ref().unwrap().tabs();
+    assert_eq!(tabs.len(), 6);
+    for width in [60, 28, 40, 72, 100, 140] {
+        for key in [KeyCode::Tab, KeyCode::BackTab] {
+            for _ in &tabs {
+                press(&mut app, key);
+                respond(&mut app, data.clone());
+                let (screen, hits) = render(&mut app, width, 24);
+                let active = app.inspector.as_ref().unwrap().tab;
+                let bar = screen.lines().nth(2).unwrap();
+                if width == 60 {
+                    assert!(
+                        bar.ends_with("Work  Decisions  Files  Log  Flow  Timeline "),
+                        "{bar}"
+                    );
+                } else if width == 140 {
+                    assert!(
+                        bar.contains("Work  Decisions (20)  Files (23)  Log  Flow  Timeline"),
+                        "{bar}"
+                    );
+                }
+                for tab in tabs.iter().filter(|t| width >= 60 || **t == active) {
+                    let target = hits
+                        .iter()
+                        .find_map(|(rect, hit)| {
+                            matches!(hit, Hit::Inspector(app::InspectorAction::Tab(t)) if t == tab)
+                                .then_some(rect)
+                        })
+                        .unwrap_or_else(|| panic!("{width} {tab:?}: {bar}"));
+                    assert_eq!(target.y, 2);
+                    let label = bar
+                        .chars()
+                        .skip(usize::from(target.x))
+                        .take(usize::from(target.width))
+                        .collect::<String>();
+                    assert!(label.contains(tab.label()), "{width} {tab:?}: {bar}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn task_timeline_click_and_enter_open_only_another_tasks_event() {
+    for task_id in ["T1", "T2"] {
+        for click in [false, true] {
+            let mut app = ready();
+            let task = task_detail(app.selected(), PROJECT);
+            app.open().unwrap();
+            respond(&mut app, json!({"record":task,"page":{"items":[]}}));
+            press(&mut app, KeyCode::BackTab);
+            let event = json!({"type":"task_created","task_id":task_id,"event_id":"E1",
+                "task_title":"Example","recorded_at":"2026-12-17T00:00:00Z"});
+            respond(&mut app, json!({"record":task,"page":{"items":[event]}}));
+            let (screen, hits) = render(&mut app, 140, 40);
+            let opens = task_id == "T2";
+            assert_eq!(
+                footer_row(&screen).contains("Enter open"),
+                opens,
+                "{screen}"
+            );
+            if click {
+                let rect = hits
+                    .iter()
+                    .find_map(|(rect, hit)| matches!(hit, Hit::InspectorIndex(0)).then_some(*rect))
+                    .expect("selected timeline event");
+                mouse(
+                    &mut app,
+                    &hits,
+                    rect,
+                    MouseEventKind::Down(MouseButton::Left),
+                );
+            } else {
+                press(&mut app, KeyCode::Enter);
+            }
+            if opens {
+                assert!(matches!(app.requests.as_slice(),
+                    [(_, Query::Task { id, tab: app::TaskTab::Timeline, .. })] if id == task_id));
+            } else {
+                assert!(app.requests.is_empty());
+                assert_eq!(app.inspector.as_ref().unwrap().record, task);
+            }
+        }
     }
 }
 
@@ -640,7 +954,14 @@ fn task_timeline_keeps_descendant_identity_and_gates_system_data() {
         screen.contains("Event event-from-daemon · r—") && screen.contains("2026-12-17T00:00:00Z"),
         "{screen}"
     );
-    assert!(footer_row(&screen).contains("i details") && footer_row(&screen).contains("esc close"));
+    assert!(
+        footer_row(&screen)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            == "Enter open · ] load more · Tab next tab · a actions · Esc back · ? keys 1/1+",
+        "{screen}"
+    );
     press(&mut app, KeyCode::Esc);
     assert!(app.inspector.is_some());
     assert!(!render(&mut app, 80, 24).0.contains("event-from-daemon"));
@@ -665,11 +986,15 @@ fn task_flow_reads_budget_wait_handoff_outcome_and_opens_the_root() {
     );
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
-        screen.lines().any(
-            |line| ["Work", "Decisions 0  Files 2", "Log 1", "Flow", "Timeline"]
-                .iter()
-                .all(|label| line.contains(label))
-        ),
+        screen.lines().any(|line| [
+            "Work",
+            "Decisions  Files (2)",
+            "Log (1)",
+            "Flow",
+            "Timeline"
+        ]
+        .iter()
+        .all(|label| line.contains(label))),
         "{screen}"
     );
     app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Flow))
@@ -706,8 +1031,8 @@ fn task_flow_reads_budget_wait_handoff_outcome_and_opens_the_root() {
         "{screen}"
     );
     assert!(
-        screen.contains("i details")
-            && screen.contains("tab next tab")
+        screen.contains("i info")
+            && screen.contains("Tab next tab")
             && screen.contains("Checkpoint from agent."),
         "{screen}"
     );
@@ -741,7 +1066,7 @@ fn task_flow_reads_budget_wait_handoff_outcome_and_opens_the_root() {
 fn log_append_keeps_the_task_scope_and_pins_the_named_file() {
     let mut app = ready();
     app.open().unwrap();
-    let task = json!({"id":"T1","title":"Inspect source","project":PROJECT});
+    let task = json!({"id":"T1","title":"Inspect source","project":PROJECT,"revision":1});
     respond(&mut app, json!({"record":task,"page":{"items":[]}}));
     app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Log))
         .unwrap();
@@ -764,6 +1089,7 @@ fn log_append_keeps_the_task_scope_and_pins_the_named_file() {
     assert_eq!(args["task"], "T1");
     assert_eq!(args["text"], "Review complete");
     assert_eq!(args["artifact"], "report.txt");
+    assert_eq!(args["if_revision"], 1);
     operations::lookup("task_log")
         .unwrap()
         .validate(args.as_object().unwrap())
@@ -774,84 +1100,263 @@ fn log_append_keeps_the_task_scope_and_pins_the_named_file() {
 }
 
 #[test]
-fn task_files_save_the_opened_revision_and_gate_the_digest() {
+fn stale_revisions_select_by_identity() {
+    for (key, expected) in [(KeyCode::Enter, 6), (KeyCode::Char(']'), 5)] {
+        let mut app = ready();
+        let task = app.selected();
+        let row = json!({"name":"report.txt","task_id":"T1","source":"stored","revision":5});
+        load_files(&mut app, task, json!({"items":[row]}));
+        press(&mut app, KeyCode::Enter);
+        respond(
+            &mut app,
+            json!({"versions":[{"revision":5}],"next_cursor":"next"}),
+        );
+        press(&mut app, KeyCode::Char('i'));
+        app.select_revision(usize::from(key == KeyCode::Enter));
+        press(&mut app, key);
+        respond(
+            &mut app,
+            json!({"versions":[{"revision":6},{"revision":5},{"revision":4}],"pages":2,"restarted":true}),
+        );
+        assert_eq!(
+            app.revisions().unwrap()["versions"][app.revision_index().unwrap()]["revision"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn stale_inspector_selects_first_added_subtask() {
     let mut app = ready();
-    let task = json!({"id":"T1","title":"Inspect source","project":PROJECT});
-    files_tab(&mut app, json!({"record":task,"page":{"items":[]}}));
-    let row = json!({"name":"report.txt","task_id":"T1","source":"stored","revision":5,"size":25,"version_count":2});
-    respond(&mut app, json!({"record":task,"page":{"items":[row]}}));
-    for (width, height) in [(80, 24), (120, 40), (160, 40)] {
-        let (buffer, hits) = render_buffer(&mut app, width, height, jiff::Timestamp::UNIX_EPOCH);
-        let bars = buffer
-            .content()
-            .iter()
-            .filter(|cell| cell.symbol() == theme::SELECTION_BAR)
-            .count();
-        assert_eq!(bars, 1, "{width}x{height}");
-        for (rect, hit) in hits {
-            if matches!(hit, Hit::Inspector(_) | Hit::InspectorIndex(_)) {
-                assert!(
-                    rect.y > 0 && rect.bottom() < height && rect.right() <= width,
-                    "{rect:?} at {width}x{height}"
-                );
+    let record = app.selected();
+    let child = |id| json!({"id":id,"title":"Child","type":"task"});
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[]},"work":{"children":{"items":[child("A")],"next_cursor":"next"}}}),
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let (id, Query::TaskPage { .. }) = app.requests.pop().unwrap() else {
+        panic!("task page")
+    };
+    app.accept(id, Err(service_failure("cursor_stale", "changed")));
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[]},"work":{"children":{"items":[child("X"),child("A"),child("B")]}}}),
+    );
+    let task = app.inspector.as_ref().unwrap();
+    assert_eq!(task.index, 0);
+    assert!(
+        matches!(task.selected_action(),Some(app::InspectorAction::OpenPeer(peer)) if peer["id"]=="X")
+    );
+}
+
+#[test]
+fn stale_inspector_keeps_more_when_subtasks_shift() {
+    let mut app = ready();
+    let record = app.selected();
+    let child = |id| json!({"id":id,"type":"task"});
+    let children = json!({"items":[child("A"),child("B")],"next_cursor":"next"});
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[]},"work":{"children":children}}),
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let (id, Query::TaskPage { .. }) = app.requests.pop().unwrap() else {
+        panic!("task page")
+    };
+    app.accept(id, Err(service_failure("cursor_stale", "changed")));
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[{"id":"D1"}]},
+            "work":{"children":{"items":[child("A")],"next_cursor":"first"}}}),
+    );
+    respond(
+        &mut app,
+        json!({"items":[child("B")],"next_cursor":"second"}),
+    );
+    let task = app.inspector.as_ref().unwrap();
+    assert_eq!(task.actions().count(), 4);
+    assert_eq!(task.index, 3);
+    assert!(matches!(
+        task.selected_action(),
+        Some(app::InspectorAction::More(service::TaskList::Children, _))
+    ));
+}
+
+#[test]
+fn stale_inspector_does_not_advance_in_work_when_log_disappears() {
+    let mut app = ready();
+    let mut record = app.selected();
+    app.open().unwrap();
+    respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+    app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Log))
+        .unwrap();
+    let event = |id| json!({"event_id":id,"type":"log"});
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[event("E1")],"next_cursor":"next"}}),
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let (id, Query::TaskPage { .. }) = app.requests.pop().unwrap() else {
+        panic!("log page")
+    };
+    app.accept(id, Err(service_failure("cursor_stale", "changed")));
+    record["parent"] = json!("T0");
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[event("E1"),event("E2")]}}),
+    );
+    let task = app.inspector.as_ref().unwrap();
+    assert_eq!(task.tab, app::TaskTab::Work);
+    assert_eq!(task.index, 1);
+}
+
+#[test]
+fn closing_task_revisions_discards_an_inflight_page() {
+    let mut app = ready();
+    let task = app.selected();
+    let row = json!({"name":"report.txt","task_id":"T1","source":"stored","revision":5});
+    load_files(&mut app, task, json!({"items":[row]}));
+    press(&mut app, KeyCode::Enter);
+    respond(
+        &mut app,
+        json!({"versions":[{"revision":5}],"next_cursor":"next"}),
+    );
+    press(&mut app, KeyCode::Char('i'));
+    press(&mut app, KeyCode::Char(']'));
+    let (id, Query::Continue { .. }) = app.requests.pop().unwrap() else {
+        panic!("revision page")
+    };
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.busy());
+    app.accept(id, Ok(Reply::Data(json!({"versions":[{"revision":4}]}))));
+    assert!(app.inspector.as_ref().unwrap().file.is_none());
+}
+
+#[test]
+fn task_files_save_the_opened_revision_and_gate_the_digest() {
+    for revision in [5, 3] {
+        let mut app = ready();
+        let task = json!({"id":"T1","title":"Inspect source","project":PROJECT});
+        let row = json!({"name":"report.txt","task_id":"T1","source":"stored","revision":revision,"size":25,"version_count":2});
+        load_files(&mut app, task, json!({"items":[row]}));
+        for (width, height) in [(80, 24), (120, 40), (160, 40)] {
+            let (buffer, hits) =
+                render_buffer(&mut app, width, height, jiff::Timestamp::UNIX_EPOCH);
+            let bars = buffer
+                .content()
+                .iter()
+                .filter(|cell| cell.symbol() == theme::SELECTION_BAR)
+                .count();
+            assert_eq!(bars, 1, "{width}x{height}");
+            for (rect, hit) in hits {
+                if matches!(hit, Hit::Inspector(_) | Hit::InspectorIndex(_)) {
+                    assert!(
+                        rect.y > 0 && rect.bottom() < height && rect.right() <= width,
+                        "{rect:?} at {width}x{height}"
+                    );
+                }
             }
         }
+        press(&mut app, KeyCode::Enter);
+        let (id, query) = app.requests.pop().unwrap();
+        let Query::FileDetails(args) = query else {
+            panic!("expected file details")
+        };
+        assert_eq!(args["revision"], revision);
+        assert_eq!(args["task"], "T1");
+        assert_eq!(args["versions"], true);
+        let newest = "0123456789abcdef".repeat(4);
+        let older = "fedcba9876543210".repeat(4);
+        let digest = if revision == 5 { &newest } else { &older };
+        app.accept(
+            id,
+            Ok(Reply::Data(
+                json!({"versions":[{"revision":5,"sha256":newest},{"revision":3,"sha256":older}]}),
+            )),
+        );
+        let (screen, _) = render(&mut app, 80, 24);
+        assert!(screen.contains("Revisions   2"), "{screen}");
+        assert!(
+            screen.contains(&format!("SHA-256     {digest}")),
+            "{screen}"
+        );
+        assert!(
+            !screen.contains("sha256:") && !screen.contains("r5 ·") && !screen.contains("r3 ·"),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::Char('i'));
+        let (screen, _) = render(&mut app, 80, 24);
+        assert!(
+            screen.contains(&format!("sha256:{}", &digest[..8]))
+                && screen.contains(&format!("SHA-256     {digest}")),
+            "{screen}"
+        );
+        let (screen, _) = render(&mut app, 120, 40);
+        assert!(
+            screen.contains(&format!("sha256:{}", &digest[..8]))
+                && screen.contains(&format!("SHA-256     {digest}")),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("r5 ·") && screen.contains("r3 ·"),
+            "{screen}"
+        );
+        for (rev, hash) in [(5, &newest), (3, &older)] {
+            assert!(
+                screen.contains(&format!("r{rev} · sha256:{}", &hash[..8])),
+                "{screen}"
+            );
+        }
+        press(&mut app, KeyCode::Char('s'));
+        paste(&mut app, "/tmp/ori-copy.txt");
+        app.submit().unwrap();
+        let (_, Query::SaveCopy(args)) = app.requests.pop().unwrap() else {
+            panic!("expected file transfer")
+        };
+        assert_eq!(args["task"], "T1");
+        assert_eq!(args["name"], "report.txt");
+        assert_eq!(args["revision"], revision);
+        assert_eq!(args["project"], PROJECT);
     }
-    press(&mut app, KeyCode::Enter);
-    let (id, query) = app.requests.pop().unwrap();
-    let Query::FileDetails(args) = query else {
-        panic!("expected file details")
-    };
-    assert_eq!(args["revision"], 5);
-    assert_eq!(args["task"], "T1");
-    assert_eq!(args["versions"], true);
-    let digest = "0123456789abcdef".repeat(4);
-    app.accept(
-        id,
-        Ok(Reply::Data(
-            json!({"versions":[{"revision":5,"sha256":digest},{"revision":3,"sha256":digest}]}),
-        )),
-    );
-    let (screen, _) = render(&mut app, 80, 24);
-    assert!(screen.contains("Revisions   2"), "{screen}");
-    press(&mut app, KeyCode::Char('i'));
-    let (screen, _) = render(&mut app, 80, 24);
-    assert!(
-        screen.contains(&format!("sha256:{}", &digest[..8]))
-            && screen.contains(&format!("SHA-256     {digest}")),
-        "{screen}"
-    );
-    let (screen, _) = render(&mut app, 120, 40);
-    assert!(
-        screen.contains(&format!("sha256:{}", &digest[..8]))
-            && screen.contains(&format!("SHA-256     {digest}")),
-        "{screen}"
-    );
-    assert!(
-        screen.contains("r5 ·") && screen.contains("r3 ·"),
-        "{screen}"
-    );
-    press(&mut app, KeyCode::Char('s'));
-    paste(&mut app, "/tmp/ori-copy.txt");
-    app.submit().unwrap();
-    let (_, Query::SaveCopy(args)) = app.requests.pop().unwrap() else {
-        panic!("expected file transfer")
-    };
-    assert_eq!(args["task"], "T1");
-    assert_eq!(args["name"], "report.txt");
-    assert_eq!(args["revision"], 5);
+}
+
+#[test]
+fn open_owner_uses_the_file_list_selection_including_descendants() {
+    for inspector in [true, false] {
+        let mut app = ready();
+        let files = json!({"items":[{"name":"one","source":"stored","revision":1,"task_id":"T1"},{"name":"two","source":"linked","revision":2,"task_id":"S1"}]});
+        if inspector {
+            let task = app.selected();
+            load_files(&mut app, task, files);
+        } else {
+            press(&mut app, KeyCode::Char('6'));
+            respond(&mut app, files);
+        }
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('o'));
+        assert!(
+            matches!(app.requests.as_slice(),[(_,Query::Task{project,id,tab:app::TaskTab::Work,..})] if project==PROJECT && id=="S1")
+        );
+    }
 }
 
 #[test]
 fn task_file_details_name_the_file_owner_with_a_descendant_file_selected() {
     let mut app = ready();
     let task = json!({"id":"T1","title":"Inspect source","project":PROJECT});
-    files_tab(&mut app, json!({"record":task,"page":{"items":[]}}));
-    respond(
+    load_files(
         &mut app,
-        json!({"record":task,"page":{"items":[
+        task,
+        json!({"items":[
             {"name":"drawings.pdf","task_id":"S1","source":"linked","revision":7}
-        ]}}),
+        ]}),
     );
     assert!(render(&mut app, 80, 24).0.contains("S1  linked"));
     press(&mut app, KeyCode::Enter);
@@ -865,6 +1370,184 @@ fn task_file_details_name_the_file_owner_with_a_descendant_file_selected() {
         "{screen}"
     );
     assert!(screen.contains("/work/Alpha/drawings.pdf"), "{screen}");
+}
+
+#[test]
+fn technical_history_preserves_status_keys_and_note_utc() {
+    let mut app = ready();
+    app.open().unwrap();
+    let mut event = json!({"id":1,"type":"status","recorded_at":"2026-12-17T12:03:00Z","previous_status":"in-progress","new_status":"blocked","status":"blocked"});
+    respond(
+        &mut app,
+        json!({"record":burst_task(1),"page":{"items":[]},"work":{"history":{"events":[event]}}}),
+    );
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Char('i'));
+    respond(&mut app, event.clone());
+    let details = render(&mut app, 120, 40).0;
+    for text in [
+        "previous_status in-progress",
+        "new_status blocked",
+        "status blocked",
+    ] {
+        assert!(details.contains(text), "{details}");
+    }
+    press(&mut app, KeyCode::Esc);
+    event["type"] = "note".into();
+    event["text"] = "Recorded note".into();
+    app.inspector_action(app::InspectorAction::Note(event))
+        .unwrap();
+    let details = render(&mut app, 120, 40).0;
+    assert!(
+        details.contains("Recorded note") && details.contains("2026-12-17T12:03:00Z"),
+        "{details}"
+    );
+}
+
+#[derive(Clone)]
+struct EventParts {
+    task: &'static str,
+    text: String,
+}
+
+impl crate::client_transfer::OperationClient for EventParts {
+    async fn operation(
+        &self,
+        name: &str,
+        args: serde_json::Map<String, Value>,
+    ) -> anyhow::Result<Value> {
+        assert_eq!(name, "task_read");
+        assert_eq!(args["project"], PROJECT);
+        assert_eq!(args["task"], self.task);
+        assert_eq!(args["cursor"], "detail");
+        Ok(json!({"text":self.text,"eof":true}))
+    }
+}
+
+#[tokio::test]
+async fn event_details_load_the_selected_descendant_payload() {
+    for inspector in [true, false] {
+        let mut app = ready();
+        let mut event = json!({"event_id":"E","type":"note","task_id":"T2","project":PROJECT,
+            "recorded_at":"2026-12-17T12:03:00Z","text":"A".repeat(1024),"truncated":true,"cursor":"detail"});
+        let page = json!({"items":[event],"next_cursor":"older"});
+        if inspector {
+            app.open().unwrap();
+            respond(
+                &mut app,
+                json!({"record":burst_task(1),"page":{"items":[]}}),
+            );
+            app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Timeline))
+                .unwrap();
+            respond(&mut app, json!({"record":burst_task(1),"page":page}));
+        } else {
+            press(&mut app, KeyCode::Char('3'));
+            respond(&mut app, page);
+        }
+        assert!(app.requests.is_empty());
+        press(&mut app, KeyCode::Char('i'));
+        event.as_object_mut().unwrap().remove("truncated");
+        event.as_object_mut().unwrap().remove("cursor");
+        event["text"] = format!("{}complete", "A".repeat(1024)).into();
+        event["payload"] = json!((1..=17).collect::<Vec<_>>());
+        worker_reply(
+            &mut app,
+            EventParts {
+                task: "T2",
+                text: event.to_string(),
+            },
+        )
+        .await;
+        let (items, cursor) = if inspector {
+            let task = app.inspector.as_ref().unwrap();
+            (&task.questions, &task.next)
+        } else {
+            (&app.rows, &app.next)
+        };
+        assert_eq!(*cursor, "older");
+        assert_eq!(items[0]["payload"][16], 17);
+        let frame = render(&mut app, 160, 60).0;
+        assert!(frame.contains("complete"), "{frame}");
+    }
+}
+
+#[tokio::test]
+async fn work_note_and_log_details_complete_long_entries() {
+    for (tab, kind) in [(app::TaskTab::Work, "note"), (app::TaskTab::Log, "log")] {
+        let mut app = ready();
+        app.open().unwrap();
+        let mut entry = json!({"event_id":"E","type":kind,"task_id":"T1","project":PROJECT,"text":"start","truncated":true,"cursor":"detail"});
+        let page = json!({"items":[entry]});
+        respond(
+            &mut app,
+            json!({"record":burst_task(1),"page":{"items":[]},"work":{"notes":page}}),
+        );
+        if tab == app::TaskTab::Log {
+            app.inspector_action(app::InspectorAction::Tab(tab))
+                .unwrap();
+            respond(&mut app, json!({"record":burst_task(1),"page":page}));
+            press(&mut app, KeyCode::Char('i'));
+        } else {
+            press(&mut app, KeyCode::Home);
+            press(&mut app, KeyCode::Enter);
+        }
+        entry.as_object_mut().unwrap().remove("truncated");
+        entry.as_object_mut().unwrap().remove("cursor");
+        entry["text"] = format!("{}complete", "A".repeat(1024)).into();
+        worker_reply(
+            &mut app,
+            EventParts {
+                task: "T1",
+                text: entry.to_string(),
+            },
+        )
+        .await;
+        let frame = render(&mut app, 160, 60).0;
+        assert!(
+            frame.contains("complete") && !frame.contains("truncated"),
+            "{frame}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn decision_history_continuations_use_the_question_and_cancel_on_back() {
+    for leave in [true, false] {
+        let mut app = ready();
+        app.set_view(View::Decision);
+        app.loc.owner = json!({"id":"Q1","type":"decision"});
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.loc.view == View::History);
+        respond(
+            &mut app,
+            json!({"events":[{"id":1,"type":"answer","reason":"a".repeat(4096),
+            "continuations":[{"field":"/reason","cursor":"detail"}]}]}),
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(app.loc.view == View::History);
+        if leave {
+            let held = app.requests.pop().unwrap();
+            press(&mut app, KeyCode::Esc);
+            app.requests.push(held);
+        }
+        worker_reply(
+            &mut app,
+            EventParts {
+                task: "Q1",
+                text: "suffix".into(),
+            },
+        )
+        .await;
+        assert_eq!(app.loc.view == View::HistoryEvent, !leave);
+        if !leave {
+            assert!(
+                app.loc.owner["reason"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("suffix")
+            );
+        }
+    }
 }
 
 #[test]
@@ -898,10 +1581,10 @@ fn task_history_technical_details_require_i() {
 fn changing_task_tabs_discards_an_inflight_file_page() {
     let mut app = ready();
     let task = json!({"id":"T1","title":"Inspect source","project":PROJECT});
-    files_tab(&mut app, json!({"record":task,"page":{"items":[]}}));
-    respond(
+    load_files(
         &mut app,
-        json!({"record":task,"page":{"items":[],"next_cursor":"file-page"}}),
+        task,
+        json!({"items":[],"next_cursor":"file-page"}),
     );
     press(&mut app, KeyCode::Enter);
     let (old, query) = app.requests.pop().unwrap();
@@ -955,6 +1638,8 @@ fn task_flow_and_file_mutations_have_no_tui_entry_point() {
             assert!(matches!(app.mode, Mode::Browse) && app.requests.is_empty());
         }
         let footer = render(&mut app, 160, 40).0;
+        let actions = bindings::action_items(&app);
+        assert!(!actions.is_empty());
         for action in [
             "Start flow",
             "Pause",
@@ -963,6 +1648,7 @@ fn task_flow_and_file_mutations_have_no_tui_entry_point() {
             "Remove file",
         ] {
             assert!(!footer_row(&footer).contains(action));
+            assert!(actions.iter().all(|(b, _)| !b.label().contains(action)));
         }
     }
 }
@@ -982,6 +1668,10 @@ fn the_file_detail_header_states_no_row_count() {
     assert!(app.loc.view == View::File);
     let screen = render(&mut app, 120, 36).0;
     let header = screen.lines().take(3).collect::<Vec<_>>().join("\n");
+    assert!(
+        !header.split_whitespace().any(|word| word == "row"),
+        "{header}"
+    );
     assert!(
         !header.contains(" rows") && !header.contains(" row "),
         "{header}"
@@ -1004,7 +1694,7 @@ fn selected_link_keeps_task_write_shortcuts_and_footer_hints() {
         json!({
             "record":{"project":PROJECT,"id":"T1","parent":null,"title":"Inspect source"},
             "page":{"items":[]},
-            "work":{"links":{"items":[{"source":"T1","target":"T2","relation":"block"}]}}
+            "work":{"links":{"items":[listed_link("T1", "T2", "block", "")]}}
         }),
     );
     press(&mut app, KeyCode::Home);
@@ -1014,11 +1704,11 @@ fn selected_link_keeps_task_write_shortcuts_and_footer_hints() {
     ));
     let hints: Vec<_> = bindings::hints(&app)
         .iter()
-        .map(|hint| hint.chord)
+        .map(|hint| hint.id.spec().key)
         .collect();
     assert_eq!(
         hints,
-        ["u", "→/enter", "tab", "s", "a", "c", "e", "←/esc", "i", "?"]
+        ["u", "→/Enter", "Tab", "s", "a", "c", "e", "←/Esc", "i", "?"]
     );
     let shortcuts = [
         (KeyCode::Tab, Action::Tab(1)),
@@ -1076,9 +1766,9 @@ fn task_keys_act_on_the_selected_list_row_like_in_the_inspector() {
         ('R', TaskWrite::Restore),
     ] {
         let mut app = ready();
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('4'));
         let record = json!({"project":PROJECT,"id":"T1","title":"Inspect source","parent":null,
-            "type":"task","status":"planned","revision":4,"archived":write == TaskWrite::Restore});
+            "type":"task","status":"planned","revision":4,"archived":write == TaskWrite::Restore,"branch_counts":{"tasks":1},"archive":if write == TaskWrite::Restore {json!({"disposition":"completed","previous_status":"closed"})} else {Value::Null}});
         respond(&mut app, json!({"items":[record],"next_cursor":null}));
         app.requests.clear();
         press(&mut app, KeyCode::Char(key));
@@ -1086,7 +1776,7 @@ fn task_keys_act_on_the_selected_list_row_like_in_the_inspector() {
         assert_eq!(scope, json!({"project":PROJECT,"task":"T1"}), "{key}");
         app.accept(
             id,
-            Ok(Reply::TaskWriteDetails(TaskWriteDetails {
+            Ok(write_reply(TaskWriteDetails {
                 record,
                 ..TaskWriteDetails::default()
             })),
@@ -1102,7 +1792,7 @@ fn task_keys_act_on_the_selected_list_row_like_in_the_inspector() {
 #[test]
 fn the_unlink_key_acts_on_the_selected_list_row_that_has_links() {
     let mut app = ready();
-    press(&mut app, KeyCode::Char('t'));
+    press(&mut app, KeyCode::Char('4'));
     respond(
         &mut app,
         json!({"items":[{"project":PROJECT,"id":"T1","title":"Inspect source","parent":null,"status":"planned","revision":4,"counts":{"links":1}}],"next_cursor":null}),
@@ -1112,7 +1802,7 @@ fn the_unlink_key_acts_on_the_selected_list_row_that_has_links() {
     respond_to_link_choices(
         &mut app,
         json!({"id":"T1","revision":5}),
-        vec![json!({"source":"T1","target":"T2","relation":"relate"})],
+        vec![listed_link("T1", "T2", "relate", "")],
     );
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.top_layer(), Layer::RemoveLink);
@@ -1133,7 +1823,7 @@ fn the_unlink_key_acts_on_the_selected_list_row_that_has_links() {
 fn link_rows_and_choices_share_the_relation_fallback() {
     let mut app = ready();
     let owner = app.selected();
-    let edge = json!({"source":"T2","target":"T1","relation":"future-relation"});
+    let edge = listed_link("T2", "T1", "future-relation", "");
     app.open().unwrap();
     respond(
         &mut app,
@@ -1143,6 +1833,12 @@ fn link_rows_and_choices_share_the_relation_fallback() {
     app.open_link_choices().unwrap();
     respond_to_link_choices(&mut app, owner, vec![edge]);
     assert!(render(&mut app, 120, 40).0.contains("future-relation T2"));
+    let (screen, hits) = render(&mut app, 120, 40);
+    assert!(
+        hits.iter().any(|(r, h)| matches!(h, Hit::LinkChoice(0))
+            && hit_text(&screen, *r).contains("future-relation T2")),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -1157,7 +1853,7 @@ fn task_actions_show_a_disabled_archive_reason_for_a_child() {
     press(&mut app, KeyCode::Char('x'));
     assert_eq!(app.action_selection(), 0);
     press(&mut app, KeyCode::End);
-    assert!(!render(&mut app, 80, 24).0.contains("enter choose"));
+    assert!(!render(&mut app, 80, 24).0.contains("Enter choose"));
     assert!(app.requests.is_empty());
     assert!(
         render(&mut app, 80, 24)
@@ -1202,15 +1898,11 @@ fn changing_the_live_inspectors_tab_queues_a_refresh_for_the_new_tab() {
     let mut app = ready();
     app.open().unwrap();
     let task = json!({"id":"T1","project":PROJECT,"title":"Before","status":"in-progress"});
-    let payload = |record: &Value| json!({"record":record,"page":{"items":[]}});
+    let payload = |record: &Value| json!({"record":task_detail(record.clone(),PROJECT),"page":{"items":[],"unavailable":[]}});
     respond(&mut app, payload(&task));
     app.retry();
     app.refresh_if_changed();
-    overview_reply(
-        &mut app,
-        json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
-        vec![],
-    );
+    empty_project_overview(&mut app);
     respond(&mut app, json!({"items":[task]}));
     let (outdated, _) = app.requests.pop().unwrap();
     press(&mut app, KeyCode::Tab);
@@ -1238,7 +1930,6 @@ async fn archive_reports_unlisted_passes() {
         &ReviewClient,
         TaskWriteRequest::Form(write),
         operations::into_arguments(json!({"project":PROJECT,"task":"T1"})),
-        vec![],
     )
     .await
     .unwrap();
@@ -1254,10 +1945,7 @@ async fn archive_reports_unlisted_passes() {
 }
 #[test]
 fn review_actions_keep_head() {
-    let mut app = ready();
-    let row = app.selected();
-    app.open().unwrap();
-    respond(&mut app, json!({"record":row}));
+    let (mut app, _) = selected_inspector(None);
     app.inspector.as_mut().unwrap().error = "Read failed".into();
     press(&mut app, KeyCode::Char('a'));
     let screen = render(&mut app, 80, 24).0;
@@ -1318,6 +2006,28 @@ fn review_task_head_survives_wrapping_with_menu() {
         before.lines().take(end + 1).collect::<Vec<_>>(),
         after.lines().take(end + 1).collect::<Vec<_>>()
     );
+    let (top, border) = after
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("┌ Actions"))
+        .unwrap();
+    let left = border.chars().position(|c| c == '┌').unwrap();
+    let right = border.chars().position(|c| c == '┐').unwrap();
+    let mut lines = 0;
+    for (y, (old, new)) in before
+        .lines()
+        .zip(after.lines())
+        .enumerate()
+        .filter(|(_, (line, _))| line.contains("title"))
+    {
+        lines += 1;
+        for (x, (a, b)) in old.chars().zip(new.chars()).enumerate() {
+            if y < top || !(left..=right).contains(&x) {
+                assert_eq!(a, b, "({x},{y}) {new}");
+            }
+        }
+    }
+    assert!(lines > 1);
 }
 
 #[test]
@@ -1350,17 +2060,14 @@ fn recheck_link_title() {
     app.open().unwrap();
     respond(
         &mut app,
-        json!({"record":row,"work":{"links":{"items":[{"source":"T1","target":"T2","relation":"block","title":"North light"}]}}}),
+        json!({"record":row,"work":{"links":{"items":[listed_link("T1", "T2", "block", "North light")]}}}),
     );
     let screen = render(&mut app, 120, 40).0;
     assert!(screen.contains("T2 North light"), "{screen}");
 }
 #[test]
 fn recheck_file_columns() {
-    let mut app = ready();
-    let row = app.selected();
-    app.open().unwrap();
-    respond(&mut app, json!({"record":row}));
+    let (mut app, _) = selected_inspector(None);
     let task = app.inspector.as_mut().unwrap();
     task.tab = app::TaskTab::Files;
     task.questions = vec![
@@ -1386,10 +2093,7 @@ fn recheck_file_columns() {
 }
 #[test]
 fn recheck_long_quote() {
-    let mut app = ready();
-    let task = app.selected();
-    app.open().unwrap();
-    respond(&mut app, json!({"record":task,"page":{"items":[]}}));
+    let (mut app, task) = selected_inspector(Some(json!({"items":[]})));
     press(&mut app, KeyCode::BackTab);
     respond(
         &mut app,
@@ -1411,7 +2115,7 @@ fn recheck_flow_columns() {
     app.set_view(View::AllFlows(app::FlowSegment::Active));
     app.project_keys.insert(PROJECT.into(), "BCN".into());
     app.rows=["running","waiting","paused"].into_iter().map(|state|json!({"project":PROJECT,"task_id":"T1","title":"Beacon","state":state,"since":"1970-01-01T00:00:00Z"})).collect();
-    for width in [109, 160] {
+    for width in [99, 160] {
         let (screen, hits) = render(&mut app, width, 40);
         let columns = hits
             .iter()
@@ -1463,10 +2167,30 @@ fn actions_preserve_files_count() {
     row["counts"] = json!({"children":0,"decisions":0,"artifacts":3,"logs":1});
     app.open().unwrap();
     respond(&mut app, json!({"record":row}));
-    assert!(render(&mut app, 80, 24).0.contains("Files 3"));
+    assert!(render(&mut app, 80, 24).0.contains("Files (3)"));
     press(&mut app, KeyCode::Char('a'));
     let screen = render(&mut app, 80, 24).0;
-    assert!(screen.contains("Files 3"), "{screen}");
+    assert!(screen.contains("Files (3)"), "{screen}");
+}
+
+#[test]
+fn history_and_event_details_label_both_ends_of_a_rejected_closure() {
+    let close = json!({"type":"updated","previous_status":"planned","new_status":"closed","patch":{"disposition":"rejected"}});
+    let reopen = json!({"type":"status","previous_status":"closed","previous_disposition":"rejected","new_status":"planned"});
+    assert!(app::event_detail(&close, None).starts_with("Planned → Rejected"));
+    assert!(app::event_detail(&reopen, None).starts_with("Rejected → Planned"));
+    let mut app = ready();
+    let row = app.selected();
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":row,"work":{"history":{"events":[reopen,close]}}}),
+    );
+    for width in [80, 120] {
+        let frame = render(&mut app, width, 40).0;
+        assert!(frame.contains("✕ Rejected → ○ Planned"), "{frame}");
+        assert!(frame.contains("○ Planned → ✕ Rejected"), "{frame}");
+    }
 }
 
 #[test]
@@ -1494,10 +2218,7 @@ fn history_keeps_long_pass_keys_and_transitions() {
 }
 #[test]
 fn task_timeline_missing_type_shows_error() {
-    let mut app = ready();
-    let row = app.selected();
-    app.open().unwrap();
-    respond(&mut app, json!({"record":row,"page":{"items":[]}}));
+    let (mut app, row) = selected_inspector(Some(json!({"items":[]})));
     press(&mut app, KeyCode::BackTab);
     respond(
         &mut app,
@@ -1541,11 +2262,20 @@ fn history_actor_width_is_shared_and_preserves_pass_keys() {
         event["author"] = json!({"agent":"harbour-reviewer"});
         event["recorded_at"] = json!("1970-01-01T00:00:00Z");
     }
+    events.as_array_mut().unwrap().push(
+        json!({"type":"created","author":{"kind":"owner"},"recorded_at":"1970-01-01T00:00:00Z"}),
+    );
     respond(
         &mut app,
         json!({"record":row,"work":{"history":{"events":events}}}),
     );
     let frame = render(&mut app, 160, 40).0;
+    let short = frame
+        .lines()
+        .find(|line| line.contains("You") && line.contains("just now"))
+        .unwrap();
+    let column =
+        |line: &str| unicode_width::UnicodeWidthStr::width(&line[..line.find("just now").unwrap()]);
     for phrase in [
         "finished pass lantern-pass",
         "started pass lantern-pass",
@@ -1553,6 +2283,7 @@ fn history_actor_width_is_shared_and_preserves_pass_keys() {
     ] {
         let line = frame.lines().find(|l| l.contains(phrase)).unwrap();
         assert!(line.contains("harbour-reviewer just now"), "{line}");
+        assert_eq!(column(line), column(short), "{frame}");
     }
 }
 
@@ -1587,12 +2318,9 @@ fn history_task_roles() {
 
 #[test]
 fn history_wait_agrees_with_actor() {
-    let mut app = ready();
-    app.overview.as_mut().unwrap().status["recent"] = json!([
+    let mut app = recent_workspace(json!([
         {"type":"flow_await","author":{"kind":"owner"},"task_id":"T1","title":"Inspect lamp"}
-    ]);
-    press(&mut app, KeyCode::Char('p'));
-    press(&mut app, KeyCode::Char('1'));
+    ]));
     let frame = render(&mut app, 160, 40).0;
     assert!(
         frame
@@ -1653,6 +2381,12 @@ fn regression_budget() {
         ),
         (None, Some("2026-12-20T00:00:00Z"), "Due 20 Dec 2026"),
         (Some(8), None, "8 rounds"),
+        (
+            Some(1),
+            Some("2026-12-20T00:00:00Z"),
+            "1 round, due 20 Dec 2026",
+        ),
+        (Some(1), None, "1 round "),
     ] {
         let mut app = timeline_reply(
             json!({"type":"flow_budget_adopt","event_id":"E","cap":cap,"deadline":deadline}),
@@ -1694,15 +2428,15 @@ fn work_keeps_styled_details_hint_above_history_overflow() {
             json!({"record":row,"work":{"history":{"events":history}}}),
         );
         let screen = render(&mut app, 160, 40).0;
-        let hint = screen.find("i details").expect("missing i details");
+        let hint = screen.find("i info").expect("missing i info");
         if count == 50 {
             assert!(hint < screen.find("↓ more: History").unwrap());
         }
         assert_history_roles(
             &mut app,
             &[
-                ("i details", theme::Role::Text, true),
-                ("details", theme::Role::Muted, false),
+                ("i info", theme::Role::Text, true),
+                ("info", theme::Role::Muted, false),
             ],
         );
     }
@@ -1723,7 +2457,7 @@ fn work_right_last_row() {
     press(&mut app, KeyCode::End);
     let screen = render(&mut app, 160, 40).0;
     assert!(screen.contains("Oldest entry"), "{screen}");
-    assert!(screen.contains("i details"));
+    assert!(screen.contains("i info"));
     assert!(!screen.contains("↓ more"));
 }
 
@@ -1739,7 +2473,7 @@ fn work_left_last_row() {
         json!({"record":row,"work":{"history":{"events":history}}}),
     );
     let screen = render(&mut app, 160, 40).0;
-    let hint = screen.lines().find(|l| l.contains("i details")).unwrap();
+    let hint = screen.lines().find(|l| l.contains("i info")).unwrap();
     assert!(hint.contains("History"), "{hint}");
 }
 
@@ -1779,7 +2513,7 @@ fn regression_shorter_work_column() {
     assert!(
         screen
             .lines()
-            .any(|l| l.contains("History") && l.contains("i details")),
+            .any(|l| l.contains("History") && l.contains("i info")),
         "{screen}"
     );
 }
@@ -1816,15 +2550,15 @@ fn branch_counts_and_work_order() {
         );
         let text = render(&mut app, w, h).0;
         assert!(
-            text.contains("Decisions 3")
-                && text.contains("Files 2")
+            text.contains("Decisions (3)")
+                && text.contains("Files (2)")
                 && text.contains("2 in this branch")
                 && text.find("Open decisions").unwrap() < text.find("Subtasks").unwrap(),
             "{text}"
         );
         app.inspector.as_mut().unwrap().next = json!("cursor");
         let text = render(&mut app, w, h).0;
-        assert!(text.contains("2 in this branch") && !text.contains("Decisions 3+"));
+        assert!(text.contains("2 in this branch") && !text.contains("Decisions (3+)"));
         app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Decisions))
             .unwrap();
         respond(
@@ -1833,7 +2567,7 @@ fn branch_counts_and_work_order() {
         );
         let text = render(&mut app, w, h).0;
         assert!(
-            text.contains("Decisions 3") && text.contains("Answered"),
+            text.contains("Decisions (3)") && text.contains("Answered"),
             "{text}"
         );
         app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Files))
@@ -1844,8 +2578,8 @@ fn branch_counts_and_work_order() {
         );
         let text = render(&mut app, w, h).0;
         assert!(
-            text.contains("Decisions 3")
-                && text.contains("Files 2")
+            text.contains("Decisions (3)")
+                && text.contains("Files (2)")
                 && text.contains("2 in this branch · 1 on this task"),
             "{text}"
         );
@@ -1928,7 +2662,7 @@ fn work_down_follows_columns_and_highlights_each_action() {
             "page":{"items":[{"id":"Q1","title":"Choose","parent":"T1"}]},
             "work":{"history":{"events":events},
                 "children":{"items":[{"id":"T2","title":"Child"}]},
-                "links":{"items":[{"source":"T1","target":"T3","relation":"relate","title":"Signal"}]}}}),
+                "links":{"items":[listed_link("T1", "T3", "relate", "Signal")]}}}),
     );
     let screen = render(&mut app, 160, 40).0;
     assert!(
@@ -1974,6 +2708,19 @@ fn work_down_follows_columns_and_highlights_each_action() {
     assert!(render(&mut app, 160, 40).0.contains("Remove this link?"));
 }
 
+fn rendered_tabs(app: &mut App) -> impl Fn(app::TaskTab) -> String + use<> {
+    let (screen, hits) = render(app, 140, 40);
+    move |tab| {
+        let (rect, _) = hits
+            .iter()
+            .find(
+                |(_, hit)| matches!(hit, Hit::Inspector(app::InspectorAction::Tab(t)) if *t == tab),
+            )
+            .expect("inspector tab");
+        hit_text(&screen, *rect).trim().to_owned()
+    }
+}
+
 #[test]
 fn task_counts_survive_tab_changes() {
     use app::TaskTab::*;
@@ -2001,14 +2748,15 @@ fn task_counts_survive_tab_changes() {
         );
         let task = app.inspector.as_ref().unwrap();
         assert_eq!(task.tab, tab);
-        assert_eq!(task.tab_label(Decisions), "Decisions 1");
-        assert_eq!(task.tab_label(Files), "Files 5");
-        assert_eq!(task.tab_label(Log), "Log 4");
+        let label = rendered_tabs(&mut app);
+        assert_eq!(label(Decisions), "Decisions (1)");
+        assert_eq!(label(Files), "Files (5)");
+        assert_eq!(label(Log), "Log (4)");
         if tab == Files {
             let screen = render(&mut app, 120, 40).0;
             let footer = footer_row(&screen);
             assert!(
-                footer.contains("enter details") && !footer.contains("i details"),
+                footer.contains("Enter open") && !footer.contains("i info"),
                 "{footer}"
             );
         }
@@ -2022,8 +2770,16 @@ fn work_starts_with_decisions_when_older_notes_exist() {
     respond(
         &mut app,
         json!({"record":{"id":"T1","title":"Lamp","notes":[{"text":"Earlier"},{"text":"Latest"}]},
-        "page":{"items":[{"id":"Q1","title":"Choose"}]}}),
+        "work":{"notes":{"items":[{"text":"Earlier"},{"text":"Latest"}]}},"page":{"items":[{"id":"Q1","title":"Choose"}]}}),
     );
+    let inspector = app.inspector.as_ref().unwrap();
+    let notes = &app.inspector.as_ref().unwrap().work["notes"]["items"];
+    assert_eq!(notes.as_array().unwrap().len(), 2);
+    assert_eq!(notes[0]["text"], "Earlier");
+    assert!(
+        matches!(inspector.selected_action(), Some(app::InspectorAction::Decision(row)) if row["id"]=="Q1")
+    );
+    assert!(render(&mut app, 80, 40).0.contains("▌Q1        Choose"));
     for width in [80, 120, 160] {
         press(&mut app, KeyCode::Home);
         let screen = render(&mut app, width, 40).0;
@@ -2039,19 +2795,20 @@ fn live_tab_totals() {
         &mut app,
         json!({"record":{"id":"T1","branch_counts":{"decisions":7,"open_decisions":7,"artifacts":8}},"page":{"items":[],"next_cursor":"more"}}),
     );
-    let task = app.inspector.as_ref().unwrap();
-    assert_eq!(task.tab_label(app::TaskTab::Decisions), "Decisions 7");
-    assert_eq!(task.tab_label(app::TaskTab::Files), "Files 8");
+    let label = rendered_tabs(&mut app);
+    assert_eq!(label(app::TaskTab::Decisions), "Decisions (7)");
+    assert_eq!(label(app::TaskTab::Files), "Files (8)");
 }
 
 #[test]
 fn live_subtask_link() {
     let mut app = ready();
-    let record = app.selected();
+    let mut record = app.selected();
+    record["counts"]["links"] = json!(1);
     app.open().unwrap();
     respond(
         &mut app,
-        json!({"record":record,"work":{"children":{"items":[{"id":"T2","title":"Child"}]},"links":{"items":[{"source":"T1","target":"T2","relation":"block"}]}}}),
+        json!({"record":record,"work":{"children":{"items":[{"id":"T2","title":"Child"}]},"links":{"items":[listed_link("T1", "T2", "block", "")]}}}),
     );
     let s = render(&mut app, 160, 40).0;
     assert!(s.contains("Subtasks  1") && s.contains("Links  1"), "{s}");
@@ -2069,7 +2826,7 @@ fn live_history_hint() {
     let s = render(&mut app, 160, 40).0;
     assert!(
         s.lines()
-            .any(|line| line.contains("History") && line.contains("i details")),
+            .any(|line| line.contains("History") && line.contains("i info")),
         "{s}"
     );
 }
@@ -2110,6 +2867,19 @@ fn flow_timeline_shows_replies_and_only_current_wait_and_live_pass() {
     assert_eq!(screen.matches("[WAIT]").count(), 1);
     assert_eq!(screen.matches("[LIVE]").count(), 1);
     assert_eq!(screen.matches("[PASS STARTED]").count(), 1, "{screen}");
+    for (marker, text) in [
+        ("[PASS STARTED]", "First inspection"),
+        ("[WAITED]", "Proceed?"),
+        ("[WAIT]", "Approve?"),
+        ("[LIVE]", "Check again"),
+    ] {
+        assert!(
+            screen.lines().any(|row| row
+                .split_once(marker)
+                .is_some_and(|(_, tail)| tail.trim_start().starts_with(text))),
+            "{marker} {text}\n{screen}"
+        );
+    }
 }
 
 #[test]
@@ -2180,14 +2950,28 @@ fn flow_inspector_status_and_row_actions_share_eligible_target() {
 #[test]
 fn l_opens_the_link_form_directly_on_a_task() {
     for keys in [&['l'][..], &['a', 'l'][..]] {
-        let mut app = ready();
-        let record = app.selected();
-        app.open().unwrap();
-        respond(&mut app, json!({"record":record}));
+        let (mut app, record) = selected_inspector(None);
         for key in keys {
             press(&mut app, KeyCode::Char(*key));
         }
-        take_task_write(&mut app, form::TaskWrite::Link);
+        assert!(
+            matches!(app.requests.as_slice(),[(_,Query::TaskWriteDetails{scope,..})] if scope["task"]=="T1" && scope["project"]==PROJECT)
+        );
+        respond_to_task_write(
+            &mut app,
+            form::TaskWrite::Link,
+            TaskWriteDetails {
+                record,
+                ..Default::default()
+            },
+        );
+        let Mode::Form(form) = &app.mode else {
+            panic!("expected Link form")
+        };
+        let task = form.task.as_ref().unwrap();
+        assert!(task.write == form::TaskWrite::Link);
+        assert_eq!(task.record["id"], "T1");
+        assert_eq!(task.record["project"], PROJECT);
     }
 }
 
@@ -2242,14 +3026,14 @@ mod inspector_flow_state_motion {
     #[test]
     fn a_running_flow_spins_in_the_state_line() {
         let mut app = flow_tab("running");
-        for (frame, glyph) in crate::vocabulary::SPIN_FRAMES.iter().enumerate() {
+        for (frame, glyph) in crate::presentation::SPIN_FRAMES.iter().enumerate() {
             let line = state_line(&mut app, frame as u64);
             assert!(
                 line.split_once("STATE: ").unwrap().1.starts_with(*glyph),
                 "{line}"
             );
         }
-        assert!(app.animated_on_screen.get());
+        assert!(app.animated_on_screen);
     }
 
     #[test]
@@ -2260,9 +3044,20 @@ mod inspector_flow_state_motion {
             let (buffer, _) = render_buffer(app, 120, 40, jiff::Timestamp::UNIX_EPOCH);
             let (x, y) = (0..40)
                 .find_map(|y| {
+                    let line = (0..120)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>();
+                    if !line.contains("STATE: ◐ Waiting") {
+                        return None;
+                    }
                     (0..120)
                         .find(|x| {
-                            buffer[(*x, y)].symbol() == "◐" && buffer[(x + 1, y)].symbol() == " "
+                            line.chars()
+                                .take(usize::from(*x))
+                                .collect::<String>()
+                                .ends_with("STATE: ")
+                                && buffer[(*x, y)].symbol() == "◐"
+                                && buffer[(x + 1, y)].symbol() == " "
                         })
                         .map(|x| (x, y))
                 })
@@ -2280,41 +3075,21 @@ mod inspector_flow_state_motion {
                 .style(theme::Role::Needs)
                 .fg
         );
-        assert!(app.animated_on_screen.get());
+        assert!(app.animated_on_screen);
     }
 }
 
 #[test]
 fn task_count_labels() {
-    for (n, notes, descendants, submit, moved) in [
-        (
-            1,
-            "1 older note",
-            "1 descendant",
-            "move 1 task",
-            "Moved 1 task to Beta",
-        ),
-        (
-            2,
-            "2 older notes",
-            "2 descendants",
-            "move 2 tasks",
-            "Moved 2 tasks to Beta",
-        ),
+    for (n, descendants, submit, moved) in [
+        (0, "Move T1", "move 1 task", "Moved 1 task to Beta"),
+        (1, "1 descendant", "move 2 tasks", "Moved 1 task to Beta"),
+        (2, "2 descendants", "move 3 tasks", "Moved 2 tasks to Beta"),
     ] {
         let mut app = ready();
-        let record = json!({"project":PROJECT,"id":"T1","title":"Inspect source","revision":4,"notes":vec![json!({"text":"Note"});app::RECENT_NOTES+n]});
+        let record = json!({"project":PROJECT,"id":"T1","title":"Inspect source","revision":4,"branch_counts":{"tasks":n+1},"notes":vec![json!({"text":"Note"});n]});
         app.open().unwrap();
         respond(&mut app, json!({"record":record,"page":{"items":[]}}));
-        assert_eq!(
-            app.inspector
-                .as_ref()
-                .unwrap()
-                .older_notes_entry()
-                .unwrap()
-                .text,
-            format!("c add note · {notes}")
-        );
         press(&mut app, KeyCode::Char('m'));
         let branch = (0..n)
             .map(|i| json!({"id":format!("T{}",i+2),"title":"Child"}))
@@ -2343,7 +3118,7 @@ fn task_count_labels() {
             project: "/work/Beta".into(),
             source: PROJECT.into(),
             id: "B1".into(),
-            mapping: vec![("T1".into(), "B1".into(), "Task".into()); n],
+            mapping: vec![("T1".into(), "B1".into(), "Task".into()); n.max(1)],
             scroll: 0,
         });
         app.set_layer(Layer::MoveResult, true);
@@ -2352,9 +3127,46 @@ fn task_count_labels() {
 }
 
 #[test]
+fn move_result_preserves_complete_ids_and_scrolls_up_from_last_page() {
+    let mut app = ready();
+    app.move_result = Some(form::MoveResult {
+        project: "/work/Beta".into(),
+        source: PROJECT.into(),
+        id: "ABCDEF-T-10".into(),
+        mapping: (10..=89)
+            .map(|n| {
+                (
+                    format!("FROMXX-T-{n}"),
+                    format!("ABCDEF-T-{n}"),
+                    "Same title".to_owned(),
+                )
+            })
+            .collect(),
+        scroll: 0,
+    });
+    app.set_layer(Layer::MoveResult, true);
+    for (width, height) in [(80, 24), (160, 40)] {
+        press(&mut app, KeyCode::End);
+        let screen = render(&mut app, width, height).0;
+        press(&mut app, KeyCode::Up);
+        let previous = render(&mut app, width, height).0;
+        assert_ne!(screen, previous);
+        assert!(
+            screen.contains("FROMXX-T-89") && screen.contains("ABCDEF-T-89"),
+            "{screen}"
+        );
+        assert!(
+            !previous.contains("ABCDEF-T-89") && previous.contains("ABCDEF-T-88"),
+            "{previous}"
+        );
+    }
+}
+
+#[test]
 fn more_in_decisions_row_is_navigable_and_opens_decisions_tab() {
     let mut app = ready();
-    let row = app.selected();
+    let mut row = app.selected();
+    row["branch_counts"]["open_decisions"] = json!(4);
     app.open().unwrap();
     let decisions = (1..=4)
         .map(|n| json!({"id":format!("Q{n}"),"title":format!("Decision {n}"),"type":"decision"}))
@@ -2386,6 +3198,16 @@ fn more_in_decisions_row_is_navigable_and_opens_decisions_tab() {
     burst_overview(&mut app, 1);
     respond(&mut app, reply);
     assert_eq!(app.inspector.as_ref().unwrap().index, index);
+    let (screen, hits) = render(&mut app, 140, 40);
+    let rect = hits
+        .iter()
+        .find(|(_, h)| matches!(h,Hit::InspectorIndex(i) if *i==index))
+        .unwrap()
+        .0;
+    assert!(
+        hit_text(&screen, rect).contains("1 more in Decisions"),
+        "{screen}"
+    );
     mouse(
         &mut app,
         &hits,
@@ -2393,6 +3215,168 @@ fn more_in_decisions_row_is_navigable_and_opens_decisions_tab() {
         MouseEventKind::Down(MouseButton::Left),
     );
     assert_eq!(app.inspector.as_ref().unwrap().tab, app::TaskTab::Decisions);
+}
+
+#[test]
+fn the_work_tab_excerpt_of_open_decisions_is_not_paged() {
+    let mut app = ready();
+    let mut row = app.selected();
+    row["branch_counts"]["open_decisions"] = json!(20);
+    app.open().unwrap();
+    let decisions = (1..=16)
+        .map(|n| json!({"id":format!("Q{n}"),"title":format!("Decision {n}"),"type":"decision"}))
+        .collect::<Vec<_>>();
+    respond(
+        &mut app,
+        json!({"record":row,"page":{"items":decisions,"next_cursor":"c"}}),
+    );
+    let (screen, _) = render(&mut app, 140, 40);
+    assert!(
+        screen.contains("Decision 3") && !screen.contains("Decision 4"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("17 more in Decisions") && !screen.contains("Load more"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char(']'));
+    assert!(app.requests.is_empty());
+
+    let mut app = ready();
+    let mut row = app.selected();
+    row["branch_counts"]["open_decisions"] = json!(1);
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":row,"page":{"items":[
+            {"id":"Q1","title":"Done","resolution":"answered"},
+            {"id":"Q2","title":"Pending","resolution":"open"}
+        ],"next_cursor":"c"}}),
+    );
+    let screen = render(&mut app, 140, 40).0;
+    assert!(
+        screen.contains("Pending") && !screen.to_lowercase().contains("more in decisions"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn inspector_sections_offer_one_click_paging() {
+    use app::TaskTab::*;
+    use service::TaskList;
+    for (tab, section, list) in [
+        (Work, "children", TaskList::Children),
+        (Work, "links", TaskList::Links),
+        (Work, "history", TaskList::History),
+        (Work, "notes", TaskList::Notes),
+        (Log, "", TaskList::Log),
+        (Flow, "", TaskList::FlowEvents),
+        (Files, "", TaskList::Files),
+        (Decisions, "", TaskList::Decisions),
+        (Timeline, "", TaskList::Timeline),
+    ] {
+        for (stale, by_key) in [(true, false), (false, false), (false, true)] {
+            let mut app = ready();
+            let record = app.selected();
+            app.open().unwrap();
+            let item = |n| {
+                if section == "links" {
+                    listed_link("T1", format!("T{n}"), "block", "row")
+                } else {
+                    json!({"id":format!("T{n}"),"title":"row","type":"note","text":"example","event_id":format!("E{n}"),"recorded_at":"2026-01-01T00:00:00Z","name":format!("file{n}")})
+                }
+            };
+            let page = |n, next: Option<&str>| {
+                if section == "history" {
+                    json!({"events":[{"id":n,"event_id":format!("E{n}"),"type":"note","text":"history"}],"next_cursor":next})
+                } else {
+                    json!({"items":[item(n)],"next_cursor":next})
+                }
+            };
+            let mut data = json!({"record":record,"page":{"items":[]},"work":{},"flow":{"state":"running","open_passes":[]}});
+            if tab == Work {
+                data["work"][section] = page(2, Some("c"));
+            } else {
+                data["page"] = page(2, Some("c"));
+            }
+            respond(&mut app, data.clone());
+            if tab != Work {
+                app.inspector_action(app::InspectorAction::Tab(tab))
+                    .unwrap();
+                respond(&mut app, data.clone());
+            }
+            let (screen, hits) = render(&mut app, 140, 42);
+            let index = app
+                .inspector
+                .as_ref()
+                .unwrap()
+                .actions()
+                .position(|a| matches!(a, app::InspectorAction::More(..)))
+                .unwrap_or_else(|| panic!("{section} {tab:?} {screen}"));
+            assert!(
+                screen.contains("Load more") && footer_row(&screen).contains("] load more"),
+                "{section} {tab:?} {screen}"
+            );
+            let (_, hit) = hits
+                .into_iter()
+                .find(|(_, hit)| matches!(hit,Hit::InspectorIndex(i) if *i==index))
+                .unwrap();
+            let check_page = |app: &App| {
+                assert!(
+                    matches!(app.requests.as_slice(),[(_, Query::TaskPage{project,id,list:requested,cursor,..})] if project==PROJECT && id=="T1" && *requested==list && cursor=="c"),
+                    "{list:?}"
+                )
+            };
+            if by_key {
+                press(&mut app, KeyCode::Char(']'));
+            } else if stale {
+                handle_hit(&mut app, hit).unwrap();
+                check_page(&app);
+                let (id, _) = app.requests.pop().unwrap();
+                app.accept(id, Err(service_failure("cursor_stale", "changed")));
+                assert!(app.list_page().unwrap().more(), "{section} {tab:?}");
+                respond(&mut app, data);
+            } else {
+                let task = app.inspector.as_mut().unwrap();
+                task.index = index;
+                press(&mut app, KeyCode::Enter);
+            }
+            assert!(
+                matches!(app.requests.last(),Some((_,Query::TaskPage{cursor,..})) if cursor=="c")
+            );
+            check_page(&app);
+            respond(&mut app, page(3, None));
+            let task = app.inspector.as_ref().unwrap();
+            let rows = if tab == Work {
+                let key = if section == "history" {
+                    "events"
+                } else {
+                    "items"
+                };
+                task.work[section][key].as_array().unwrap()
+            } else {
+                &task.questions
+            };
+            assert_eq!(rows.len(), 2, "{list:?}");
+            for (row, n) in rows.iter().zip([2, 3]) {
+                if section == "links" {
+                    assert_eq!(row["peer"]["id"], format!("T{n}"));
+                } else {
+                    assert_eq!(row["event_id"], format!("E{n}"), "{list:?}");
+                }
+            }
+            if by_key {
+                assert_eq!(task.index, usize::from(tab == Flow), "{tab:?} {section}");
+            } else if tab == Flow {
+                assert!(
+                    matches!(task.selected_action(),Some(app::InspectorAction::History(row)) if row["event_id"]=="E3")
+                );
+            } else {
+                assert_eq!(task.index, index);
+            }
+            assert!(task.page_entry().is_none());
+        }
+    }
 }
 
 #[test]
@@ -2523,6 +3507,19 @@ fn inspector_tags_have_a_muted_prefix_on_every_wrapped_line() {
         .unwrap_or_else(|| panic!("{screen}"))
         .to_owned();
     assert_tag_roles(&mut app, 40, 30, &[&continuation]);
+    let y = screen
+        .lines()
+        .position(|line| line.trim() == continuation)
+        .unwrap();
+    let line = screen.lines().nth(y).unwrap();
+    let x = unicode_width::UnicodeWidthStr::width(&line[..line.find(&continuation).unwrap()]);
+    let theme = theme::Theme::Light;
+    let buffer = render_buffer_with_theme(&mut app, 40, 30, jiff::Timestamp::UNIX_EPOCH, theme).0;
+    for col in x..x + continuation.len() {
+        let cell = &buffer[(col as u16, y as u16)];
+        assert_eq!(cell.symbol(), "a");
+        assert_eq!(Some(cell.fg), theme.palette().style(theme::Role::Ident).fg);
+    }
 }
 
 #[test]
@@ -2551,4 +3548,866 @@ fn tag_filter_label_and_search_facet_keep_one_colour() {
     press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Char(' '));
     uniform(&mut app, "Tag: #api");
+}
+
+#[test]
+fn a_log_entry_offers_no_open_hint() {
+    let mut app = ready();
+    let record = app.selected();
+    app.open().unwrap();
+    respond(&mut app, json!({"record":record,"work":{}}));
+    let task = app.inspector.as_mut().unwrap();
+    task.tab = app::TaskTab::Log;
+    task.index = 0;
+    task.questions = vec![
+        json!({"event_id":"E1","type":"log","task_id":"T1","text":"Checked",
+            "recorded_at":"1970-01-01T00:00:00Z","author":{"kind":"owner"}}),
+    ];
+    let footer = footer_row(&render(&mut app, 120, 24).0).to_owned();
+    assert!(footer.contains("Tab next tab"), "{footer}");
+    assert!(!footer.contains("Enter open"), "{footer}");
+}
+
+#[test]
+fn enter_on_an_inspector_load_more_row_is_named_load_more() {
+    use app::TaskTab::*;
+    for (tab, section) in [(Work, "children"), (Files, ""), (Decisions, "")] {
+        let mut app = ready();
+        let record = app.selected();
+        app.open().unwrap();
+        let page = json!({"items":[{"id":"T2","title":"row","name":"file","type":"task"}],"next_cursor":"c"});
+        let mut data = json!({"record":record,"page":{"items":[]},"work":{}});
+        if tab == Work {
+            data["work"][section] = page.clone();
+        } else {
+            data["page"] = page.clone();
+        }
+        respond(&mut app, data.clone());
+        if tab != Work {
+            app.inspector_action(app::InspectorAction::Tab(tab))
+                .unwrap();
+            respond(&mut app, data);
+        }
+        press(&mut app, KeyCode::Down);
+        let task = app.inspector.as_ref().unwrap();
+        assert!(
+            matches!(task.selected_action(), Some(app::InspectorAction::More(..))),
+            "{tab:?}"
+        );
+        let footer = footer_row(&render(&mut app, 160, 40).0).to_owned();
+        assert!(
+            footer.contains("Enter load more")
+                && footer.contains("] load more")
+                && !footer.contains("open"),
+            "{tab:?} {footer}"
+        );
+        press(&mut app, KeyCode::Enter);
+        let footer = footer_row(&render(&mut app, 160, 40).0).to_owned();
+        assert!(
+            !footer.contains("load more") && !footer.contains("Enter open"),
+            "{tab:?} {footer}"
+        );
+    }
+}
+
+fn assert_children_page(app: &App) {
+    assert!(
+        matches!(app.requests.as_slice(),[(_,Query::TaskPage{id,project,list:service::TaskList::Children,cursor,..})] if id=="T1" && project==PROJECT && cursor=="c")
+    );
+}
+
+fn work_with_subtasks_and_history(history_next: Option<&str>) -> App {
+    let mut app = ready();
+    let record = app.selected();
+    app.open().unwrap();
+    let children = (1..=16)
+        .map(|n| json!({"id":format!("T{n}"),"title":"row","type":"task"}))
+        .collect::<Vec<_>>();
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":[]},"work":{
+            "children":{"items":children,"next_cursor":"c"},
+            "history":{"events":[{"id":1,"event_id":"E1","type":"note","text":"old"}],"next_cursor":history_next},
+        }}),
+    );
+    app
+}
+
+#[test]
+fn the_inspector_position_counts_within_the_selected_section() {
+    let mut app = work_with_subtasks_and_history(None);
+    let position = |app: &mut App, index: usize| {
+        let task = app.inspector.as_mut().unwrap();
+        task.index = index;
+        let footer = footer_row(&render(app, 160, 40).0).to_owned();
+        footer.split_whitespace().last().unwrap().to_owned()
+    };
+    assert_eq!(position(&mut app, 0), "1/16+");
+    assert_eq!(position(&mut app, 15), "16/16+");
+    assert_eq!(position(&mut app, 16), "16/16+");
+    assert_eq!(position(&mut app, 17), "1/1");
+}
+
+#[test]
+fn no_other_section_loads_while_a_page_of_the_open_task_is_read() {
+    let mut app = work_with_subtasks_and_history(Some("h"));
+    let task = app.inspector.as_mut().unwrap();
+    task.index = 16;
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.requests.len(), 1);
+    let pending = app.requests[0].0;
+    assert_children_page(&app);
+    let task = app.inspector.as_mut().unwrap();
+    task.index = 18;
+    assert!(
+        matches!(task.selected_action(), Some(app::InspectorAction::More(..))),
+        "history Load more"
+    );
+    let footer = footer_row(&render(&mut app, 160, 40).0).to_owned();
+    assert!(!footer.contains("load more"), "{footer}");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(app.requests.len(), 1);
+    assert_children_page(&app);
+    assert_eq!(app.requests[0].0, pending);
+}
+
+#[test]
+fn a_page_queued_behind_a_task_refresh_is_not_offered_again() {
+    let mut app = work_with_subtasks_and_history(None);
+    app.changed(changes::Update::Changed {
+        project: PROJECT.into(),
+        generation: None,
+    });
+    app.refresh_if_changed();
+    let task = app.inspector.as_mut().unwrap();
+    task.index = 16;
+    press(&mut app, KeyCode::Enter);
+    let footer = footer_row(&render(&mut app, 160, 40).0).to_owned();
+    assert!(!footer.contains("load more"), "{footer}");
+    burst_overview(&mut app, 1);
+    let task = app.inspector.as_ref().unwrap();
+    let row = task.record.clone();
+    let work = task.work.clone();
+    respond(&mut app, json!({"items":[row]}));
+    app.refresh_if_changed();
+    assert!(
+        matches!(app.requests.as_slice(),[(_,Query::Task{id,project,tab:app::TaskTab::Work,..})] if id=="T1" && project==PROJECT)
+    );
+    respond(
+        &mut app,
+        json!({"record":row,"work":work,"page":{"items":[]}}),
+    );
+    app.refresh_if_changed();
+    assert_children_page(&app);
+    respond(
+        &mut app,
+        json!({"items":[{"id":"T17","title":"last child","type":"task"}]}),
+    );
+    assert_eq!(
+        app.inspector.as_ref().unwrap().work["children"]["items"][16]["id"],
+        "T17"
+    );
+    assert!(app.requests.is_empty());
+}
+
+fn one_revision() -> App {
+    let mut app = ready();
+    app.set_view(View::File);
+    app.loc.owner = json!({"name":"report.txt","revision":5,"show_details":true,"versions":[{"revision":5}],"next_cursor":"old"});
+    app
+}
+
+fn versions(n: usize) -> Vec<Value> {
+    (1..=n).rev().map(|i| json!({"revision":i})).collect()
+}
+
+fn revision_window(versions: &[Value]) -> App {
+    let mut app = ready();
+    app.set_view(View::File);
+    app.loc.owner = json!({"name":"report.txt","revision":20,"show_details":true,"versions":versions,"next_cursor":"old"});
+    app.select_revision(18);
+    render(&mut app, 80, 16);
+    app
+}
+
+#[test]
+fn revision_bracket_selects_first_added() {
+    for stale in [false, true] {
+        let mut app = one_revision();
+
+        app.select_revision(1);
+        press(&mut app, KeyCode::Char(']'));
+        let versions = if stale {
+            json!([{"revision":6},{"revision":5}])
+        } else {
+            json!([{"revision":4}])
+        };
+        respond(
+            &mut app,
+            json!({"versions":versions,"next_cursor":"more","restarted":stale,"pages":2}),
+        );
+        assert_eq!(app.revision_index(), Some(usize::from(!stale)));
+    }
+}
+
+#[test]
+fn inspector_bracket_selects_first_added() {
+    for stale in [false, true] {
+        let mut app = ready();
+        let record = app.selected();
+        let read = json!({"record":record,"page":{"items":[]},"work":{"children":{"items":[{"id":"A","type":"task"}],"next_cursor":"next"}}});
+        app.open().unwrap();
+        respond(&mut app, read.clone());
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(']'));
+        if stale {
+            let (id, _) = app.requests.pop().unwrap();
+            app.accept(id, Err(service_failure("cursor_stale", "changed")));
+            respond(&mut app, read);
+        }
+        respond(
+            &mut app,
+            json!({"items":[{"id":"B","type":"task"}],"next_cursor":"more"}),
+        );
+        let task = app.inspector.as_ref().unwrap();
+        assert!(
+            matches!(task.selected_action(), Some(app::InspectorAction::OpenPeer(row)) if row["id"] == "B")
+        );
+    }
+}
+
+#[test]
+fn revision_activation_keeps_continuation_when_replay_adds_nothing() {
+    let mut app = one_revision();
+
+    handle_hit(&mut app, Hit::Revision(1)).unwrap();
+    respond(
+        &mut app,
+        json!({"versions":[{"revision":5}],"next_cursor":"more","pages":2,"restarted":true}),
+    );
+    assert_eq!(app.revision_index(), Some(1));
+}
+
+#[test]
+fn revision_bracket_preserves_rendered_scroll() {
+    for inspector in [false, true] {
+        let mut app = ready();
+        let row = json!({"name":"report.txt","task_id":"T1","revision":40,"show_details":true,"versions":[{"revision":40}],"next_cursor":"old"});
+        if inspector {
+            let record = app.selected();
+            files_tab(&mut app, json!({"record":record,"page":{"items":[]}}));
+            respond(&mut app, json!({"record":record,"page":{"items":[row]}}));
+            press(&mut app, KeyCode::Enter);
+            respond(&mut app, row);
+        } else {
+            app.set_view(View::File);
+            app.loc.owner = row;
+        }
+        let scroll = |app: &App| {
+            app.inspector
+                .as_ref()
+                .map_or(app.scroll, |task| task.file.as_ref().unwrap().scroll)
+        };
+        press(&mut app, KeyCode::End);
+        render(&mut app, 80, 16);
+        let first = scroll(&app);
+        press(&mut app, KeyCode::Char(']'));
+        let versions = (20..40)
+            .rev()
+            .map(|i| json!({"revision":i}))
+            .collect::<Vec<_>>();
+        respond(
+            &mut app,
+            json!({"versions":versions,"next_cursor":"more","pages":2}),
+        );
+        assert_eq!(app.revision_index(), Some(1));
+        let screen = render(&mut app, 80, 16).0;
+        assert!(
+            screen
+                .lines()
+                .any(|line| line.contains('▌') && line.contains("r39")),
+            "{screen}"
+        );
+        assert_eq!(scroll(&app), first);
+        check_last_bracket_page(
+            &mut app,
+            80,
+            16,
+            json!({"versions":[{"revision":19},{"revision":18}],"pages":3}),
+        );
+        assert_eq!(app.revision_index(), Some(21));
+    }
+}
+
+#[test]
+fn returning_to_revision_more_cancels_activation() {
+    for click in [false, true] {
+        let mut app = one_revision();
+
+        handle_hit(&mut app, Hit::Revision(1)).unwrap();
+        if click {
+            handle_hit(&mut app, Hit::Revision(0)).unwrap();
+        } else {
+            press(&mut app, KeyCode::Up);
+        }
+        assert_eq!(app.revision_index(), Some(0));
+        press(&mut app, KeyCode::Down);
+        respond(
+            &mut app,
+            json!({"versions":[{"revision":4}],"next_cursor":"more","pages":2}),
+        );
+        assert_eq!(app.revision_index(), Some(2));
+    }
+}
+
+#[test]
+fn returning_to_inspector_more_cancels_activation() {
+    for click in [false, true] {
+        let mut app = ready();
+        let record = app.selected();
+        app.open().unwrap();
+        respond(
+            &mut app,
+            json!({"record":record,"page":{"items":[]},"work":{"children":{"items":[{"id":"A","type":"task"}],"next_cursor":"next"}}}),
+        );
+        handle_hit(&mut app, Hit::InspectorIndex(1)).unwrap();
+        if click {
+            handle_hit(&mut app, Hit::InspectorIndex(0)).unwrap();
+        } else {
+            press(&mut app, KeyCode::Home);
+        }
+        assert_eq!(app.inspector.as_ref().unwrap().index, 0);
+        press(&mut app, KeyCode::End);
+        respond(
+            &mut app,
+            json!({"items":[{"id":"B","type":"task"}],"next_cursor":"more"}),
+        );
+        assert_eq!(app.inspector.as_ref().unwrap().index, 2);
+    }
+}
+
+fn inspector_items(start: u64, count: u64) -> Vec<Value> {
+    (start..start + count)
+        .map(|i| {
+            let mut row = burst_events(i).remove(0);
+            row["id"] = format!("Q{i}").into();
+            row["title"] = format!("Choose {i}").into();
+            row["name"] = format!("file{i}").into();
+            row["assignment"] = format!("Event {i}").into();
+            row
+        })
+        .collect()
+}
+
+fn second_inspector_page(app: &mut App, count: u64) {
+    press(app, KeyCode::Char(']'));
+    respond(
+        app,
+        json!({"items":inspector_items(16,count),"next_cursor":"more"}),
+    );
+}
+
+fn paged_inspector(tab: app::TaskTab) -> App {
+    let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
+    burst_overview(&mut app, 0);
+    let record = app.selected();
+    let flow = json!({"state":"running","open_passes":[]});
+    app.open().unwrap();
+    let page = json!({"items":inspector_items(0, 16),"next_cursor":"next"});
+    if tab == app::TaskTab::Work {
+        respond(&mut app, json!({"record":record,"work":{"children":page}}));
+    } else {
+        respond(
+            &mut app,
+            json!({"record":record,"flow":flow,"page":{"items":[]}}),
+        );
+        app.inspector_action(app::InspectorAction::Tab(tab))
+            .unwrap();
+        respond(&mut app, json!({"record":record,"flow":flow,"page":page}));
+    }
+    app
+}
+
+#[test]
+fn inspector_last_record_reveals_continuation_without_reading() {
+    use app::TaskTab::{Decisions, Files, Flow, Log};
+    for tab in [Decisions, Files, Log, Flow] {
+        for height in [20, 24, 32] {
+            let mut app = paged_inspector(tab);
+            if tab == Files {
+                app.inspector.as_mut().unwrap().questions[15]["source"] = json!("stored");
+            }
+            for _ in 0..15 {
+                press(&mut app, KeyCode::Down);
+            }
+            let (screen, hits) = render(&mut app, 120, height);
+            assert_eq!(app.inspector.as_ref().unwrap().index, 15);
+            assert!(
+                hits.iter()
+                    .any(|(_, hit)| matches!(hit, Hit::InspectorIndex(15)))
+                    && screen.contains(app::LOAD_MORE),
+                "{tab:?} {height}\n{screen}"
+            );
+            assert!(app.requests.is_empty());
+        }
+    }
+}
+
+#[test]
+fn last_revision_reveals_continuation_without_reading() {
+    let mut app = ready();
+    app.set_view(View::File);
+    let versions = (1..=16)
+        .rev()
+        .map(|revision| json!({"revision":revision}))
+        .collect::<Vec<_>>();
+    app.loc.owner = json!({"name":"report.txt","revision":16,"show_details":true,"versions":versions,"next_cursor":"more"});
+    app.select_revision(15);
+    let screen = render(&mut app, 120, 20).0;
+    assert!(
+        screen.contains(app::LOAD_MORE) && app.requests.is_empty(),
+        "{screen}"
+    );
+}
+
+#[test]
+fn inspector_bracket_draws_first_added_on_continuing_and_last_pages() {
+    use app::TaskTab::{Decisions, Files, Flow, Log, Timeline, Work};
+    let mut failures = Vec::new();
+    for tab in [Work, Timeline, Decisions, Files, Log, Flow] {
+        let mut app = paged_inspector(tab);
+        press(&mut app, KeyCode::End);
+        let before = render(&mut app, 120, 20).0;
+        assert!(
+            list_part(&before, app::LOAD_MORE).contains('▌'),
+            "{tab:?}\n{before}"
+        );
+        second_inspector_page(&mut app, 16);
+        let (screen, hits) = render(&mut app, 120, 20);
+        let expected = if tab == Flow { 0 } else { 16 };
+        let selected = app.inspector.as_ref().unwrap().index;
+        let visible = hits.iter().any(|(rect, hit)| {
+            matches!(hit, Hit::InspectorIndex(i) if *i == expected)
+                && screen.lines().nth(rect.y as usize).unwrap().contains('▌')
+        });
+        if selected != expected || !visible {
+            failures.push((tab, selected, expected, visible));
+            continue;
+        }
+        let last = json!({"items":inspector_items(32, 16)});
+        if tab == Flow {
+            press(&mut app, KeyCode::End);
+            render(&mut app, 120, 20);
+            press(&mut app, KeyCode::Char(']'));
+            respond(&mut app, last);
+            assert_eq!(app.inspector.as_ref().unwrap().index, 0);
+            assert_eq!(first_visible(&mut app), 0);
+        } else {
+            check_last_bracket_page(&mut app, 120, 20, last);
+            assert_eq!(app.inspector.as_ref().unwrap().index, 32, "{tab:?}");
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "(tab, selected, expected, visible) {failures:?}"
+    );
+}
+
+#[test]
+fn unscrolled_flow_bracket_stays_at_start() {
+    let mut app = paged_inspector(app::TaskTab::Flow);
+    app.move_inspector(|task| task.step(5));
+    let before = render(&mut app, 80, 28).0;
+    assert!(list_part(&before, "Event 10").contains('▌'), "{before}");
+    assert_eq!(app.inspector.as_ref().unwrap().scroll, 0);
+    second_inspector_page(&mut app, 2);
+    let after = render(&mut app, 80, 28).0;
+    assert!(list_part(&after, "Event 10").contains('▌'), "{after}");
+    assert_eq!(app.inspector.as_ref().unwrap().scroll, 0, "{after}");
+    assert!(
+        after.contains("Event 17") && after.contains("Event 16"),
+        "{after}"
+    );
+}
+
+#[test]
+fn flow_bracket_preserves_first_visible_event() {
+    let mut app = paged_inspector(app::TaskTab::Flow);
+    app.move_inspector(|task| task.step(14));
+    render(&mut app, 80, 22);
+    app.move_inspector(|task| task.step(-2));
+    let first_event = |app: &mut App| {
+        let (screen, hits) = render(app, 80, 22);
+        assert!(list_part(&screen, "Event 3").contains('▌'), "{screen}");
+        assert!(app.inspector.as_ref().unwrap().scroll > 0, "{screen}");
+        let line = hits
+            .iter()
+            .find_map(|(rect, hit)| matches!(hit, Hit::InspectorIndex(_)).then_some(rect.y))
+            .unwrap();
+        (
+            line,
+            screen.lines().nth(usize::from(line)).unwrap().to_owned(),
+        )
+    };
+    let before = first_event(&mut app);
+    assert!(before.1.contains("Event "), "{before:?}");
+    second_inspector_page(&mut app, 2);
+    assert_eq!(first_event(&mut app), before);
+}
+
+#[test]
+fn work_bracket_preserves_first_visible_link_above_notes() {
+    let mut app = ready();
+    let record = app.selected();
+    let links = (0..20)
+        .map(|i| listed_link("T1", format!("L{i}"), "block", ""))
+        .collect::<Vec<_>>();
+    let notes = (0..5)
+        .map(|i| json!({"event_id":format!("N{i}"),"text":format!("Note {i}")}))
+        .collect::<Vec<_>>();
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"work":{
+            "children":{"items":inspector_items(0, 16),"next_cursor":"next"},
+            "links":{"items":links},"notes":{"items":notes}
+        }}),
+    );
+    app.move_inspector(|task| task.step(38));
+    render(&mut app, 80, 20);
+    press(&mut app, KeyCode::Up);
+    let first_link = |app: &mut App| {
+        let (screen, hits) = render(app, 80, 20);
+        let task = app.inspector.as_ref().unwrap();
+        assert!(
+            matches!(task.selected_action(), Some(app::InspectorAction::Note(row)) if row["event_id"] == "N0"),
+            "{screen}"
+        );
+        let index = hits
+            .iter()
+            .find_map(|(_, hit)| match hit {
+                Hit::InspectorIndex(i) => Some(*i),
+                _ => None,
+            })
+            .unwrap();
+        let Some(app::InspectorAction::Link(link)) = task.actions().nth(index) else {
+            panic!("{screen}")
+        };
+        link["edge"]["target"].clone()
+    };
+    let first = first_link(&mut app);
+    second_inspector_page(&mut app, 2);
+    assert_eq!(first_link(&mut app), first);
+}
+
+#[test]
+fn inspector_timeline_bracket_preserves_rendered_scroll() {
+    let (mut app, first) = inspector_timeline_bracket();
+    assert_eq!(first_visible(&mut app), first);
+}
+
+fn inspector_timeline_bracket() -> (App, usize) {
+    let (mut app, record) = selected_inspector(Some(json!({"items":[]})));
+    app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Timeline))
+        .unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"page":{"items":burst_events(0),"next_cursor":"next"}}),
+    );
+    press(&mut app, KeyCode::End);
+    let first = first_visible(&mut app);
+    press(&mut app, KeyCode::Char(']'));
+    let items = burst_events(16).into_iter().take(16).collect::<Vec<_>>();
+    respond(&mut app, json!({"items":items,"next_cursor":"more"}));
+    assert_eq!(app.inspector.as_ref().unwrap().index, 14);
+    (app, first)
+}
+
+#[test]
+fn bracket_work_wrap_keeps_selected_note_visible() {
+    let mut app = ready();
+    let record = app.selected();
+    app.open().unwrap();
+    respond(
+        &mut app,
+        json!({"record":record,"work":{
+            "children":{"items":[{"id":"A","type":"task"}],"next_cursor":"next"},
+            "notes":{"items":[{"event_id":"N","text":"Selected note"}]}
+        }}),
+    );
+    press(&mut app, KeyCode::End);
+    assert!(render(&mut app, 80, 20).0.contains("Selected note"));
+    press(&mut app, KeyCode::Char(']'));
+    let children = (1..=16)
+        .map(|i| json!({"id":format!("T{i}"),"type":"task"}))
+        .collect::<Vec<_>>();
+    respond(&mut app, json!({"items":children,"next_cursor":"more"}));
+    let (screen, hits) = render(&mut app, 80, 20);
+    let task = app.inspector.as_ref().unwrap();
+    assert!(matches!(
+        task.selected_action(),
+        Some(app::InspectorAction::Note(_))
+    ));
+    assert!(
+        hits.iter().any(|(rect, hit)| rect.height > 0
+            && matches!(hit, Hit::InspectorIndex(i) if *i == task.index)),
+        "{screen}"
+    );
+}
+
+#[test]
+fn revision_bracket_replay_keeps_first_visible_version() {
+    let mut app = revision_window(&versions(20));
+    press(&mut app, KeyCode::Up);
+    render(&mut app, 80, 16);
+    let first = app.scroll;
+    assert!(first > 0);
+    press(&mut app, KeyCode::Char(']'));
+    respond(
+        &mut app,
+        json!({"versions":versions(22),"restarted":true,"pages":2}),
+    );
+    render(&mut app, 80, 16);
+    assert_eq!(app.revision_index(), Some(19));
+    assert_eq!(app.scroll, first + 2);
+}
+
+#[test]
+fn inspector_bracket_then_resize_reveals_first_added() {
+    let mut app = work_with_subtasks_and_history(None);
+    app.move_inspector(|task| task.select(16));
+    render(&mut app, 80, 36);
+    press(&mut app, KeyCode::Char(']'));
+    respond(
+        &mut app,
+        json!({"items":[{"id":"B","title":"New child","type":"task"}]}),
+    );
+    render(&mut app, 80, 36);
+    event(&mut app, Event::Resize(80, 16), &vec![]).unwrap();
+    let screen = render(&mut app, 80, 16).0;
+    assert!(list_part(&screen, "New child").contains('▌'), "{screen}");
+}
+
+#[test]
+fn unscrolled_inspector_refresh_keeps_headings_and_first_row() {
+    use app::TaskTab::{Decisions, Files, Flow, Log, Timeline, Work};
+    check_unscrolled_inspector([Work, Decisions, Files, Log, Flow, Timeline], false);
+}
+
+#[test]
+fn unscrolled_inspector_bracket_stays_at_start_on_stale_replay() {
+    use app::TaskTab::{Decisions, Files, Log, Work};
+    check_unscrolled_inspector([Work, Decisions, Files, Log], true);
+}
+
+fn check_unscrolled_inspector(tabs: impl IntoIterator<Item = app::TaskTab>, stale: bool) {
+    use app::TaskTab::{Flow, Work};
+    let mut shifted = Vec::new();
+    for tab in tabs {
+        let mut app = paged_inspector(tab);
+        app.move_inspector(|task| task.select(1));
+        let first_row = |app: &mut App| {
+            let (screen, hits) = render(app, 80, 22);
+            hits.iter()
+                .find_map(|(rect, hit)| match hit {
+                    Hit::InspectorIndex(i) => Some((*i, rect.y)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{screen}"))
+        };
+        let before = first_row(&mut app);
+        assert_eq!(before.0, 0, "{tab:?}");
+        let task = app.inspector.as_ref().unwrap();
+        assert_eq!(task.scroll, 0);
+        let record = task.record.clone();
+        let flow = task.flow.clone();
+        let mut rows = inspector_items(0, 16);
+        let added = inspector_items(16, 1).remove(0);
+        rows.insert(if tab == Flow { rows.len() } else { 0 }, added);
+        let page = json!({"items":rows,"next_cursor":"next"});
+        if stale {
+            press(&mut app, KeyCode::Char(']'));
+            let (id, _) = app.requests.pop().unwrap();
+            app.accept(id, Err(service_failure("cursor_stale", "changed")));
+        } else {
+            page_change(&mut app, 1);
+            burst_overview(&mut app, 1);
+        }
+        let data = if tab == Work {
+            json!({"record":record,"work":{"children":page},"page":{"items":[]}})
+        } else {
+            json!({"record":record,"flow":flow,"page":page})
+        };
+        respond(&mut app, data);
+        if stale {
+            respond(&mut app, json!({"items":inspector_items(17, 1)}));
+        }
+        let after = first_row(&mut app);
+        let task = app.inspector.as_ref().unwrap();
+        assert_eq!(task.index, 2, "{tab:?} {}", task.error);
+        if task.scroll != 0 || before != after {
+            shifted.push((tab, task.scroll, before, after));
+        }
+    }
+    assert!(
+        shifted.is_empty(),
+        "(tab, scroll, before, after) {shifted:?}"
+    );
+}
+
+#[test]
+fn wrapped_revision_replay_preserves_window() {
+    let mut versions = versions(20);
+    let mut app = revision_window(&versions);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Up);
+    }
+    let first = |app: &mut App| {
+        let (_, hits) = render(app, 80, 16);
+        hits.iter()
+            .find_map(|(_, hit)| match hit {
+                Hit::Revision(i) => Some(app.loc.owner["versions"][*i]["revision"].clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let before = first(&mut app);
+    press(&mut app, KeyCode::Char(']'));
+    versions.insert(
+        0,
+        json!({"revision":21,"author":{"agent":"Long name ".repeat(12)}}),
+    );
+    respond(
+        &mut app,
+        json!({"versions":versions,"restarted":true,"pages":2}),
+    );
+    assert_eq!(app.revision_index(), Some(15));
+    assert_eq!(first(&mut app), before);
+}
+
+#[test]
+fn layered_task_file_keeps_project_file_scroll() {
+    let mut app = ready();
+    let record = burst_task(1);
+    let versions = (1..=40)
+        .rev()
+        .map(|n| json!({"revision":n}))
+        .collect::<Vec<_>>();
+    app.set_view(View::File);
+    app.loc.owner =
+        json!({"name":"report.txt","revision":40,"show_details":true,"versions":versions});
+    app.scroll = 15;
+    app.select_revision(7);
+    render(&mut app, 80, 16);
+    assert_eq!(app.scroll, 15);
+    press(&mut app, KeyCode::Char(':'));
+    respond(&mut app, json!({"items":[record]}));
+    let index = app.commands.as_ref().unwrap().labels().len() - 1;
+    app.run_command(index).unwrap();
+    respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+    app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Files))
+        .unwrap();
+    let file = json!({"name":"task.txt","task_id":"T1","task_title":"Long title ".repeat(120),"revision":40,"show_details":true,"versions":versions});
+    respond(&mut app, json!({"record":record,"page":{"items":[file]}}));
+    press(&mut app, KeyCode::Enter);
+    respond(&mut app, file);
+    app.inspector
+        .as_mut()
+        .unwrap()
+        .file
+        .as_mut()
+        .unwrap()
+        .scroll = 35;
+    let (screen, hits) = render(&mut app, 80, 16);
+    assert!(
+        hits.iter().any(|(_, hit)| matches!(hit, Hit::Revision(_))),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.inspector.is_none() && app.loc.view == View::File);
+    render(&mut app, 80, 16);
+    assert_eq!(app.scroll, 15);
+    assert_eq!(app.revision_index(), Some(7));
+}
+
+#[test]
+fn returning_to_project_file_keeps_revision_window() {
+    let mut app = ready();
+    app.set_view(View::File);
+    let versions = (1..=40)
+        .rev()
+        .map(|n| json!({"revision":n}))
+        .collect::<Vec<_>>();
+    app.loc.owner =
+        json!({"name":"report.txt","revision":40,"show_details":true,"versions":versions});
+    app.scroll = 15;
+    render(&mut app, 80, 16);
+    assert_eq!(app.scroll, 15);
+    app.activate(Command::Navigate(Navigation::Timeline))
+        .unwrap();
+    respond(&mut app, json!({"items":[]}));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.loc.view == View::File);
+    render(&mut app, 80, 16);
+    assert_eq!(app.scroll, 15);
+}
+
+#[test]
+fn inspector_scroll_after_reply_before_paint() {
+    let mut app = paged_inspector(app::TaskTab::Flow);
+    app.move_inspector(|task| task.step(14));
+    render(&mut app, 80, 16);
+    let before = app.inspector.as_ref().unwrap().scroll;
+    assert!(before > 10);
+    second_inspector_page(&mut app, 16);
+    press(&mut app, KeyCode::PageDown);
+    render(&mut app, 80, 16);
+    assert_eq!(app.inspector.as_ref().unwrap().scroll, before + 10);
+}
+
+#[test]
+fn revision_step_after_reply_before_paint() {
+    let mut app = revision_window(&versions(20));
+    app.select_revision(14);
+    render(&mut app, 80, 16);
+    let first = app.scroll;
+    assert!(first > 0);
+    press(&mut app, KeyCode::Char(']'));
+    respond(
+        &mut app,
+        json!({"versions":versions(22),"restarted":true,"pages":2}),
+    );
+    press(&mut app, KeyCode::Up);
+    render(&mut app, 80, 16);
+    assert_eq!(app.revision_index(), Some(15));
+    assert_eq!(app.scroll, first);
+}
+
+#[test]
+fn inspector_wheel_after_reply_before_paint() {
+    let mut app = paged_inspector(app::TaskTab::Flow);
+    app.move_inspector(|task| task.step(14));
+    let (_, hits) = render(&mut app, 80, 16);
+    let before = app.inspector.as_ref().unwrap().scroll;
+    assert!(before > 0);
+    second_inspector_page(&mut app, 2);
+    mouse(&mut app, &hits, Rect::default(), MouseEventKind::ScrollUp);
+    render(&mut app, 80, 16);
+    assert_eq!(app.inspector.as_ref().unwrap().scroll, before + 1);
+}
+
+#[test]
+fn file_can_continue_from_an_omitted_version_list() {
+    let mut app = ready();
+    app.set_view(View::File);
+    app.loc.owner =
+        json!({"name":"report.txt","revision":5,"show_details":true,"next_cursor":"old"});
+    press(&mut app, KeyCode::Char(']'));
+    respond(
+        &mut app,
+        json!({"versions":[{"revision":4,"source":"managed"}]}),
+    );
+    assert_eq!(app.loc.owner["versions"][0]["revision"], 4);
 }

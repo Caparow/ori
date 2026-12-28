@@ -1,83 +1,22 @@
+use super::controls::{error_block, line, refusal, render_focus_bar, render_input};
 use super::{
-    Hit, Hits, Palette, Paragraph, Rect, Role, SELECTION_BAR_WIDTH, SEPARATOR, Stylize, TaskWrite,
-    Wrap, clean, cursor_line, editor_window, range, row_within, styled,
+    Hit, Output, Palette, Paragraph, Rect, Role, SELECTION_BAR_WIDTH, SEPARATOR, Stylize,
+    TaskWrite, Wrap, clean, cursor_line, editor_window, range, row_within, styled,
 };
+use crate::presentation::kind_label;
+use crate::tui::bindings::{SAVE_MINE, USE_SAVED};
 use crate::tui::form::FormKind;
 use crate::tui::form::{FieldKind, Focus, Form};
-use crate::tui::theme::SELECTION_BAR;
-use crate::vocabulary::kind_label;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
-    style::{Modifier, Style},
-    text::{Line, Span, Text},
-    widgets::{Block, Padding},
+    text::{Line, Text},
 };
 use unicode_width::UnicodeWidthStr;
 
 const FORM_BODY_COLUMNS: u16 = 78;
 const ERROR_WRAP_COLUMNS: usize = 58;
 
-pub(super) fn line(frame: &mut Frame, area: Rect, text: &str, role: Role, p: &Palette) {
-    frame.render_widget(Paragraph::new(styled(clean(text), p.style(role))), area);
-}
-
-pub(super) fn refusal(form: &Form) -> String {
-    let action = match form.kind {
-        FormKind::Task => {
-            let task = form.task.as_ref().expect("task form");
-            let id = task.record["id"].as_str().unwrap_or("");
-            match task.write {
-                TaskWrite::Status if form.fields[0].input.value == "closed" => {
-                    format!("close {id}")
-                }
-                TaskWrite::Status => format!("change the status of {id}"),
-                TaskWrite::Edit => format!("save changes to {id}"),
-                TaskWrite::Move => format!("move {id}"),
-                TaskWrite::Archive => format!("archive {id}"),
-                TaskWrite::Restore => format!("restore {id}"),
-                TaskWrite::Add => "create the task".into(),
-                TaskWrite::Note => format!("add the note to {id}"),
-                TaskWrite::Link => format!("link {id}"),
-            }
-        }
-        FormKind::Register => format!("register {}", form.fields[0].input.value),
-        FormKind::Reopen => "reopen the decision".into(),
-        FormKind::Answer => "record the answer".into(),
-        FormKind::TimelineFilter | FormKind::TaskFilters => "apply the filters".into(),
-        FormKind::AppendLog => "append the log entry".into(),
-        FormKind::SaveCopy => "save the file copy".into(),
-    };
-    if let Some(refusal) = &form.refusal {
-        refusal.text(&action, form.show_code)
-    } else {
-        String::new()
-    }
-}
-
-pub(super) fn error_block(error: &str, p: &Palette) -> Paragraph<'static> {
-    Paragraph::new(
-        clean(error)
-            .lines()
-            .enumerate()
-            .map(|(index, line)| {
-                if index == 0 {
-                    Line::from(styled(line.to_owned(), p.style(Role::Failure)).bold())
-                } else if line == "Agents close flows over MCP or the CLI." {
-                    Line::from(styled(line.to_owned(), p.style(Role::Muted)))
-                } else if let Some(fix) = line.strip_prefix("Fix: ") {
-                    Line::from(vec![
-                        styled("Fix: ", p.style(Role::Muted)),
-                        styled(fix.to_owned(), p.style(Role::Text)),
-                    ])
-                } else {
-                    Line::from(styled(line.to_owned(), p.style(Role::Text)))
-                }
-            })
-            .collect::<Vec<_>>(),
-    )
-    .wrap(Wrap { trim: true })
-}
 pub(super) fn modal_height(form: &Form, available: u16) -> u16 {
     let fields = form
         .fields
@@ -115,24 +54,29 @@ pub(super) fn modal_height(form: &Form, available: u16) -> u16 {
     total.min(available)
 }
 
+pub(super) const MIN_ROWS: u16 = 5; // Title, spacing and focused field with its label.
+const FIELD_ROWS: u16 = 2; // Label and input.
+const SUBTITLE_ROWS: u16 = 1;
+const TYPE_ROWS: u16 = 3; // Label, task type and gap.
+
 pub(super) fn form_view(
     frame: &mut Frame,
     form: &Form,
     area: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &Palette,
     focused: bool,
 ) {
-    let area = super::workspace::below(area, 1);
+    let area = super::below(area, 1);
     let area =
-        super::workspace::columns(area, 1, area.width.saturating_sub(2).min(FORM_BODY_COLUMNS));
+        super::widgets::columns(area, 1, area.width.saturating_sub(2).min(FORM_BODY_COLUMNS));
     let title = format!(" {}", clean(&form.title));
     frame.render_widget(
         Paragraph::new(styled(title, p.style(Role::Text)).bold()),
         row_within(area, 0),
     );
     if form.is_write(TaskWrite::Status) {
-        super::task_write::status_panel(frame, form, area, hits, p, focused);
+        super::task_write::status_panel(frame, form, area, output, p, focused);
         return;
     }
     if let Some(conflict) = form.conflict() {
@@ -196,22 +140,25 @@ pub(super) fn form_view(
         let label = p.style(Role::Muted);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                styled(" ctrl-o", key),
-                styled(" save mine over it   ", label),
-                styled("ctrl-r", key),
-                styled(" use the saved version", label),
+                styled(format!(" {}", SAVE_MINE.chord()), key),
+                styled(format!(" {}   ", SAVE_MINE.label()), label),
+                styled(USE_SAVED.chord(), key),
+                styled(format!(" {}", USE_SAVED.label()), label),
             ])),
             row_within(area, end),
         );
         return;
     }
 
-    let mut top = if form.kind == FormKind::TimelineFilter && area.height < 32 {
-        1
-    } else {
-        2
-    };
-    if let Some(subtitle) = &form.subtitle {
+    let mut top =
+        if area.height < MIN_ROWS || form.kind == FormKind::TimelineFilter && area.height < 32 {
+            1
+        } else {
+            2
+        };
+    if let Some(subtitle) = &form.subtitle
+        && area.height >= top + SUBTITLE_ROWS + FIELD_ROWS
+    {
         line(
             frame,
             row_within(area, 1),
@@ -219,10 +166,11 @@ pub(super) fn form_view(
             Role::Muted,
             p,
         );
-        top += 1;
+        top += SUBTITLE_ROWS;
     }
     if let Some(task) = &form.task
         && task.write == TaskWrite::Edit
+        && area.height >= top + TYPE_ROWS + FIELD_ROWS
     {
         frame.render_widget(
             Paragraph::new(styled(" Type", p.style(Role::Muted))),
@@ -236,7 +184,7 @@ pub(super) fn form_view(
             ])),
             row_within(area, top + 1),
         );
-        top += 3;
+        top += TYPE_ROWS;
     }
 
     if form.blocked()
@@ -246,14 +194,14 @@ pub(super) fn form_view(
             "Archive is not available yet:\n{}",
             task.blockers.join("\n")
         );
-        let body = super::workspace::below(area, top);
+        let body = super::below(area, top);
         frame.render_widget(
             error_block(&message, p),
-            super::workspace::columns(body, 1, body.width.saturating_sub(2)),
+            super::widgets::columns(body, 1, body.width.saturating_sub(2)),
         );
         return;
     }
-    fields(frame, form, area, hits, p, top, focused);
+    fields(frame, form, area, output, p, top, focused);
 }
 
 pub(super) const ANSWER_ROWS: u16 = 4;
@@ -262,7 +210,7 @@ pub(super) fn fields(
     frame: &mut Frame,
     form: &Form,
     area: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &Palette,
     mut top: u16,
     focused: bool,
@@ -270,18 +218,27 @@ pub(super) fn fields(
     let error = refusal(form);
     let error_widget = error_block(&error, p);
     let inset = area.width.saturating_sub(2);
-    let written_answer = form.kind == FormKind::Answer && form.plain_enter_newline();
-    let minimum = if written_answer { ANSWER_ROWS } else { 2 };
+    let written_answer =
+        form.kind == FormKind::Answer && form.fields.first().is_some_and(|f| f.multiline());
+    let minimum = if written_answer {
+        ANSWER_ROWS
+    } else {
+        FIELD_ROWS
+    };
+    let mut optional = area.height.saturating_sub(top + minimum);
     let error_height = if error.is_empty() {
         0
     } else {
-        (error_widget.line_count(inset) as u16).min(area.height.saturating_sub(top + minimum))
+        super::grant(&mut optional, error_widget.line_count(inset) as u16)
     };
-    let extra = match form.task.as_ref().map(|task| task.write) {
-        Some(TaskWrite::Move | TaskWrite::Archive) => 6,
-        Some(TaskWrite::Link) => 2,
-        _ => 0,
-    };
+    let extra = super::grant(
+        &mut optional,
+        match form.task.as_ref().map(|task| task.write) {
+            Some(TaskWrite::Move | TaskWrite::Archive) => 6,
+            Some(TaskWrite::Link) => 2,
+            _ => 0,
+        },
+    );
     let bottom = area.bottom().saturating_sub(error_height + extra);
     let count = form
         .fields
@@ -306,7 +263,7 @@ pub(super) fn fields(
         for (i, field) in form.fields[..toggles].iter().enumerate() {
             let row = row_within(area, top + i as u16 / 2);
             let cell =
-                super::workspace::columns(row, (i as u16 % 2) * (row.width / 2), row.width / 2);
+                super::widgets::columns(row, (i as u16 % 2) * (row.width / 2), row.width / 2);
             let mark = if field.input.value == "On" { "x" } else { " " };
             line(
                 frame,
@@ -318,7 +275,7 @@ pub(super) fn fields(
             if focused && focused_index == i {
                 render_focus_bar(frame, cell, p);
             }
-            hits.push((cell, Hit::Field(i)));
+            output.targets.push((cell, Hit::Field(i)));
         }
         top += grid_rows + 1;
         toggles
@@ -333,23 +290,49 @@ pub(super) fn fields(
     } else {
         2
     };
-    let field_height = if written_answer {
+    let field_height = if written_answer && available >= ANSWER_ROWS {
         count as u16
     } else {
         (available.saturating_sub(u16::from(!compact)) / (2 + gap)).max(1)
     };
     let mut y = area.y + top;
-    let visible = range(
+    let mut visible = range(
         focused_index.saturating_sub(skip),
         count - skip,
         field_height,
     );
     let hidden = visible.end + skip < count && available >= 4;
+    let input_rows = |index: usize| {
+        let field = &form.fields[index];
+        if field.key == "desc"
+            || (form.focus == Focus::Field(index) || written_answer) && field.multiline()
+        {
+            multiline_rows
+        } else {
+            1
+        }
+    };
+    let fields_bottom = bottom - u16::from(hidden);
+    if form.is_write(TaskWrite::Edit) {
+        let mut room = available - u16::from(hidden);
+        for index in (visible.start..visible.end).rev() {
+            let height = if form.fields[index].kind == FieldKind::Disclosure {
+                1
+            } else {
+                1 + input_rows(index)
+            };
+            if height > room && index < focused_index {
+                visible.start = index + 1;
+                break;
+            }
+            room = room.saturating_sub(height + gap);
+        }
+    }
     for index in visible {
         let index = index + skip;
         let field = &form.fields[index];
         let focus = form.focus == Focus::Field(index);
-        if y >= bottom {
+        if y >= fields_bottom {
             break;
         }
         let row = row_within(area, y - area.y);
@@ -395,7 +378,7 @@ pub(super) fn fields(
             if focused && focus {
                 render_focus_bar(frame, input, p);
             }
-            hits.push((row, Hit::ToggleMore));
+            output.targets.push((row, Hit::ToggleMore));
             y += 1;
             continue;
         }
@@ -404,7 +387,7 @@ pub(super) fn fields(
             Paragraph::new(styled(label.clone(), p.style(Role::Muted))),
             row,
         );
-        if let Some(hint) = field.hint {
+        if let Some(hint) = field.hint.as_deref() {
             let width = hint.width() as u16;
             let right = area.width.min(FORM_BODY_COLUMNS);
             if right > width + label.width() as u16 + 3 {
@@ -417,13 +400,7 @@ pub(super) fn fields(
                 );
             }
         }
-        let input_height = if field.key == "desc" || (focus || written_answer) && field.multiline()
-        {
-            multiline_rows
-        } else {
-            1
-        };
-        let input_height = input_height.min(bottom.saturating_sub(y + 1));
+        let input_height = input_rows(index).min(fields_bottom.saturating_sub(y + 1));
         if input_height == 0 {
             break;
         }
@@ -434,10 +411,13 @@ pub(super) fn fields(
             input_height,
         );
         let cursor_style = p.style(Role::Accent);
+        if focus && field.multiline() {
+            output.outcome.wrap_width = Some(input.width.saturating_sub(SELECTION_BAR_WIDTH + 1));
+        }
         let mut scroll = 0;
         let value = if field.kind == FieldKind::Choice {
             let display = form.field_display(field);
-            let display = super::tree::middle(
+            let display = super::widgets::middle(
                 &display,
                 input.width.saturating_sub(SELECTION_BAR_WIDTH + 4),
             );
@@ -447,37 +427,32 @@ pub(super) fn fields(
                 styled(" ›", cursor_style),
             ]))
         } else if focus && input_height > 1 {
-            let left = clean(&field.input.value[..field.input.cursor]);
-            let right = clean(&field.input.value[field.input.cursor..]);
-            // Wrapping can move the whole word containing the cursor to the next line.
-            let width = input.width.saturating_sub(SELECTION_BAR_WIDTH);
-            let mut prefix = format!("{left}▏");
-            let mut room = usize::from(width.saturating_sub(1));
-            for part in Span::raw(right.as_str()).styled_graphemes(Style::default()) {
-                if part.symbol.trim().is_empty() || part.symbol.width() > room {
-                    break;
-                }
-                room -= part.symbol.width();
-                prefix.push_str(part.symbol);
-            }
-            scroll = Paragraph::new(prefix)
-                .wrap(Wrap { trim: false })
-                .line_count(width)
+            let value = &field.input.value;
+            let cursor = field.input.cursor;
+            let lines = crate::tui::form::visual_lines(
+                value,
+                output.outcome.wrap_width.unwrap_or(form.wrap_width),
+            );
+            let active = lines.partition_point(|line| line.start <= cursor) - 1;
+            scroll = (active + 1)
                 .saturating_sub(usize::from(input_height))
                 .min(usize::from(u16::MAX)) as u16;
-            let mut before = left.rsplit('\n');
-            let mut after = right.split('\n');
-            let cursor = cursor_line(
-                before.next().expect("line before cursor").into(),
-                after.next().expect("line after cursor").into(),
-                cursor_style,
-            );
+            let slice = |range| clean(&value[range]).replace('\t', " ");
             Text::from(
-                before
-                    .rev()
-                    .map(|line| Line::raw(line.to_owned()))
-                    .chain([cursor])
-                    .chain(after.map(|line| Line::raw(line.to_owned())))
+                lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, line)| {
+                        if i == active {
+                            cursor_line(
+                                slice(line.start..cursor),
+                                slice(cursor..line.end),
+                                cursor_style,
+                            )
+                        } else {
+                            Line::raw(slice(line))
+                        }
+                    })
                     .collect::<Vec<_>>(),
             )
         } else if focus {
@@ -491,7 +466,7 @@ pub(super) fn fields(
             input,
             value,
             scroll,
-            input_height > 1,
+            input_height > 1 && !focus,
             if field.kind == FieldKind::Choice {
                 &choice
             } else {
@@ -501,7 +476,7 @@ pub(super) fn fields(
         if focused && focus {
             render_focus_bar(frame, row_within(area, y - area.y + 1), p);
         }
-        hits.push((
+        output.targets.push((
             Rect::new(area.x, y, input.width + 1, input_height + 1),
             Hit::Field(index),
         ));
@@ -526,7 +501,7 @@ pub(super) fn fields(
         );
         match task.write {
             TaskWrite::Move => {
-                let count = task.branch.len().max(1);
+                let count = task.branch_tasks();
                 if task.projects.iter().any(|(project, _)| {
                     project == &form.fields[0].input.value
                         && *project != form.reload_scope()["project"]
@@ -546,43 +521,68 @@ pub(super) fn fields(
                 let first = u16::from(form.fields[0].input.value != form.reload_scope()["project"]);
                 if form.choosing_parent() {
                     let selected = task.parent_index;
-                    let start = selected.saturating_sub(3);
-                    let remaining = form.parent_matches().count().saturating_sub(start + 4);
-                    if remaining > 0 {
+                    const PARENT_ROWS: u16 = 4;
+                    let page = task.picker.page(selected, form.parent_matches().count());
+                    let visible = super::widgets::picker_window(
+                        &page,
+                        task.picker.viewport.anchor(selected),
+                        PARENT_ROWS.min(tail.height.saturating_sub(first)),
+                    );
+                    let start = visible.start;
+                    let remaining = page.loaded.saturating_sub(visible.end);
+                    let selection = crate::tui::theme::DrawContext::new(p, focused);
+                    if page.more() && visible.contains(&page.loaded) {
+                        let cell = row_within(tail, first + (page.loaded - start) as u16);
+                        super::widgets::more_row(
+                            frame,
+                            cell,
+                            1,
+                            (page.label(), selected == page.loaded, Hit::MoreParents),
+                            output,
+                            &selection,
+                        );
+                    }
+                    if task.picker.first_page_pending() && !page.more() && page.loaded == 0 {
+                        line(frame, row_within(tail, first), " Loading…", Role::Accent, p);
+                    }
+                    if let Some(error) = &task.picker.error {
                         line(
                             frame,
-                            row_within(tail, first + 4),
+                            row_within(tail, first + PARENT_ROWS),
+                            error,
+                            Role::Failure,
+                            p,
+                        );
+                    } else if remaining > 0 {
+                        line(
+                            frame,
+                            row_within(tail, first + PARENT_ROWS),
                             &format!(" ↓ {remaining} more"),
                             Role::Muted,
                             p,
                         );
                     }
-                    for (index, row) in form.parent_matches().enumerate().skip(start).take(4) {
+                    for (index, row) in form
+                        .parent_matches()
+                        .enumerate()
+                        .skip(start)
+                        .take(visible.len())
+                    {
                         let id = row["id"].as_str().expect("parent ID");
                         let cell = row_within(tail, first + (index - start) as u16);
                         line(
                             frame,
                             cell,
-                            &format!(
-                                "{}{id} {}",
-                                if index == selected {
-                                    SELECTION_BAR
-                                } else {
-                                    " "
-                                },
-                                row["title"].as_str().unwrap_or("")
-                            ),
-                            if index == selected {
-                                Role::Accent
-                            } else {
-                                Role::Muted
-                            },
+                            &format!(" {id} {}", row["title"].as_str().unwrap_or("")),
+                            Role::Muted,
                             p,
                         );
+                        selection.select(frame.buffer_mut(), cell, index == selected);
                         if !cell.is_empty() {
-                            hits.push((cell, Hit::MoveParent(id.into())));
+                            output.targets.push((cell, Hit::MoveParent(id.into())));
                         }
                     }
+                    output.outcome.parent = Some(start);
                 }
             }
             TaskWrite::Archive => {
@@ -590,7 +590,7 @@ pub(super) fn fields(
                     Paragraph::new("No passes in progress and no open flows in this branch.")
                         .style(p.style(Role::Muted))
                         .wrap(Wrap { trim: true }),
-                    super::workspace::columns(tail, 1, tail.width.saturating_sub(2)),
+                    super::widgets::columns(tail, 1, tail.width.saturating_sub(2)),
                 );
             }
             TaskWrite::Link => {
@@ -609,6 +609,9 @@ pub(super) fn fields(
                     Role::Muted,
                     p,
                 );
+                if let Some(error) = &task.picker.error {
+                    line(frame, row_within(tail, 1), error, Role::Failure, p);
+                }
             }
             _ => {}
         }
@@ -622,38 +625,5 @@ pub(super) fn fields(
         if focused && form.focus == Focus::Refusal {
             render_focus_bar(frame, row_within(area, top - area.y), p);
         }
-    }
-}
-
-pub(super) fn render_input<'a>(
-    frame: &mut Frame,
-    area: Rect,
-    value: impl Into<Text<'a>>,
-    scroll: u16,
-    multiline: bool,
-    p: &Palette,
-) {
-    let widget = Paragraph::new(value)
-        .block(Block::new().padding(Padding::left(SELECTION_BAR_WIDTH)))
-        .style(p.input());
-    let widget = if multiline {
-        widget.wrap(Wrap { trim: false }).scroll((scroll, 0))
-    } else {
-        widget
-    };
-    frame.render_widget(widget, area);
-}
-
-pub(super) fn render_focus_bar(frame: &mut Frame, area: Rect, p: &Palette) {
-    if !area.is_empty() {
-        frame.render_widget(
-            Paragraph::new(styled(
-                SELECTION_BAR,
-                p.style(Role::Canvas)
-                    .patch(p.style(Role::Accent))
-                    .remove_modifier(Modifier::UNDERLINED),
-            )),
-            Rect::new(area.x, area.y, SELECTION_BAR_WIDTH, 1),
-        );
     }
 }

@@ -1,5 +1,5 @@
-use super::{App, DetailRead, Form, Mode, Pending, Query, View, owner_id};
-use crate::tui::form::{link_peer, link_text};
+use super::{App, DetailRead, Form, Mode, PageAction, PageRequest, Pending, Query, View, owner_id};
+use crate::tui::model::TaskTab;
 use crate::{operations::into_arguments, tui::service::TaskList};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -12,42 +12,8 @@ pub(in crate::tui) enum WorkSection {
     History,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TaskTab {
-    Work,
-    Decisions,
-    Files,
-    Log,
-    Flow,
-    Timeline,
-}
-
-impl TaskTab {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Work => "Work",
-            Self::Decisions => "Decisions",
-            Self::Files => "Files",
-            Self::Log => "Log",
-            Self::Flow => "Flow",
-            Self::Timeline => "Timeline",
-        }
-    }
-
-    pub(in crate::tui) fn list(self) -> TaskList {
-        match self {
-            Self::Work => TaskList::OpenDecisions,
-            Self::Decisions => TaskList::Decisions,
-            Self::Files => TaskList::Files,
-            Self::Log => TaskList::Log,
-            Self::Flow => TaskList::FlowEvents,
-            Self::Timeline => TaskList::Timeline,
-        }
-    }
-}
-
 #[derive(Clone)]
-pub(crate) enum InspectorAction {
+pub(in crate::tui) enum InspectorAction {
     Tab(TaskTab),
     Artifact(Value),
     Decision(Value),
@@ -57,23 +23,29 @@ pub(crate) enum InspectorAction {
     Link(Value),
     History(Value),
     Event(Value),
-    OlderNotes,
+    Note(Value),
     More(TaskList, Value),
 }
 
 impl InspectorAction {
+    fn opens(&self, record: &Value) -> bool {
+        match self {
+            Self::History(_) => false,
+            Self::Event(entry) => owner_id(entry) != owner_id(record),
+            _ => true,
+        }
+    }
+
     fn identity(&self) -> Value {
         match self {
             Self::Artifact(row) => json!(["file", row["task_id"], row["name"]]),
             Self::Decision(row) => json!(["decision", row["id"]]),
             Self::History(row) | Self::Event(row) => json!(["event", row["event_id"], row["id"]]),
             Self::OpenPeer(peer) => json!(["peer", peer["id"]]),
-            Self::Link(row) => {
-                json!(["link", row["source"], row["target"], row["relation"]])
-            }
+            Self::Link(row) => super::link_identity(row),
             Self::Tab(tab) => json!(["tab", format!("{tab:?}")]),
             Self::More(list, _) => json!(["more", format!("{list:?}")]),
-            Self::OlderNotes => json!("older notes"),
+            Self::Note(note) => json!(["note", note["event_id"]]),
             _ => unreachable!("action belongs to a key or tab"),
         }
     }
@@ -85,17 +57,33 @@ pub(in crate::tui) enum InspectorDetail {
 }
 
 pub(in crate::tui) struct TaskFile {
+    pub position: super::RevisionPosition,
     pub row: Value,
     pub details: bool,
     pub scroll: u16,
 }
 
-pub(crate) struct Inspector {
+#[derive(PartialEq, Eq)]
+pub(super) enum TaskRead {
+    Background,
+    Cancelled,
+    Requested,
+    Restarted,
+}
+
+pub(super) type SectionPage = PageRequest<SectionTarget>;
+
+#[derive(Clone, Copy)]
+pub(super) struct SectionTarget {
+    pub list: TaskList,
+    pub restarted: bool,
+}
+
+pub(in crate::tui) struct Inspector {
     pub(super) id: super::InspectorId,
     pub(super) read_epoch: u64,
-    pub(super) read: super::TaskRead,
-    pub scroll_row: Option<(usize, isize)>,
-    pub restore_scroll: bool,
+    pub(super) read: TaskRead,
+    pub anchor: super::ColumnAnchor,
     pub file: Option<TaskFile>,
     pub event_detail: Option<InspectorDetail>,
     pub detail_scroll: u16,
@@ -106,34 +94,20 @@ pub(crate) struct Inspector {
     pub work: Value,
 
     pub questions: Vec<Value>,
+    pub(super) active_pages: usize,
     pub next: Value,
-    pub(super) requested_page: Option<(TaskList, bool)>,
+    pub(super) requested: Option<SectionPage>,
     pub index: usize,
-    pub work_selected: bool,
     pub scroll: u16,
     pub reveal: bool,
     pub loaded: bool,
     pub error: String,
-    pub(super) failed_detail: Option<DetailRead>,
-    pub show_older_notes: bool,
+    pub(super) failed_detail: Option<(DetailRead, String)>,
+    pub(super) failed_page: Option<SectionPage>,
     pub timeline_details: bool,
-    pub timeline_viewport: super::TimelineViewport,
-    viewport: super::ListViewport,
+    pub timeline_viewport: super::TextViewport,
+    pub viewport: super::ListViewport,
     pub missing_selection: Option<Value>,
-}
-
-pub(crate) struct Entry {
-    pub text: String,
-    pub action: Option<InspectorAction>,
-}
-
-impl Entry {
-    fn row(text: impl Into<String>, action: InspectorAction) -> Self {
-        Self {
-            text: text.into(),
-            action: Some(action),
-        }
-    }
 }
 
 pub(in crate::tui) fn list(value: &Value) -> &[Value] {
@@ -144,65 +118,75 @@ pub(in crate::tui) fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("")
 }
 
-fn age(row: &Value, field: &str, now: jiff::Timestamp) -> String {
-    crate::tui::time::relative(text(&row[field]), now)
-}
-
 impl Inspector {
-    fn clear_error(&mut self) {
+    fn clear_page_error(&mut self) {
         self.error.clear();
+        self.failed_page = None;
+    }
+
+    pub(super) fn finish_detail(&mut self) {
         self.failed_detail = None;
     }
 
-    pub(super) fn validate_refresh(&self, data: &Value) -> Result<()> {
-        if !self.loaded {
-            return Ok(());
+    pub(in crate::tui) fn awaiting_retry(&self) -> bool {
+        self.read == TaskRead::Cancelled
+    }
+
+    pub(in crate::tui) fn visible_error(&self, app: &App) -> Option<String> {
+        if !app.shows_read_errors() {
+            return None;
         }
-        ensure!(data["page"].is_object(), "Missing task page");
-        ensure!(
-            !self.flow.is_object() || data["flow"].is_object(),
-            "Missing task flow"
-        );
-        for path in [
-            "/title",
-            "/status",
-            "/counts/decisions",
-            "/counts/artifacts",
-            "/counts/logs",
-            "/branch_counts/decisions",
-            "/branch_counts/open_decisions",
-            "/branch_counts/artifacts",
-        ] {
-            if self.record.pointer(path).is_some_and(|v| !v.is_null()) {
-                let value = data["record"].pointer(path).context("Missing task field")?;
-                ensure!(
-                    if path.starts_with("/counts/") || path.starts_with("/branch_counts/") {
-                        value.is_u64()
-                    } else {
-                        value.is_string()
-                    },
-                    "Invalid task field {path}"
-                );
-            }
+        let detail = self
+            .failed_detail
+            .as_ref()
+            .filter(|_| !matches!(app.pending, Some(Pending::Detail(_))))
+            .map(|(_, message)| message.as_str());
+        let page = (!self.error.is_empty()
+            && !self
+                .failed_page
+                .is_some_and(|page| app.task_page_list() == Some(page.target.list)))
+        .then_some(self.error.as_str());
+        match (detail, page) {
+            (Some(detail), Some(page)) => Some(format!("{detail} {page}")),
+            (Some(message), None) | (None, Some(message)) => Some(message.into()),
+            (None, None) => None,
         }
-        if self.tab == TaskTab::Work {
-            for key in ["history", "links", "children"] {
-                ensure!(
-                    !self.work[key].is_object() || data["work"][key].is_object(),
-                    "Missing task {key}"
-                );
-            }
+    }
+
+    fn scroll_identity(&self) -> Option<Value> {
+        if self.scroll == 0 {
+            return None;
         }
-        Ok(())
+        self.anchor.row.and_then(|(index, _)| {
+            self.actions()
+                .nth(index)
+                .filter(|action| !matches!(action, InspectorAction::More(..)))
+                .map(|action| action.identity())
+        })
     }
 
     pub(super) fn apply_read(&mut self, mut data: Value, follow: bool) {
-        let first = self.scroll_row.and_then(|(index, offset)| {
-            self.actions()
-                .nth(index)
-                .map(|action| (action.identity(), offset))
+        let request = self.requested.take();
+        let first = self.scroll_identity();
+        let advancing = request.filter(|page| page.action.select_added).and_then(|page| {
+            let list = page.target.list;
+            if !matches!(self.selected_action(), Some(InspectorAction::More(target, _)) if target == list) {
+                return None;
+            }
+            self.action_sections()
+                .into_iter()
+                .enumerate()
+                .find_map(|(index, section)| {
+                    let InspectorAction::More(target, _) = section.last()? else {
+                        return None;
+                    };
+                    (*target == list).then(|| {
+                        let ids = section.iter().map(InspectorAction::identity);
+                        (self.tab, index, ids.collect::<Vec<_>>())
+                    })
+                })
         });
-        let selected = if follow {
+        let mut selected = if follow || advancing.is_some() {
             None
         } else {
             self.missing_selection
@@ -212,9 +196,6 @@ impl Inspector {
         self.record = data["record"].take();
         self.flow = data["flow"].take();
         self.loaded = true;
-        if !self.tabs().contains(&self.tab) {
-            self.tab = TaskTab::Work;
-        }
         if self.tab == TaskTab::Work {
             self.viewport.refresh(
                 list(&self.work["history"]["events"]),
@@ -225,6 +206,7 @@ impl Inspector {
             self.work["links"] = data["work"]["links"].take();
         }
         let mut page = data["page"].take();
+        self.active_pages = Self::page_count(&page);
         if self.tab != TaskTab::Work {
             self.viewport
                 .refresh(&self.questions, list(&page[self.tab.list().rows()]));
@@ -234,51 +216,74 @@ impl Inspector {
             .map(std::mem::take)
             .unwrap_or_default();
         self.next = page["next_cursor"].take();
-        self.clear_error();
-        if self.tab == TaskTab::Files {
-            self.questions
-                .sort_by_key(|row| (row["source"] != "stored", !row["url"].is_string()));
+        if self.failed_page.is_none_or(|page| {
+            request.is_some_and(|read| read.target.list == page.target.list)
+                || self.work_page_entry(page.target.list).is_none()
+        }) {
+            self.clear_page_error();
         }
-        self.restore_selection(selected);
-        self.scroll_row = first.and_then(|(key, offset)| {
-            self.actions()
-                .position(|action| action.identity() == key)
-                .map(|index| (index, offset))
-        });
-        self.restore_scroll = self.scroll_row.is_some() && !follow;
+        if let Some((tab, index, previous)) = advancing
+            && self.tab == tab
+        {
+            let sections = self.action_sections();
+            let section = &sections[index];
+            selected = super::first_added(previous, section.iter().map(InspectorAction::identity))
+                .map(|i| &section[i])
+                .or_else(|| {
+                    section
+                        .last()
+                        .filter(|action| matches!(action, InspectorAction::More(_, _)))
+                })
+                .map(InspectorAction::identity);
+        }
+        self.restore_position(selected, first, follow);
+        self.reveal |= request.is_some();
     }
 
-    pub(super) fn apply_page(&mut self, list: TaskList, mut page: Value) {
+    pub(super) fn page_count(page: &Value) -> usize {
+        page["pages"].as_u64().unwrap_or(1) as usize
+    }
+
+    pub(super) fn apply_page(&mut self, mut page: Value) {
+        let Some(request) = self.requested.take() else {
+            return;
+        };
+        let first = self.scroll_identity();
+        let list = request.target.list;
         let selected = self.selected_action().and_then(|action| {
-            (!matches!(action, InspectorAction::More(_, _))).then(|| action.identity())
+            (!(request.action.select_added
+                && matches!(action, InspectorAction::More(target, _) if target == list)))
+            .then(|| action.identity())
         });
         let rows = page[list.rows()].as_array_mut().expect("task page rows");
         if self.tab.list() == list {
+            if self.tab == TaskTab::Flow && selected.is_none() && !rows.is_empty() {
+                self.index = 0;
+            }
             self.questions.append(rows);
+            self.active_pages += 1;
             self.next = page["next_cursor"].take();
         } else {
-            let current = &mut self.work[match list {
-                TaskList::Children => "children",
-                TaskList::Links => "links",
-                TaskList::History => "history",
-                _ => unreachable!("work list"),
-            }];
+            let current = &mut self.work[list.work_key()];
+            current["pages"] = (Self::page_count(current) + 1).into();
             current[list.rows()]
                 .as_array_mut()
                 .expect("work page rows")
                 .append(rows);
             current["next_cursor"] = page["next_cursor"].take();
         }
-        self.clear_error();
-        if self.tab == TaskTab::Files {
-            self.questions
-                .sort_by_key(|row| (row["source"] != "stored", !row["url"].is_string()));
+        if self.failed_page.is_none_or(|page| page.target.list == list) {
+            self.clear_page_error();
         }
-        self.restore_selection(selected);
         self.reveal = true;
+        self.restore_position(selected, first, false);
     }
 
-    fn restore_selection(&mut self, selected: Option<Value>) {
+    fn restore_position(&mut self, selected: Option<Value>, first: Option<Value>, follow: bool) {
+        let index = first
+            .filter(|_| !follow)
+            .and_then(|key| self.actions().position(|action| action.identity() == key));
+        self.anchor.remap(index);
         let restored = selected.as_ref().and_then(|identity| {
             self.actions()
                 .position(|action| action.identity() == *identity)
@@ -292,15 +297,31 @@ impl Inspector {
             .min(self.actions().count().saturating_sub(1));
     }
 
+    pub(super) fn change_tab(&mut self, tab: TaskTab) {
+        self.tab = tab;
+        self.requested = None;
+        self.clear_page_error();
+        self.finish_detail();
+        self.file = None;
+        self.event_detail = None;
+        self.viewport = super::ListViewport::default();
+        self.missing_selection = None;
+        self.timeline_details = false;
+        self.scroll = 0;
+        self.anchor = Default::default();
+        self.loaded = false;
+        self.questions.clear();
+        self.active_pages = 0;
+        self.next = Value::Null;
+    }
+
     pub fn tabs(&self) -> Vec<TaskTab> {
         use TaskTab::*;
         let mut tabs = vec![Work, Decisions, Files];
-        if self.record["parent"].is_null() {
+        if Log.for_record(&self.record, &self.flow) == Log {
             tabs.push(Log);
         }
-        if self.flow["state"]
-            .as_str()
-            .is_some_and(|state| state != "absent")
+        if self.flow["state"].is_string() && Flow.for_record(&self.record, &self.flow) == Flow
             || self.tab == Flow && !self.loaded
         {
             tabs.push(Flow);
@@ -318,23 +339,13 @@ impl Inspector {
         }
     }
 
-    pub fn tab_label(&self, tab: TaskTab) -> String {
-        match self.tab_count(tab) {
-            Some(count) => format!("{} {count}", tab.label()),
-            None => tab.label().into(),
-        }
-    }
-
     pub fn budget_root(&self) -> Option<&str> {
         let root = self.record["root"]["id"].as_str()?;
         (!self.flow["budget"].is_null() && self.record["id"] != root).then_some(root)
     }
 
     pub fn can_append_log(&self) -> bool {
-        self.loaded
-            && self.record["parent"].is_null()
-            && self.record["historical"] != true
-            && self.record["archived"] != true
+        self.loaded && self.record["parent"].is_null() && self.record["archived"] != true
     }
 
     pub fn selected_file(&self) -> Option<Value> {
@@ -344,25 +355,16 @@ impl Inspector {
         }
     }
 
-    pub fn older_notes_entry(&self) -> Option<Entry> {
-        let older = list(&self.record["notes"])
-            .len()
-            .checked_sub(super::RECENT_NOTES)?;
-        if older == 0 {
-            return None;
+    pub fn open_decisions(&self) -> u64 {
+        if !self.loaded {
+            return 0;
         }
-        let label = if self.show_older_notes {
-            "Hide older notes".into()
-        } else {
-            format!(
-                "c add note · {}",
-                crate::vocabulary::counted(older as u64, "older note")
-            )
-        };
-        Some(Entry::row(label, InspectorAction::OlderNotes))
+        self.record["branch_counts"]["open_decisions"]
+            .as_u64()
+            .expect("branch decision count")
     }
 
-    pub fn work_sections(&self, now: jiff::Timestamp) -> [(WorkSection, Vec<Entry>); 5] {
+    pub fn work_sections(&self) -> [(WorkSection, Vec<InspectorAction>); 5] {
         let children = list(&self.work["children"]["items"]);
         let mut mentioned = std::collections::HashSet::new();
         let mut subtasks = children
@@ -370,71 +372,35 @@ impl Inspector {
             .filter(|row| row["type"] != "decision")
             .map(|row| {
                 mentioned.insert(text(&row["id"]));
-                Entry::row(
-                    format!("{}   {}", super::task_label(row), text(&row["title"])),
-                    InspectorAction::OpenPeer(row.clone()),
-                )
+                InspectorAction::OpenPeer(row.clone())
             })
             .collect::<Vec<_>>();
-        let decisions = self
+        let mut open = self
             .questions
             .iter()
             .filter(|row| row["resolution"] != "answered" && !mentioned.contains(text(&row["id"])))
-            .collect::<Vec<_>>();
-        let mut open = decisions
-            .iter()
             .take(3)
-            .map(|row| {
-                let who = if row["parent"] != self.record["id"] {
-                    format!(
-                        " for {}",
-                        row["parent_title"].as_str().unwrap_or(text(&row["parent"]))
-                    )
-                } else {
-                    String::new()
-                };
-                Entry::row(
-                    format!(
-                        "{}
-{}{who}, {}",
-                        text(&row["title"]),
-                        super::task_label(row),
-                        age(row, "created_at", now)
-                    ),
-                    InspectorAction::Decision((*row).clone()),
-                )
-            })
+            .cloned()
+            .map(InspectorAction::Decision)
             .collect::<Vec<_>>();
-        if decisions.len() > 3 || !self.next.is_null() {
-            let remaining = decisions.len().saturating_sub(3);
-            let message = if self.next.is_null() {
-                format!("{remaining} more in Decisions")
-            } else {
-                "More in Decisions".into()
-            };
-            open.push(Entry::row(
-                message,
-                InspectorAction::Tab(TaskTab::Decisions),
-            ));
+        if self.open_decisions() > open.len() as u64 {
+            open.push(InspectorAction::Tab(TaskTab::Decisions));
         }
+        let mut notes = list(&self.work["notes"]["items"])
+            .iter()
+            .cloned()
+            .map(InspectorAction::Note)
+            .collect::<Vec<_>>();
+        notes.extend(self.work_page_entry(TaskList::Notes));
         let mut links = list(&self.work["links"]["items"])
             .iter()
-            .map(|edge| {
-                Entry::row(
-                    format!(
-                        "{} {}",
-                        link_text(edge, &self.record["id"]),
-                        text(&edge["title"])
-                    )
-                    .trim_end()
-                    .to_owned(),
-                    InspectorAction::Link(edge.clone()),
-                )
-            })
+            .cloned()
+            .map(InspectorAction::Link)
             .collect::<Vec<_>>();
         let mut history = list(&self.work["history"]["events"])
             .iter()
-            .map(|event| Entry::row("", InspectorAction::History(event.clone())))
+            .cloned()
+            .map(InspectorAction::History)
             .collect::<Vec<_>>();
         for (entries, list) in [
             (&mut subtasks, TaskList::Children),
@@ -447,128 +413,60 @@ impl Inspector {
             (WorkSection::OpenDecisions, open),
             (WorkSection::Subtasks, subtasks),
             (WorkSection::Links, links),
-            (
-                WorkSection::Notes,
-                self.older_notes_entry().into_iter().collect(),
-            ),
+            (WorkSection::Notes, notes),
             (WorkSection::History, history),
         ]
     }
 
-    pub fn entries(&self, now: jiff::Timestamp) -> Vec<Entry> {
-        let mut entries: Vec<Entry> = match self.tab {
-            TaskTab::Work => {
-                return self
-                    .work_sections(now)
-                    .into_iter()
-                    .flat_map(|(_, rows)| rows)
-                    .collect();
-            }
-            TaskTab::Flow => self
-                .questions
-                .iter()
-                .rev()
-                .map(|event| Entry::row("", InspectorAction::History(event.clone())))
-                .collect(),
-            tab => self
-                .questions
-                .iter()
-                .map(|row| match tab {
-                    TaskTab::Decisions => Entry::row(
-                        format!(
-                            "{}   {}   {}",
-                            super::task_label(row),
-                            text(&row["title"]),
-                            if row["resolution"] == "answered" {
-                                "Answered"
-                            } else {
-                                "Open"
-                            }
-                        ),
-                        InspectorAction::Decision(row.clone()),
-                    ),
-                    TaskTab::Files => {
-                        Entry::row(text(&row["name"]), InspectorAction::Artifact(row.clone()))
-                    }
-                    TaskTab::Log => Entry::row(
-                        format!(
-                            "{}  {}
-{}",
-                            age(row, "recorded_at", now),
-                            super::author_label(&row["author"]),
-                            text(&row["text"])
-                        ),
-                        InspectorAction::History(row.clone()),
-                    ),
-                    TaskTab::Timeline => Entry::row("", InspectorAction::Event(row.clone())),
-                    _ => unreachable!(),
-                })
-                .collect(),
+    fn work_page_entry(&self, list: TaskList) -> Option<InspectorAction> {
+        let cursor = if list == self.tab.list() {
+            &self.next
+        } else {
+            self.work.get(list.work_key())?.get("next_cursor")?
         };
-        if self.tab != TaskTab::Timeline {
-            entries.extend(self.page_entry());
-        }
-        entries
+        (!cursor.is_null()).then(|| InspectorAction::More(list, cursor.clone()))
     }
 
-    fn work_page_entry(&self, list: TaskList) -> Option<Entry> {
-        let label = match list {
-            TaskList::History => "Older history",
-            TaskList::Links => "More links",
-            TaskList::Children => "More subtasks",
-            _ => unreachable!("work page"),
-        };
-        let cursor = self
-            .work
-            .pointer(list.page_path().trim_start_matches("/work"))?
-            .get("next_cursor")?;
-        (!cursor.is_null()).then(|| Entry::row(label, InspectorAction::More(list, cursor.clone())))
+    pub fn page_entry(&self) -> Option<InspectorAction> {
+        if self.tab != TaskTab::Work {
+            return self.work_page_entry(self.tab.list());
+        }
+        let actions = self.actions().collect::<Vec<_>>();
+        let at = self.index.min(actions.len());
+        actions[at..]
+            .iter()
+            .chain(&actions[..at])
+            .find(|action| matches!(action, InspectorAction::More(..)))
+            .cloned()
     }
 
-    pub fn page_entry(&self) -> Option<Entry> {
-        if self.tab == TaskTab::Work {
-            return [TaskList::History, TaskList::Links, TaskList::Children]
-                .into_iter()
-                .find_map(|list| self.work_page_entry(list));
-        }
-        if self.next.is_null() {
-            return None;
-        }
-        let label = match self.tab {
-            TaskTab::Decisions => "More decisions",
-            TaskTab::Files => "More files",
-            TaskTab::Log => "Older entries",
-            TaskTab::Flow => "Older events",
-            TaskTab::Timeline => "Older events",
-            TaskTab::Work => return None,
-        };
-        Some(Entry::row(
-            label,
-            InspectorAction::More(self.tab.list(), self.next.clone()),
-        ))
-    }
-
-    pub(super) fn restart_page(&mut self, list: TaskList) {
-        self.requested_page = Some((list, true));
-        if list == self.tab.list() {
-            self.next = Value::Null;
-        } else if let Some(page) = self
-            .work
-            .pointer_mut(list.page_path().trim_start_matches("/work"))
-        {
-            page["next_cursor"] = Value::Null;
+    pub(super) fn restart_page(&mut self) {
+        if let Some(request) = &mut self.requested {
+            request.target.restarted = true;
         }
     }
 
     pub(super) fn selected_list_row(&self) -> Option<(TaskList, &[Value], usize)> {
         let action = self.selected_action()?;
         let (list, rows, entry) = match action {
+            InspectorAction::Note(entry) => {
+                (TaskList::Notes, list(&self.work["notes"]["items"]), entry)
+            }
+            InspectorAction::OpenPeer(entry) => (
+                TaskList::Children,
+                list(&self.work["children"]["items"]),
+                entry,
+            ),
+            InspectorAction::Link(entry) => {
+                (TaskList::Links, list(&self.work["links"]["items"]), entry)
+            }
             InspectorAction::History(entry) if self.tab == TaskTab::Work => (
                 TaskList::History,
                 list(&self.work["history"]["events"]),
                 entry,
             ),
             InspectorAction::History(entry)
+            | InspectorAction::Artifact(entry)
             | InspectorAction::Event(entry)
             | InspectorAction::Decision(entry) => {
                 (self.tab.list(), self.questions.as_slice(), entry)
@@ -579,7 +477,7 @@ impl Inspector {
         Some((list, rows, index))
     }
 
-    pub fn list_marker(&mut self, first: usize) -> Option<String> {
+    pub fn list_first(&self, first: usize) -> Option<usize> {
         let first = if self.tab == TaskTab::Work {
             let offset = self
                 .actions()
@@ -588,20 +486,61 @@ impl Inspector {
         } else {
             first
         };
-        self.viewport.marker(first)
+        Some(first)
     }
 
     pub fn selected_action(&self) -> Option<InspectorAction> {
-        if self.tab == TaskTab::Work && !self.work_selected {
-            return None;
-        }
         self.actions().nth(self.index)
     }
 
+    /// Whether Enter on the selected row leads anywhere: log and history rows, and events of
+    /// the shown task itself, only have details.
+    pub fn selected_opens(&self) -> bool {
+        self.selected_action()
+            .is_some_and(|action| action.opens(&self.record))
+    }
+
     pub fn actions(&self) -> impl Iterator<Item = InspectorAction> + use<> {
-        let now = jiff::Timestamp::UNIX_EPOCH;
-        let entries = self.entries(now);
-        entries.into_iter().filter_map(|entry| entry.action)
+        let mut actions = match self.tab {
+            TaskTab::Work => self
+                .work_sections()
+                .into_iter()
+                .flat_map(|(_, rows)| rows)
+                .collect::<Vec<_>>(),
+            TaskTab::Flow => self
+                .questions
+                .iter()
+                .rev()
+                .cloned()
+                .map(InspectorAction::History)
+                .collect(),
+            tab => self
+                .questions
+                .iter()
+                .cloned()
+                .map(|row| match tab {
+                    TaskTab::Decisions => InspectorAction::Decision(row),
+                    TaskTab::Files => InspectorAction::Artifact(row),
+                    TaskTab::Log => InspectorAction::History(row),
+                    TaskTab::Timeline => InspectorAction::Event(row),
+                    _ => unreachable!(),
+                })
+                .collect(),
+        };
+        if self.tab != TaskTab::Work {
+            actions.extend(self.work_page_entry(self.tab.list()));
+        }
+        actions.into_iter()
+    }
+
+    pub(super) fn action_sections(&self) -> Vec<Vec<InspectorAction>> {
+        if self.tab != TaskTab::Work {
+            return vec![self.actions().collect()];
+        }
+        self.work_sections()
+            .into_iter()
+            .map(|(_, entries)| entries)
+            .collect()
     }
 
     pub fn navigation_index(&self, delta: isize) -> usize {
@@ -611,33 +550,53 @@ impl Inspector {
             .min(count.saturating_sub(1))
     }
 
-    pub fn step(&mut self, delta: isize) {
-        if self.tab == TaskTab::Work && !self.work_selected && self.actions().next().is_some() {
-            self.work_selected = true;
-            self.index = self.navigation_index(isize::MIN);
-            self.reveal = true;
-            return;
+    pub fn select(&mut self, index: usize) {
+        if index != self.index {
+            self.timeline_details = false;
         }
+        self.missing_selection = None;
+        self.index = index;
+    }
+
+    pub fn step(&mut self, delta: isize) {
         let next = self.navigation_index(delta);
         if next == self.index && delta != 0 {
             self.scroll = self.scroll.saturating_add_signed(delta.signum() as i16);
             self.reveal = false;
         } else {
-            self.missing_selection = None;
-            self.index = next;
-            self.timeline_details = false;
+            self.select(next);
             self.reveal = true;
         }
     }
 }
 
 impl App {
+    pub(in crate::tui) fn scroll_file(&mut self, delta: isize) {
+        self.file_position.anchor.cancel_restore();
+        self.scroll = crate::tui::picker::scroll_delta(self.scroll, delta);
+    }
+
+    pub(in crate::tui) fn move_inspector(&mut self, movement: impl FnOnce(&mut Inspector)) {
+        let task = self.inspector.as_mut().expect("task layer");
+        let previous = task.index;
+        if let Some(file) = &mut task.file {
+            file.position.anchor.cancel_restore();
+        } else if task.event_detail.is_none() {
+            task.anchor.cancel_restore();
+        }
+        movement(task);
+        if previous != task.index {
+            if let Some(request) = &mut task.requested {
+                request.action.select_added = false;
+            }
+            PageAction::cancel(task.failed_page.as_mut().map(|p| &mut p.action));
+        }
+    }
+
     pub(super) fn open_file(&mut self, row: Value) -> Result<()> {
         let mut args = self.file_arguments(&row)?;
         args.insert("versions".into(), true.into());
-        if let Some(task) = &mut self.inspector {
-            task.clear_error();
-        }
+        args.insert("limit".into(), crate::tui::service::REVISION_LIMIT.into());
         self.request(
             Pending::Detail(DetailRead::File(row)),
             Query::FileDetails(args),
@@ -645,6 +604,91 @@ impl App {
         Ok(())
     }
 
+    pub(in crate::tui) fn revision_label(&self) -> &'static str {
+        crate::tui::picker::ListPage::continuation_label(matches!(
+            self.pending,
+            Some(Pending::Versions(_))
+        ))
+    }
+    fn revision_file(&self) -> Option<(&Value, bool)> {
+        match self.top_layer() {
+            super::Layer::Task => {
+                let file = self.inspector.as_ref()?.file.as_ref()?;
+                Some((&file.row, file.details))
+            }
+            super::Layer::Detail if self.loc.view == View::File => {
+                Some((&self.loc.owner, self.loc.owner["show_details"] == true))
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::tui) fn revisions(&self) -> Option<&Value> {
+        let (row, details) = self.revision_file()?;
+        (details && (!list(&row["versions"]).is_empty() || !row["next_cursor"].is_null()))
+            .then_some(row)
+    }
+
+    pub(super) fn revision_position(&self) -> &super::RevisionPosition {
+        self.inspector
+            .as_ref()
+            .and_then(|t| t.file.as_ref())
+            .map_or(&self.file_position, |f| &f.position)
+    }
+
+    pub(super) fn revision_position_mut(&mut self) -> &mut super::RevisionPosition {
+        self.inspector
+            .as_mut()
+            .and_then(|t| t.file.as_mut())
+            .map_or(&mut self.file_position, |f| &mut f.position)
+    }
+
+    pub(in crate::tui) fn revision_index(&self) -> Option<usize> {
+        self.revision_position().selected
+    }
+
+    pub(in crate::tui) fn select_revision(&mut self, index: usize) {
+        if self.revision_index() != Some(index)
+            && let Some(Pending::Versions(action)) = &mut self.pending
+        {
+            PageAction::cancel(Some(action));
+        }
+        let position = self.revision_position_mut();
+        position.anchor.cancel_restore();
+        position.selected = Some(index);
+    }
+
+    pub(in crate::tui) fn retry_versions(&self) -> bool {
+        self.revision_position().error.is_some() && self.revision_file().is_some() && !self.busy()
+    }
+
+    pub(in crate::tui) fn more_versions(&mut self) -> Result<()> {
+        let Some((row, _)) = self.revision_file() else {
+            return Ok(());
+        };
+        if self.busy() || row["next_cursor"].is_null() {
+            return Ok(());
+        }
+        let mut args = self.file_arguments(row)?;
+        if row["from_search"] == true {
+            args.remove("revision");
+        }
+        args.insert("versions".into(), true.into());
+        args.insert("limit".into(), crate::tui::service::REVISION_LIMIT.into());
+        args.insert("cursor".into(), row["next_cursor"].clone());
+        let pages = row["version_pages"].as_u64().unwrap_or(1) as usize;
+        self.request(
+            Pending::Versions(PageAction {
+                select_added: self.load_more_focused(),
+            }),
+            Query::Continue {
+                name: "artifact_show",
+                args,
+                pages,
+            },
+        );
+        Ok(())
+    }
     fn file_arguments(&self, row: &Value) -> Result<serde_json::Map<String, Value>> {
         let project = self
             .inspector
@@ -661,18 +705,20 @@ impl App {
         Ok(args)
     }
 
-    pub(in crate::tui) fn save_file(&mut self) -> Result<()> {
-        let row = if let Some(task) = &self.inspector {
+    pub(in crate::tui) fn selected_file(&self) -> Option<Value> {
+        if let Some(task) = &self.inspector {
             task.file
                 .as_ref()
                 .map(|file| file.row.clone())
                 .or_else(|| task.selected_file())
         } else if self.loc.view == super::View::ProjectFiles {
-            Some(self.selected())
+            self.selected_record().cloned()
         } else {
-            Some(self.loc.owner.clone())
+            (self.loc.view == View::File).then(|| self.loc.owner.clone())
         }
-        .context("Choose a file first")?;
+    }
+    pub(in crate::tui) fn save_file(&mut self) -> Result<()> {
+        let row = self.selected_file().context("Choose a file first")?;
         ensure!(row["source"] == "stored", "Choose a stored file");
         let args = self.file_arguments(&row)?;
         let mut form = Form::local(
@@ -691,20 +737,27 @@ impl App {
     }
 
     pub(in crate::tui) fn open_task_owner(&mut self) -> Result<()> {
-        let target = if let Some(task) = &self.inspector {
-            if let Some(file) = &task.file {
-                file.row["task_id"]
-                    .as_str()
-                    .map(|id| (task.project.clone(), id.to_owned(), TaskTab::Work))
-            } else {
-                task.budget_root()
-                    .map(|root| (task.project.clone(), root.to_owned(), TaskTab::Flow))
-            }
-        } else {
-            self.loc.owner["task_id"]
+        let target = if let Some(file) = self.selected_file() {
+            file["task_id"]
                 .as_str()
-                .zip(self.loc.project.clone())
+                .zip(
+                    self.inspector
+                        .as_ref()
+                        .map(|task| task.project.clone())
+                        .or_else(|| self.item_project(&file)),
+                )
                 .map(|(id, project)| (project, id.to_owned(), TaskTab::Work))
+        } else if let Some(task) = &self.inspector {
+            task.budget_root()
+                .map(|root| (task.project.clone(), root.to_owned(), TaskTab::Flow))
+        } else if matches!(self.loc.view, super::View::AllFlows(_)) {
+            let row = self.selected();
+            row["budget_root"]
+                .as_str()
+                .zip(self.item_project(&row))
+                .map(|(root, project)| (project, root.to_owned(), TaskTab::Flow))
+        } else {
+            None
         };
         if let Some((project, id, tab)) = target {
             self.inspect_tab(json!({"project":project,"id":id}), tab)?;
@@ -713,13 +766,36 @@ impl App {
     }
 
     pub(super) fn open_history(&mut self, entry: Value) {
-        let task = self.inspector.as_mut().expect("task layer");
-        task.clear_error();
-        let owner = into_arguments(json!({"project":task.project,"task":owner_id(&task.record)}));
-        self.request(
-            Pending::Detail(DetailRead::History(entry.clone())),
-            Query::History { owner, entry },
-        );
+        let timeline = self
+            .inspector
+            .as_ref()
+            .map_or(self.loc.view == View::Timeline, |task| {
+                task.tab == TaskTab::Timeline
+            });
+        let project = entry["project"]
+            .as_str()
+            .or_else(|| self.inspector.as_ref().map(|task| task.project.as_str()))
+            .or(self.loc.project.as_deref())
+            .expect("event project");
+        let mut owner = into_arguments(json!({"project":project}));
+        let id = if entry["truncated"] == true {
+            &entry["task_id"]
+        } else {
+            owner_id(
+                self.inspector
+                    .as_ref()
+                    .map_or(&self.loc.owner, |task| &task.record),
+            )
+        };
+        if id.is_string() {
+            owner.insert("task".into(), id.clone());
+        }
+        let read = if timeline {
+            DetailRead::Timeline(entry.clone())
+        } else {
+            DetailRead::History(entry.clone())
+        };
+        self.request(Pending::Detail(read), Query::History { owner, entry });
     }
 
     pub(in crate::tui) fn task_details(&mut self) -> Result<()> {
@@ -733,11 +809,16 @@ impl App {
         }
         task.detail_scroll = 0;
         match task.selected_action() {
+            Some(InspectorAction::Event(entry)) if entry["truncated"] == true => {
+                self.open_history(entry)
+            }
             Some(InspectorAction::Event(_)) => {
                 task.timeline_viewport = Default::default();
                 task.timeline_details = !task.timeline_details;
             }
-            Some(InspectorAction::History(entry)) if task.tab == TaskTab::Work => {
+            Some(InspectorAction::History(entry))
+                if task.tab == TaskTab::Work || entry["truncated"] == true =>
+            {
                 self.open_history(entry);
             }
             Some(InspectorAction::History(event)) => {
@@ -789,11 +870,9 @@ impl App {
         self.inspector = Some(Inspector {
             id,
             read_epoch: 0,
-            read: super::TaskRead::Requested,
-            scroll_row: None,
-            restore_scroll: false,
+            read: TaskRead::Requested,
+            anchor: Default::default(),
             file: None,
-            show_older_notes: false,
             timeline_details: false,
             timeline_viewport: Default::default(),
             viewport: super::ListViewport::default(),
@@ -807,41 +886,47 @@ impl App {
             tab,
             record,
             questions: vec![],
+            active_pages: 0,
             next: Value::Null,
-            requested_page: None,
+            requested: None,
             index: 0,
-            work_selected: true,
             scroll: 0,
             reveal: false,
             loaded: false,
             error: String::new(),
             failed_detail: None,
+            failed_page: None,
         });
         self.set_layer(super::Layer::Task, true);
         self.queue_inspector();
         Ok(())
     }
-    fn cancel_task_read(&mut self) {
+    pub(super) fn cancel_task_read(&mut self) {
         if matches!(
             self.pending,
-            Some(Pending::InspectMore(_) | Pending::Detail(_))
+            Some(Pending::InspectMore(_) | Pending::Detail(_) | Pending::Versions(_))
         ) {
-            self.discard_pending();
+            if matches!(self.pending, Some(Pending::InspectMore(_)))
+                && let Some(task) = &mut self.inspector
+            {
+                task.requested = None;
+            }
+            self.pending = None;
+            self.generation += 1;
         }
     }
 
     pub(super) fn reload_inspector(&mut self) {
         let i = self.inspector.as_mut().expect("open task");
-        i.clear_error();
         i.read_epoch += 1;
         self.queue_inspector();
     }
     pub(super) fn inspector_written(&mut self, data: Value) {
         self.set_mode(Mode::Browse);
-        self.invalidate_lists();
+        self.mark_trees_dirty();
         let Some(i) = &mut self.inspector else { return };
         if data["status"].is_string() && data["id"] == *super::owner_id(&i.record) {
-            self.tree.update(&data);
+            self.tree.update(&i.project, &data);
             for key in [
                 "title",
                 "status",
@@ -859,7 +944,11 @@ impl App {
         let Some(_) = self.inspector.take() else {
             return;
         };
-        if !self.pending.as_ref().is_some_and(Pending::is_tree) {
+        if !self.pending.as_mut().is_some_and(|read| {
+            read.is_tree()
+                || matches!(read, Pending::Page(_))
+                || matches!(read, Pending::Replace(_)) && !self.paging.requested.is_empty()
+        }) {
             self.discard_pending();
         }
         self.set_mode(Mode::Browse);
@@ -881,16 +970,14 @@ impl App {
             return Ok(());
         }
         self.cancel_prepare();
-        let refreshing = self.inspector.as_ref().is_some_and(|task| {
-            self.pending_overview(Some(&task.project))
-                || self.refresh.tasks.contains(&task.id)
-                || self
-                    .refresh
-                    .inspector
-                    .as_ref()
-                    .is_some_and(|r| r.inspector == task.id)
+        let queued = self.inspector.as_ref().is_some_and(|task| {
+            self.pending_overview(Some(&task.project)) || self.refresh.tasks.contains(&task.id)
         });
+        let reading = self.task_page_pending();
         let i = self.inspector.as_mut().context("Open a task first")?;
+        if !action.opens(&i.record) {
+            return Ok(());
+        }
         let project = i.project.clone();
         let scope = json!({"project":project,"task":*super::owner_id(&i.record)});
         match action {
@@ -899,22 +986,8 @@ impl App {
             }
             InspectorAction::Tab(tab) => {
                 if i.tab != tab && i.tabs().contains(&tab) {
-                    i.file = None;
-                    i.event_detail = None;
-                    i.tab = tab;
-                    i.viewport = super::ListViewport::default();
-                    i.missing_selection = None;
-                    i.requested_page = None;
-                    i.show_older_notes = false;
-                    i.timeline_details = false;
+                    i.change_tab(tab);
                     i.index = 0;
-                    i.work_selected = true;
-                    i.scroll = 0;
-                    i.scroll_row = None;
-                    i.restore_scroll = false;
-                    i.loaded = false;
-                    i.questions.clear();
-                    i.next = Value::Null;
                     self.cancel_task_read();
                     self.reload_inspector();
                 }
@@ -924,13 +997,10 @@ impl App {
             }
             InspectorAction::AppendLog => {
                 ensure!(i.can_append_log(), "Open Log on an active top-level task");
-                self.set_mode(Mode::form(Form::append_log(into_arguments(scope))));
+                self.append_log()?;
             }
-            InspectorAction::History(_) => {}
-            InspectorAction::Event(entry) => {
-                if owner_id(&entry) != owner_id(&i.record) {
-                    self.inspect_tab(entry, TaskTab::Timeline)?;
-                }
+            InspectorAction::History(entry) | InspectorAction::Event(entry) => {
+                self.inspect_tab(entry, TaskTab::Timeline)?;
             }
             InspectorAction::BrowseTimeline(logs) => {
                 let task = if logs && !i.record["parent"].is_null() {
@@ -945,28 +1015,45 @@ impl App {
                 if logs {
                     filters["groups"] = json!(["logs"]);
                 }
-                self.inspector = None;
-                self.set_layer(super::Layer::Task, false);
                 self.location(View::Timeline, Some(project), filters);
             }
             InspectorAction::Link(edge) => {
-                let peer = link_peer(&edge, &i.record["id"]).clone();
+                let peer = edge["peer"]["id"].clone();
                 self.start_inspector(json!({"project":project,"id":peer}))?;
             }
-            InspectorAction::OlderNotes => {
-                i.show_older_notes = !i.show_older_notes;
+            InspectorAction::Note(note) => {
+                if note["truncated"] == true {
+                    self.open_history(note);
+                } else {
+                    i.event_detail = Some(InspectorDetail::History(note));
+                }
             }
             InspectorAction::More(list, cursor) => {
-                if matches!(self.pending, Some(Pending::InspectMore(pending)) if pending == list) {
+                if reading {
                     return Ok(());
                 }
-                if refreshing || i.requested_page.is_some() {
-                    i.requested_page.get_or_insert((list, false));
+                let select_added = matches!(i.selected_action(), Some(InspectorAction::More(..)));
+                let page = PageRequest {
+                    target: SectionTarget {
+                        list,
+                        restarted: false,
+                    },
+                    action: PageAction { select_added },
+                };
+                i.requested = Some(page);
+                if queued
+                    || self
+                        .refresh
+                        .inspector
+                        .as_ref()
+                        .is_some_and(|r| r.inspector == i.id)
+                {
                     return Ok(());
                 }
                 i.read_epoch += 1;
+                let id = i.id;
                 self.request(
-                    Pending::InspectMore(list),
+                    Pending::InspectMore(id),
                     Query::TaskPage {
                         project,
                         id: scope["task"].clone(),

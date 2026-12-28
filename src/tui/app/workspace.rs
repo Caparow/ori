@@ -1,14 +1,13 @@
-use super::{
-    App, Layer, Pending, ProjectSegment, REGISTER_ROW_FIELD, View, list_identity, owner_id,
-};
+use super::{App, Layer, ProjectSegment, REGISTER_ROW_FIELD, View, list_identity, owner_id};
 use crate::operations::into_arguments;
-use crate::tui::{Command, Navigation};
+use crate::tui::command::{Command, Navigation};
+use crate::tui::model::FlowSegment;
 use crate::tui::{
     form::{Field, Form},
     service::{Query, Reply},
 };
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 pub(in crate::tui) const TASK_SEGMENTS: [(&str, super::TaskFilter, Command); 3] = [
     (
@@ -27,49 +26,6 @@ pub(in crate::tui) const TASK_SEGMENTS: [(&str, super::TaskFilter, Command); 3] 
         Command::Navigate(Navigation::Tasks(super::TaskFilter::Archived)),
     ),
 ];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::tui) enum FlowSegment {
-    Active,
-    Waiting,
-    Running,
-    Paused,
-    Closed,
-    All,
-}
-
-impl FlowSegment {
-    pub const ALL: [Self; 6] = [
-        Self::Active,
-        Self::Waiting,
-        Self::Running,
-        Self::Paused,
-        Self::Closed,
-        Self::All,
-    ];
-
-    pub fn matches(self, row: &Value) -> bool {
-        match self {
-            Self::Active => crate::tui::service::is_active_flow(row),
-            Self::Waiting => row["state"] == "waiting",
-            Self::Running => row["state"] == "running",
-            Self::Paused => row["state"] == "paused",
-            Self::Closed => row["state"] == "closed",
-            Self::All => true,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Active => "Active",
-            Self::Waiting => "Waiting",
-            Self::Running => "Running",
-            Self::Paused => "Paused",
-            Self::Closed => "Closed",
-            Self::All => "All",
-        }
-    }
-}
 
 const FILTER_OPTIONS: &[(&str, &str, &[&str])] = &[
     (
@@ -220,14 +176,15 @@ impl TaskFilters {
             args[key] = if key == "root" {
                 true.into()
             } else {
-                crate::vocabulary::filter_value(key, value).into()
+                crate::presentation::filter_value(key, value).into()
             };
         }
         if !self.tags.is_empty() {
             args["tag"] = json!(self.tags);
         }
         if self.root.is_none()
-            && (!self.tags.is_empty()
+            && (!self.text.trim().is_empty()
+                || !self.tags.is_empty()
                 || self.kind.is_some()
                 || self.status.is_some()
                 || self.flow_state.is_some())
@@ -238,7 +195,7 @@ impl TaskFilters {
     }
 }
 
-type TaskKey = (String, String);
+pub(super) type TaskKey = (String, String);
 
 #[derive(PartialEq, Eq)]
 struct PreviewKey {
@@ -254,14 +211,17 @@ struct PreviewKey {
 pub(in crate::tui) struct WorkspacePages {
     tasks: Vec<Value>,
     collapsed: HashSet<TaskKey>,
+    filtered_collapsed: HashSet<TaskKey>,
+    filters: TaskFilters,
     pub project_status: Option<Value>,
+    project_failure: Option<(String, String)>,
     project_request: Option<(u64, String, Option<std::time::Instant>)>,
     selection_request: Option<(u64, PreviewKey, Option<std::time::Instant>)>,
     pub selection: Value,
 }
 
 impl WorkspacePages {
-    pub(super) fn invalidate_selection(&mut self) {
+    pub(super) fn clear_selection(&mut self) {
         self.selection_request = None;
         self.selection = Value::Null;
     }
@@ -276,16 +236,56 @@ impl App {
     }
 
     pub fn project_badge(&self, project: &str) -> u64 {
-        let Some(data) = &self.overview else { return 0 };
-        let Some(counts) = data.projects().iter().find(|row| row["project"] == project) else {
-            return 0;
-        };
-        if counts["error"].is_object() {
-            return 0;
+        self.project_count(project, "attention")
+    }
+
+    /// The attention and open-decision counts of the current scope.
+    pub fn scope_counts(&self) -> (u64, u64) {
+        match (&self.loc.project, &self.overview) {
+            (Some(path), _) => (self.project_badge(path), self.project_open_decisions(path)),
+            (None, Some(data)) => (data.badge(), data.open_decisions()),
+            (None, None) => (0, 0),
         }
-        counts["attention"]
-            .as_u64()
-            .expect("project attention count")
+    }
+
+    pub fn project_open_decisions(&self, project: &str) -> u64 {
+        self.project_count(project, "open_decisions")
+    }
+
+    fn project_summaries(&self) -> &[Value] {
+        self.overview
+            .as_ref()
+            .map_or(&[], |overview| overview.projects())
+    }
+
+    pub fn failed_projects(&self) -> impl Iterator<Item = &str> {
+        self.project_summaries()
+            .iter()
+            .filter(|row| row["error"].is_object())
+            .map(|row| row["project"].as_str().expect("project path"))
+    }
+
+    fn summary_count(row: Option<&Value>, field: &str) -> u64 {
+        row.filter(|row| !row["error"].is_object())
+            .map_or(0, |row| row[field].as_u64().expect("project count"))
+    }
+
+    pub fn project_count(&self, project: &str, field: &str) -> u64 {
+        let row = self
+            .project_summaries()
+            .iter()
+            .find(|row| row["project"] == project);
+        Self::summary_count(row, field)
+    }
+
+    pub fn project_counts(&self, field: &'static str) -> impl Fn(&str) -> u64 + '_ {
+        let rows = self.project_summaries();
+        let mut summaries = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let path = row["project"].as_str().expect("project path");
+            summaries.entry(path).or_insert(row);
+        }
+        move |project| Self::summary_count(summaries.get(project).copied(), field)
     }
 
     pub fn project_tab(&self) -> Option<usize> {
@@ -309,16 +309,15 @@ impl App {
 
     pub fn empty_project(&self) -> bool {
         self.project_status().is_some_and(|status| {
-            status["counts"]["all_tasks"] == 0 && status["counts"]["archived_tasks"] == 0
+            let counts = &status["counts"];
+            counts["all_tasks"] == 0 && counts["archived_tasks"] == 0 && counts["artifacts"] == 0
         })
     }
 
     pub fn show_flow_segment(&mut self, index: usize) {
-        self.pages.invalidate_selection();
-        self.loc.view = View::AllFlows(FlowSegment::ALL[index]);
+        self.set_view(View::AllFlows(FlowSegment::ALL[index]));
         self.loc.index = 0;
-        self.rows.clear();
-        self.workspace_overview_rows();
+        self.load(false);
     }
 
     pub fn filters_active(&self) -> bool {
@@ -378,50 +377,56 @@ impl App {
             self.filter_tree(filters);
             return;
         }
-        self.loc.owner = filters.to_owner();
-        self.loc.index = 0;
+        self.set_filter(filters.to_owner());
         self.load(false);
     }
 
-    pub(super) fn query_workspace_tasks(&mut self, view: super::TaskFilter, pending: Pending) {
-        let mut args = TaskFilters::from_owner(&self.loc.owner).arguments();
-        args["all"] = true.into();
-        args["limit"] = 100.into();
-        args["view"] = json!(view);
-        self.request(pending, Query::WorkspaceTasks(into_arguments(args)));
-    }
-
-    pub(super) fn workspace_task_rows(&mut self, items: Vec<Value>) {
+    pub(super) fn workspace_task_rows(&mut self, items: Vec<Value>, append: bool) {
+        let filters = TaskFilters::from_owner(&self.loc.owner);
+        if filters != self.pages.filters {
+            self.pages.filtered_collapsed.clear();
+            self.pages.filters = filters;
+        }
         if self.pages.selection["error"].is_string() {
             self.pages.selection_request = None;
         }
-        self.pages.tasks = items;
+        if append {
+            self.pages.tasks.extend(items);
+        } else {
+            self.pages.tasks = items;
+        }
         self.render_workspace_tree();
     }
 
+    pub fn loaded_tasks(&self, project: &str) -> usize {
+        self.pages
+            .tasks
+            .iter()
+            .filter(|row| row["project"] == project && row["context"] != true)
+            .count()
+    }
+
     fn render_workspace_tree(&mut self) {
-        let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
-        for row in &self.pages.tasks {
-            groups
-                .entry(row["project"].as_str().expect("workspace task project"))
-                .or_default()
-                .push(row);
-        }
         let mut rows = Vec::new();
-        let mut groups = groups.into_iter().collect::<Vec<_>>();
-        groups.sort_by_key(|(project, _)| {
-            self.projects
-                .iter()
-                .position(|tab| tab == project)
-                .unwrap_or(usize::MAX)
-        });
-        for (_, group) in groups {
-            rows.extend(flatten(group, &self.pages.collapsed));
+        let collapsed = if self.pages.filters.is_active() {
+            &self.pages.filtered_collapsed
+        } else {
+            &self.pages.collapsed
+        };
+        for group in self
+            .pages
+            .tasks
+            .chunk_by(|a, b| a["project"] == b["project"])
+        {
+            rows.extend(flatten(group.iter().collect(), collapsed));
+        }
+        if !self.rows.is_empty() {
+            self.viewport.remap(&self.rows, &rows);
         }
         self.rows = rows;
     }
 
-    pub fn workspace_fold(&mut self, right: bool) {
+    pub fn fold_loaded_tree(&mut self, right: bool) {
         let selected = self.selected();
         let (Some(project), Some(id)) = (selected["project"].as_str(), selected["id"].as_str())
         else {
@@ -431,10 +436,22 @@ impl App {
         if selected["expanded"] == true && right {
             self.loc.index += 1;
         } else if selected["expanded"] == true || right && selected["visible_children"] == true {
-            if right {
-                self.pages.collapsed.remove(&key);
+            let project_tree = matches!(self.loc.view, View::Tree(_));
+            let collapsed = if project_tree {
+                &mut self.tree.collapsed
+            } else if self.pages.filters.is_active() {
+                &mut self.pages.filtered_collapsed
             } else {
-                self.pages.collapsed.insert(key);
+                &mut self.pages.collapsed
+            };
+            if right {
+                collapsed.remove(&key);
+            } else {
+                collapsed.insert(key);
+            }
+            if project_tree {
+                self.render_tree(Some(&selected["id"]));
+                return;
             }
             let identity = list_identity(&selected);
             self.render_workspace_tree();
@@ -460,33 +477,8 @@ impl App {
             return false;
         };
         match self.loc.view {
-            View::AllFlows(segment) => {
-                self.rows = overview
-                    .flows
-                    .iter()
-                    .filter(|row| self.in_scope(row) && segment.matches(row))
-                    .cloned()
-                    .collect();
-                self.rows.sort_by(|a, b| {
-                    let order = |row: &Value| {
-                        FlowSegment::ALL
-                            .iter()
-                            .skip(1)
-                            .position(|segment| segment.matches(row))
-                            .expect("flow state")
-                    };
-                    let since = |row: &Value| {
-                        row["since"]
-                            .as_str()
-                            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                    };
-                    order(a)
-                        .cmp(&order(b))
-                        .then_with(|| since(b).cmp(&since(a)))
-                });
-                self.status = format!("{} shown, all loaded", self.rows.len());
-            }
             View::Projects(_) => {
+                let old = std::mem::take(&mut self.rows);
                 self.rows = overview
                     .projects()
                     .iter()
@@ -494,31 +486,37 @@ impl App {
                         self.loc.view == View::Projects(ProjectSegment::Registered)
                             || row["error"].is_object()
                             || row["open_tasks"].as_u64().expect("project open tasks") > 0
-                            || overview.flows.iter().any(|flow| {
-                                flow["project"] == row["project"]
-                                    && crate::tui::service::is_active_flow(flow)
-                            })
+                            || FlowSegment::Active.count(row) > 0
                     })
                     .cloned()
                     .collect();
+                let mut ranks = HashMap::with_capacity(self.projects.len());
+                for (index, path) in self.projects.iter().enumerate() {
+                    ranks.entry(path.as_str()).or_insert(index);
+                }
                 self.rows.sort_by_key(|row| {
-                    self.projects
-                        .iter()
-                        .position(|tab| row["project"] == *tab)
-                        .unwrap_or(usize::MAX)
+                    let path = row["project"].as_str().expect("project path");
+                    ranks.get(path).copied().unwrap_or(usize::MAX)
                 });
-                self.status = if self.loc.view == View::Projects(ProjectSegment::Registered) {
-                    format!("{} registered", self.rows.len())
-                } else {
-                    format!("{} with open work", self.rows.len())
-                };
+                let counts = &overview.status["counts"];
                 if self.loc.view == View::Projects(ProjectSegment::Registered) {
+                    self.status = format!(
+                        "{} registered",
+                        counts["projects"].as_u64().expect("registered projects")
+                    );
                     self.rows
                         .push(json!({REGISTER_ROW_FIELD: true, "name": REGISTER_ROW_FIELD}));
+                } else {
+                    self.status = format!(
+                        "{} with open work",
+                        counts["active_projects"].as_u64().expect("active projects")
+                    );
                 }
+                self.viewport.remap(&old, &self.rows);
             }
             _ => return false,
         }
+        let selected = self.paging.missing_selection.take().unwrap_or(selected);
         self.loc.index = self
             .rows
             .iter()
@@ -529,11 +527,10 @@ impl App {
                 index.min(self.rows.len().saturating_sub(1 + action_rows))
             })
             .min(self.rows.len().saturating_sub(1));
-        self.error = false;
         true
     }
 
-    fn preview_key(&self) -> Option<PreviewKey> {
+    fn preview_key(&self) -> Option<(PreviewKey, &Value)> {
         if !matches!(
             self.loc.view,
             View::Tree(_)
@@ -545,24 +542,34 @@ impl App {
         ) {
             return None;
         }
-        let row = self.rows.get(self.loc.index)?;
-        Some(PreviewKey {
+        let row = self.selected_record()?;
+        let key = PreviewKey {
             scope: self.loc.project.clone(),
             view: self.loc.view.clone(),
             project: self.item_project(row)?,
             task: owner_id(row).as_str()?.to_owned(),
             revision: row["revision"].clone(),
             file: row["name"].clone(),
-        })
+        };
+        Some((key, row))
+    }
+
+    fn shows_project_details(&self) -> bool {
+        self.project_tab().is_some() || matches!(self.loc.view, View::Workspace | View::AllFlows(_))
+    }
+
+    pub(super) fn project_failure(&self) -> Option<&str> {
+        let (project, message) = self.pages.project_failure.as_ref()?;
+        (self.shows_project_details() && self.loc.project.as_ref() == Some(project))
+            .then_some(message)
     }
 
     pub fn request_page_details(&mut self) {
-        if self.saving() || self.overview.is_none() || self.unregistered {
+        if self.saving() || self.overview.is_none() || self.register_prompt {
             return;
         }
         let updated = self.updated;
-        if (self.project_tab().is_some()
-            || matches!(self.loc.view, View::Workspace | View::AllFlows(_)))
+        if self.shows_project_details()
             && let Some(project) = self.loc.project.clone()
             && self.project_error(&project).is_none()
             && self
@@ -577,12 +584,11 @@ impl App {
         if self.inspector.is_some() {
             return;
         }
-        let Some(identity) = self.preview_key() else {
+        let Some((identity, row)) = self.preview_key() else {
             self.pages.selection_request = None;
             self.pages.selection = Value::Null;
             return;
         };
-        let row = self.selected();
         let file = self.loc.view == View::ProjectFiles;
         if self
             .pages
@@ -596,7 +602,8 @@ impl App {
         let request = self.background(Query::RowPreview {
             args,
             file,
-            flow: row["state"].is_string() && row["task_id"].is_string(),
+            flow: row["state"].is_string() && row["task_id"].is_string()
+                || row["flow_state"].is_string(),
             blocked: row["status"] == "blocked",
             needs_input: row["needs_input"] == true,
         });
@@ -609,29 +616,32 @@ impl App {
         id: u64,
         result: anyhow::Result<Reply>,
     ) -> Option<anyhow::Result<Reply>> {
-        if self
+        if let Some((_, project, _)) = self
             .pages
             .project_request
             .as_ref()
-            .is_some_and(|(request, _, _)| id == *request)
+            .filter(|(request, _, _)| id == *request)
         {
             match result {
                 Ok(Reply::Data(data)) => {
+                    if self
+                        .pages
+                        .project_failure
+                        .as_ref()
+                        .is_some_and(|(path, _)| path == project)
+                    {
+                        self.pages.project_failure = None;
+                    }
                     self.pages.project_status = Some(data);
                     if self.loc.view == View::Workspace && self.project_status().is_some() {
                         self.workspace();
                     }
                 }
+                Err(error) if super::disconnected(error.as_ref()) => {
+                    self.read_unreachable(false);
+                }
                 Err(error) => {
-                    if (self.project_tab().is_some() || self.loc.view == View::Workspace)
-                        && self
-                            .pages
-                            .project_request
-                            .as_ref()
-                            .is_some_and(|(_, path, _)| Some(path) == self.loc.project.as_ref())
-                    {
-                        self.error(format!("Could not read the project. {error:#}"));
-                    }
+                    self.pages.project_failure = Some((project.clone(), format!("{error:#}")));
                 }
                 _ => unreachable!("project page reply"),
             }
@@ -646,7 +656,9 @@ impl App {
                 .selection_request
                 .as_ref()
                 .is_some_and(|(_, key, at)| {
-                    self.preview_key().as_ref() == Some(key) && *at == self.updated
+                    self.preview_key()
+                        .is_some_and(|(current, _)| current == *key)
+                        && *at == self.updated
                 })
             {
                 self.pages.selection_request = None;
@@ -660,7 +672,9 @@ impl App {
                         .selection_request
                         .as_ref()
                         .expect("selected preview request");
-                    let revision = if data["flow"].is_object() {
+                    let row = self.selected_record().expect("current preview record");
+                    let flow_row = row["state"].is_string() && row["task_id"].is_string();
+                    let revision = if flow_row {
                         data["flow"]["revision"].as_u64()
                     } else {
                         data["revision"].as_u64()
@@ -674,6 +688,9 @@ impl App {
                     } else {
                         self.pages.selection = data;
                     }
+                }
+                Err(error) if super::disconnected(error.as_ref()) => {
+                    self.read_unreachable(false);
                 }
                 Err(error) => {
                     self.pages.selection =
@@ -700,7 +717,7 @@ impl App {
     }
 
     pub fn selected_preview(&self) -> &Value {
-        let Some(identity) = self.preview_key() else {
+        let Some((identity, _)) = self.preview_key() else {
             return &Value::Null;
         };
         if self

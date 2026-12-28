@@ -4,13 +4,14 @@ use super::{
 };
 use crate::error::ErrorCode;
 use crate::operations::into_arguments;
+use crate::presentation::status_label;
 use crate::tui::form::{
-    CHOICE_HINT, MoveResult, Refusal, RequestKey, disposition_label, link_peer, link_relation,
+    MoveResult, Refusal, RequestKey, choice_hint, disposition_label, link_relation,
 };
 use crate::tui::service::{EditLatest, ServiceError, TaskWriteDetails, TaskWriteRequest};
-use crate::vocabulary::status_label;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 #[derive(Clone)]
 pub(in crate::tui) struct TaskTarget {
@@ -18,11 +19,15 @@ pub(in crate::tui) struct TaskTarget {
     pub record: Value,
 }
 
+pub(super) fn is_archived(record: &Value) -> bool {
+    record["archived"] == true
+        || (record["type"] == "decision" || record["resolution"].is_string())
+            && (record["historical"] == true || record["ancestor_historical"] == true)
+}
+
 impl TaskTarget {
     pub fn archived(&self) -> bool {
-        ["archived", "historical", "ancestor_historical"]
-            .iter()
-            .any(|&key| self.record[key] == true)
+        is_archived(&self.record)
     }
     pub fn root(&self) -> bool {
         self.record["parent"].is_null()
@@ -37,9 +42,10 @@ impl TaskTarget {
 }
 
 pub(in crate::tui) struct LinkChoices {
-    project: String,
+    pub(super) project: String,
     pub owner: Value,
     pub links: Vec<Value>,
+    pub picker: super::Picker,
     pub selected: usize,
 }
 
@@ -80,8 +86,7 @@ impl App {
         ) {
             return None;
         }
-        let record = self.rows.get(self.loc.index)?;
-        owner_id(record).as_str()?;
+        let record = self.selected_record()?;
         let project = self.item_project(record)?;
         if self.project_error(&project).is_some() {
             return None;
@@ -104,7 +109,27 @@ impl App {
             target.root() && !target.archived() && !target.decision(),
             "Select an active top-level task"
         );
-        let scope = json!({"project":target.project,"task":owner_id(&target.record)});
+        if target.record["revision"].is_u64()
+            && (self.inspector.is_some()
+                || !matches!(self.loc.view, super::View::AllFlows(_))
+                    && target.record["queue"] != "waiting")
+        {
+            let scope = json!({"project":target.project,"task":owner_id(&target.record)});
+            self.open_log(scope, &target.record)
+        } else {
+            self.request_task_write(TaskWriteRequest::AppendLog, target.project, &target.record)
+        }
+    }
+
+    fn open_log(&mut self, mut scope: Value, record: &Value) -> Result<()> {
+        ensure!(
+            record["parent"].is_null(),
+            "Select an active top-level task"
+        );
+        scope["if_revision"] = record["revision"]
+            .as_u64()
+            .context("Task has no revision")?
+            .into();
         self.set_mode(Mode::form(Form::append_log(into_arguments(scope))));
         Ok(())
     }
@@ -112,91 +137,70 @@ impl App {
     pub(in crate::tui) fn write_on_task(&mut self, write: TaskWrite) -> Result<()> {
         let target = self.take_target()?;
         let record = target.record;
-        let project = Some(target.project);
         if write == TaskWrite::Add {
-            self.create_task(project, record)
+            self.create_task(Some(target.project), record)
         } else {
-            self.open_task_write(write, project, &record)
+            self.request_task_write(TaskWriteRequest::Form(write), target.project, &record)
         }
     }
 
-    pub(super) fn create_task(&mut self, project: Option<String>, parent: Value) -> Result<()> {
-        let options: Vec<_> = self
-            .projects
+    fn task_projects(&self) -> impl Iterator<Item = &str> {
+        let failed: HashSet<_> = self.failed_projects().collect();
+        self.projects
             .iter()
-            .filter(|path| self.project_error(path).is_none())
-            .cloned()
-            .collect();
-        let choose = project.is_none();
+            .map(String::as_str)
+            .filter(move |path| !failed.contains(path))
+    }
+
+    pub(super) fn create_task(&mut self, project: Option<String>, parent: Value) -> Result<()> {
+        let options = project
+            .is_none()
+            .then(|| self.task_projects().collect::<Vec<_>>());
         let project = project
-            .or_else(|| options.first().cloned())
+            .as_deref()
+            .or_else(|| options.as_ref()?.first().copied())
             .context(CHOOSE_PROJECT_FIRST)?;
         let mut form = Form::create(
-            &project,
-            self.label(&project),
+            project,
+            self.label(project),
             owner_id(&parent).as_str(),
             &parent,
         );
-        if choose {
+        if let Some(options) = options {
             form.title = "New task".into();
             form.fields.insert(
                 0,
-                crate::tui::form::Field::text("project", "Project", &project, true)
-                    .choice(options.iter())
-                    .with_hint(CHOICE_HINT),
+                crate::tui::form::Field::text("project", "Project", project, true)
+                    .choice(options)
+                    .with_hint(choice_hint()),
             );
         }
         self.set_mode(Mode::form(form));
         Ok(())
     }
 
-    pub(super) fn open_task_write(
-        &mut self,
-        write: TaskWrite,
-        project: Option<String>,
-        record: &Value,
-    ) -> Result<()> {
-        self.request_task_write(TaskWriteRequest::Form(write), project, record)
-    }
-
     pub(in crate::tui) fn open_link_choices(&mut self) -> Result<()> {
         let target = self.take_target()?;
-        self.request_task_write(
-            TaskWriteRequest::Unlink,
-            Some(target.project),
-            &target.record,
-        )
+        self.request_task_write(TaskWriteRequest::Unlink, target.project, &target.record)
     }
 
-    fn request_task_write(
+    pub(super) fn request_task_write(
         &mut self,
         write: TaskWriteRequest,
-        project: Option<String>,
+        project: String,
         record: &Value,
     ) -> Result<()> {
-        let project = project.context(CHOOSE_PROJECT_FIRST)?;
         let task = owner_id(record).as_str().context("Select a task first")?;
         let scope = json!({"project":project,"task":task});
         let pending = Pending::Prepare {
             write,
             scope: scope.clone(),
         };
-        let projects = match write {
-            TaskWriteRequest::Form(TaskWrite::Move) => self
-                .projects
-                .iter()
-                .filter(|path| self.project_error(path).is_none())
-                .cloned()
-                .collect(),
-            TaskWriteRequest::Form(TaskWrite::Link) => vec![project],
-            _ => Vec::new(),
-        };
         self.request(
             pending,
             Query::TaskWriteDetails {
                 write,
                 scope: into_arguments(scope),
-                projects,
             },
         );
         Ok(())
@@ -205,18 +209,16 @@ impl App {
     pub(super) fn prepare_task_form(
         &mut self,
         write: TaskWriteRequest,
-        scope: Value,
+        scope: &Value,
         details: TaskWriteDetails,
     ) -> Result<()> {
         let TaskWriteDetails {
             record,
             branch,
-            candidates,
             passes,
             unlisted_passes,
-            flows,
-            archive,
             links,
+            next_cursor,
         } = details;
         ensure!(
             scope["task"] == record["id"],
@@ -227,15 +229,14 @@ impl App {
             "Daemon returned a different project"
         );
         let project = scope["project"].as_str().expect("task project");
-        let archived = record["historical"] == true
-            || record["archived"] == true
-            || record["ancestor_historical"] == true;
+        let archived = is_archived(&record);
         ensure!(
             matches!(write, TaskWriteRequest::Form(TaskWrite::Restore)) || !archived,
             "Archived tasks are read-only"
         );
         let write = match write {
             TaskWriteRequest::Form(write) => write,
+            TaskWriteRequest::AppendLog => return self.open_log(scope.clone(), &record),
             TaskWriteRequest::Unlink => {
                 ensure!(!links.is_empty(), "This task has no links.");
                 self.set_actions(Some(0));
@@ -243,6 +244,7 @@ impl App {
                     project: project.into(),
                     owner: record,
                     links,
+                    picker: super::Picker::first(next_cursor),
                     selected: 0,
                 });
                 return Ok(());
@@ -259,28 +261,31 @@ impl App {
                 record["parent"].is_null(),
                 "Open the root task to restore this branch."
             );
+            ensure!(record["archived"] == true, "This task is not archived.");
         }
         let mut form = Form::for_task(write, into_arguments(scope.clone()), record)?;
         let task = form.task.as_mut().expect("task form");
-        let descendants = branch
-            .iter()
-            .filter(|row| row["id"] != scope["task"])
-            .count();
-        if descendants > 0 {
-            form.title.push_str(&format!(
-                " and its {}",
-                crate::vocabulary::counted(descendants as u64, "descendant")
-            ));
+        if matches!(
+            write,
+            TaskWrite::Move | TaskWrite::Archive | TaskWrite::Restore
+        ) {
+            let descendants = task
+                .branch_tasks()
+                .checked_sub(1)
+                .context("Invalid branch task count")?;
+            if descendants > 0 {
+                form.title.push_str(&format!(
+                    " and its {}",
+                    crate::presentation::counted(descendants, "descendant")
+                ));
+            }
         }
         task.branch = branch;
-        task.candidates = candidates;
         match write {
             TaskWrite::Move => {
                 let mut projects: Vec<_> = self
-                    .projects
-                    .iter()
-                    .filter(|path| self.project_error(path).is_none())
-                    .map(|path| (path.clone(), self.label(path).to_owned()))
+                    .task_projects()
+                    .map(|path| (path.to_owned(), self.label(path).to_owned()))
                     .collect();
                 if !projects.iter().any(|(path, _)| path == project) {
                     projects.push((project.into(), self.label(project).into()));
@@ -298,15 +303,16 @@ impl App {
                 if unlisted_passes > 0 {
                     task.blockers.push(format!("and {unlisted_passes} more"));
                 }
-                let flows = flows
+                let flows = task
+                    .branch
                     .iter()
-                    .filter(|flow| {
-                        crate::tui::service::is_active_flow(flow)
-                            && (flow["task_id"] == scope["task"]
-                                || task.branch.iter().any(|row| row["id"] == flow["task_id"]))
+                    .filter(|row| {
+                        row["flow_state"]
+                            .as_str()
+                            .is_some_and(|state| state != "closed")
                     })
-                    .map(|flow| flow["task_id"].as_str().context("Missing flow task ID"))
-                    .collect::<Result<Vec<_>>>()?;
+                    .map(|row| row["id"].as_str().expect("branch task ID"))
+                    .collect::<Vec<_>>();
                 if !flows.is_empty() {
                     task.blockers
                         .push(format!("Open flows in this branch: {}.", flows.join(", ")));
@@ -315,30 +321,30 @@ impl App {
                 }
             }
             TaskWrite::Restore => {
-                if let Some(event) = archive {
-                    let disposition = disposition_label(
-                        event["disposition"]
-                            .as_str()
-                            .context("Missing archive disposition")?,
-                    );
-                    let prior = status_label(
-                        event["previous_status"]
-                            .as_str()
-                            .context("Missing prior status")?,
-                    );
-                    let actor = author_label(crate::tui::app::event_author(&event));
-                    let age = event["recorded_at"]
+                let event = &task.record["archive"];
+                let disposition = disposition_label(
+                    event["disposition"]
                         .as_str()
-                        .and_then(|time| time.parse().ok())
-                        .map_or_else(String::new, |time| {
-                            format!(" {}", crate::tui::time::age(time, jiff::Timestamp::now()))
-                        });
-                    form.subtitle = Some(format!(
-                        "Archived as {disposition} by {actor}{age}. It returns as {prior}."
-                    ));
-                } else {
-                    form.subtitle = Some("It returns as Closed.".into());
-                }
+                        .context("Missing archive disposition")?,
+                );
+                let prior = status_label(
+                    event["previous_status"]
+                        .as_str()
+                        .context("Missing prior status")?,
+                );
+                let actor = event
+                    .get("author")
+                    .filter(|a| !a.is_null())
+                    .map_or_else(String::new, |a| format!(" by {}", author_label(a)));
+                let age = event["recorded_at"]
+                    .as_str()
+                    .and_then(|time| time.parse().ok())
+                    .map_or_else(String::new, |time| {
+                        format!(" {}", crate::tui::time::age(time, jiff::Timestamp::now()))
+                    });
+                form.subtitle = Some(format!(
+                    "Archived as {disposition}{actor}{age}. It returns as {prior}."
+                ));
             }
             _ => {}
         }
@@ -346,10 +352,17 @@ impl App {
             && let Some(inspector) = &mut self.inspector
             && inspector.tab != super::TaskTab::Work
         {
-            inspector.tab = super::TaskTab::Work;
+            inspector.change_tab(super::TaskTab::Work);
             inspector.index = 0;
-            inspector.scroll = 0;
             self.reload_inspector();
+        }
+        if let Mode::Form(previous) = &self.mode {
+            form.keep_edits(previous);
+            if write == TaskWrite::Move && !form.fields[1].input.value.is_empty() {
+                form.text_changed();
+            }
+            self.deferred = None;
+            self.refresh.draft_request = None;
         }
         self.set_mode(Mode::form(form));
         Ok(())
@@ -359,13 +372,22 @@ impl App {
         self.link_choices.as_ref()
     }
 
+    pub(in crate::tui) fn link_choices_mut(&mut self) -> Option<&mut LinkChoices> {
+        self.link_choices.as_mut()
+    }
+
     pub(in crate::tui) fn select_link_choice(&mut self, index: usize) {
-        self.link_choices.as_mut().expect("link choices").selected = index;
+        let choices = self.link_choices_mut().expect("link choices");
+        choices.picker.select(&mut choices.selected, index);
     }
 
     pub(in crate::tui) fn choose_link(&mut self) {
         let choices = self.link_choices.as_ref().expect("link choices");
-        self.confirm_remove_link(choices.links[choices.selected].clone());
+        if choices.selected == choices.links.len() {
+            self.more_choices();
+        } else {
+            self.confirm_remove_link(choices.links[choices.selected].clone());
+        }
     }
 
     pub(in crate::tui) fn link_confirmation(&self) -> &LinkConfirmation {
@@ -386,7 +408,7 @@ impl App {
             (None, Some(task)) => (&task.project, &task.record),
             (None, None) => unreachable!("link removal requires a picker or a selected link"),
         };
-        let revision = if link["source"] == owner["id"] {
+        let revision = if link["edge"]["source"] == owner["id"] {
             owner["revision"].as_u64()
         } else {
             None
@@ -420,11 +442,9 @@ impl App {
             && confirmation.owner == task.record["id"]
             && let Some(rows) = links["items"].as_array()
             && (self.link_choices.is_none() || links["next_cursor"].is_null())
-            && !rows.iter().any(|row| {
-                ["source", "target", "relation"]
-                    .iter()
-                    .all(|key| row[*key] == confirmation.link[*key])
-            })
+            && !rows
+                .iter()
+                .any(|row| row["edge"] == confirmation.link["edge"])
         {
             self.close_remove_link();
             if self.link_choices.is_some() {
@@ -447,8 +467,8 @@ impl App {
         confirmation.show_code = false;
         if let Some(revision) = confirmation.revision {
             let mut args = into_arguments(json!({
-                "project":confirmation.project, "task":confirmation.link["source"],
-                "targets":[confirmation.link["target"]], "relation":confirmation.link["relation"],
+                "project":confirmation.project, "task":confirmation.link["edge"]["source"],
+                "targets":[confirmation.link["edge"]["target"]], "relation":confirmation.link["edge"]["relation"],
                 "author":{"kind":"owner"}, "if_revision":revision
             }));
             confirmation.request_key.apply(&mut args)?;
@@ -461,7 +481,8 @@ impl App {
                 },
             );
         } else {
-            let scope = json!({"project":confirmation.project,"task":confirmation.link["source"]});
+            let scope =
+                json!({"project":confirmation.project,"task":confirmation.link["edge"]["source"]});
             self.call(Pending::UnlinkSource, "task_show", scope);
         }
         Ok(())
@@ -470,7 +491,7 @@ impl App {
     pub(super) fn unlink_source_read(&mut self, source: &Value) -> Result<()> {
         let confirmation = self.link_confirmation_mut();
         ensure!(
-            source["id"] == confirmation.link["source"]
+            source["id"] == confirmation.link["edge"]["source"]
                 && (source["project"].is_null() || source["project"] == confirmation.project),
             "Daemon returned a different link source."
         );
@@ -493,10 +514,9 @@ impl App {
             .link_confirmation
             .take()
             .expect("remove-link confirmation");
-        let peer = link_peer(&confirmation.link, &confirmation.owner)
-            .as_str()
-            .expect("link peer");
-        let relation = link_relation(&confirmation.link, &confirmation.owner).to_lowercase();
+        let peer = confirmation.link["peer"]["id"].as_str().expect("link peer");
+        let relation =
+            link_relation(&confirmation.link["edge"], &confirmation.owner).to_lowercase();
         let owner = confirmation.owner.as_str().expect("link owner");
         self.close_remove_link();
         self.set_actions(None);
@@ -565,7 +585,7 @@ impl App {
             saved.task.as_mut().expect("edit form").more = task_more(form);
             self.set_mode(Mode::form(saved));
             self.deferred = None;
-            self.draft_request = None;
+            self.refresh.draft_request = None;
             self.toast("Loaded the saved version. Your draft was discarded.");
             Ok(())
         }
@@ -583,8 +603,9 @@ impl App {
             return;
         }
         let dirty = form.dirty();
-        let write = form.task.as_ref().expect("task form").write;
-        if matches!(write, TaskWrite::Edit | TaskWrite::Status) {
+        if let Some(write @ (TaskWrite::Edit | TaskWrite::Status)) =
+            form.task.as_ref().map(|task| task.write)
+        {
             match Form::for_task(write, into_arguments(scope), latest.clone()) {
                 Ok(mut next) => {
                     next.task.as_mut().expect("task form").more = task_more(form);
@@ -600,7 +621,7 @@ impl App {
             form.keep_guard(&latest);
         }
         self.deferred = None;
-        self.draft_request = None;
+        self.refresh.draft_request = None;
         if !dirty {
             return;
         }
@@ -625,17 +646,14 @@ impl App {
             }
             TaskWrite::Add => {
                 let id = data["id"].as_str().context("Missing new task ID")?;
-                self.invalidate_lists();
-                let mut record = data.clone();
-                record["project"] = scope["project"].clone();
-                self.start_inspector(record)?;
+                self.mark_trees_dirty();
+                self.start_inspector(data.clone())?;
                 self.toast(format!("Created {id}."));
                 return Ok(());
             }
             TaskWrite::Move if data["mapping"].is_array() => {
                 let project = data["project"]
                     .as_str()
-                    .or_else(|| data["mapping"][0]["destination_project"].as_str())
                     .context("Missing move destination")?
                     .to_owned();
                 let id = data["id"]
@@ -661,7 +679,7 @@ impl App {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 self.close_inspector();
-                self.invalidate_lists();
+                self.mark_trees_dirty();
                 self.move_result = Some(MoveResult {
                     project,
                     source: scope["project"].as_str().expect("move source").into(),
@@ -682,7 +700,7 @@ impl App {
         if self.inspector.is_some() {
             self.inspector_written(data);
         } else {
-            self.invalidate_lists();
+            self.mark_trees_dirty();
             self.load(false);
         }
         Ok(())

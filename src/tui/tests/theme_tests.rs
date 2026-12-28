@@ -78,8 +78,6 @@ fn ansi_or_default(color: Option<ratatui::style::Color>) -> bool {
     }
 }
 
-const RAIL_DIVIDER_FROM_RIGHT: u16 = 41;
-
 #[test]
 fn a_glow_alternates_between_normal_and_bold_on_the_sixteen_colour_theme() {
     let theme = theme::Theme::Terminal;
@@ -216,7 +214,7 @@ fn every_design_contrast_pair_meets_its_ratio() {
 fn terminal_theme_uses_default_colours_attributes_and_ansi_slots_only() {
     use theme::Role::*;
     let palette = theme::Theme::Terminal.palette();
-    for role in [Canvas, Surface, Selection]
+    for role in [Canvas, Surface, Selection, Bar, CursorEdge]
         .into_iter()
         .chain(FOREGROUND_ROLES)
     {
@@ -428,13 +426,14 @@ fn project_and_overlays_apply_the_selection_rule_in_every_theme() {
             }
             terminal
                 .draw(|frame| {
-                    screen::draw(
+                    let (_, outcome) = screen::draw(
                         frame,
-                        &mut app,
+                        &app,
                         &palette,
                         jiff::Timestamp::UNIX_EPOCH,
                         std::time::Instant::now(),
                     );
+                    app.apply_frame(outcome);
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer();
@@ -489,7 +488,7 @@ fn project_and_overlays_apply_the_selection_rule_in_every_theme() {
 
 #[test]
 fn focused_sidebar_and_popup_use_the_same_picker() {
-    for width in [109, 110] {
+    for width in [99, 100] {
         let mut app = ready();
         press(&mut app, KeyCode::Char('1'));
         let (screen, _) = render(&mut app, width, 32);
@@ -533,24 +532,30 @@ fn focused_form_cursor_uses_accent() {
     }
 }
 
+const LIST_COLUMNS_AT_160: u16 = 106;
+
 #[test]
 fn rail_divider_is_faint_in_every_theme() {
-    for theme in [theme::Theme::Dark, theme::Theme::Light] {
+    for theme in THEMES {
         let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
-        overview_reply(
-            &mut app,
-            json!({"projects":[{"project":PROJECT,"attention":0}],"counts":{"attention":0,"open_decisions":0,"blocked":0}}),
-            vec![],
-        );
+        empty_project_overview(&mut app);
         let (buffer, _) =
             render_buffer_with_theme(&mut app, 160, 24, jiff::Timestamp::UNIX_EPOCH, theme);
-        let x = 160 - RAIL_DIVIDER_FROM_RIGHT;
+        let x = LIST_COLUMNS_AT_160;
         let faint = theme.palette().style(theme::Role::Faint).fg;
         let dividers = (3..23)
             .filter(|y| buffer[(x, *y)].symbol() == "│")
             .collect::<Vec<_>>();
         assert!(!dividers.is_empty(), "{theme:?}");
         for y in dividers {
+            if theme.palette().terminal_theme() {
+                assert!(
+                    buffer[(x, y)]
+                        .modifier
+                        .contains(ratatui::style::Modifier::DIM)
+                );
+                continue;
+            }
             assert_eq!(Some(buffer[(x, y)].fg), faint, "{theme:?} row {y}");
         }
     }
@@ -566,7 +571,7 @@ fn review_role_and_column_contracts() {
             let mut app = App::new(Start::Workspace, jiff::tz::TimeZone::UTC);
             overview_reply(
                 &mut app,
-                json!({"projects":[{"project":PROJECT,"attention":2}],"counts":{"attention":2,"open_decisions":2,"blocked":0},"decisions_open":[{"project":PROJECT,"id":"BCN-Q-1","title":"First?","type":"decision"},{"project":PROJECT,"id":"BCN-Q-2","title":"Second?","type":"decision"}]}),
+                json!({"projects":[{"project":PROJECT,"attention":2}],"counts":{"attention":2,"open_decisions":2,"blocked":0},"decisions_open":[{"project":PROJECT,"id":"BCN-Q-1","title":"First?","option_previews":[],"desc_truncated":false,"options_total":0,"type":"decision"},{"project":PROJECT,"id":"BCN-Q-2","title":"Second?","option_previews":[],"desc_truncated":false,"options_total":0,"type":"decision"}]}),
                 vec![],
             );
             let (buffer, hits) = render_buffer_with_theme(&mut app, width, height, now, theme);
@@ -626,6 +631,11 @@ fn review_role_and_column_contracts() {
             let mut app = ready();
             press(&mut app, KeyCode::Char('N'));
             let (buffer, hits) = render_buffer_with_theme(&mut app, width, height, now, theme);
+            assert!(
+                hits.iter()
+                    .any(|(r, h)| matches!(h, Hit::Field(0)) && !r.is_empty()),
+                "missing first field"
+            );
             for (rect, hit) in hits {
                 if matches!(hit, Hit::Field(_)) {
                     assert!(rect.bottom() < height && rect.right() <= width);
@@ -687,6 +697,20 @@ fn regression_selection_edge() {
                 theme::Theme::Dark,
             );
             let role = palette.style(theme::Role::Selection).bg.unwrap();
+            let selected = hits
+                .iter()
+                .find_map(|(r, h)| match h {
+                    Hit::Open(i) if *i == app.loc.index => Some(r),
+                    Hit::SearchResult(i) if *i == app.search.as_ref().unwrap().selected => Some(r),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{name} {width} missing selection target"));
+            assert_eq!(
+                buffer[(selected.x, selected.y)].symbol(),
+                "▌",
+                "{name} {width}"
+            );
+
             for (rect, hit) in hits {
                 if matches!(hit, Hit::Open(_) | Hit::SearchResult(_))
                     && buffer[(rect.x, rect.y)].symbol() == "▌"
@@ -714,31 +738,27 @@ fn modal_background_has_reference_scrim() {
     let (before, _) = render_buffer_with_theme(&mut app, 160, 48, now, theme);
     press(&mut app, KeyCode::Char(':'));
     let (after, _) = render_buffer_with_theme(&mut app, 160, 48, now, theme);
-    let rgb_of = |color| match color {
-        ratatui::style::Color::Rgb(r, g, b) => [r, g, b],
-        other => panic!("RGB colour, found {other:?}"),
-    };
     let palette = theme.palette();
     let (surface, canvas) = ((1, 4), (155, 44));
     assert_eq!(
-        rgb_of(before[surface].bg),
+        rgb(Some(before[surface].bg)),
         rgb(palette.style(theme::Role::Surface).bg)
     );
     assert_eq!(
-        rgb_of(before[canvas].bg),
+        rgb(Some(before[canvas].bg)),
         rgb(palette.style(theme::Role::Canvas).bg)
     );
     // Scrim: (c * 44 + overlay * 56 + 50) / 100 toward #070b1c.
-    assert_eq!(rgb_of(after[surface].bg), [0x0c, 0x12, 0x2b]);
-    assert_eq!(rgb_of(after[canvas].bg), [0x08, 0x0d, 0x20]);
+    assert_eq!(rgb(Some(after[surface].bg)), [0x0c, 0x12, 0x2b]);
+    assert_eq!(rgb(Some(after[canvas].bg)), [0x08, 0x0d, 0x20]);
     assert_eq!(after[surface].symbol(), before[surface].symbol());
     let text = rgb(palette.style(theme::Role::Text).fg);
     let column = |x: u16| (0..before.area.height).map(move |y| (x, y));
     let text_cell = (0..10)
         .flat_map(column)
-        .find(|&cell| rgb_of(before[cell].fg) == text)
+        .find(|&cell| rgb(Some(before[cell].fg)) == text)
         .expect("text cell outside the modal");
-    assert_eq!(rgb_of(after[text_cell].fg), [0x6d, 0x71, 0x80]);
+    assert_eq!(rgb(Some(after[text_cell].fg)), [0x6d, 0x71, 0x80]);
 }
 
 #[test]
@@ -868,7 +888,8 @@ mod quantisation {
     }
 
     #[test]
-    fn colour_find_rgb_maps_near_black_to_the_first_grey_like_tmux() {
+    fn colour_find_rgb_maps_near_black_to_cube_black_like_tmux() {
+        assert_eq!(index_rgb(CUBE_FIRST), [0; 3]);
         assert_eq!(colour_find_rgb([1, 1, 2]), CUBE_FIRST);
         assert_eq!(colour_find_rgb([2, 2, 2]), CUBE_FIRST);
     }
@@ -964,7 +985,7 @@ mod quantisation {
 
 mod no_colour_cues {
     use super::screen::workspace::flow_badge;
-    use crate::vocabulary::{kind_label, status_glyph, status_label};
+    use crate::presentation::{kind_label, status_glyph, status_label};
     use std::collections::HashSet;
 
     #[test]
@@ -1000,7 +1021,7 @@ mod no_colour_cues {
         let weight = |severity| terminal.severity_style(severity).add_modifier;
         assert_ne!(weight("High"), weight("Low"));
 
-        let kinds = crate::operations::KINDS
+        let kinds = crate::vocabulary::KINDS
             .iter()
             .map(|kind| kind_label(kind))
             .collect::<Vec<_>>();
@@ -1008,7 +1029,7 @@ mod no_colour_cues {
         assert!(
             kinds
                 .iter()
-                .zip(crate::operations::KINDS)
+                .zip(crate::vocabulary::KINDS)
                 .all(|(label, kind)| label != &kind)
         );
     }
@@ -1025,11 +1046,10 @@ fn one_flow_badge_everywhere() {
     ] {
         assert_eq!(flow_badge(state).0, label);
     }
-    let mut app = ready();
-    app.overview.as_mut().unwrap().flows = vec![
+    let items = json!([
         json!({"project":PROJECT,"task_id":"T1","title":"Inspect source","state":"running","revision":12}),
-    ];
-    press(&mut app, KeyCode::Char('5'));
+    ]);
+    let mut app = project_flows(items);
     let screen = render(&mut app, 160, 40).0;
     assert!(screen.contains("● Running (r12)"), "{screen}");
     assert!(

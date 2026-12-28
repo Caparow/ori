@@ -1,7 +1,7 @@
 //! The frame clock of the state glyphs: the running flow spins, the stopped states that need
 //! someone glow, the rest stay still (book S8).
 
-use crate::vocabulary::SPIN_FRAMES;
+use crate::presentation::{Motion, SPIN_FRAMES};
 use std::time::Duration;
 
 /// Time one animation frame stays on screen.
@@ -69,6 +69,23 @@ impl Animation {
 
     pub(super) const fn enabled(self) -> bool {
         self.enabled
+    }
+
+    pub(super) fn glyph<'a>(
+        self,
+        still: &'a str,
+        motion: Motion,
+        animated: &mut bool,
+    ) -> (&'a str, Option<Glow>) {
+        if !self.enabled() || motion == Motion::Still {
+            return (still, None);
+        }
+        *animated = true;
+        match motion {
+            Motion::Spin => (self.spin(), None),
+            Motion::Glow => (still, Some(self.glow())),
+            Motion::Still => unreachable!(),
+        }
     }
 
     pub(super) fn spin(self) -> &'static str {

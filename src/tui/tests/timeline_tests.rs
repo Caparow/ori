@@ -30,6 +30,32 @@ fn link_rows_start_with_event_task() {
 }
 
 #[test]
+fn narrow_timeline_keeps_actors_readable() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    respond(
+        &mut app,
+        json!({"items":[
+            {"task_id":"BCN-T-1","type":"status","previous_status":"planned","new_status":"blocked","event_id":"1","author":{"kind":"owner"}},
+            {"task_id":"BCN-T-2","type":"created","event_id":"2","author":{"kind":"agent","agent":"reviewer"}}
+        ]}),
+    );
+    let screen = render(&mut app, 40, 24).0;
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("BCN-T-1") && line.contains("■")),
+        "{screen}"
+    );
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("BCN-T-2") && line.contains("rev")),
+        "{screen}"
+    );
+}
+
+#[test]
 fn timeline_rows_and_details_fit_with_one_focused_selection() {
     let mut app = ready();
     app.time =
@@ -63,17 +89,20 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
         assert_eq!(first.x, 0);
 
         let lines = screen.lines().collect::<Vec<_>>();
-        for (index, header, expected) in [
+        let mut verbs = Vec::new();
+        for (index, header, actor, action) in [
             (
                 0,
                 "Today",
-                "▌00:23  harbour-reviewer changed status from ○ Planned to ■ Blocked",
+                "▌00:23  harbour-reviewer",
+                "changed status from ○ Planned to ■ Blocked",
             ),
-            (1, "Yesterday", " 23:21  You asked Q2 Which lamp?"),
+            (1, "Yesterday", " 23:21  You", "asked Q2 Which lamp?"),
             (
                 2,
                 "Monday 7 December",
-                " —      You logged progress on T1 Inspect the light",
+                " —      You",
+                "logged progress on T1 Inspect the light",
             ),
         ] {
             let row = rect(index);
@@ -85,9 +114,13 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
                     .collect::<String>()
             };
             assert!(main(row.y - 1).contains(header), "{screen}");
-            assert!(main(row.y).starts_with(expected), "{screen}");
+            let line = main(row.y);
+            let (prefix, _) = line.split_once(action).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(prefix.trim_end(), actor);
+            verbs.push(unicode_width::UnicodeWidthStr::width(prefix));
             assert!(main(row.y).contains("Alpha"), "{screen}");
         }
+        assert_eq!(verbs, [verbs[0]; 3], "{screen}");
         assert!(
             !lines[usize::from(first.y)].contains("The lamp failed."),
             "{screen}"
@@ -119,7 +152,9 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                 terminal
                     .draw(|frame| {
-                        screen::draw(frame, &mut app, &palette, now, std::time::Instant::now());
+                        let (_, outcome) =
+                            screen::draw(frame, &app, &palette, now, std::time::Instant::now());
+                        app.apply_frame(outcome);
                     })
                     .unwrap();
                 let buffer = terminal.backend().buffer();
@@ -154,21 +189,48 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
     app.accept(
         read,
         Ok(Reply::Data(
-            json!({"record":{"id":"T1","type":"decision"},"page":{"items":[]}}),
+            json!({"record":task_detail(json!({"id":"T1","type":"decision"}),PROJECT),"page":{"items":[],"unavailable":[]}}),
         )),
     );
     assert!(app.inspector.is_none());
     assert!(app.loc.view == View::Decision);
     assert_eq!(app.loc.owner["id"], "T1");
+
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    respond(
+        &mut app,
+        json!({"items":[
+            {"event_id":"a","task_id":"T1","type":"log","recorded_at":"2026-12-17T21:21:00Z","author":{"kind":"owner"}},
+            {"event_id":"b","task_id":"T2","type":"log","recorded_at":"2026-12-17T21:20:00Z","author":{"kind":"agent","agent":"seeder"}}
+        ]}),
+    );
+    let screen = render_at(&mut app, 140, 40, now).0;
+    let offsets = screen
+        .lines()
+        .filter_map(|line| {
+            line.split('│')
+                .next()?
+                .split_once("logged progress")
+                .map(|(before, _)| unicode_width::UnicodeWidthStr::width(before))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(offsets.len(), 2, "{screen}");
+    assert_eq!(offsets[0], offsets[1], "{screen}");
+
+    app.rows[0]["author"] = json!({"kind":"agent","agent":"海".repeat(40)});
+    app.rows[1]["type"] = json!("status");
+    app.rows[1]["previous_status"] = json!("planned");
+    app.rows[1]["new_status"] = json!("blocked");
+    let screen = render_at(&mut app, 60, 24, now).0;
+    let line = screen.lines().find(|row| row.contains("T2")).unwrap();
+    assert!(line.contains("○ Planned → ■ Blocked"), "{line}");
 }
 
 #[test]
 fn timeline_period_error_wraps_at_eighty_columns() {
-    let mut app = ready();
-    app.activate(Command::Navigate(Navigation::Timeline))
-        .unwrap();
-    respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('F'));
+    let mut app = empty_timeline();
+    press(&mut app, KeyCode::Char('f'));
     press(&mut app, KeyCode::BackTab);
     press(&mut app, KeyCode::BackTab);
     paste(&mut app, "not-a-date");
@@ -186,6 +248,16 @@ fn timeline_period_error_wraps_at_eighty_columns() {
         ),
         "{screen}"
     );
+    let mut wrapped = screen.lines().skip_while(|l| !l.contains("Period from:"));
+    assert!(
+        wrapped
+            .next()
+            .unwrap()
+            .trim_end_matches('│')
+            .trim_end()
+            .ends_with("local date and time")
+    );
+    assert!(wrapped.next().unwrap().starts_with("│  (YYYY-MM-DD HH:MM)"));
     assert!(screen.lines().all(|line| line.chars().count() <= 80));
     assert!(!screen.contains('…'), "{screen}");
     assert!(app.requests.is_empty());
@@ -197,14 +269,18 @@ fn timeline_pagination_keeps_filters_and_reloads_after_a_stale_cursor() {
     app.activate(Command::Navigate(Navigation::Timeline))
         .unwrap();
     let (initial, args) = take_tool(&mut app, "timeline");
+    assert_eq!(args, json!({"project":PROJECT,"limit":25}));
     assert_eq!(args["project"], PROJECT);
     assert!(
         args.get("event").is_none(),
         "daemon excludes logs by default"
     );
-    app.accept(initial, Ok(Reply::Data(json!({"items":[]}))));
+    app.accept(
+        initial,
+        Ok(Reply::Data(json!({"unavailable":[],"items":[]}))),
+    );
     app.time = time::LocalTime::new(jiff::tz::TimeZone::get("Europe/Kyiv").unwrap());
-    press(&mut app, KeyCode::Char('F'));
+    press(&mut app, KeyCode::Char('f'));
     select_timeline_groups(&mut app, true);
     paste(&mut app, "T1");
     press(&mut app, KeyCode::Tab);
@@ -216,16 +292,18 @@ fn timeline_pagination_keeps_filters_and_reloads_after_a_stale_cursor() {
     assert_eq!(
         scope,
         json!({
-            "project":PROJECT,"limit":25,"task":"T1","event":["note","log"],
+            "project":PROJECT,"limit":25,"task":"T1","groups":["notes","logs"],
             "since":"2026-11-30T22:00:00Z","until":"2026-12-03T06:15:00Z",
         })
     );
-    let cursor = json!({"after":1});
+    let cursor = json!("after1");
     let latest = json!({"event_id":"latest","task_id":"T1","type":"note","text":"Newest note"});
     let oldest = json!({"event_id":"oldest","task_id":"T1","type":"log","text":"First log"});
     app.accept(
         first,
-        Ok(Reply::Data(json!({"items":[latest],"next_cursor":cursor}))),
+        Ok(Reply::Data(
+            json!({"unavailable":[],"items":[latest],"next_cursor":cursor}),
+        )),
     );
     press(&mut app, KeyCode::Char(']'));
     let (older, mut args) = take_tool(&mut app, "timeline");
@@ -242,7 +320,9 @@ fn timeline_pagination_keeps_filters_and_reloads_after_a_stale_cursor() {
     assert_eq!(args, scope);
     app.accept(
         reload,
-        Ok(Reply::Data(json!({"items":[latest],"next_cursor":cursor}))),
+        Ok(Reply::Data(
+            json!({"unavailable":[],"items":[latest],"next_cursor":cursor}),
+        )),
     );
     assert_eq!(app.requests.len(), 1);
     respond(&mut app, json!({"items":[oldest]}));
@@ -254,7 +334,7 @@ fn timeline_pagination_keeps_filters_and_reloads_after_a_stale_cursor() {
     press(&mut app, KeyCode::End);
     let screen = render(&mut app, 80, 24).0;
     assert!(
-        screen.contains("First log") && !screen.contains("] load older"),
+        screen.contains("First log") && !screen.contains("] load more"),
         "{screen}"
     );
     assert_eq!(app.rows, vec![latest, oldest]);
@@ -269,7 +349,7 @@ fn workspace_timeline_filter_omits_task_ids() {
     press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('3'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('F'));
+    press(&mut app, KeyCode::Char('f'));
     let (screen, _) = render(&mut app, 80, 24);
     assert!(
         screen.find("[ ] Logs").unwrap() < screen.find("[x] Decisions").unwrap(),
@@ -288,7 +368,7 @@ fn workspace_timeline_filter_omits_task_ids() {
         "[ ] Logs",
         "Period from (UTC)",
         "Period to (UTC, exclusive)",
-        "ctrl-s apply",
+        "Ctrl+S apply",
     ] {
         assert!(screen.contains(text), "{screen}");
     }
@@ -296,10 +376,83 @@ fn workspace_timeline_filter_omits_task_ids() {
         press(&mut app, KeyCode::Tab);
     }
     assert!(!screen.contains("Task ID"));
+    assert!(!render(&mut app, 80, 24).0.contains("Task ID"));
     paste(&mut app, "2026-01-01");
     let screen = render(&mut app, 80, 24).0;
+    let mut rows = screen
+        .lines()
+        .skip_while(|row| !row.contains("Period from (UTC)"));
+    rows.next().unwrap();
+    assert!(rows.next().unwrap().contains("▌ 2026-01-01▏"), "{screen}");
     assert!(screen.contains("2026-01-01▏"));
     assert!(app.requests.is_empty());
+}
+
+#[test]
+fn workspace_timeline_applies_only_the_accepted_project_and_task() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('3'));
+    let row =
+        |project: &str| json!({"event_id":"note","task_id":"T1","type":"note","project":project});
+    respond(
+        &mut app,
+        json!({"items":[row(PROJECT),row("/work/Beta")],"next_cursor":"old"}),
+    );
+    press(&mut app, KeyCode::Char('f'));
+    for _ in 0..7 {
+        press(&mut app, KeyCode::Tab);
+    }
+    paste(&mut app, "2026-01-01");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    let frame = render(&mut app, 80, 24).0;
+    assert!(
+        frame.contains("‹ All Projects ›") && !frame.contains("Task ID"),
+        "{frame}"
+    );
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    paste(&mut app, "T9");
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    let frame = render(&mut app, 80, 24).0;
+    assert!(
+        frame.contains("‹ Beta ›") && frame.contains("Task ID") && !frame.contains("T9"),
+        "{frame}"
+    );
+    paste(&mut app, "T1");
+    control(&mut app, 's');
+    let (id, args) = take_tool(&mut app, "timeline");
+    assert_eq!(
+        args,
+        json!({"project":"/work/Beta","task":"T1","since":"2026-01-01T00:00:00Z","limit":25})
+    );
+    assert!(app.loc.project.is_none());
+    app.accept(id, Err(service_failure("not_found", "No such task")));
+    assert!(matches!(app.mode, Mode::Form(_)));
+    assert!(app.loc.project.is_none());
+    assert_eq!(app.rows.len(), 2);
+    assert_eq!(app.next, "old");
+    control(&mut app, 's');
+    let (id, again) = take_tool(&mut app, "timeline");
+    assert_eq!(again, args);
+    app.accept(
+        id,
+        Ok(Reply::Data(
+            json!({"items":[row("/work/Beta")],"unavailable":[],"next_cursor":"new"}),
+        )),
+    );
+    assert_eq!(app.loc.project.as_deref(), Some("/work/Beta"));
+    assert_eq!(app.rows.len(), 1);
+    press(&mut app, KeyCode::Char(']'));
+    let (_, mut page) = take_tool(&mut app, "timeline");
+    assert_eq!(
+        page.as_object_mut().unwrap().remove("cursor"),
+        Some(json!("new"))
+    );
+    assert_eq!(page, args);
 }
 
 #[test]
@@ -333,13 +486,10 @@ fn timeline_counts_loaded_events_below_the_viewport() {
 
 #[test]
 fn timeline_filter_uses_space_on_event_groups() {
-    let mut app = ready();
-    app.activate(Command::Navigate(Navigation::Timeline))
-        .unwrap();
-    respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('F'));
+    let mut app = empty_timeline();
+    press(&mut app, KeyCode::Char('f'));
     let (screen, _) = render(&mut app, 80, 24);
-    assert!(screen.contains("space toggle"), "{screen}");
+    assert!(screen.contains("Space toggle"), "{screen}");
     assert!(
         screen.contains("Status") && screen.contains("▌[x] Status") && screen.contains("Task ID"),
         "{screen}"
@@ -352,23 +502,20 @@ fn timeline_filter_uses_space_on_event_groups() {
     let (id, args) = take_tool(&mut app, "timeline");
     assert_eq!(args, json!({"project":PROJECT,"limit":25}));
     assert!(matches!(app.mode, Mode::Form(_)));
-    app.accept(id, Ok(Reply::Data(json!({"items":[]}))));
+    app.accept(id, Ok(Reply::Data(json!({"unavailable":[],"items":[]}))));
     assert!(matches!(app.mode, Mode::Browse));
 }
 
 #[test]
 fn clearing_timeline_keeps_a_filter_form_opened_while_waiting() {
-    let mut app = ready();
-    app.activate(Command::Navigate(Navigation::Timeline))
-        .unwrap();
-    respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('F'));
+    let mut app = empty_timeline();
+    press(&mut app, KeyCode::Char('f'));
     press(&mut app, KeyCode::Char(' '));
     control(&mut app, 's');
     respond(&mut app, json!({"items":[]}));
 
-    press(&mut app, KeyCode::Char('x'));
-    press(&mut app, KeyCode::Char('F'));
+    press(&mut app, KeyCode::Char('X'));
+    press(&mut app, KeyCode::Char('f'));
     assert!(matches!(app.mode, Mode::Form(_)));
     respond(&mut app, json!({"items":[]}));
     assert!(matches!(app.mode, Mode::Form(_)));
@@ -377,11 +524,8 @@ fn clearing_timeline_keeps_a_filter_form_opened_while_waiting() {
 
 #[test]
 fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
-    let mut app = ready();
-    app.activate(Command::Navigate(Navigation::Timeline))
-        .unwrap();
-    respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('F'));
+    let mut app = empty_timeline();
+    press(&mut app, KeyCode::Char('f'));
     select_timeline_groups(&mut app, false);
     control(&mut app, 's');
     respond(
@@ -391,7 +535,7 @@ fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
         ]}),
     );
 
-    press(&mut app, KeyCode::Char('F'));
+    press(&mut app, KeyCode::Char('f'));
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Tab);
@@ -402,7 +546,7 @@ fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
     paste(&mut app, "T999");
     control(&mut app, 's');
     let (id, args) = take_tool(&mut app, "timeline");
-    assert_eq!(args["event"], json!(["log"]));
+    assert_eq!(args["groups"], json!(["logs"]));
     assert_eq!(args["task"], "T999");
     control(&mut app, 's');
     assert!(app.requests.is_empty());
@@ -429,7 +573,7 @@ fn rejected_timeline_filter_keeps_the_applied_filter_and_rows() {
         assert_eq!(request, args);
         id = retry;
     }
-    app.accept(id, Ok(Reply::Data(json!({"items":[]}))));
+    app.accept(id, Ok(Reply::Data(json!({"unavailable":[],"items":[]}))));
     assert!(matches!(app.mode, Mode::Browse));
     assert_eq!(app.loc.owner, json!({"groups":["logs"],"task":"T999"}));
 }
@@ -484,7 +628,15 @@ fn timeline_project_file_hides_technical_fields() {
     press(&mut app, KeyCode::Char('3'));
     respond(
         &mut app,
-        json!({"items":[{"event_id":"E","type":"artifact_add","project":PROJECT,"revision":7,"artifact_change":{"name":"log.txt"}}]}),
+        json!({"items":[{"event_id":"stored-event-id","type":"artifact_add","project":PROJECT,"revision":7,"artifact_change":{"name":"log.txt"}}]}),
+    );
+    let (frame, hits) = render(&mut app, 120, 40);
+    assert!(!frame.contains("stored-event-id"), "{frame}");
+    let list = list_part(&frame, "log.txt");
+    assert!(!list.contains("r7"), "{list}");
+    assert!(
+        hit_text(&frame, preview_rect(&hits)).contains("revision    r7"),
+        "{frame}"
     );
     press(&mut app, KeyCode::Enter);
     respond(
@@ -602,7 +754,7 @@ fn timeline_missing_type_shows_error() {
     respond(&mut app, json!({"items":[{"event_id":"E","task_id":"T1"}]}));
     let frame = render(&mut app, 120, 40).0;
     assert!(
-        app.error && frame.contains("timeline event type"),
+        app.view_error().is_some() && frame.contains("timeline event type"),
         "{frame}"
     );
 }
@@ -616,10 +768,33 @@ fn timeline_logs_keep_category_names() {
     let screen = render(&mut app, 120, 40).0;
     assert!(
         screen.lines().nth(1).unwrap().contains("· logs on")
-            && !screen.lines().nth(1).unwrap().contains("F filter"),
+            && !screen.lines().nth(1).unwrap().contains("f filter"),
         "{screen}"
     );
 }
+#[test]
+fn decision_creation_is_named_in_the_timeline_and_preview() {
+    let mut app = timeline_reply(json!({
+        "type":"created","task_type":"decision","project":PROJECT,"task_id":"Q1",
+        "event_id":"E1","recorded_at":"2026-12-17T04:11:00Z","author":{"kind":"owner"}
+    }));
+    let screen = render(&mut app, 120, 36).0;
+    assert!(
+        !screen.contains("revision") && !screen.contains("r—"),
+        "{screen}"
+    );
+    assert!(
+        list_part(&screen, "04:11").ends_with("Decision created"),
+        "{screen}"
+    );
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("category") && line.contains("Decision created")),
+        "{screen}"
+    );
+}
+
 #[test]
 fn timeline_category_column_fits_the_longest_label_at_the_capture_size() {
     let mut app = ready();
@@ -642,14 +817,11 @@ fn timeline_category_column_fits_the_longest_label_at_the_capture_size() {
 
 #[test]
 fn recent_changes_use_timeline_actions_and_targets() {
-    let mut app = ready();
-    app.overview.as_mut().unwrap().status["recent"] = json!([
+    let mut app = recent_workspace(json!([
     {"type":"artifact_add","artifact_change":{"name":"harbour-notes"},"author":{"kind":"owner"}},
     {"type":"status","task_id":"T1","previous_status":"planned","new_status":"blocked","author":{"kind":"owner"}},
     {"type":"task_link","task_id":"T2","title":"Peer","link":{"source":"T1","target":"T2","relation":"block"},"author":{"kind":"owner"}}
-    ]);
-    press(&mut app, KeyCode::Char('p'));
-    press(&mut app, KeyCode::Char('1'));
+    ]));
     let screen = render(&mut app, 160, 40).0;
     assert!(
         screen
@@ -669,12 +841,9 @@ fn recent_changes_use_timeline_actions_and_targets() {
 
 #[test]
 fn recent_actor_precedes_clipped_artifact() {
-    let mut app = ready();
-    app.overview.as_mut().unwrap().status["recent"] = json!([
+    let mut app = recent_workspace(json!([
         {"type":"artifact_add","artifact_change":{"name":"tide-tables.csv"},"author":{"kind":"agent","agent":"harbour-reviewer"},"task_id":"T1","title":"Transfer the tide tables"}
-    ]);
-    press(&mut app, KeyCode::Char('p'));
-    press(&mut app, KeyCode::Char('1'));
+    ]));
     let frame = render(&mut app, 160, 40).0;
     assert!(
         frame.contains("harbour-reviewer stored tide")
@@ -717,12 +886,9 @@ fn timeline_transition_styles_both_statuses() {
 
 #[test]
 fn recent_long_actor_keeps_both_statuses() {
-    let mut app = ready();
-    app.overview.as_mut().unwrap().status["recent"] = json!([
+    let mut app = recent_workspace(json!([
         {"type":"status","previous_status":"planned","new_status":"closed","author":{"kind":"agent","agent":"harbour-reviewer"},"task_id":"T1","title":"Transfer the tide tables"}
-    ]);
-    press(&mut app, KeyCode::Char('p'));
-    press(&mut app, KeyCode::Char('1'));
+    ]));
     let frame = render(&mut app, 160, 40).0;
     assert!(
         frame.contains("harb") && frame.contains("○ Planned → ✓ Closed") && frame.contains("T1"),
@@ -746,8 +912,72 @@ fn a_project_file_event_preview_names_its_owner_and_does_not_end_on_a_prepositio
         .lines()
         .find(|line| line.contains("You linked Pier map"))
         .unwrap_or_else(|| panic!("{screen}"));
+    let sentence = screen
+        .lines()
+        .skip_while(|row| !row.contains("EVENT · Project"))
+        .skip(1)
+        .find_map(|row| row.split('│').nth(2))
+        .unwrap();
+    assert_eq!(sentence.trim(), "You linked Pier map");
     assert!(!title.trim_end().ends_with(" on"), "{title}");
 }
+#[test]
+fn down_reaches_timeline_continuation_after_unavailable_projects() {
+    let mut app = workspace_with_unreadable_projects(2);
+    press(&mut app, KeyCode::Char('3'));
+    empty_pages_until_manual_read(&mut app, "timeline", json!({"items":[]}));
+    assert!(app.rows.is_empty() && app.unavailable_line_selected());
+    assert!(render(&mut app, 120, 30).0.contains("Load more"));
+    press(&mut app, KeyCode::Down);
+    assert!(app.load_more_selected());
+    press(&mut app, KeyCode::Enter);
+    let (_, args) = take_tool(&mut app, "timeline");
+    assert!(args["cursor"].is_string());
+    assert_eq!(args["cursor"], "15");
+}
+
+#[test]
+fn timeline_enter_loads_when_only_the_continuation_remains() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    for _ in 0..15 {
+        respond(&mut app, json!({"items":[], "next_cursor":"next"}));
+    }
+    let screen = render(&mut app, 100, 24).0;
+    assert!(screen.contains("Load more"), "{screen}");
+    assert!(app.requests.is_empty());
+    press(&mut app, KeyCode::Enter);
+    let (_, args) = take_tool(&mut app, "timeline");
+    assert_eq!(args["cursor"], "next");
+}
+
+#[test]
+fn timeline_load_more_appends_and_selects_the_first_new_event() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    let event = |i| json!({"event_id":format!("E{i}"),"project":PROJECT,"type":"created","recorded_at":"2026-01-01T12:30:00Z","task_id":format!("T{i}")});
+    respond(
+        &mut app,
+        json!({"items":(1..=25).map(event).collect::<Vec<_>>(),"next_cursor":"next"}),
+    );
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.loc.index, 25);
+    assert!(app.requests.is_empty());
+    let screen = render(&mut app, 100, 24).0;
+    assert!(
+        screen
+            .lines()
+            .any(|l| l.contains("▌") && l.contains("Load more"))
+            && footer_row(&screen).contains("] load more"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Enter);
+    respond(&mut app, json!({"items":[event(26)]}));
+    assert_eq!(app.rows.len(), 26);
+    assert_eq!(app.selected()["event_id"], "E26");
+    assert!(!render(&mut app, 100, 24).0.contains("Load more"));
+}
+
 #[test]
 fn timeline_details_and_filters() {
     let mut app = ready();
@@ -765,8 +995,8 @@ fn timeline_details_and_filters() {
             && frame.contains("Alpha"),
         "{frame}"
     );
-    assert!(frame.contains("] load older"));
-    press(&mut app, KeyCode::Char('F'));
+    assert!(frame.contains("] load more"));
+    press(&mut app, KeyCode::Char('f'));
     let frame = render(&mut app, 80, 24).0;
     assert!(frame.contains("Filters") && frame.contains("Status"));
     press(&mut app, KeyCode::Char(' '));
@@ -774,7 +1004,7 @@ fn timeline_details_and_filters() {
     respond(&mut app, json!({"items":[]}));
     let frame = render(&mut app, 120, 40).0;
     assert!(
-        frame.contains("x clear filters") && frame.lines().nth(1).unwrap().contains("notes"),
+        frame.contains("X clear filters") && frame.lines().nth(1).unwrap().contains("notes"),
         "{frame}"
     );
 }
@@ -783,7 +1013,10 @@ fn regression_missing_event_id() {
     let mut app = timeline_reply(json!({"type":"created","task_id":"T1"}));
     press(&mut app, KeyCode::Char('i'));
     let frame = render(&mut app, 80, 24).0;
-    assert!(app.error && frame.contains("timeline event ID"), "{frame}");
+    assert!(
+        app.view_error().is_some() && frame.contains("timeline event ID"),
+        "{frame}"
+    );
 }
 #[test]
 fn regression_invalid_event_fields() {
@@ -798,7 +1031,7 @@ fn regression_invalid_event_fields() {
             .unwrap()
             .extend(bad.as_object().unwrap().clone());
         let mut app = timeline_reply(row);
-        assert!(app.error, "{}", render(&mut app, 80, 24).0);
+        assert!(app.view_error().is_some(), "{}", render(&mut app, 80, 24).0);
     }
 }
 #[test]
@@ -823,7 +1056,10 @@ fn regression_invalid_dates() {
         let mut app =
             timeline_reply(json!({"event_id":"E","type":"flow_budget_adopt",field:"invalid"}));
         let frame = render(&mut app, 80, 24).0;
-        assert!(app.error && frame.contains(field), "{field}: {frame}");
+        assert!(
+            app.view_error().is_some() && frame.contains(field),
+            "{field}: {frame}"
+        );
     }
 }
 
@@ -898,7 +1134,7 @@ fn moved_link_directions() {
 fn timeline_second_page_navigation() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('3'));
-    let page = |n| json!({"items":&burst_events(n)[..10],"next_cursor":{"after":10}});
+    let page = |n| json!({"items":&burst_events(n)[..10],"next_cursor":"after10"});
     respond(&mut app, page(0));
     press(&mut app, KeyCode::Char(']'));
     respond(&mut app, json!({"items":&burst_events(0)[10..]}));
@@ -927,6 +1163,14 @@ fn regression_timeline_margin() {
             && screen.lines().all(|l| l.chars().count() <= 80),
         "{screen}"
     );
+    let detail = screen
+        .lines()
+        .skip_while(|line| !line.contains("Recorded "))
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .collect::<String>();
+    assert_eq!(detail, format!("“{}”", "Y".repeat(100)));
 }
 
 #[tokio::test]
@@ -995,6 +1239,7 @@ async fn workspace_timeline_first_load_accepts_daemon_pages() -> anyhow::Result<
     assert!(page["next_cursor"].is_string());
     let next = page["next_cursor"].clone();
     service::validate_operation(op.name, &page)?;
+    let mut expected = page["items"].as_array().unwrap().clone();
     app.accept(id, Ok(Reply::Data(page)));
     assert_eq!(app.rows.len(), 25);
     press(&mut app, KeyCode::Char(']'));
@@ -1005,8 +1250,12 @@ async fn workspace_timeline_first_load_accepts_daemon_pages() -> anyhow::Result<
         .await?;
     assert_eq!(last.get("next_cursor"), Some(&Value::Null));
     service::validate_operation(op.name, &last)?;
+    let tail = last["items"].as_array().unwrap();
+    assert!(!tail.is_empty());
+    expected.extend(tail.iter().cloned());
     app.accept(id, Ok(Reply::Data(last)));
-    assert!(!app.error && app.next.is_null());
+    assert_eq!(app.rows, expected);
+    assert!(app.view_error().is_none() && app.next.is_null());
     for (filter, empty) in [
         (json!({"all":true,"event":events,"limit":100}), false),
         (json!({"all":true,"until":"1990-01-01T00:00:00Z"}), true),
@@ -1035,7 +1284,7 @@ async fn workspace_timeline_first_load_accepts_daemon_pages() -> anyhow::Result<
             press(&mut app, KeyCode::Char('p'));
             press(&mut app, KeyCode::Char('3'));
             respond(&mut app, page.clone());
-            assert!(!app.error);
+            assert!(app.view_error().is_none());
             assert_eq!(app.rows.is_empty(), empty);
         }
     }
@@ -1056,22 +1305,36 @@ fn filtered_timeline_aligns_controls_and_separates_rows() {
     let mut app = ready();
     press(&mut app, KeyCode::Char('3'));
     respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('F'));
+    press(&mut app, KeyCode::Char('f'));
     select_timeline_groups(&mut app, false);
     control(&mut app, 's');
     respond(
         &mut app,
-        json!({"items":[{"event_id":"note","task_id":"T1","type":"note","text":"Keep this note."}]}),
+        json!({"items":[{"event_id":"note","task_id":"T1","type":"note","text":"Keep this note."},{"event_id":"second","task_id":"T2","type":"note","text":"Following."}]}),
     );
-    let screen = render(&mut app, 120, 40).0;
+    let (screen, hits) = render(&mut app, 120, 40);
     let lines: Vec<_> = screen.lines().collect();
     assert!(
         !lines[1].contains("logs off")
-            && !lines[1].contains("F filter")
+            && !lines[1].contains("f filter")
             && lines[1].contains("· notes"),
         "{screen}"
     );
-    assert!(screen.contains("x clear filters"), "{screen}");
+    assert!(screen.contains("X clear"), "{screen}");
+    let event = |index| {
+        hits.iter()
+            .find(|(_, h)| matches!(h,Hit::Open(i) if *i==index))
+            .unwrap()
+            .0
+    };
+    let (first, second) = (event(0), event(1));
+    let controls = lines
+        .iter()
+        .position(|row| row.contains("L logs · f change · X clear"))
+        .unwrap();
+    assert!(controls < usize::from(first.y) && first.bottom() <= second.y);
+    assert!(hit_text(&screen, first).contains("T1"));
+    assert!(hit_text(&screen, second).contains("T2"));
 }
 
 #[test]
@@ -1083,16 +1346,13 @@ fn live_asked_event() {
     let s = render(&mut app, 120, 40).0;
     press(&mut app, KeyCode::Enter);
     assert!(app.loc.view == View::HistoryEvent);
-    assert!(s.contains("enter view event"), "{s}");
+    assert!(s.contains("Enter open"), "{s}");
 }
 
 #[test]
 fn live_filter_grid() {
-    let mut app = ready();
-    app.activate(Command::Navigate(Navigation::Timeline))
-        .unwrap();
-    respond(&mut app, json!({"items":[]}));
-    press(&mut app, KeyCode::Char('F'));
+    let mut app = empty_timeline();
+    press(&mut app, KeyCode::Char('f'));
     press(&mut app, KeyCode::Tab);
     for (key, label) in [
         (KeyCode::Down, "Decisions"),
@@ -1194,8 +1454,8 @@ fn status_without_a_target_uses_the_event_verb() {
 #[test]
 fn decisions_only_hides_task_creation_and_keeps_lifecycle_off() {
     let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
-    press(&mut app, KeyCode::Char('F'));
-    for group in crate::vocabulary::TIMELINE_GROUPS {
+    press(&mut app, KeyCode::Char('f'));
+    for group in crate::presentation::TIMELINE_GROUPS {
         if group.default && group.key != "decisions" {
             press(&mut app, KeyCode::Char(' '));
         }
@@ -1205,9 +1465,8 @@ fn decisions_only_hides_task_creation_and_keeps_lifecycle_off() {
     let (id, args) = take_tool(&mut app, "timeline");
     app.accept(
         id,
-        Ok(Reply::Data(json!({"items":[
-            {"event_id":"E1","type":"created","task_type":"decision","task_id":"Q1"},
-            {"event_id":"E2","type":"created","task_type":"task","task_id":"T1"}
+        Ok(Reply::Data(json!({"unavailable":[],"items":[
+            {"event_id":"E1","type":"created","task_type":"decision","task_id":"Q1"}
         ]}))),
     );
     let screen = render(&mut app, 160, 40).0;
@@ -1215,11 +1474,8 @@ fn decisions_only_hides_task_creation_and_keeps_lifecycle_off() {
         screen.contains("asked Q1") && !screen.contains("created T1"),
         "{screen}"
     );
-    assert_eq!(
-        args["event"],
-        json!(["created", "task_answer", "task_reopen"])
-    );
-    press(&mut app, KeyCode::Char('F'));
+    assert_eq!(args["groups"], json!(["decisions"]));
+    press(&mut app, KeyCode::Char('f'));
     let sheet = render(&mut app, 120, 32).0;
     assert!(
         sheet.contains("[ ] Lifecycle") && sheet.contains("[x] Decisions"),
@@ -1238,19 +1494,33 @@ fn compact_timeline_omits_idle_filter_summary() {
     assert!(!screen.contains("logs off"), "{screen}");
 }
 
+const WITH_LOGS: [&str; 7] = [
+    "status",
+    "notes",
+    "decisions",
+    "files",
+    "flows",
+    "lifecycle",
+    "logs",
+];
+
 #[test]
 fn turning_logs_on_does_not_list_every_category() {
     let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
-    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('L'));
     let (id, args) = take_tool(&mut app, "timeline");
-    let events = args["event"].as_array().unwrap();
-    assert_eq!(events.iter().filter(|kind| *kind == "created").count(), 1);
-    app.accept(id, Ok(Reply::Data(json!({"items":[]}))));
+    assert_eq!(args["groups"], json!(WITH_LOGS));
+    let groups = args["groups"].as_array().unwrap();
+    assert_eq!(groups.iter().filter(|key| *key == "logs").count(), 1);
+    app.accept(id, Ok(Reply::Data(json!({"unavailable":[],"items":[]}))));
     let screen = render(&mut app, 160, 40).0;
     assert!(
         screen.contains("logs on") && !screen.contains("status, notes"),
         "{screen}"
     );
+    press(&mut app, KeyCode::Char('L'));
+    let (_, args) = take_tool(&mut app, "timeline");
+    assert_eq!(args, json!({"project":PROJECT,"limit":25}));
 }
 
 #[test]
@@ -1348,4 +1618,183 @@ fn assert_tag_replacement_scrolls(open: impl FnOnce(Value) -> App) {
     assert_eq!(render(&mut app, 80, 24).0, first);
     press(&mut app, KeyCode::Esc);
     assert!(!render(&mut app, 80, 24).0.contains("Tags added"));
+}
+
+#[test]
+fn timeline_reload_preserves_unavailable_line_and_filter_hint() {
+    for filtered in [true, false] {
+        let mut app = workspace_with_unreadable_projects(2);
+        press(&mut app, KeyCode::Char('3'));
+        respond(
+            &mut app,
+            json!({"items":[{"project":PROJECT,"event_id":"E","task_id":"T1","type":"created"}]}),
+        );
+        if filtered {
+            app.loc.owner = json!({"task":"T1"});
+        }
+        app.timeline_restarted = true;
+        let frame = render(&mut app, 120, 36).0;
+        assert!(frame.contains("Timeline changed."), "{frame}");
+        assert!(
+            frame.contains("Unavailable projects: 2 · garbage, locked"),
+            "{frame}"
+        );
+        assert_eq!(
+            frame.contains(" L logs · f change · X clear"),
+            filtered,
+            "{frame}"
+        );
+    }
+}
+
+#[test]
+fn timeline_selected_metadata_uses_last_line() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    respond(&mut app, json!({"items":burst_events(11)}));
+    app.move_by(11);
+    press(&mut app, KeyCode::Char('i'));
+    let screen = render(&mut app, 80, 21).0;
+    assert_eq!(app.viewport.first, 0, "{screen}");
+    assert!(
+        screen.lines().nth(19).unwrap().contains("Recorded"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn inspector_timeline_selected_extra_uses_last_line() {
+    let mut app = ready();
+    let record = app.selected();
+    let mut items = burst_events(11);
+    for item in &mut items {
+        item["text"] = Value::Null;
+    }
+    items[13]["text"] = "Selected note".into();
+    app.open().unwrap();
+    respond(&mut app, json!({"record":record,"page":{"items":[]}}));
+    app.inspector_action(app::InspectorAction::Tab(app::TaskTab::Timeline))
+        .unwrap();
+    respond(&mut app, json!({"record":record,"page":{"items":items}}));
+    app.move_inspector(|task| task.step(13));
+    let screen = render(&mut app, 80, 29).0;
+    assert_eq!(
+        app.inspector.as_ref().unwrap().viewport.first,
+        0,
+        "{screen}"
+    );
+    assert!(
+        screen.lines().nth(27).unwrap().contains("Selected note"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn shorter_timeline_refresh_fills_from_earlier_events() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    let events = burst_events(11);
+    respond(&mut app, json!({"items":events}));
+    press(&mut app, KeyCode::End);
+    render(&mut app, 80, 19);
+    assert_eq!(app.viewport.first, 12);
+    app.select_row(14);
+    page_change(&mut app, 1);
+    burst_overview(&mut app, 1);
+    respond(&mut app, json!({"items":&events[..15]}));
+    let screen = render(&mut app, 80, 19).0;
+    assert_eq!(app.loc.index, 14);
+    assert_eq!(app.viewport.first, 2, "{screen}");
+}
+
+#[test]
+fn taller_timeline_window_counts_day_headings_and_gap() {
+    let mut app = ready();
+    press(&mut app, KeyCode::Char('3'));
+    let mut events = burst_events(11);
+    for event in &mut events[20..] {
+        event["recorded_at"] = "2026-12-16T04:11:00Z".into();
+    }
+    respond(&mut app, json!({"items":events}));
+    press(&mut app, KeyCode::End);
+    render(&mut app, 80, 11);
+    assert_eq!(app.viewport.first, 20);
+    event(&mut app, Event::Resize(80, 21), &vec![]).unwrap();
+    let screen = render(&mut app, 80, 21).0;
+    assert_eq!(app.viewport.first, 12, "{screen}");
+    assert_eq!(screen.matches("December").count(), 2, "{screen}");
+    assert!(screen.lines().nth(19).unwrap().contains('▌'), "{screen}");
+}
+
+#[test]
+fn timeline_filter_hint_clicks_run_the_displayed_commands() {
+    for width in [28, 80] {
+        for hint in ["L logs", "f change", "X clear"] {
+            let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
+            app.loc.owner = json!({"task":"T1"});
+            click_hint(&mut app, width, 12, hint);
+            match hint {
+                "f change" => assert!(
+                    matches!(&app.mode, Mode::Form(form) if form.kind == FormKind::TimelineFilter)
+                ),
+                "L logs" => {
+                    let (_, args) = take_tool(&mut app, "timeline");
+                    assert_eq!(args["task"], "T1");
+                    assert_eq!(args["groups"], json!(WITH_LOGS));
+                    assert!(args["groups"].is_array());
+                }
+                _ => assert!(take_tool(&mut app, "timeline").1["task"].is_null()),
+            }
+        }
+    }
+}
+
+#[test]
+fn offline_timeline_keeps_the_error_day_and_selected_load_more() {
+    let mut missing = Vec::new();
+    for mut app in [ready(), workspace_with_unreadable_projects(2)] {
+        paged_timeline(&mut app);
+        app.loc.owner = json!({"task":"T1"});
+        app.timeline_restarted = true;
+        press(&mut app, KeyCode::End);
+        assert!(app.load_more_selected());
+        app.overview_error = Some("Could not refresh the workspace.".into());
+        let (screen, _) = render(&mut app, 80, 14);
+        if !screen.contains("Could not refresh the workspace.")
+            || screen.contains("Timeline changed.")
+        {
+            missing.push(screen);
+        }
+        app.overview_error = None;
+        app.changed(changes::Update::Offline("offline".into()));
+        for width in [28, 40, 80] {
+            let (screen, _) = render(&mut app, width, 9);
+            if !screen.contains("Ori daemon is not reachable")
+                || !screen.contains("17 December")
+                || !screen.contains("▌Load more")
+                || screen.contains("Timeline changed.")
+            {
+                missing.push(screen);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+#[test]
+fn timeline_sends_selected_groups_including_none() {
+    for selected in [vec!["decisions"], vec![]] {
+        let mut app = timeline_reply(json!({"event_id":"E","type":"created","task_id":"T1"}));
+        press(&mut app, KeyCode::Char('f'));
+        for group in crate::presentation::TIMELINE_GROUPS {
+            if group.default != selected.contains(&group.key) {
+                press(&mut app, KeyCode::Char(' '));
+            }
+            press(&mut app, KeyCode::Tab);
+        }
+        control(&mut app, 's');
+        let (_, args) = take_tool(&mut app, "timeline");
+        assert_eq!(args["groups"], json!(selected), "{args}");
+        assert!(args.get("event").is_none());
+    }
 }

@@ -1,20 +1,22 @@
+use super::chrome::TimelineControls;
 use super::{
-    App, DrawContext, Frame, Hit, Hits, Line, PROJECT_OWNER, Palette, Paragraph, Rect, Role,
-    SEPARATOR, Span, Stylize, Timestamp, Wrap, clean, row_within, styled,
-    tree::{middle, summary_line},
+    App, DrawContext, Frame, Hit, Line, Output, PROJECT_OWNER, Paragraph, Rect, Role, SEPARATOR,
+    Span, Stylize, Timestamp, Wrap, clean, row_within, styled,
+    widgets::{middle, summary_line},
 };
+use crate::presentation::{status_glyph, status_label};
+use crate::tui::bindings::{BACK, CLOSE, SCROLL_DETAILS};
 use crate::tui::{
-    app::{TimelineViewport, author_label, timeline_action},
+    app::{TextViewport, author_label, timeline_action},
     form::{timeline_categories, timeline_groups},
 };
-use crate::vocabulary::{status_glyph, status_label};
 use jiff::civil::Date;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
 const CATEGORY_MAX_SHARE: u16 = 4;
 const EXTRA_COLUMN: u16 = 10;
-const PROJECT_COLUMN_MIN_WIDTH: u16 = 80;
+const MIN_ACTOR_WIDTH: usize = 4;
 
 fn timestamp(item: &Value) -> &str {
     item["recorded_at"]
@@ -23,16 +25,11 @@ fn timestamp(item: &Value) -> &str {
         .unwrap_or("")
 }
 
-pub(super) struct TimelineControls {
-    pub logs_on: bool,
-    pub active_filters: Option<String>,
-}
-
 pub(super) fn view_bar_summary(app: &App) -> TimelineControls {
     let filter = &app.top_bar_location().owner;
     let groups = timeline_groups(filter);
     let mut summary = Vec::new();
-    if crate::vocabulary::TIMELINE_GROUPS
+    if crate::presentation::TIMELINE_GROUPS
         .iter()
         .any(|group| group.key != "logs" && groups.contains(&group.key) != group.default)
     {
@@ -61,21 +58,6 @@ fn target(item: &Value) -> String {
     crate::tui::app::event_target(item, item["task_id"].as_str().unwrap_or(PROJECT_OWNER))
 }
 
-fn category_label<'a>(item: &'a Value, app: &'a App, show_project: bool) -> &'a str {
-    if show_project {
-        item["project"].as_str().map_or("", |path| app.label(path))
-    } else {
-        crate::tui::app::event_name(item["type"].as_str().unwrap_or(""))
-    }
-}
-
-fn put(frame: &mut Frame, row: Rect, text: &str, role: Role, p: &Palette) {
-    frame.render_widget(
-        Paragraph::new(styled(summary_line(text, row.width), p.style(role))),
-        row,
-    );
-}
-
 fn status(value: &str, p: &DrawContext<'_>) -> Span<'static> {
     let label = status_label(value);
     let glyph = status_glyph(value);
@@ -87,49 +69,48 @@ fn status(value: &str, p: &DrawContext<'_>) -> Span<'static> {
     styled(text, p.style(crate::tui::theme::status_role(value)))
 }
 
-fn action(item: &Value, sentence: bool, p: &DrawContext<'_>) -> Vec<Span<'static>> {
-    let kind = item["type"].as_str().unwrap_or_default();
-    if kind == "status"
-        && !sentence
-        && let Some(new) = item["new_status"].as_str()
-    {
-        let mut spans = Vec::new();
-        if let Some(old) = item["previous_status"].as_str() {
-            spans.extend([
-                status(
-                    crate::tui::app::status_event_target(old, &item["previous_disposition"]),
-                    p,
-                ),
-                styled(" → ", p.style(Role::Muted)),
-            ]);
-        }
-        spans.extend([
-            status(
-                crate::tui::app::status_event_target(new, &item["patch"]["disposition"]),
-                p,
-            ),
-            Span::raw(" "),
-        ]);
-        return spans;
-    }
-    if kind == "status"
+enum ActionFormat {
+    Sentence,
+    Chips,
+    Compact(u16),
+}
+
+fn action_spans(item: &Value, format: ActionFormat, p: &DrawContext<'_>) -> Vec<Span<'static>> {
+    use crate::tui::app::status_event_target;
+
+    let sentence = matches!(format, ActionFormat::Sentence);
+    if item["type"] == "status"
         && let Some(new) = item["new_status"].as_str()
     {
         let muted = |text: &str| styled(text.to_owned(), p.style(Role::Muted));
-        let new = crate::tui::app::status_event_target(new, &item["patch"]["disposition"]);
+        let chip = |value: &str| match format {
+            ActionFormat::Compact(_) => styled(
+                format!("[{}]", status_glyph(value)),
+                p.style(crate::tui::theme::status_role(value)),
+            ),
+            _ => status(value, p),
+        };
+        let new = chip(status_event_target(new, &item["patch"]["disposition"]));
         let mut spans = Vec::new();
-        match item["previous_status"].as_str() {
-            Some(old) => spans.extend([
-                muted("changed status from "),
-                status(
-                    crate::tui::app::status_event_target(old, &item["previous_disposition"]),
-                    p,
-                ),
-                muted(" to "),
-            ]),
-            None => spans.push(muted("changed status to ")),
+        if let Some(old) = item["previous_status"].as_str() {
+            let old = chip(status_event_target(old, &item["previous_disposition"]));
+            let separator = muted(if sentence { " to " } else { " → " });
+            if sentence {
+                spans.push(muted("changed status from "));
+            }
+            let width = old.width() + separator.width() + new.width();
+            if !matches!(format, ActionFormat::Compact(room) if width > usize::from(room)) {
+                spans.extend([old, separator]);
+            }
+        } else if sentence {
+            spans.push(muted("changed status to "));
         }
-        spans.extend([status(new, p), muted(" on")]);
+        spans.push(new);
+        match format {
+            ActionFormat::Sentence => spans.push(muted(" on")),
+            ActionFormat::Chips => spans.push(Span::raw(" ")),
+            ActionFormat::Compact(_) => {}
+        }
         return spans;
     }
     let label = timeline_action(item);
@@ -155,6 +136,10 @@ pub(super) fn recent_pair(
 ) -> [Line<'static>; 2] {
     let clock = app.time.clock(timestamp(item));
     let target = target(item);
+    let target = match (app.loc.project.as_ref(), item["project"].as_str()) {
+        (None, Some(project)) => format!("{} {target}", app.label(project)),
+        _ => target,
+    };
     let title = item["title"]
         .as_str()
         .or(item["task_title"].as_str())
@@ -179,7 +164,7 @@ pub(super) fn recent_pair(
         _ => first.push(styled(shown, p.style(Role::Ident))),
     }
     let first = Line::from(first);
-    let mut action = action(item, false, p);
+    let mut action = action_spans(item, ActionFormat::Chips, p);
     let action_width = action.iter().map(Span::width).sum::<usize>();
     let actor = author_label(crate::tui::app::event_author(item));
     let indent = " ".repeat(RECENT_ACTOR_INDENT);
@@ -204,70 +189,55 @@ pub(super) fn recent_pair(
     [first, Line::from(spans)]
 }
 
-pub(super) fn heading(
+fn actor_label(item: &Value) -> String {
+    if item["author"].is_null() {
+        "Unknown actor".into()
+    } else {
+        author_label(&item["author"])
+    }
+}
+
+fn heading(
     item: &Value,
     app: &App,
-    show_project: bool,
-    rail: bool,
+    actor_width: u16,
     width: u16,
     p: &DrawContext<'_>,
-) -> (Line<'static>, Option<Line<'static>>) {
-    let actor = if item["author"].is_null() {
-        styled("Unknown actor", p.actor_style(&item["author"]))
-    } else {
-        styled(
-            author_label(&item["author"]),
-            p.actor_style(&item["author"]),
-        )
-    };
-
+) -> Line<'static> {
     let time = app.time.clock(timestamp(item));
-    let time = styled(
-        if rail {
-            format!(" {time:<6}")
-        } else {
-            format!(" {time:<7}")
-        },
-        p.style(Role::Muted),
-    );
-    let compact = action(item, false, p);
-    let mut action = action(item, true, p);
-    let width_after_time = width.saturating_sub(time.width() as u16);
-    let link = matches!(item["type"].as_str(), Some("task_link" | "task_unlink"));
+    let time = styled(format!(" {time:<7}"), p.style(Role::Muted));
     let target = target(item);
-    let limit = width_after_time.saturating_sub(2);
-    let id = if rail && link && limit >= 3 && target.width() > usize::from(limit) {
-        let short = summary_line(&target, limit - 2);
-        format!("{}...", short.trim_end_matches('…'))
-    } else {
-        middle(&target, limit)
-    };
+    let room = width.saturating_sub(EXTRA_COLUMN + target.width() as u16);
+    let actor_width = actor_width.min(room.saturating_sub(1).max(1));
+    let actor = summary_line(&actor_label(item), actor_width);
+    let padding = usize::from(actor_width).saturating_sub(actor.width()) + 1;
+    let actor = styled(actor, p.actor_style(&item["author"]));
+    let mut action = action_spans(item, ActionFormat::Sentence, p);
+    let link = matches!(item["type"].as_str(), Some("task_link" | "task_unlink"));
+    let available = width.saturating_sub(EXTRA_COLUMN + actor_width);
+    let id = middle(&target, available.saturating_sub(1));
     let title = item["title"]
         .as_str()
         .or(item["task_title"].as_str())
         .or(item["question"].as_str())
         .unwrap_or("");
-    let after_id = if rail {
-        width_after_time.saturating_sub(1)
-    } else {
-        width_after_time.saturating_sub(id.width() as u16 + 2)
-    };
-    let actor_width = (actor.width() as u16).min(after_id);
-    let actor = styled(summary_line(&actor.content, actor_width), actor.style);
+    let action_room = available.saturating_sub(id.width() as u16);
     let total = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>() as u16;
-    if item["type"] == "status" && total(&action) > after_id - actor_width {
+    if item["type"] == "status" && total(&action) > action_room {
         let without_on = action.len() - 1;
-        if total(&action[..without_on]) <= after_id - actor_width {
+        if total(&action[..without_on]) <= action_room {
             action.truncate(without_on);
         } else {
-            action = compact;
+            action = action_spans(item, ActionFormat::Chips, p);
+            if total(&action) > action_room {
+                action = action_spans(item, ActionFormat::Compact(action_room), p);
+            }
         }
     }
     let action_width = total(&action);
-    let move_status = rail && item["type"] == "status" && action_width > after_id - actor_width;
-    if !move_status && action_width > after_id - actor_width {
+    if action_width > action_room {
         // Status chips stay whole. At smaller widths a long verb or file name may be shortened.
-        let mut remaining = after_id - actor_width;
+        let mut remaining = action_room;
         action.retain_mut(|span| {
             if span.width() as u16 > remaining {
                 if item["type"] == "status" {
@@ -298,43 +268,16 @@ pub(super) fn heading(
             }
         }
     }
-    let mut spans = vec![time, actor, Span::raw(" ")];
-    if !move_status {
-        spans.append(&mut action);
-    }
-    let first = rail.then(|| Line::from(std::mem::take(&mut spans)));
-    if move_status {
-        let indent = width
-            .saturating_sub(action_width + id.width() as u16)
-            .min(3);
-        spans.push(Span::raw(" ".repeat(usize::from(indent))));
-        spans.extend(action);
-    } else {
-        spans.push(Span::raw(if rail { "   " } else { " " }));
-    }
+    let mut spans = vec![time, actor, Span::raw(" ".repeat(padding))];
+    spans.append(&mut action);
+    spans.push(Span::raw(" "));
     spans.push(styled(id, p.style(Role::Muted)));
     let available = width.saturating_sub(spans.iter().map(Span::width).sum::<usize>() as u16);
-    let project = item["project"]
-        .as_str()
-        .filter(|_| show_project && width >= PROJECT_COLUMN_MIN_WIDTH)
-        .map(|path| summary_line(app.label(path), available.saturating_sub(2) / 2))
-        .filter(|name| !name.is_empty());
-    let project_width = project.as_ref().map_or(0, |name| name.width() as u16 + 2);
-    if !link && !title.is_empty() && available > project_width + 1 {
+    if !link && !title.is_empty() && available > 1 {
         spans.push(Span::raw(" "));
-        spans.push(Span::raw(summary_line(
-            title,
-            available - project_width - 1,
-        )));
+        spans.push(Span::raw(summary_line(title, available - 1)));
     }
-    if let Some(project) = project {
-        spans.push(styled(format!("  {project}"), p.style(Role::Muted)));
-    }
-    let target = Line::from(spans);
-    match first {
-        Some(activity) => (activity, Some(target)),
-        None => (target, None),
-    }
+    Line::from(spans)
 }
 
 pub(super) fn budget_body(item: &Value, time: &crate::tui::time::LocalTime) -> Option<String> {
@@ -343,9 +286,12 @@ pub(super) fn budget_body(item: &Value, time: &crate::tui::time::LocalTime) -> O
             .as_str()
             .and_then(|s| time.day(s))
             .map(crate::tui::time::LocalTime::activity_date);
-        return match (item["cap"].as_u64(), due) {
-            (Some(n), Some(date)) => Some(format!("{n} rounds, due {date}")),
-            (Some(n), None) => Some(format!("{n} rounds")),
+        let rounds = item["cap"]
+            .as_u64()
+            .map(|n| crate::presentation::counted(n, "round"));
+        return match (rounds, due) {
+            (Some(rounds), Some(date)) => Some(format!("{rounds}, due {date}")),
+            (Some(rounds), None) => Some(rounds),
             (None, Some(date)) => Some(format!("Due {date}")),
             _ => None,
         };
@@ -398,10 +344,26 @@ pub(super) fn extra(item: &Value, app: &App) -> Option<String> {
     }
 }
 
-const STATUS_KEYS: [&str; 3] = ["previous_status", "previous_disposition", "new_status"];
+pub(super) fn status_keys(item: &Value) -> String {
+    let values = [
+        "previous_status",
+        "previous_disposition",
+        "new_status",
+        "status",
+    ]
+    .iter()
+    .filter_map(|key| item[key].as_str().map(|value| format!("{key} {value}")))
+    .collect::<Vec<_>>()
+    .join(SEPARATOR);
+    if values.is_empty() {
+        values
+    } else {
+        format!("\n{values}")
+    }
+}
 
 pub(super) fn event_metadata(app: &App, item: &Value) -> String {
-    let revision = super::shell::revision_label(&item["revision"]);
+    let revision = super::chrome::revision_label(&item["revision"]);
     let label = item["event_id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -411,16 +373,7 @@ pub(super) fn event_metadata(app: &App, item: &Value) -> String {
         );
     let recorded = app.time.exact_with_utc(timestamp(item));
     let session = item["author"]["session"].as_str().unwrap_or("none");
-    let status_keys = STATUS_KEYS
-        .iter()
-        .filter_map(|key| item[key].as_str().map(|value| format!("{key} {value}")))
-        .collect::<Vec<_>>()
-        .join(SEPARATOR);
-    let status_keys = if status_keys.is_empty() {
-        String::new()
-    } else {
-        format!("\n{status_keys}")
-    };
+    let status_keys = status_keys(item);
     let mut metadata = format!("{label}\nRecorded {recorded} · session {session}{status_keys}");
     for (key, label) in [
         ("tags_added", "Tags added"),
@@ -430,6 +383,9 @@ pub(super) fn event_metadata(app: &App, item: &Value) -> String {
         if !tags.is_empty() {
             metadata.push_str(&format!("\n{label}  {tags}"));
         }
+    }
+    if let Some(payload) = item.get("payload").filter(|value| !value.is_null()) {
+        metadata.push_str(&format!("\n{payload}"));
     }
     clean(&metadata)
 }
@@ -450,40 +406,51 @@ struct EventRow<'a> {
     extra_height: u16,
 }
 
+pub(super) fn minimum_rows(app: &App, restarted: bool) -> u16 {
+    let notices = u16::from(app.filters_active()) + u16::from(restarted);
+    1 + notices + event_rows(&app.rows, app.load_more_selected())
+}
+
+fn event_rows(items: &[Value], more_selected: bool) -> u16 {
+    // Load more follows the last event and its day heading.
+    2 * u16::from(!items.is_empty()) + u16::from(more_selected)
+}
+
 pub(super) fn render(
     frame: &mut Frame,
-    app: &mut App,
+    app: &App,
     area: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &DrawContext<'_>,
     now: Timestamp,
+    restarted: bool,
 ) {
     let mut first_row = 1;
     let filtered = app.filters_active();
     if filtered {
-        put(
+        super::footer::content_hints(
             frame,
-            row_within(area, first_row),
-            &crate::tui::bindings::timeline_filter_hint(),
-            Role::Muted,
+            app,
+            super::widgets::columns(row_within(area, first_row), 1, area.width),
+            crate::tui::bindings::Place::TimelineFilter,
+            output,
             p,
         );
         first_row += 1;
     }
-    if app.timeline_restarted && !app.error {
+    if restarted {
         let notice = if app.busy() {
             " Timeline changed. Reloading from the newest events…"
         } else {
             " Timeline changed. Reloaded from the newest events."
         };
-        put(
+        super::widgets::text(
             frame,
-            row_within(area, first_row - 1),
+            row_within(area, first_row),
             notice,
-            Role::Attention,
-            p,
+            p.style(Role::Attention),
         );
-        first_row += u16::from(filtered);
+        first_row += 1;
     }
     let rows = Events {
         app,
@@ -491,51 +458,62 @@ pub(super) fn render(
         items: &app.rows,
         index: app.loc.index,
         busy: app.busy(),
-        more: !app.next.is_null(),
+        more: app.has_load_more_row(),
     };
-    app.timeline_viewport = rows.render(
+    let viewport = rows.render(
         frame,
-        super::workspace::below(
-            super::workspace::columns(area, u16::from(area.x > 0), area.width),
+        super::below(
+            super::widgets::columns(area, u16::from(area.x > 0), area.width),
             first_row,
         ),
-        hits,
+        output,
         p,
         now,
     );
-    app.scroll = app.scroll.min(app.timeline_viewport.max_scroll);
+    output.outcome.timeline = Some(viewport);
+}
+
+pub(super) fn task_minimum_rows(task: &crate::tui::app::Inspector) -> u16 {
+    event_rows(
+        &task.questions,
+        !task.next.is_null() && task.index == task.questions.len(),
+    )
+    .max(1)
 }
 
 pub(super) fn render_task(
     frame: &mut Frame,
-    app: &mut App,
+    app: &App,
     area: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &DrawContext<'_>,
     now: Timestamp,
 ) {
     let Some(task) = app.inspector.as_ref() else {
         return;
     };
-    let summary = "Branch activity · ";
-    put(
-        frame,
-        row_within(area, 0),
-        &format!(
-            "{summary}logs hidden  ·  {}",
-            app.time.label(now, area.width)
-        ),
-        Role::Muted,
-        p,
-    );
-    hits.push((
-        row_within(area, 0),
-        Hit::Inspector(crate::tui::app::InspectorAction::BrowseTimeline(false)),
-    ));
-    hits.push((
-        super::workspace::columns(row_within(area, 0), summary.width() as u16, 11),
-        Hit::Inspector(crate::tui::app::InspectorAction::BrowseTimeline(true)),
-    ));
+    // The gap yields before the summary.
+    let start = super::optional_rows(area.height, task_minimum_rows(task), 2);
+    if start > 0 {
+        let summary = "Branch activity · ";
+        super::widgets::text(
+            frame,
+            row_within(area, 0),
+            &format!(
+                "{summary}logs hidden  ·  {}",
+                app.time.label(now, area.width)
+            ),
+            p.style(Role::Muted),
+        );
+        output.targets.push((
+            row_within(area, 0),
+            Hit::Inspector(crate::tui::app::InspectorAction::BrowseTimeline(false)),
+        ));
+        output.targets.push((
+            super::widgets::columns(row_within(area, 0), summary.width() as u16, 11),
+            Hit::Inspector(crate::tui::app::InspectorAction::BrowseTimeline(true)),
+        ));
+    }
     let rows = Events {
         app,
         task: Some(task),
@@ -544,10 +522,8 @@ pub(super) fn render_task(
         busy: app.task_page_pending(),
         more: !task.next.is_null(),
     };
-    let viewport = rows.render(frame, super::workspace::below(area, 2), hits, p, now);
-    let task = app.inspector.as_mut().expect("timeline inspector");
-    task.detail_scroll = task.detail_scroll.min(viewport.max_scroll);
-    task.timeline_viewport = viewport;
+    let viewport = rows.render(frame, super::below(area, start), output, p, now);
+    output.outcome.activity = Some(viewport);
 }
 
 struct Events<'a> {
@@ -560,6 +536,53 @@ struct Events<'a> {
 }
 
 impl Events<'_> {
+    fn columns<'a>(&'a self, item: &'a Value, width: u16) -> (&'a str, u16, u16) {
+        let (category, cells) = if self.task.is_some() {
+            ("", 0)
+        } else if self.app.loc.project.is_none() {
+            let name = item["project"]
+                .as_str()
+                .map_or("", |path| self.app.label(path));
+            let required = usize::from(EXTRA_COLUMN) + target(item).width() + 1;
+            let cells = if required + name.width() <= usize::from(width) {
+                name.width() as u16
+            } else {
+                0
+            };
+            (name, cells)
+        } else {
+            let name = crate::tui::app::event_name(item);
+            (name, (name.width() as u16).min(width / CATEGORY_MAX_SHARE))
+        };
+        (
+            category,
+            cells,
+            width.saturating_sub(cells + u16::from(cells > 0)),
+        )
+    }
+
+    fn actor_width(&self, width: u16, p: &DrawContext<'_>) -> u16 {
+        let mut longest = 0;
+        let mut limit = usize::from(width);
+        for item in self.items {
+            let (_, _, main) = self.columns(item, width);
+            let room =
+                usize::from(main.saturating_sub(EXTRA_COLUMN)).saturating_sub(target(item).width());
+            // Keep half for the action, and enough for both status chips when they fit.
+            let mut actor = room / 2;
+            if item["type"] == "status" {
+                let chips = action_spans(item, ActionFormat::Chips, p)
+                    .iter()
+                    .map(Span::width)
+                    .sum::<usize>();
+                actor = actor.min(room.saturating_sub(chips));
+            }
+            limit = limit.min(actor.max(MIN_ACTOR_WIDTH));
+            longest = longest.max(actor_label(item).width());
+        }
+        longest.min(limit) as u16
+    }
+
     fn hit(&self, index: usize) -> Hit {
         if self.task.is_some() {
             Hit::InspectorIndex(index)
@@ -572,12 +595,11 @@ impl Events<'_> {
         &self,
         frame: &mut Frame,
         area: Rect,
-        hits: &mut Hits,
+        output: &mut Output,
         p: &DrawContext<'_>,
         now: Timestamp,
-    ) -> TimelineViewport {
-        let mut viewport = TimelineViewport::default();
-        let mut first_row = 0;
+    ) -> TextViewport {
+        let mut viewport = TextViewport::default();
         let app = self.app;
         let end = area.height;
         if end == 0 {
@@ -585,52 +607,49 @@ impl Events<'_> {
         }
 
         if self.items.is_empty() {
+            if self.more && self.task.is_none() {
+                super::widgets::load_more_row(frame, app, row_within(area, 0), 1, output, p);
+                return viewport;
+            }
             if self.busy {
-                put(
+                super::widgets::text(
                     frame,
-                    row_within(area, first_row),
+                    row_within(area, 0),
                     " Loading…",
-                    Role::Muted,
-                    p,
+                    p.style(Role::Muted),
                 );
             } else if self.task.is_some_and(|task| task.error.is_empty()) {
-                put(
+                super::widgets::text(
                     frame,
-                    row_within(area, first_row),
+                    row_within(area, 0),
                     " No events yet.",
-                    Role::Muted,
-                    p,
+                    p.style(Role::Muted),
                 );
-            } else if self.task.is_none() && !app.error {
-                put(
+            } else if self.task.is_none() && app.browse_error().is_none() {
+                super::widgets::text(
                     frame,
-                    row_within(area, first_row),
+                    row_within(area, 0),
                     " No matching events.",
-                    Role::Muted,
-                    p,
+                    p.style(Role::Muted),
                 );
             }
             return viewport;
         }
         let width = area.width.saturating_sub(u16::from(self.task.is_none()));
-        if first_row >= end || width <= EXTRA_COLUMN {
+        if width <= EXTRA_COLUMN {
             return viewport;
         }
-        let show_project = self.task.is_none() && app.loc.project.is_none();
-        let category_columns = self
-            .items
-            .iter()
-            .map(|item| category_label(item, app, show_project).width() as u16)
-            .max()
-            .unwrap_or(0)
-            .min(width / CATEGORY_MAX_SHARE);
-        let selected = self.index.min(self.items.len() - 1);
+        let actor_width = self.actor_width(width, p);
+        let first = self
+            .task
+            .map_or(app.viewport.first, |task| task.viewport.first);
         let extra_width = if self.task.is_some() {
             (width - EXTRA_COLUMN).min(90)
         } else {
             width - EXTRA_COLUMN
         };
-        let window = usize::from(end - first_row);
+        let window = usize::from(end);
+        let selected = self.index.min(self.items.len() - 1);
         let offset = selected.saturating_sub(window);
         let rows = self
             .items
@@ -662,62 +681,57 @@ impl Events<'_> {
                 }
             })
             .collect::<Vec<_>>();
-        let selected = selected - offset;
-        let Some(current_row) = rows.get(selected) else {
-            return viewport;
-        };
         let mut technical = self
-            .task
-            .map_or_else(
-                || app.timeline_details(current_row.item),
-                |task| task.timeline_details,
-            )
-            .then(|| {
-                details(event_metadata(app, current_row.item), extra_width)
-                    .style(p.style(Role::Muted))
+            .items
+            .get(self.index)
+            .filter(|item| {
+                self.task
+                    .map_or_else(|| app.timeline_details(item), |task| task.timeline_details)
+            })
+            .map(|item| {
+                let mut metadata = event_metadata(app, item);
+                if let Some(text) = extra(item, app) {
+                    let lines = Paragraph::new(clean(&text))
+                        .wrap(Wrap { trim: false })
+                        .line_count(extra_width);
+                    if lines > usize::from(rows[self.index - offset].extra_height) {
+                        metadata.push('\n');
+                        metadata.push_str(&clean(&text));
+                    }
+                }
+                details(metadata, extra_width).style(p.style(Role::Muted))
             });
         let detail_lines = technical
             .as_ref()
             .map_or(0, |paragraph| paragraph.line_count(extra_width));
         let detail_height = detail_lines.min(window) as u16;
-        let mut start = selected;
-        let mut occupied = 2 + current_row.extra_height + detail_height;
-        let mut day = current_row.day;
-        for previous in rows.iter().take(selected).rev() {
-            let added = 1 + previous.extra_height + if previous.day != day { 2 } else { 0 };
-            // Leave a line for the following event or the count of events below.
-            if occupied + added >= end - first_row {
-                break;
-            }
-            occupied += added;
-            day = previous.day;
-            start -= 1;
-        }
-
-        for (index, row) in rows.iter().enumerate().skip(start) {
-            let new_day = index == start || day != row.day;
-            day = row.day;
-            let gap = u16::from(new_day && index != start);
-            let height = gap + u16::from(new_day) + 1 + row.extra_height;
+        let continuation = |i: usize| u16::from(self.more && offset + i + 1 == self.items.len());
+        let changes_day = |i: usize| i > 0 && rows[i - 1].day != rows[i].day;
+        let layout = super::widgets::list(
+            rows.len(),
+            super::ListAnchor {
+                first: first.saturating_sub(offset),
+                selected: selected - offset,
+            },
+            end,
+            |i| {
+                let details = if offset + i == self.index {
+                    detail_height
+                } else {
+                    0
+                };
+                1 + rows[i].extra_height + details + continuation(i)
+            },
+            |i| Some(2 * u16::from(changes_day(i))),
+            |_| false,
+            true,
+        );
+        for (index, mut first_row) in layout.rows {
+            let row = &rows[index];
             let current = offset + index == self.index;
-            let has_following = self.more || offset + index + 1 < self.items.len();
-            let event_end = end - u16::from(has_following);
-            if first_row + height > event_end && !current {
-                let remaining = self.items.len() - offset - index;
-                put(
-                    frame,
-                    row_within(area, end - 1),
-                    &format!(
-                        " ↓ {remaining} more events{}",
-                        if self.more { " · ] load older" } else { "" }
-                    ),
-                    Role::Muted,
-                    p,
-                );
-                break;
-            }
-            if new_day {
-                first_row += gap;
+            let event_end = end - continuation(index);
+            if first_row == 0 || changes_day(index) {
+                first_row += u16::from(first_row != 0);
                 let label = row
                     .day
                     .map_or_else(|| "Undated".into(), |day| app.time.day_header(day, now));
@@ -728,35 +742,26 @@ impl Events<'_> {
                 first_row += 1;
             }
             let line = row_within(area, first_row);
-            let category = if self.task.is_none() {
-                summary_line(
-                    category_label(row.item, app, show_project),
-                    category_columns,
-                )
-            } else {
-                String::new()
-            };
-            let category_width = category.width() as u16;
-            let main_width = width.saturating_sub(category_width + u16::from(category_width > 0));
+            let (category, category_width, main_width) = self.columns(row.item, width);
             frame.render_widget(
-                Paragraph::new(heading(row.item, app, false, false, main_width, p).0),
+                Paragraph::new(heading(row.item, app, actor_width, main_width, p)),
                 Rect {
                     width: main_width,
                     ..line
                 },
             );
             if category_width > 0 {
-                put(
+                super::widgets::text(
                     frame,
-                    super::workspace::columns(line, main_width + 1, category_width),
-                    &category,
-                    Role::Muted,
-                    p,
+                    super::widgets::columns(line, main_width + 1, category_width),
+                    category,
+                    p.style(Role::Muted),
                 );
             }
 
             p.select(frame.buffer_mut(), line, current);
-            hits.push((line, self.hit(offset + index)));
+            output.placement.row(offset + index, line);
+            output.targets.push((line, self.hit(offset + index)));
             first_row += 1;
             if let Some(extra) = &row.extra
                 && first_row < event_end
@@ -779,7 +784,8 @@ impl Events<'_> {
                         .set_symbol("…")
                         .set_style(p.style(Role::Text));
                 }
-                hits.extend(
+                output.placement.bottom = output.placement.bottom.max(line.y + height);
+                output.targets.extend(
                     (0..height)
                         .map(|dy| (row_within(area, first_row + dy), self.hit(offset + index))),
                 );
@@ -791,12 +797,15 @@ impl Events<'_> {
             {
                 let mut height = detail_height.min(event_end.saturating_sub(first_row));
                 if detail_lines > usize::from(height) && height > 1 {
-                    put(
+                    super::widgets::text(
                         frame,
                         row_within(area, first_row),
-                        "          ↑↓ scroll details · Esc close",
-                        Role::Muted,
-                        p,
+                        &format!(
+                            "          {}{SEPARATOR}{}",
+                            SCROLL_DETAILS.caption(),
+                            if self.task.is_some() { CLOSE } else { BACK }.caption()
+                        ),
+                        p.style(Role::Muted),
                     );
                     first_row += 1;
                     height -= 1;
@@ -814,21 +823,42 @@ impl Events<'_> {
                     technical.scroll((scroll, 0)),
                     Rect::new(line.x + EXTRA_COLUMN, line.y, extra_width, height),
                 );
-                hits.push((Rect { height, ..line }, self.hit(offset + index)));
+                output
+                    .placement
+                    .row(offset + index, Rect { height, ..line });
+                output
+                    .targets
+                    .push((Rect { height, ..line }, self.hit(offset + index)));
                 first_row += height;
             }
-            if self.more && offset + index + 1 == self.items.len() {
-                put(
-                    frame,
-                    row_within(area, end - 1),
-                    " ↓ more events · ] load older",
-                    Role::Muted,
-                    p,
-                );
+            if self.more && offset + index + 1 == self.items.len() && first_row < end {
+                let cell = row_within(area, first_row);
+                if self.task.is_none() {
+                    super::widgets::load_more_row(frame, app, cell, 1, output, p);
+                } else {
+                    super::widgets::more_row(
+                        frame,
+                        cell,
+                        1,
+                        (
+                            crate::tui::picker::ListPage::continuation_label(self.busy),
+                            self.index == self.items.len(),
+                            self.hit(self.items.len()),
+                        ),
+                        output,
+                        p,
+                    );
+                }
             }
-            if first_row >= end {
-                break;
-            }
+        }
+        if let Some(start) = layout.tail_start {
+            let remaining = self.items.len() - offset - start;
+            super::widgets::text(
+                frame,
+                row_within(area, end - 1),
+                &format!(" ↓ {remaining} more events"),
+                p.style(Role::Muted),
+            );
         }
         viewport
     }

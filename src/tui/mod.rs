@@ -2,17 +2,24 @@ mod animation;
 mod app;
 mod bindings;
 mod changes;
+mod command;
+#[cfg(test)]
+mod dependency_tests;
+mod detect;
 mod form;
+mod model;
+mod picker;
 mod screen;
 mod service;
 mod theme;
 mod time;
-pub(crate) use theme::Theme;
+pub(crate) use detect::ThemeChoice;
 #[cfg(test)]
 mod tests;
 
 use anyhow::{Context, Result, ensure};
 use app::{App, Layer, Mode, Start};
+use command::{Command, Navigation};
 use crossterm::{
     cursor::Show,
     event::{
@@ -26,8 +33,11 @@ use crossterm::{
         disable_raw_mode, enable_raw_mode,
     },
 };
+use detect::{LateReply, TerminalVariables};
 use futures_util::StreamExt;
+use picker::scroll_delta;
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Position};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use screen::{Hit, Hits};
 use std::{
     io::{self, IsTerminal},
@@ -66,19 +76,15 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
         Hit::Inspector(action) => app.inspector_action(action)?,
         Hit::InspectorIndex(index) => {
             let ins = app.inspector.as_mut().unwrap();
-            let already_selected =
-                ins.index == index && (ins.tab != app::TaskTab::Work || ins.work_selected);
-            if already_selected {
-                if let Some(action) = ins.actions().nth(index) {
-                    app.inspector_action(action)?;
-                }
-            } else {
-                if ins.index != index {
-                    ins.timeline_details = false;
-                }
-                ins.missing_selection = None;
-                ins.index = index;
-                ins.work_selected = true;
+            let already_selected = ins.index == index;
+            let action = ins.actions().nth(index);
+            if !already_selected {
+                app.move_inspector(|task| task.select(index));
+            }
+            if let Some(action) = action
+                && (already_selected || matches!(action, app::InspectorAction::More(..)))
+            {
+                app.inspector_action(action)?;
             }
         }
         Hit::Cmd(key) => app.activate(key)?,
@@ -88,7 +94,8 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
         Hit::Command(index) => app.run_command(index)?,
         Hit::Menu(index) => choose_menu(app, index)?,
         Hit::Open(index) => {
-            let open = app.on_decision_card() || index == app.loc.index;
+            let open = app.on_decision_card()
+                || index == app.loc.index && !app.unavailable_line_selected();
             app.select_row(index);
             if open {
                 app.open()?;
@@ -99,7 +106,7 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
             app.open()?;
         }
         Hit::SearchResult(index) => {
-            app.search.as_mut().expect("search layer").selected = index;
+            app.search.as_mut().expect("search layer").select(index);
             app.open_search_result()?;
         }
         Hit::SearchFocus(focus) => {
@@ -121,8 +128,23 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
                 form.toggle_more();
             }
         }
+        Hit::Revision(index) => {
+            app.select_revision(index);
+            if app.list_page().is_some_and(|page| page.loaded == index) {
+                app.more_versions()?;
+            }
+        }
         Hit::LinkChoice(index) => {
             app.select_link_choice(index);
+            if app.link_choices().unwrap().links.len() == index {
+                app.more_choices();
+            }
+        }
+        Hit::MoreParents => {
+            if let Mode::Form(form) = &mut app.mode {
+                form.move_parent(isize::MAX);
+            }
+            app.more_choices();
         }
         Hit::MoveParent(parent) => {
             if let Mode::Form(form) = &mut app.mode {
@@ -130,58 +152,15 @@ fn handle_hit(app: &mut App, hit: Hit) -> Result<()> {
             }
         }
         Hit::Field(index) => {
-            if let Mode::Form(form) = &mut app.mode {
+            if app.top_layer() == Layer::Review {
+                app.review_mut().form.focus = form::Focus::Field(index);
+            } else if let Mode::Form(form) = &mut app.mode {
                 form.focus = form::Focus::Field(index);
             }
         }
     }
     Ok(())
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Command {
-    Navigate(Navigation),
-    Search,
-    Commands,
-    Theme,
-    Refresh,
-    Help,
-    Quit,
-    More,
-    Note,
-    AppendLog,
-    Status,
-    SaveCopy,
-    Owner,
-    Answer,
-    Reopen,
-    ToggleLogs,
-    ToggleDetails,
-    Context,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Navigation {
-    NeedsYou,
-    WorkspaceDecisions,
-    FilesOrProjects,
-    WorkspaceTasks,
-    WorkspaceFlows,
-    Projects(app::ProjectSegment),
-    Tree,
-    ProjectFiles,
-    Register,
-    Back,
-    UnavailableProjects,
-
-    FilterTimeline,
-    TaskFilters,
-    NewProjectTask,
-    History,
-    Tasks(app::TaskFilter),
-    Decisions(app::DecisionFilter),
-    Timeline,
-}
-
 fn choose_menu(app: &mut App, index: usize) -> Result<()> {
     let items = bindings::action_items(app);
     if let Some((item, _)) = items.get(index)
@@ -246,6 +225,26 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
     if bindings::is_write(action) && app.refuse_offline_write() {
         return Ok(());
     }
+    if app.revisions().is_some()
+        && let Some(page) = app.list_page()
+    {
+        match action {
+            Action::Move(delta) => {
+                let last = (page.loaded + usize::from(page.more())).saturating_sub(1);
+                app.select_revision(
+                    app.revision_index()
+                        .map_or(if delta == isize::MAX { last } else { 0 }, |i| {
+                            i.saturating_add_signed(delta).min(last)
+                        }),
+                );
+                return Ok(());
+            }
+            Action::Open if app.revision_index() == Some(page.loaded) => {
+                return app.more_versions();
+            }
+            _ => {}
+        }
+    }
     match (layer, action) {
         (_, Action::Run(name)) => return app.activate(name),
         (_, Action::Escape) => {
@@ -284,8 +283,13 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
             app.request_reload();
             return Ok(());
         }
-        (Layer::Review, Action::Open) => {
+        (Layer::Review, Action::Submit) => {
             app.confirm_answer()?;
+            return Ok(());
+        }
+        (Layer::Review, Action::Move(delta)) => {
+            let review = app.review_mut();
+            review.scroll = review.viewport.scroll(review.scroll, delta);
             return Ok(());
         }
         (Layer::Review, Action::Input) => {
@@ -315,10 +319,15 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
             match action {
                 Action::Submit => app.submit()?,
                 Action::Move(delta) => form.move_parent(delta),
-                Action::Open if form.choosing_parent() => form.choose_parent(),
+                Action::Open if form.choosing_parent() => {
+                    if form.task.as_ref().unwrap().parent_index == form.parent_matches().count() {
+                        app.more_choices();
+                    } else {
+                        form.choose_parent();
+                    }
+                }
                 Action::Open if form.disclosure_focus() => form.toggle_more(),
-                Action::Open if form.enter_advances() && !form.on_last_field() => form.step(1),
-                Action::Open => app.submit()?,
+                Action::Open if form.enter_advances() => form.step(1),
                 Action::SaveMine => app.finish_edit_conflict(true)?,
                 Action::UseSaved => app.finish_edit_conflict(false)?,
                 Action::Reload => app.request_reload(),
@@ -327,9 +336,20 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
                 Action::Arrow(right) => form.cycle_choice(if right { 1 } else { -1 }),
                 Action::Newline => form.newline(),
                 Action::Input => {
+                    let width = form.wrap_width;
+                    let vertical =
+                        form.multiline() && matches!(key.code, KeyCode::Up | KeyCode::Down);
                     if let Some(input) = form.text_input() {
-                        input.key(key);
-                        form.reset_parent_selection();
+                        let before = input.value.len();
+                        if vertical {
+                            input
+                                .move_vertical(if key.code == KeyCode::Up { -1 } else { 1 }, width);
+                        } else {
+                            input.key(key);
+                        }
+                        if input.value.len() != before {
+                            form.text_changed();
+                        }
                     }
                 }
                 _ => unreachable!("form binding"),
@@ -399,7 +419,7 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
                 {
                     app.inspector_action(action)?;
                 }
-            } else if !app.rows.is_empty() {
+            } else if app.enter_opens_row() {
                 app.open()?;
             }
         }
@@ -407,10 +427,10 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
             app.cancel_prepare();
             if layer == Layer::Actions {
                 if let Some(choices) = app.link_choices() {
-                    let index = choices
-                        .selected
-                        .saturating_add_signed(delta)
-                        .min(choices.links.len() - 1);
+                    let index = choices.selected.saturating_add_signed(delta).min(
+                        (choices.links.len() + usize::from(choices.picker.more()))
+                            .saturating_sub(1),
+                    );
                     app.select_link_choice(index);
                 } else {
                     let index = app.action_selection();
@@ -423,29 +443,31 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
                     app.set_focused_project(Some(next), app.project_popup());
                 }
             } else if layer == Layer::Task {
-                let inspector = app.inspector.as_mut().expect("task layer");
-                if let Some(file) = &mut inspector.file {
-                    file.scroll = scroll_delta(file.scroll, delta);
-                } else if inspector.event_detail.is_some() {
-                    inspector.detail_scroll = scroll_delta(inspector.detail_scroll, delta);
-                } else if inspector.timeline_details && inspector.timeline_viewport.max_scroll > 0 {
-                    inspector.detail_scroll = inspector
-                        .timeline_viewport
-                        .scroll(inspector.detail_scroll, delta);
-                } else if delta == isize::MIN || delta == isize::MAX {
-                    inspector.work_selected = true;
-                    inspector.index = inspector.navigation_index(delta);
-                    inspector.scroll = if delta < 0 { 0 } else { u16::MAX };
-                    inspector.timeline_details = false;
-                    inspector.reveal = delta > 0 && inspector.tab == app::TaskTab::Work;
-                } else if inspector.tab == app::TaskTab::Timeline {
-                    inspector.step(delta);
-                } else if delta.unsigned_abs() > 1 {
-                    inspector.scroll = inspector.scroll.saturating_add_signed(delta as i16);
-                    inspector.reveal = false;
-                } else {
-                    inspector.step(delta);
-                }
+                app.move_inspector(|inspector| {
+                    if let Some(file) = &mut inspector.file {
+                        file.scroll = scroll_delta(file.scroll, delta);
+                    } else if inspector.event_detail.is_some() {
+                        inspector.detail_scroll = scroll_delta(inspector.detail_scroll, delta);
+                    } else if inspector.timeline_details
+                        && inspector.timeline_viewport.max_scroll > 0
+                    {
+                        inspector.detail_scroll = inspector
+                            .timeline_viewport
+                            .scroll(inspector.detail_scroll, delta);
+                    } else if delta == isize::MIN || delta == isize::MAX {
+                        inspector.select(inspector.navigation_index(delta));
+                        inspector.scroll = if delta < 0 { 0 } else { u16::MAX };
+                        inspector.timeline_details = false;
+                        inspector.reveal = delta > 0 && inspector.tab == app::TaskTab::Work;
+                    } else if inspector.tab == app::TaskTab::Timeline {
+                        inspector.step(delta);
+                    } else if delta.unsigned_abs() > 1 {
+                        inspector.scroll = inspector.scroll.saturating_add_signed(delta as i16);
+                        inspector.reveal = false;
+                    } else {
+                        inspector.step(delta);
+                    }
+                });
             } else if layer == Layer::Browse
                 && app.loc.view == View::Timeline
                 && app.selected_timeline_details()
@@ -453,7 +475,7 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
             {
                 app.scroll = app.timeline_viewport.scroll(app.scroll, delta);
             } else if app.loc.view == View::File {
-                app.scroll = scroll_delta(app.scroll, delta);
+                app.scroll_file(delta);
             } else if layer == Layer::Decision
                 && !app.decision_expanded
                 && app.loc.owner["resolution"] == "answered"
@@ -504,13 +526,6 @@ fn key(app: &mut App, key: KeyEvent) -> Result<()> {
     }
     Ok(())
 }
-fn scroll_delta(scroll: u16, delta: isize) -> u16 {
-    match delta {
-        isize::MIN => 0,
-        isize::MAX => u16::MAX,
-        delta => scroll.saturating_add_signed(delta as i16),
-    }
-}
 fn event(app: &mut App, event: Event, hits: &Hits) -> Result<()> {
     match event {
         Event::Key(k) if k.kind != KeyEventKind::Release => key(app, k)?,
@@ -525,7 +540,7 @@ fn event(app: &mut App, event: Event, hits: &Hits) -> Result<()> {
                 .map(|(_, h)| h.clone());
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
                 if let Some(hit) = target {
-                    if !matches!(hit, Hit::Binding(_)) {
+                    if !matches!(hit, Hit::Binding(_) | Hit::Cmd(_)) {
                         app.set_focused_project(None, false);
                     }
                     handle_hit(app, hit)?;
@@ -546,35 +561,44 @@ fn event(app: &mut App, event: Event, hits: &Hits) -> Result<()> {
                 key(app, KeyEvent::new(keycode, KeyModifiers::NONE))?;
             }
         }
-        Event::Paste(text) if !app.saving() => match app.top_layer() {
-            Layer::Review => app
-                .review_mut()
-                .form
-                .text_input()
-                .expect("reason input")
-                .insert(&text),
-            Layer::Commands => app
-                .commands
-                .as_mut()
-                .expect("commands layer")
-                .edit(|editor| editor.insert(&text)),
-            Layer::Search if bindings::text_focus(app) => {
-                app.search
+        Event::Paste(text) if !app.saving() => {
+            let multiline = app.top_layer() == Layer::Form
+                && matches!(&app.mode,Mode::Form(f) if f.multiline());
+            let text = text
+                .replace("\r\n", "\n")
+                .replace(['\r', '\n'], if multiline { "\n" } else { " " });
+            match app.top_layer() {
+                Layer::Review => app
+                    .review_mut()
+                    .form
+                    .text_input()
+                    .expect("reason input")
+                    .insert(&text),
+                Layer::Commands => app
+                    .commands
                     .as_mut()
-                    .expect("search layer")
-                    .edit(|editor| editor.insert(&text));
-            }
-            Layer::Form => {
-                let Mode::Form(form) = &mut app.mode else {
-                    unreachable!("form layer")
-                };
-                if let Some(editor) = form.text_input() {
-                    editor.insert(&text);
-                    form.reset_parent_selection();
+                    .expect("commands layer")
+                    .edit(|editor| editor.insert(&text)),
+                Layer::Search if bindings::text_focus(app) => {
+                    app.search
+                        .as_mut()
+                        .expect("search layer")
+                        .edit(|editor| editor.insert(&text));
                 }
+                Layer::Form => {
+                    let Mode::Form(form) = &mut app.mode else {
+                        unreachable!("form layer")
+                    };
+                    if form.conflict().is_none()
+                        && let Some(editor) = form.text_input()
+                    {
+                        editor.insert(&text);
+                        form.text_changed();
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         _ => {}
     }
     Ok(())
@@ -582,6 +606,7 @@ fn event(app: &mut App, event: Event, hits: &Hits) -> Result<()> {
 fn dispatch(app: &mut App, requests: &mpsc::Sender<(u64, service::Query)>) -> Result<()> {
     app.request_page_details();
     app.request_search();
+    app.request_choices(std::time::Instant::now());
     for request in std::mem::take(&mut app.requests) {
         let id = request.0;
         if let Err(err) = requests.try_send(request) {
@@ -655,7 +680,7 @@ fn start(project: Option<PathBuf>, cwd: &Path) -> Result<Start> {
     }
 }
 
-pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Result<()> {
+pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: ThemeChoice) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "ori tui needs an interactive terminal"
@@ -672,12 +697,23 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
     let (notices, mut changes) = mpsc::channel(64);
     let subscriber = tokio::spawn(changes::follow(port, notices));
     dispatch(&mut app, &requests)?;
+    // Installed first: a signal during the background query must still restore the terminal.
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     enable_raw_mode()?;
     let _guard = TerminalGuard(io::stdout());
     let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let mut late_reply = LateReply::settled();
+    let variables = TerminalVariables::read();
+    app.theme = detect::resolve(theme, &variables, || {
+        let (background, late) = detect::query_background(&mut stdout, io::stdin());
+        late_reply = late;
+        background
+    });
     execute!(
         stdout,
-        EnterAlternateScreen,
         crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
         DisableLineWrap,
         EnableMouseCapture,
@@ -685,11 +721,18 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    app.theme = theme;
-    let no_color = theme::no_color_enabled();
+    let no_color = variables.no_color;
+    // EventStream panics if its reader failed to initialize; poll returns the error.
+    // Polled after the query, which drops keys typed before it. Nonblocking, because a
+    // zero timeout still blocks on malformed input; the shell shares these flags, so
+    // they are restored at once.
+    let stdin = io::stdin();
+    let flags = fcntl_getfl(&stdin)?;
+    fcntl_setfl(&stdin, flags | OFlags::NONBLOCK)?;
+    let reader = crossterm::event::poll(std::time::Duration::ZERO);
+    fcntl_setfl(&stdin, flags)?;
+    reader.context("ori tui cannot read keys from this stdin; run it without redirecting stdin")?;
     let mut events = EventStream::new();
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut next_tick = tokio::time::Instant::now() + IDLE_REDRAW;
     let animated = animation::Animation::enabled_by(
         std::env::var(animation::ANIMATION_VARIABLE).ok().as_deref(),
@@ -698,7 +741,6 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
     while !app.quit {
         let now = jiff::Timestamp::now();
         app.animation = animation::Animation::at(animated, started.elapsed());
-        app.animated_on_screen.set(false);
         while let Ok((id, result)) = replies.try_recv() {
             app.accept(id, result);
         }
@@ -710,20 +752,25 @@ pub(super) async fn run(port: u16, project: Option<PathBuf>, theme: Theme) -> Re
         let mut hits = vec![];
         draw_frame(&mut terminal, |f| {
             let palette = app.theme.palette_for(no_color);
-            hits = screen::draw(f, &mut app, &palette, now, std::time::Instant::now());
+            let (targets, outcome) =
+                screen::draw(f, &app, &palette, now, std::time::Instant::now());
+            hits = targets;
+            app.apply_frame(outcome);
         })?;
         let next_frame = app
             .animated_on_screen
-            .get()
             .then(|| started + animation::Animation::next_frame_at(started.elapsed()));
+        let deadline = app.picker_deadline();
         tokio::select! {
-            update=changes.recv()=>app.changed(update.context("Change subscriber ended")?),
-            reply=replies.recv()=>{let (id,value)=reply.context("HTTP worker ended")?;app.accept(id,value);}
-            input=events.next()=>{let input=input.context("terminal input closed")??;if let Err(err)=event(&mut app,input,&hits){app.error(format!("{err:#}"));}}
-            tick=wait_for_redraw(&mut next_tick, next_frame, app.toast.as_ref().map(|toast| toast.expires))=>if tick { app.idle_tick(); },
-            _=terminate.recv()=>break,
-            _=interrupt.recv()=>break,
-        }
+        _=async {if let Some(at)=deadline{tokio::time::sleep_until(at.into()).await;}},if deadline.is_some()=>{},
+                   update=changes.recv()=>app.changed(update.context("Change subscriber ended")?),
+                   reply=replies.recv()=>{let (id,value)=reply.context("HTTP worker ended")?;app.accept(id,value);}
+                   input=events.next()=>{let input=input.context("terminal input closed")??;if !late_reply.takes(&input, std::time::Instant::now()) && let Err(err)=event(&mut app,input,&hits){app.error(format!("{err:#}"));}}
+                   tick=wait_for_redraw(&mut next_tick, next_frame, app.toast.as_ref().map(|toast| toast.expires))=>if tick { app.idle_tick(); },
+                   _=terminate.recv()=>break,
+                   _=interrupt.recv()=>break,
+                   _=hangup.recv()=>break,
+               }
     }
     subscriber.abort();
     worker.abort();

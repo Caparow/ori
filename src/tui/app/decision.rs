@@ -6,37 +6,17 @@ use serde_json::{Value, json};
 
 pub(in crate::tui) struct AnswerReview {
     pub answer: String,
+    pub scroll: u16,
+    pub viewport: super::TextViewport,
     pub form: super::Form,
 }
 
-impl App {
-    pub(in crate::tui) fn grouped_decisions<'a>(
-        &'a self,
-        rows: &'a [Value],
-    ) -> Vec<(&'a str, Vec<usize>)> {
-        let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
-        let mut positions = std::collections::HashMap::new();
-        for (index, row) in rows.iter().enumerate() {
-            let project = row["project"]
-                .as_str()
-                .or(self.loc.project.as_deref())
-                .unwrap_or("");
-            let position = *positions.entry(project).or_insert_with(|| {
-                let index = groups.len();
-                groups.push((project, Vec::new()));
-                index
-            });
-            groups[position].1.push(index);
-        }
-        groups.sort_by_key(|(project, _)| {
-            self.projects
-                .iter()
-                .position(|tab| tab == project)
-                .unwrap_or(usize::MAX)
-        });
-        groups
-    }
+pub(in crate::tui) struct SubmittedAnswer {
+    pub choice: String,
+    pub reason: Option<String>,
+}
 
+impl App {
     pub(in crate::tui) fn option_delta(&self, delta: isize) -> isize {
         if delta.unsigned_abs() == 10 {
             delta.signum() * self.visible_options.max(1) as isize
@@ -57,10 +37,7 @@ impl App {
     }
 
     pub(in crate::tui) fn can_answer_decision(&self) -> bool {
-        self.loc.owner["resolution"] == "open"
-            && self.loc.owner["ancestor_historical"] != true
-            && self.loc.owner["archived"] != true
-            && self.loc.owner["historical"] != true
+        self.loc.owner["resolution"] == "open" && !super::task_write::is_archived(&self.loc.owner)
     }
 
     pub(super) fn accept_decision(&mut self, mut decision: Value) -> Result<()> {
@@ -68,17 +45,12 @@ impl App {
             owner_id(&decision) == owner_id(&self.loc.owner),
             "Daemon returned a different decision"
         );
-        let first = self.loc.owner["detail_loaded"] != true;
+        let first = !self.view_loaded();
         let same_revision = self.loc.owner["revision"] == decision["revision"];
-        for key in ["asker", "created_at", "answered_at", "parent_title", "root"] {
-            if decision[key].is_null() && (same_revision || key != "answered_at") {
-                decision[key] = self.loc.owner[key].clone();
-            }
-        }
         if !same_revision {
             self.decision_context = None;
         }
-        if (first || !same_revision || !self.building_list_refresh)
+        if (first || !same_revision || !self.refresh.building_list_refresh)
             && !self.decision_expanded
             && decision["resolution"] == "answered"
         {
@@ -101,7 +73,7 @@ impl App {
             {
                 self.rows.push(json!({"title": option, "option":i}));
             }
-            if first && (self.rows.is_empty() || self.quick_answer) {
+            if first && (self.rows.is_empty() || self.submission.quick_answer) {
                 self.write_decision()?;
             }
         }
@@ -128,9 +100,15 @@ impl App {
             .into();
         let mut args = self.answer_args();
         args["answer"] = (index + 1).into();
-        self.review = Some(AnswerReview {
+        let mut form = super::Form::decision_answer(into_arguments(args), false);
+        if let Some(reason) = self.submission.reason.take() {
+            form.fields[0].input = reason;
+        }
+        self.submission.review = Some(AnswerReview {
             answer,
-            form: super::Form::decision_answer(into_arguments(args), false),
+            scroll: 0,
+            viewport: Default::default(),
+            form,
         });
         self.set_layer(Layer::Review, true);
         Ok(())
@@ -147,10 +125,7 @@ impl App {
             (target.project, target.record)
         };
         ensure!(
-            record["resolution"] == "answered"
-                && record["archived"] != true
-                && record["ancestor_historical"] != true
-                && record["historical"] != true,
+            record["resolution"] == "answered" && !super::task_write::is_archived(&record),
             "Decision is read-only"
         );
         let revision = record["revision"]
@@ -168,17 +143,18 @@ impl App {
                 "Select an open decision"
             );
             self.location(View::Decision, Some(target.project), target.record);
-            self.quick_answer = true;
+            self.submission.quick_answer = true;
             return Ok(());
         }
         ensure!(
             !self.busy() && self.can_answer_decision(),
             "Decision is read-only"
         );
-        self.set_mode(Mode::form(super::Form::decision_answer(
-            into_arguments(self.answer_args()),
-            true,
-        )));
+        let mut form = super::Form::decision_answer(into_arguments(self.answer_args()), true);
+        if let Some(reason) = self.submission.reason.take() {
+            form.fields[1].input = reason;
+        }
+        self.set_mode(Mode::form(form));
         Ok(())
     }
 
@@ -189,12 +165,20 @@ impl App {
         let review = self.review_mut();
         let answer = review.answer.clone();
         let args = review.form.arguments()?;
+        self.send_answer(answer, args);
+        Ok(())
+    }
+
+    pub(super) fn send_answer(&mut self, choice: String, args: serde_json::Map<String, Value>) {
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         self.call(
-            Pending::Answer { choice: answer },
+            Pending::Answer(SubmittedAnswer { choice, reason }),
             "task_answer",
             Value::Object(args),
         );
-        Ok(())
     }
 
     pub(in crate::tui) fn toggle_decision_context(&mut self) {
@@ -207,8 +191,24 @@ impl App {
         self.load_decision_context();
     }
 
+    pub(in crate::tui) fn decision_context(&self) -> Option<&str> {
+        self.decision_context.as_ref()?.as_ref().ok()?.as_str()
+    }
+
+    pub(super) fn decision_context_error(&self) -> Option<&str> {
+        match &self.decision_context {
+            Some(Err(message))
+                if self.decision_expanded
+                    && !matches!(self.pending, Some(Pending::DecisionContext)) =>
+            {
+                Some(message)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn load_decision_context(&mut self) {
-        if self.decision_expanded && self.decision_context.is_none() {
+        if self.decision_expanded && !matches!(self.decision_context, Some(Ok(_))) {
             self.request(
                 Pending::DecisionContext,
                 Query::DecisionContext {
@@ -229,20 +229,20 @@ impl App {
         self.close_review();
         self.set_mode(Mode::Browse);
         self.deferred = None;
-        self.draft_request = None;
-        self.invalidate_lists();
+        self.refresh.draft_request = None;
+        self.mark_trees_dirty();
         self.back();
         self.toast(format!("Recorded “{choice}” for {task}."));
     }
 
-    pub(super) fn answer_conflict(&mut self, latest: Value, choice: String) -> Result<()> {
+    pub(super) fn answer_conflict(&mut self, latest: Value, answer: SubmittedAnswer) -> Result<()> {
         if latest["resolution"] == "answered" {
             self.accept_decision(latest)?;
             self.close_review();
             self.set_mode(Mode::Browse);
-            self.answer_conflict = Some(choice);
+            self.answer_conflict = Some(answer);
             self.deferred = None;
-            self.draft_request = None;
+            self.refresh.draft_request = None;
         } else {
             self.deferred = Some("The question changed. Your draft is kept.".into());
         }
@@ -250,9 +250,7 @@ impl App {
     }
 
     pub(super) fn reset_decision_display(&mut self) {
-        if self.loc.view != View::Decision {
-            self.decision_expanded = false;
-            self.decision_context = None;
-        }
+        self.decision_expanded = false;
+        self.decision_context = None;
     }
 }

@@ -118,7 +118,7 @@ impl LocalTime {
 }
 
 pub(super) fn age(at: Timestamp, now: Timestamp) -> String {
-    let seconds = now.as_second() - at.as_second();
+    let seconds = now.duration_since(at).as_secs();
     match seconds {
         ..SECONDS_PER_MINUTE => "just now".into(),
         SECONDS_PER_MINUTE..SECONDS_PER_HOUR => format!("{} min ago", seconds / SECONDS_PER_MINUTE),
@@ -167,6 +167,21 @@ mod tests {
         );
         assert_eq!(time.clock("2026-12-06"), "—");
         assert_eq!(time.day("2026-12-06").unwrap().day(), 6);
+    }
+
+    #[test]
+    fn age_crosses_each_unit_after_the_whole_duration() {
+        let start = "2026-12-06T00:00:00.900Z";
+        for (minute, before, after) in [
+            ("06T00:01", "just now", "1 min ago"),
+            ("06T01:00", "59 min ago", "1 h ago"),
+            ("07T00:00", "23 h ago", "1 d ago"),
+        ] {
+            for (millis, expected) in [(100, before), (900, after), (901, after)] {
+                let end = format!("2026-12-{minute}:00.{millis}Z").parse().unwrap();
+                assert_eq!(relative(start, end), expected, "{end}");
+            }
+        }
     }
 
     #[test]

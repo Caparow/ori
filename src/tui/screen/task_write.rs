@@ -1,14 +1,15 @@
-use super::form::{line, refusal, render_focus_bar, render_input};
+use super::controls::{line, refusal, render_focus_bar, render_input};
 use super::{
-    App, Hit, Hits, Layer, Palette, Paragraph, Rect, Role, Stylize, Wrap, clean, clear,
+    App, Hit, Layer, Output, Palette, Paragraph, Rect, Role, Stylize, Wrap, clean, clear,
     editor_window, fits_modal, row_within, styled,
 };
 use crate::tui::form::{FieldKind, Focus, Form, status_choice};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Margin},
+    layout::Margin,
     text::{Line, Span},
 };
+use unicode_width::UnicodeWidthStr;
 
 const REASON_INPUT_WIDTH: u16 = 60;
 
@@ -16,7 +17,7 @@ pub(super) fn status_panel(
     frame: &mut Frame,
     form: &Form,
     area: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &Palette,
     focused: bool,
 ) -> u16 {
@@ -97,7 +98,7 @@ pub(super) fn status_panel(
                 p,
             );
         }
-        hits.push((cell, Hit::Field(index)));
+        output.targets.push((cell, Hit::Field(index)));
         y += 1;
     }
     let error = refusal(form);
@@ -105,8 +106,8 @@ pub(super) fn status_panel(
     if error.is_empty() {
         y += 1;
     } else if y + 1 < area.height {
-        let widget = super::form::error_block(&error, p);
-        let height = (widget.line_count(area.width) as u16).min(area.height - y - 1);
+        let widget = super::controls::error_block(&error, p);
+        let height = super::optional_rows(area.height, y + 1, widget.line_count(area.width) as u16);
         frame.render_widget(widget, Rect::new(area.x, area.y + y, area.width, height));
         y += height;
     }
@@ -120,33 +121,58 @@ pub(super) fn status_panel(
     (y + 1).min(area.height)
 }
 
-pub(super) fn move_result(frame: &mut Frame, app: &mut App, area: Rect, p: &Palette) {
+pub(super) const MOVE_MIN_ROWS: u16 = 5; // Margins, title, gap and first mapping.
+
+pub(super) fn move_result(frame: &mut Frame, app: &App, area: Rect, p: &Palette) -> u16 {
     let result = app.move_result.as_ref().expect("move result");
     let area = area.inner(Margin::new(2, 1));
     let count = result.mapping.len();
-    let tasks = crate::vocabulary::counted(count as u64, "task");
+    let tasks = crate::presentation::counted(count as u64, "task");
     let title = format!("Moved {tasks} to {}", app.label(&result.project));
     frame.render_widget(
         Paragraph::new(styled(title, p.style(Role::Text)).bold()),
         row_within(area, 0),
     );
-    let count = usize::from(area.height.saturating_sub(4));
+    let count = usize::from(area.height.saturating_sub(4).max(1));
     let start = usize::from(result.scroll).min(result.mapping.len().saturating_sub(count));
+    let (from_width, to_width) = result.mapping.iter().fold((0, 0), |(a, b), (from, to, _)| {
+        (a.max(from.width()), b.max(to.width()))
+    });
+    const ARROW: &str = " → ";
+    let room = usize::from(area.width).saturating_sub(ARROW.width());
+    let from_width = from_width.min((room / 2).max(room.saturating_sub(to_width))) as u16;
+    let to_width = to_width.min(room - usize::from(from_width)) as u16;
+    let to_start = from_width + ARROW.width() as u16;
     for (index, (from, to, title)) in result.mapping.iter().skip(start).take(count).enumerate() {
-        let cells: [Rect; 4] = Layout::horizontal([
-            Constraint::Length(10),
-            Constraint::Length(2),
-            Constraint::Length(10),
-            Constraint::Min(1),
-        ])
-        .areas(row_within(area, index as u16 + 2));
-        line(frame, cells[0], from, Role::Muted, p);
-        line(frame, cells[1], "→", Role::Muted, p);
-        frame.render_widget(
-            Paragraph::new(styled(to.clone(), p.style(Role::Text)).bold()),
-            cells[2],
+        let row = row_within(area, index as u16 + 2);
+        let column = |x, width| super::widgets::columns(row, x, width);
+        line(
+            frame,
+            column(0, from_width),
+            &super::widgets::middle(from, from_width),
+            Role::Muted,
+            p,
         );
-        line(frame, cells[3], title, Role::Text, p);
+        line(
+            frame,
+            column(from_width, ARROW.width() as u16),
+            ARROW,
+            Role::Muted,
+            p,
+        );
+        frame.render_widget(
+            Paragraph::new(
+                styled(super::widgets::middle(to, to_width), p.style(Role::Text)).bold(),
+            ),
+            column(to_start, to_width),
+        );
+        line(
+            frame,
+            column(to_start + to_width + 1, row.width),
+            title,
+            Role::Text,
+            p,
+        );
     }
     let last = result.mapping.len().min(count) as u16 + 3;
     let text = format!(
@@ -157,26 +183,30 @@ pub(super) fn move_result(frame: &mut Frame, app: &mut App, area: Rect, p: &Pale
         Paragraph::new(styled(text, p.style(Role::Muted))).wrap(Wrap { trim: true }),
         row_within(area, last),
     );
+    start as u16
 }
 
 pub(super) fn remove_confirmation(
     frame: &mut Frame,
     app: &App,
     area: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &Palette,
 ) {
     let confirmation = app.link_confirmation();
     if fits_modal(area) {
         let width = 70.min(area.width);
         let error = confirmation.refusal.as_ref().map(|refusal| {
-            super::form::error_block(&refusal.text("remove the link", confirmation.show_code), p)
+            super::controls::error_block(
+                &refusal.text("remove the link", confirmation.show_code),
+                p,
+            )
         });
         let lines = error
             .as_ref()
             .map_or(0, |widget| widget.line_count(width - 4) as u16);
-        let panel = super::shell::modal(frame, area, width, 6 + lines, "Remove link", None, p);
-        let prompt = super::workspace::columns(panel, 1, panel.width.saturating_sub(2));
+        let panel = super::chrome::modal(frame, area, width, 6 + lines, "Remove link", None, p);
+        let prompt = super::widgets::columns(panel, 1, panel.width.saturating_sub(2));
         line(
             frame,
             row_within(prompt, 0),
@@ -196,21 +226,18 @@ pub(super) fn remove_confirmation(
             p,
         );
         if let Some(error) = error {
-            frame.render_widget(error, super::workspace::below(prompt, 3));
+            frame.render_widget(error, super::below(prompt, 3));
         }
-        hits.clear();
         return;
     }
-    let selected = app.inspector.as_ref().and_then(|task| {
-        let choices = app.link_choices();
-        if let Some(choices) = choices {
-            return hits.iter().find_map(|(cell, hit)| matches!(hit, Hit::LinkChoice(i) if *i == choices.selected).then_some(*cell));
-        }
-        if !matches!(task.selected_action(), Some(crate::tui::app::InspectorAction::Link(edge)) if edge == confirmation.link) {
-            return None;
-        }
-        let index = task.index;
-        hits.iter().find_map(|(cell, hit)| matches!(hit, Hit::InspectorIndex(i) if *i == index).then_some(*cell))
+    let selected = output.placement.selected.filter(|_| {
+        app.link_choices().is_some()
+            || app.inspector.as_ref().is_some_and(|task| {
+                matches!(
+                    task.selected_action(),
+                    Some(crate::tui::app::InspectorAction::Link(link)) if link["edge"] == confirmation.link["edge"]
+                )
+            })
     });
     let last = area.height.saturating_sub(1);
     let prompt = if app.content_layer() == Layer::Task {
@@ -227,7 +254,6 @@ pub(super) fn remove_confirmation(
     } else {
         row_within(area, last)
     };
-    hits.clear();
     clear(frame, prompt, p);
     frame.render_widget(
         Paragraph::new(styled(" Remove this link?", p.style(Role::Failure)).bold()),
@@ -236,7 +262,7 @@ pub(super) fn remove_confirmation(
 
     if let Some(refusal) = &confirmation.refusal {
         let text = refusal.text("remove the link", confirmation.show_code);
-        let widget = super::form::error_block(&text, p);
+        let widget = super::controls::error_block(&text, p);
         let width = area.width.saturating_sub(4);
         let above = prompt.y - area.y;
         let below = area.bottom() - prompt.bottom();

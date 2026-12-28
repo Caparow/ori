@@ -1,51 +1,5 @@
+use super::widgets::summary_line;
 use super::*;
-
-pub(super) fn middle(text: &str, cells: u16) -> String {
-    let normalized = clean(text).replace(['\n', '\t'], " ");
-    let text = normalized.as_str();
-    let width = usize::from(cells);
-    let span = Span::raw(text);
-    if span.width() <= width || width < 3 {
-        return summary_line(text, cells);
-    }
-    let head = summary_line(text, cells / 2);
-    let mut remaining = width - Span::raw(&head).width();
-    let mut start = text.len();
-    for g in span
-        .styled_graphemes(Style::default())
-        .collect::<Vec<_>>()
-        .iter()
-        .rev()
-    {
-        let Some(rest) = remaining.checked_sub(Span::raw(g.symbol).width()) else {
-            break;
-        };
-        start -= g.symbol.len();
-        remaining = rest;
-    }
-    head + &text[start..]
-}
-
-pub(super) fn summary_line(text: &str, cells: u16) -> String {
-    let text = clean(text).replace(['\n', '\t'], " ");
-    let span = Span::raw(text.as_str());
-    if span.width() <= usize::from(cells) {
-        return text;
-    }
-    let mut remaining = usize::from(cells.saturating_sub(1));
-    let mut result = String::new();
-    for grapheme in span.styled_graphemes(Style::default()) {
-        let Some(rest) = remaining.checked_sub(Span::raw(grapheme.symbol).width()) else {
-            break;
-        };
-        result.push_str(grapheme.symbol);
-        remaining = rest;
-    }
-    if cells > 0 {
-        result.push('…');
-    }
-    result
-}
 
 /// `[done/total]` of the children: the count of finished children is Success, the rest Muted.
 pub(super) fn progress_spans(
@@ -53,22 +7,13 @@ pub(super) fn progress_spans(
     p: &Palette,
     muted: bool,
 ) -> Vec<Span<'static>> {
-    let Some(progress) = ChildProgress::of(row) else {
-        return Vec::new();
-    };
-    let role = |role| p.style(if muted { Role::Muted } else { role });
-    let [open, done, close] = progress.pieces;
-    if progress.complete {
-        return vec![styled(format!("{open}{done}{close}"), role(Role::Success))];
-    }
-    if progress.untouched {
-        return vec![styled(format!("{open}{done}{close}"), role(Role::Muted))];
-    }
-    vec![
-        styled(open, role(Role::Muted)),
-        styled(done, role(Role::Success).bold()),
-        styled(close, role(Role::Muted)),
-    ]
+    child_progress(row)
+        .into_iter()
+        .map(|Part(text, role, bold)| {
+            let style = p.style(if muted { Role::Muted } else { role });
+            styled(text, if bold { style.bold() } else { style })
+        })
+        .collect()
 }
 
 fn blocks(row: &serde_json::Value) -> String {
@@ -118,36 +63,21 @@ fn has_later_sibling(
     false
 }
 
+pub(super) const MIN_ROWS: u16 = 1;
+pub(super) const GROUP_MIN_ROWS: u16 = 1 + MIN_ROWS;
+
 pub(super) fn rows(
     frame: &mut Frame,
     app: &App,
     list: Rect,
-    hits: &mut Hits,
+    output: &mut Output,
     p: &DrawContext<'_>,
     now: Timestamp,
 ) -> Option<String> {
-    use super::workspace::{columns, more_rows, text, window};
+    use super::widgets::{columns, more_rows, text};
     if list.is_empty() {
         return None;
     }
-    if app.rows.is_empty() {
-        let label = if app.error || app.unregistered {
-            ""
-        } else if app.busy() {
-            " Loading tasks…"
-        } else if app.filters_active() {
-            " No tasks match this filter."
-        } else if app.loc.view == View::Tree(crate::tui::app::TaskFilter::Archived)
-            || app.loc.view == View::AllTasks(crate::tui::app::TaskFilter::Archived)
-        {
-            " No archived tasks."
-        } else {
-            " No open tasks."
-        };
-        text(frame, row_within(list, 0), label, p.style(Role::Muted));
-        return None;
-    }
-
     let workspace = matches!(app.loc.view, View::AllTasks(_));
     let segment = match app.loc.view {
         View::Tree(filter) | View::AllTasks(filter) => match filter {
@@ -167,46 +97,32 @@ pub(super) fn rows(
     const TIGHT_LIST_WIDTH: u16 = 50;
     const STATUS_GAP: u16 = 1;
     const MARKER_GAP: u16 = 2;
-    const MIN_TITLE_WIDTH: u16 = 8;
+    const MIN_TITLE_WIDTH: u16 = MIN_TASK_TITLE_CELLS as u16;
     /// The flow mark and the cell after it.
     const FLOW_MARK_COLUMNS: u16 = 2;
     const MIN_LIST_WIDTH_WITH_BLOCKS: u16 = 90;
     let screen = frame.area();
     let disclosure_x = 4 + u16::from(list.x > screen.x);
+    let selection = |cell: Rect| columns(cell, disclosure_x - 2, cell.width);
     let id_x = disclosure_x + 2;
     // Leave one cell next to the rail and two at the terminal edge.
     let status_padding = 1 + u16::from(list.right() == screen.right());
     let status_end = list.width.saturating_sub(status_padding);
-    let row_height = |index: usize| 1 + u16::from(groups(index));
-    let capacity = list.height.saturating_sub(u16::from(workspace));
-    let start = if workspace {
-        0
-    } else {
-        usize::from(app.scroll).min(app.loc.index)
-    };
-    let visible = |capacity| {
-        window(
-            app.rows.len() - start,
-            app.loc.index - start,
-            capacity,
-            |i| row_height(i + start),
-        )
-    };
-    let mut shown = visible(capacity);
-    if shown
-        .last()
-        .is_some_and(|(index, _)| start + index + 1 < app.rows.len())
-    {
-        shown = visible(capacity.saturating_sub(1));
-    }
-    for (index, _) in &mut shown {
-        *index += start;
-    }
+    let layout = widgets::list(
+        app.rows.len() + usize::from(app.has_load_more_row()),
+        app.viewport.anchor(app.loc.index),
+        list.height,
+        |_| 1,
+        |i| (workspace && i < app.rows.len()).then(|| u16::from(groups(i))),
+        |i| app.rows.get(i).is_none_or(crate::tui::picker::page_row),
+        true,
+    );
+    let shown = layout.rows;
     let carry_group = shown
         .first()
-        .is_some_and(|&(index, _)| workspace && !groups(index));
+        .is_some_and(|&(index, _)| workspace && index < app.rows.len() && !groups(index));
     let status = if app.busy()
-        || app.error
+        || app.browse_error().is_some()
         || app.connection_notice().is_some()
         || !app.status.is_empty() && !workspace
     {
@@ -224,14 +140,14 @@ pub(super) fn rows(
         };
         Some(format!("{matches} match{suffix}"))
     } else {
-        let count = app.rows.iter().filter(|r| r["id"].is_string()).count();
-        Some(format!("{count} shown · {segment}"))
+        Some(String::new())
     };
     for &(index, mut y) in &shown {
-        let first = y == 0;
-        if carry_group && !first {
-            y += 1;
+        if index == app.rows.len() {
+            widgets::load_more_row(frame, app, selection(row_within(list, y)), 1, output, p);
+            continue;
         }
+        let first = y == 0;
         let row = &app.rows[index];
         let current = index == app.loc.index;
         let project = row["project"]
@@ -239,17 +155,14 @@ pub(super) fn rows(
             .or(app.loc.project.as_deref())
             .unwrap_or("");
         if groups(index) || carry_group && first {
-            let start = app.rows[..index]
-                .iter()
-                .rposition(|r| r["project"] != project)
-                .map_or(0, |i| i + 1);
-            let count = app.rows[start..]
-                .iter()
-                .take_while(|r| r["project"] == project)
-                .filter(|r| r["id"].is_string() && r["context"] != true)
-                .count();
+            let count = app.loaded_tasks(project);
+            let more = if app.next_project.as_deref() == Some(project) {
+                "+"
+            } else {
+                ""
+            };
             let key = app.distinct_key(project);
-            let suffix = format!("  {key}  {count} shown · {segment}");
+            let suffix = format!("  {key}  {count}{more} shown · {segment}");
             let name = summary_line(
                 app.label(project),
                 list.width.saturating_sub(suffix.width() as u16 + 1),
@@ -264,25 +177,28 @@ pub(super) fn rows(
             y += 1;
         }
         let cell = row_within(list, y);
+        output.placement.row(index, cell);
         let Some(id) = row["id"].as_str() else {
-            text(
+            let label =
+                crate::tui::picker::ListPage::continuation_label(app.tree_page_loading(row));
+            widgets::more_row(
                 frame,
-                columns(cell, disclosure_x - 1, cell.width),
-                &row_title(row, Some(now)),
-                p.style(Role::Accent),
+                selection(cell),
+                1,
+                (label, current, Hit::Preview(index)),
+                output,
+                p,
             );
-            let cell = columns(cell, disclosure_x - 2, cell.width);
-            p.select(frame.buffer_mut(), cell, current);
-            hits.push((cell, Hit::Open(index)));
             continue;
         };
         let muted = row["context"] == true;
         let style = |role| p.style(if muted { Role::Muted } else { role });
         let emphasised = |style: Style| if muted { p.style(Role::Muted) } else { style };
-        let state = super::super::app::display_status(row).unwrap_or("");
+        let state = crate::presentation::display_status(row).unwrap_or("");
         let tight = list.width < TIGHT_LIST_WIDTH;
-        let flow_state = crate::vocabulary::flow_state(row);
-        let (flow_glyph, flow_style) = workspace::flow_mark(app, p, flow_state);
+        let flow_state = crate::presentation::flow_state(row);
+        let (flow_glyph, flow_style) =
+            workspace::flow_mark(app, &mut output.outcome.animated, p, flow_state);
         let status_width = if tight {
             TIGHT_STATUS_WIDTH
         } else {
@@ -305,37 +221,32 @@ pub(super) fn rows(
                 columns(cell, marker_end, progress_width),
             );
         }
-        let severity = match row["severity"].as_str().filter(|_| list.width >= 60) {
-            Some("low") => "Low",
-            Some("medium") => "Medium",
-            Some("high") => "High",
-            Some("critical") => "Critical",
-            _ => "",
-        };
+        let severity = row["severity"]
+            .as_str()
+            .filter(|_| list.width >= 60)
+            .map(crate::tui::model::severity_label)
+            .unwrap_or_default();
         let blocks = if list.width >= MIN_LIST_WIDTH_WITH_BLOCKS {
             blocks(row)
         } else {
             String::new()
         };
         let severity_width = severity.width() as u16;
-        let other_markers_width = severity_width + MARKER_GAP * u16::from(severity_width > 0);
-        let blocks_width = (blocks.width() as u16).min(marker_end.saturating_sub(
-            id_x + id.width() as u16 + 1 + MARKER_GAP + other_markers_width + STATUS_GAP,
-        ));
+        let severity_space = severity_width + MARKER_GAP * u16::from(severity_width > 0);
+        let min_marker_x =
+            id_x + id.width() as u16 + 1 + FLOW_MARK_COLUMNS + MIN_TITLE_WIDTH + MARKER_GAP;
         let mut content_end = marker_end;
         let mut gap = STATUS_GAP;
-        for (marker, width, marker_style) in [
-            (blocks.as_str(), blocks_width, p.style(Role::Muted)),
+        for (marker, reserved, marker_style) in [
+            (blocks.as_str(), severity_space, p.style(Role::Muted)),
             (
-                severity,
-                severity_width,
-                emphasised(p.severity_style(severity)),
+                severity.as_str(),
+                0,
+                emphasised(p.severity_style(&severity)),
             ),
         ] {
-            if width > 0
-                && content_end.saturating_sub(id_x + id.width() as u16 + MIN_TITLE_WIDTH + 3)
-                    >= width + gap
-            {
+            let width = marker.width() as u16;
+            if width > 0 && content_end.saturating_sub(min_marker_x + reserved) >= width + gap {
                 content_end = content_end.saturating_sub(width + gap);
                 text(
                     frame,
@@ -357,8 +268,8 @@ pub(super) fn rows(
             .width()
             .min(usize::from(content_end.saturating_sub(id_x))) as u16;
         let raw_depth = row["depth"].as_u64().unwrap_or(0) as u16;
-        let max_indent =
-            content_end.saturating_sub(id_x + id_width + 1 + MARKER_GAP + MIN_TITLE_WIDTH);
+        let max_indent = content_end
+            .saturating_sub(id_x + id_width + 1 + FLOW_MARK_COLUMNS + MARKER_GAP + MIN_TITLE_WIDTH);
         let normal_cap = MAX_TREE_INDENT_DEPTH.min(max_indent / 2);
         let tagged = (raw_depth > normal_cap).then(|| format!("{raw_depth} "));
         let tag_width = tagged.as_ref().map_or(0, |tag| tag.width() as u16 + 1);
@@ -424,13 +335,18 @@ pub(super) fn rows(
         );
         frame.render_widget(
             Paragraph::new(Line::from(workspace::status_spans(
-                app, p, state, tight, muted,
+                app,
+                &mut output.outcome.animated,
+                p,
+                state,
+                tight,
+                muted,
             ))),
             columns(cell, status_x, status_width),
         );
-        let cell = columns(cell, disclosure_x - 2, cell.width);
+        let cell = selection(cell);
         p.select(frame.buffer_mut(), cell, current);
-        hits.push((
+        output.targets.push((
             Rect {
                 height: 1,
                 width: if workspace {
@@ -443,7 +359,7 @@ pub(super) fn rows(
             Hit::Open(index),
         ));
         if row["has_children"] == true {
-            hits.push((
+            output.targets.push((
                 columns(
                     row_within(list, y),
                     (disclosure_x + indent).saturating_sub(1),
@@ -453,8 +369,8 @@ pub(super) fn rows(
             ));
         }
     }
-    if let Some(&(last, _)) = shown.last() {
-        more_rows(frame, list, app.rows.len() - last - 1, p);
+    if let Some(tail) = layout.tail_start {
+        more_rows(frame, list, app.rows.len().saturating_sub(tail), p);
     }
     status
 }
