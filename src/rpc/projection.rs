@@ -39,7 +39,7 @@ pub(super) fn arguments(op: &Operation, mut input: Value) -> Map<String, Value> 
         }
         match field.kind {
             Kind::Range(_, _) => value = number(&value),
-            Kind::Nullable | Kind::NullableEnum(_) => value = value["value"].take(),
+            _ if field.is_text_change() => value = value["value"].take(),
             Kind::Author => value.as_object_mut().unwrap().retain(|_, v| !v.is_null()),
             Kind::Answer => {
                 value = if let Some(choice) = value.get("Choice") {
@@ -116,16 +116,9 @@ fn event(value: &mut Value) {
         other => panic!("unknown event {other}"),
     };
     if let Some(patch) = row.get_mut("patch").and_then(Value::as_object_mut) {
-        for field in [
-            "assignee",
-            "next",
-            "position",
-            "pr_url",
-            "lens",
-            "verdict",
-            "revision_reviewed",
-        ] {
-            if let Some(change) = patch.get_mut(field) {
+        let update = crate::operations::lookup("task_update").expect("task_update operation");
+        for field in update.fields.iter().filter(|field| field.is_text_change()) {
+            if let Some(change) = patch.get_mut(field.name) {
                 *change = json!({"value":change.take()});
             }
         }
@@ -162,11 +155,13 @@ pub(super) fn response(name: &str, mut value: Value) -> Value {
         }
         "task_add" | "task_show" | "task_update" | "task_note" | "task_archive" | "task_reopen"
         | "task_answer" => value = json!({"task":value}),
-        "artifact_add"
-        | "artifact_link"
-        | "artifact_upload_finish"
-        | "artifact_remove"
-        | "artifact_show" => value = json!({"artifact":value}),
+        "artifact_add" | "artifact_link" | "artifact_upload_finish" | "artifact_remove" => {
+            value = json!({"artifact":value})
+        }
+        "artifact_show" => {
+            let cursor = value.as_object_mut().unwrap().remove("next_cursor");
+            value = json!({"artifact":value,"next_cursor":cursor});
+        }
         "artifact_upload_begin" | "artifact_upload_chunk" | "artifact_upload_status" => {
             value = json!({"upload":value})
         }
@@ -178,4 +173,24 @@ pub(super) fn response(name: &str, mut value: Value) -> Value {
         _ => {}
     }
     camel_keys(value)
+}
+
+#[test]
+fn event_patch_tracks_task_update_text_changes() {
+    let op = crate::operations::lookup("task_update").unwrap();
+    for field in op.fields {
+        for value in [json!("set"), Value::Null] {
+            let mut record = json!({"type":"updated","patch":{(field.name):value}});
+            event(&mut record);
+            let expected = if field.is_text_change() {
+                json!({"value":value})
+            } else {
+                value
+            };
+            assert_eq!(
+                record["payload"]["Update"]["patch"],
+                json!({(field.name):expected}),
+            );
+        }
+    }
 }

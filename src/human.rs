@@ -1,6 +1,6 @@
 use crate::{
-    operations::Output,
-    vocabulary::{self, project_name},
+    operations::{Operation, Output},
+    presentation::{self, project_name, tag_edit, tag_list},
 };
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};
@@ -11,7 +11,7 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 fn review(row: &Value) -> String {
-    if !vocabulary::REVIEW_FIELDS
+    if !crate::vocabulary::REVIEW_FIELDS
         .iter()
         .any(|key| row[key].is_string())
     {
@@ -32,7 +32,7 @@ fn task(out: &mut impl Write, row: &Value) -> Result<()> {
         "{}  {}  [{}]",
         text(row, "id"),
         text(row, "title"),
-        vocabulary::status_label(vocabulary::display_status(row).unwrap_or(""))
+        presentation::status_label(presentation::display_status(row).unwrap_or(""))
     )?;
     write!(out, "{}", review(row))?;
     if let Some(project) = row["project"].as_str() {
@@ -54,8 +54,8 @@ fn task(out: &mut impl Write, row: &Value) -> Result<()> {
         write!(
             out,
             "  Asked by {} on {}",
-            vocabulary::author_label(author),
-            vocabulary::timestamp(date, std::time::SystemTime::now())
+            presentation::author_label(author),
+            presentation::timestamp(date, std::time::SystemTime::now())
         )?;
     }
     writeln!(out)?;
@@ -74,25 +74,17 @@ fn event(out: &mut impl Write, row: &Value) -> Result<()> {
         out,
         "{}  {}  {}  {}{}",
         text(row, "task_id"),
-        vocabulary::event_time(event),
-        vocabulary::event_label(kind),
-        ["text", "reason", "description", "new_status", "title"]
-            .iter()
-            .find_map(|k| event[*k].as_str())
+        presentation::event_time(event),
+        presentation::event_label(kind),
+        event["note"]["text"]
+            .as_str()
+            .or_else(|| ["text", "reason", "description", "new_status", "title"]
+                .iter()
+                .find_map(|k| event[*k].as_str()))
             .unwrap_or(""),
         review(event)
     )?;
     tag_details(out, event)
-}
-
-fn tag_list(row: &Value, key: &str) -> Vec<String> {
-    row[key]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(|tag| format!("#{tag}"))
-        .collect()
 }
 
 fn tag_details(out: &mut impl Write, row: &Value) -> Result<()> {
@@ -107,53 +99,6 @@ fn tag_details(out: &mut impl Write, row: &Value) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub(crate) fn tag_edit(row: &Value, task: &str) -> Option<String> {
-    if row["type"] != "updated"
-        || (row.get("tags_added").is_none() && row.get("tags_removed").is_none())
-    {
-        return None;
-    }
-    if row["patch"]
-        .as_object()
-        .is_some_and(|patch| !patch.is_empty())
-    {
-        return Some(format!("edited {task}"));
-    }
-    let added = tag_list(row, "tags_added");
-    let removed = tag_list(row, "tags_removed");
-    let preview = |tags: &[String], prefix: &str, limit: usize| {
-        let mut shown = tags
-            .iter()
-            .take(limit)
-            .map(|t| format!("{prefix}{t}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if tags.len() > limit {
-            shown.push_str(&format!(" +{} more", tags.len() - limit));
-        }
-        shown
-    };
-    let noun = |tags: &[String]| if tags.len() == 1 { "tag" } else { "tags" };
-    match (added.is_empty(), removed.is_empty()) {
-        (false, true) => Some(format!(
-            "added {} {} on {task}",
-            noun(&added),
-            preview(&added, "", 3)
-        )),
-        (true, false) => Some(format!(
-            "removed {} {} from {task}",
-            noun(&removed),
-            preview(&removed, "", 3)
-        )),
-        (false, false) => Some(format!(
-            "updated tags ({}, {}) on {task}",
-            preview(&added, "+", 2),
-            preview(&removed, "-", 2)
-        )),
-        (true, true) => None,
-    }
 }
 
 pub(crate) fn timeline_edits(row: &Value) -> impl Iterator<Item = String> + '_ {
@@ -204,7 +149,7 @@ pub(crate) fn timeline_verb(event_type: &str) -> std::borrow::Cow<'_, str> {
         "artifact_replace" => "replaced artifact",
         "artifact_link" => "linked artifact",
         "artifact_remove" => "removed artifact",
-        other => vocabulary::event_label(other),
+        other => presentation::event_label(other),
     };
     if verb.contains('_') {
         verb.replace('_', " ").into()
@@ -213,11 +158,23 @@ pub(crate) fn timeline_verb(event_type: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+fn project_labels(rows: &[Value]) -> std::collections::HashMap<String, String> {
+    let mut paths = rows
+        .iter()
+        .filter_map(|row| row["project"].as_str())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    paths.dedup();
+    crate::records::project_labels(&paths)
+}
+
 pub(crate) fn render_timeline(out: &mut impl Write, page: &Value, structured: bool) -> Result<()> {
     let mut previous = String::new();
     let items = page["items"]
         .as_array()
         .context("missing timeline events")?;
+    let labels = structured.then(|| project_labels(items));
     for row in items {
         let at = row["recorded_at"]
             .as_str()
@@ -226,16 +183,16 @@ pub(crate) fn render_timeline(out: &mut impl Write, page: &Value, structured: bo
         let actor = if row["author"].is_null() {
             "Unknown actor".to_owned()
         } else {
-            vocabulary::author_label(&row["author"])
+            presentation::author_label(&row["author"])
         };
         let edit = tag_edit(row, text(row, "task_id"));
         let action = edit
             .as_deref()
             .map(std::borrow::Cow::Borrowed)
             .unwrap_or_else(|| timeline_verb(text(row, "type")));
-        if structured {
+        if let Some(labels) = &labels {
             let (day, time) = at.split_once('T').unwrap_or((at, ""));
-            let project = project_name(text(row, "project"));
+            let project = labels.get(text(row, "project")).map_or("", String::as_str);
             let kind = text(row, "task_type");
             let heading = if edit.is_some() {
                 format!("{project}  {kind}  {day} UTC  {actor}  {action}")
@@ -406,6 +363,10 @@ fn reviews_report_more_available() -> Result<()> {
     )?;
     let text = String::from_utf8(out)?;
     assert!(
+        text.starts_with("Needs you\n1 project, 2 open tasks, 0 open decisions\nNo tasks currently need attention.\n\nReviews\n"),
+        "{text}"
+    );
+    assert!(
         text.contains("open blocking findings  example\nMore available\n"),
         "{text}"
     );
@@ -426,7 +387,7 @@ fn dashboard(out: &mut impl Write, result: &Value) -> Result<()> {
         writeln!(
             out,
             "{unavailable} of {} unavailable.",
-            vocabulary::counted(projects.len() as u64, "project")
+            presentation::counted(projects.len() as u64, "project")
         )?;
         for row in projects.iter().filter(|row| row["error"].is_object()) {
             unavailable_project(out, row)?;
@@ -437,7 +398,7 @@ fn dashboard(out: &mut impl Write, result: &Value) -> Result<()> {
         writeln!(out, "Attention in readable projects")?;
     }
     let count = |key: &str, noun| -> Result<String> {
-        Ok(vocabulary::counted(
+        Ok(presentation::counted(
             counts[key].as_u64().context("missing dashboard count")?,
             noun,
         ))
@@ -454,7 +415,11 @@ fn dashboard(out: &mut impl Write, result: &Value) -> Result<()> {
         return Ok(());
     }
     let mut any = false;
-    for (key, _, label) in crate::vocabulary::ATTENTION_SECTIONS {
+    if let Some(waiting) = counts["waiting_flows"].as_u64().filter(|n| *n > 0) {
+        writeln!(out, "{}", presentation::counted(waiting, "waiting flow"))?;
+        any = true;
+    }
+    for (key, label) in crate::presentation::ATTENTION_SECTIONS {
         let rows = result[key].as_array().context("missing attention queue")?;
         if rows.is_empty() {
             continue;
@@ -548,7 +513,13 @@ fn details(out: &mut impl Write, row: &Value) -> Result<()> {
                 "  {}. {}{}",
                 i + 1,
                 option.as_str().context("invalid decision option")?,
-                if i == 0 { " (recommended)" } else { "" }
+                if row["resolution"] == "open" && i == 0 {
+                    " (recommended)"
+                } else if row["chosen_option"] == i + 1 {
+                    " (chosen)"
+                } else {
+                    ""
+                }
             )?;
         }
     }
@@ -556,7 +527,7 @@ fn details(out: &mut impl Write, row: &Value) -> Result<()> {
         writeln!(
             out,
             "Answer: {answer}\nAnswered by: {}",
-            vocabulary::author_label(&row["answerer"])
+            presentation::author_label(&row["answerer"])
         )?;
         if let Some(reason) = row["reason"].as_str() {
             writeln!(out, "Reason: {reason}")?;
@@ -567,19 +538,48 @@ fn details(out: &mut impl Write, row: &Value) -> Result<()> {
             writeln!(
                 out,
                 "Note from {}: {}",
-                vocabulary::author_label(&note["author"]),
+                presentation::author_label(&note["author"]),
                 text(note, "text")
             )?;
         }
     }
-    if let Some(parts) = row["continuations"].as_array() {
-        for part in parts {
+    Ok(())
+}
+
+fn continuations(
+    out: &mut impl Write,
+    envelope: &Value,
+    row: &Value,
+    port: Option<u16>,
+) -> Result<()> {
+    let Some(parts) = row["continuations"]
+        .as_array()
+        .filter(|parts| !parts.is_empty())
+    else {
+        return Ok(());
+    };
+    let task = envelope["task_id"]
+        .as_str()
+        .or_else(|| envelope["id"].as_str())
+        .context("missing continuation task")?;
+    let project = envelope["project"]
+        .as_str()
+        .context("missing continuation project")?;
+    for part in parts {
+        let field = text(part, "field");
+        let cursor = part["cursor"]
+            .as_str()
+            .context("missing continuation cursor")?;
+        if let Some(port) = port {
+            let path = project.replace('\'', "'\\''");
             writeln!(
                 out,
-                "Continue {} with ori task read {} --cursor {}",
-                text(part, "field"),
-                text(row, "id"),
-                text(part, "cursor")
+                "Continue {field} with ori --port {port} --project '{path}' task read {task} --cursor {cursor}"
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Continue {field} with task_read project={project} task={task} cursor={cursor}"
             )?;
         }
     }
@@ -605,7 +605,15 @@ fn list(out: &mut impl Write, value: &Value, tool: &str) -> Result<()> {
     }
     for row in rows {
         match tool {
-            "task_link" | "task_unlink" | "task_links" => writeln!(
+            "task_links" => writeln!(
+                out,
+                "{}  {}  {}  {}",
+                text(&row["edge"], "source"),
+                text(&row["edge"], "relation"),
+                text(&row["edge"], "target"),
+                text(&row["peer"], "title")
+            )?,
+            "task_link" | "task_unlink" => writeln!(
                 out,
                 "{}  {}  {}",
                 text(row, "source"),
@@ -619,13 +627,18 @@ fn list(out: &mut impl Write, value: &Value, tool: &str) -> Result<()> {
                 text(row, "name"),
                 row["revision"]
             )?,
-            "flow_list" => writeln!(
-                out,
-                "{}  [{}]  {}",
-                text(row, "task_id"),
-                text(row, "state"),
-                text(row, "title")
-            )?,
+            "flow_list" => {
+                if let Some(project) = row["project"].as_str() {
+                    write!(out, "{project}  ")?;
+                }
+                writeln!(
+                    out,
+                    "{}  [{}]  {}",
+                    text(row, "task_id"),
+                    text(row, "state"),
+                    text(row, "title")
+                )?;
+            }
             _ => task(out, row)?,
         }
     }
@@ -713,10 +726,15 @@ pub(crate) fn empty_search_feedback(
 pub(crate) fn render(
     out: &mut impl Write,
     value: &Value,
-    tool: &str,
-    output: Output,
+    op: &Operation,
+    port: Option<u16>,
 ) -> Result<()> {
-    match output {
+    match op.result {
+        Output::Resolution => match value["root"].as_str() {
+            Some(root) if value["registered"] == true => writeln!(out, "Registered {root}")?,
+            Some(root) => writeln!(out, "Unregistered {root}")?,
+            None => writeln!(out, "Outside any project")?,
+        },
         Output::RemovedProject => writeln!(out, "Unregistered {}", text(value, "project"))?,
         Output::Project => {
             writeln!(
@@ -732,7 +750,17 @@ pub(crate) fn render(
         }
         Output::Projects => {
             let projects = value["projects"].as_array().context("missing projects")?;
-            if projects.is_empty() {
+            if op.name == "task_projects" {
+                for row in value["unavailable"]
+                    .as_array()
+                    .context("missing unavailable projects")?
+                {
+                    unavailable_project(out, row)?;
+                }
+                if projects.is_empty() {
+                    writeln!(out, "No matching projects.")?;
+                }
+            } else if projects.is_empty() {
                 writeln!(out, "No projects registered. Use ori project add PATH.")?;
             }
             for project in projects {
@@ -741,8 +769,11 @@ pub(crate) fn render(
         }
         Output::Dashboard => dashboard(out, value)?,
         Output::Item => task(out, value)?,
-        Output::Detail => details(out, value)?,
-        Output::Items => list(out, value, tool)?,
+        Output::Detail => {
+            details(out, value)?;
+            continuations(out, value, value, port)?;
+        }
+        Output::Items => list(out, value, op.name)?,
         Output::Tags => {
             let items = value["items"].as_array().context("missing tag counts")?;
             if items.is_empty() {
@@ -768,9 +799,13 @@ pub(crate) fn render(
             }
             for row in rows {
                 event(out, row)?;
+                continuations(out, value, row, port)?;
             }
         }
-        Output::Log => event(out, value)?,
+        Output::Log => {
+            event(out, value)?;
+            continuations(out, value, &value["event"], port)?;
+        }
         Output::Flow => {
             fields(
                 out,
@@ -824,6 +859,7 @@ pub(crate) fn render(
                     )?;
                 }
             }
+            continuations(out, value, value, port)?;
         }
         Output::Upload => fields(
             out,
@@ -834,19 +870,30 @@ pub(crate) fn render(
                 ("revision", "Revision"),
             ],
         )?,
-        Output::Artifact => fields(
-            out,
-            value,
-            &[
-                ("name", "Artifact"),
-                ("path", "Saved"),
-                ("revision", "Revision"),
-                ("location", "Location"),
-                ("size", "Bytes"),
-                ("sha256", "SHA-256"),
-                ("removed", "Removed"),
-            ],
-        )?,
+        Output::Artifact => {
+            fields(
+                out,
+                value,
+                &[
+                    ("name", "Artifact"),
+                    ("path", "Saved"),
+                    ("revision", "Revision"),
+                    ("location", "Location"),
+                    ("size", "Bytes"),
+                    ("sha256", "SHA-256"),
+                    ("removed", "Removed"),
+                ],
+            )?;
+            for row in value["versions"].as_array().into_iter().flatten() {
+                writeln!(
+                    out,
+                    "Revision {}  {}  {}",
+                    row["revision"],
+                    presentation::event_time(row),
+                    presentation::author_label(&row["author"])
+                )?;
+            }
+        }
         Output::Bytes => fields(
             out,
             value,
@@ -863,6 +910,7 @@ pub(crate) fn render(
                 .as_array()
                 .context("missing search matches")?;
             let coverage = value["coverage"].as_array().map_or(&[][..], Vec::as_slice);
+            let labels = project_labels(if coverage.is_empty() { rows } else { coverage });
             for row in coverage.iter().filter(|row| row["state"] == "unavailable") {
                 unavailable_project(out, row)?;
             }
@@ -873,7 +921,7 @@ pub(crate) fn render(
                             out,
                             "{}  ",
                             if key == "project" {
-                                project_name(label)
+                                labels.get(label).map_or(label, String::as_str)
                             } else {
                                 label
                             }
@@ -917,6 +965,43 @@ mod tests {
     use super::*;
     use crate::operations::{Kind, lookup};
     use serde_json::json;
+
+    #[test]
+    fn list_rendering_depends_on_the_operation() -> Result<()> {
+        for (name, value, expected) in [
+            (
+                "task_projects",
+                json!({"projects":[],"unavailable":[]}),
+                "No matching projects.\n",
+            ),
+            (
+                "project_list",
+                json!({"projects":[]}),
+                "No projects registered. Use ori project add PATH.\n",
+            ),
+            (
+                "task_links",
+                json!({"items":[{"edge":{"source":"A","relation":"blocks","target":"B"},"peer":{"title":"Build"}}]}),
+                "A  blocks  B  Build\n",
+            ),
+            (
+                "artifact_list",
+                json!({"items":[{"task_id":"A","name":"proof","revision":3}]}),
+                "A  proof  revision 3\n",
+            ),
+            (
+                "flow_list",
+                json!({"items":[{"task_id":"A","state":"paused","title":"Publish"}]}),
+                "A  [paused]  Publish\n",
+            ),
+        ] {
+            let mut out = Vec::new();
+            let op = lookup(name)?;
+            render(&mut out, &value, op, None)?;
+            assert_eq!(String::from_utf8(out)?, expected, "{name}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn timeline_text_preserves_every_event_verb() {

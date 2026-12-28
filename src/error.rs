@@ -1,4 +1,3 @@
-use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
@@ -24,13 +23,6 @@ pub(crate) enum ErrorCode {
     Internal,
 }
 
-/// How a project's storage was being used when it could not be reached.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Access {
-    Read,
-    Write,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct OriError {
     pub code: ErrorCode,
@@ -51,14 +43,89 @@ impl fmt::Display for OriError {
 
 impl std::error::Error for OriError {}
 
-impl OriError {
-    pub(crate) fn unreachable(port: u16) -> Self {
-        Self::new(
-            ErrorCode::DaemonUnreachable,
-            format!("Cannot connect to Ori at {}.", crate::daemon::address(port)),
-        )
-    }
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Refusal(ErrorCode, &'static str, &'static str);
 
+impl Refusal {
+    pub(crate) const CONTINUATION_TOO_LONG: Self = Self(
+        ErrorCode::CursorInvalid,
+        "generated continuation exceeded the length limit",
+        "Narrow the query scope.",
+    );
+    pub(crate) const OPEN_DECISION: Self = Self(
+        ErrorCode::Conflict,
+        "an open decision in the active subtree requires an answer",
+        "Answer or close the open decision first.",
+    );
+    pub(crate) const TASK_ARCHIVED: Self = Self(
+        ErrorCode::Conflict,
+        "task archived",
+        "Restore the task before changing it.",
+    );
+    pub(crate) const UNFINISHED_DESCENDANTS: Self = Self(
+        ErrorCode::Conflict,
+        "unfinished descendants",
+        "Close the unfinished descendants first.",
+    );
+    pub(crate) const UNFINISHED_PASS: Self = Self(
+        ErrorCode::OpenPasses,
+        "unfinished pass",
+        "Finish the active pass first.",
+    );
+    pub(crate) const NONTERMINAL_FLOW: Self = Self(
+        ErrorCode::InvalidTransition,
+        "nonterminal flow",
+        "Close the open flow first.",
+    );
+    pub(crate) const DECISION_RESOLUTION: Self = Self(
+        ErrorCode::InvalidArgument,
+        "use task_answer or task_reopen to change question resolution",
+        "Answer or reopen the decision, or archive its top-level task.",
+    );
+    pub(crate) const TOP_LEVEL_REQUIRED: Self = Self(
+        ErrorCode::InvalidArgument,
+        "archive and restore require a top-level task",
+        "Select the top-level task.",
+    );
+    pub(crate) const ARCHIVE_DISPOSITION: Self = Self(
+        ErrorCode::InvalidArgument,
+        "choose a disposition of completed, cancelled, or superseded",
+        "Choose an archive disposition of completed, cancelled, or superseded.",
+    );
+    pub(crate) const CLOSE_DISPOSITION: Self = Self(
+        ErrorCode::InvalidArgument,
+        "unknown close disposition",
+        "Choose a listed close disposition.",
+    );
+    pub(crate) const TASK_STATUS: Self = Self(
+        ErrorCode::InvalidArgument,
+        "status must be planned, in-progress, blocked, paused or closed",
+        "Choose a listed task status.",
+    );
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = serde_json::to_value(self.0).expect("error code serializes");
+        write!(f, "{}: {}", code.as_str().unwrap(), self.1)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl From<Refusal> for OriError {
+    fn from(Refusal(code, message, fix): Refusal) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            fix: fix.into(),
+            detail: None,
+            cause: None,
+        }
+    }
+}
+
+impl OriError {
     pub(crate) fn new(code: ErrorCode, message: impl ToString) -> Self {
         use ErrorCode::*;
         let message = message.to_string();
@@ -66,41 +133,8 @@ impl OriError {
             NotFound => "Check the identifier and project.",
             UnregisteredProject => "Register it with `ori project add PATH`.",
             ProjectUnavailable => "Check the project folder, restore access and refresh.",
-            CursorInvalid if message == "generated continuation exceeded the length limit" => {
-                "Narrow the query scope."
-            }
             CursorInvalid | CursorStale => {
                 "Start a fresh query and use the cursor returned by that query."
-            }
-            Conflict if message == "an open decision in the active subtree requires an answer" => {
-                "Answer or close the open decision first."
-            }
-            Conflict if message == "task archived" => "Restore the task before changing it.",
-            Conflict if message == "unfinished descendants" => {
-                "Close the unfinished descendants first."
-            }
-            OpenPasses if message == "unfinished pass" => "Finish the active pass first.",
-            InvalidTransition if message == "nonterminal flow" => "Close the open flow first.",
-            InvalidArgument
-                if message == "use task_answer or task_reopen to change question resolution" =>
-            {
-                "Answer or reopen the decision, or archive its top-level task."
-            }
-            InvalidArgument if message == "archive and restore require a top-level task" => {
-                "Select the top-level task."
-            }
-            InvalidArgument
-                if message == "choose a disposition of completed, cancelled, or superseded" =>
-            {
-                "Choose an archive disposition of completed, cancelled, or superseded."
-            }
-            InvalidArgument if message == "unknown close disposition" => {
-                "Choose a listed close disposition."
-            }
-            InvalidArgument
-                if message == "status must be planned, in-progress, blocked, paused or closed" =>
-            {
-                "Choose a listed task status."
             }
             Conflict => "Reload the current data and compare it with your changes before retrying.",
             DaemonUnreachable => "Start the daemon with `ori serve` and check the selected port.",
@@ -158,65 +192,15 @@ impl OriError {
 
     /// The typed error or `code: message` text the error carries, if any.
     pub(crate) fn recognize(error: &anyhow::Error) -> Option<Self> {
-        error.downcast_ref::<Self>().cloned().or_else(|| {
-            error
-                .chain()
-                .find_map(|cause| Self::parse(&cause.to_string()))
-        })
-    }
-
-    pub(crate) fn project_read(error: anyhow::Error) -> Self {
-        if error.downcast_ref::<Self>().is_none() && Self::storage_unreachable(&error, Access::Read)
-        {
-            return Self::unreadable_project(format!("{error:#}"));
-        }
-        Self::classify(error)
-    }
-
-    fn unreadable_project(cause: String) -> Self {
-        Self {
-            cause: Some(cause.clone()),
-            ..Self::new(
-                ErrorCode::ProjectUnavailable,
-                format!("Cannot read the project: {cause}"),
-            )
-        }
-    }
-
-    fn storage_unreachable(error: &anyhow::Error, access: Access) -> bool {
-        use rusqlite::ErrorCode::{
-            CannotOpen, DatabaseCorrupt, NotADatabase, PermissionDenied, ReadOnly,
-        };
-        error.chain().any(|cause| {
-            cause
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
-                || matches!(
-                    cause.downcast_ref::<rusqlite::Error>(),
-                    Some(rusqlite::Error::SqliteFailure(failure, _))
-                        if matches!(failure.code, NotADatabase | DatabaseCorrupt | CannotOpen | PermissionDenied)
-                            || (access == Access::Write && failure.code == ReadOnly)
-                )
-        })
-    }
-
-    pub(crate) fn project_storage(
-        error: anyhow::Error,
-        project: &str,
-        access: Access,
-    ) -> anyhow::Error {
-        if error.downcast_ref::<Self>().is_some() || !Self::storage_unreachable(&error, access) {
-            return error;
-        }
-        Self::project_missing(project, format!("{error:#}")).into()
-    }
-
-    pub(crate) fn project_missing(project: &str, cause: impl ToString) -> Self {
-        Self {
-            fix: "Check the project folder and restore access, or restore the .ori folder and its ledger from a consistent backup, then retry."
-                .into(),
-            ..Self::unreadable_project(format!("{} ({project})", cause.to_string()))
-        }
+        error
+            .downcast_ref::<Self>()
+            .cloned()
+            .or_else(|| error.downcast_ref::<Refusal>().copied().map(Self::from))
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| Self::parse(&cause.to_string()))
+            })
     }
 
     fn parse(text: &str) -> Option<Self> {
@@ -228,6 +212,10 @@ impl OriError {
             "not_found" => NotFound,
             "cursor_invalid" => CursorInvalid,
             "cursor_stale" => CursorStale,
+            // SQLite's open-decision trigger raises an untyped conflict.
+            "conflict" if message == Refusal::OPEN_DECISION.1 => {
+                return Some(Refusal::OPEN_DECISION.into());
+            }
             "conflict" => Conflict,
             "invalid_transition" => InvalidTransition,
             "open_passes" => OpenPasses,
@@ -249,15 +237,15 @@ impl OriError {
             .filter(Value::is_object);
         result
     }
+}
 
-    pub(crate) fn status(&self) -> StatusCode {
-        use ErrorCode::*;
-        match self.code {
-            InvalidArgument | CursorInvalid => StatusCode::BAD_REQUEST,
-            UnregisteredProject | NotFound => StatusCode::NOT_FOUND,
-            Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            DaemonUnreachable | ProjectUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            _ => StatusCode::CONFLICT,
-        }
-    }
+#[test]
+fn open_decision_trigger_preserves_refusal() {
+    let error = OriError::classify(anyhow::anyhow!(
+        "conflict: an open decision in the active subtree requires an answer"
+    ));
+    let expected = OriError::from(Refusal::OPEN_DECISION);
+    assert_eq!(error.code, expected.code);
+    assert_eq!(error.message, expected.message);
+    assert_eq!(error.fix, expected.fix);
 }

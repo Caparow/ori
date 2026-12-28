@@ -1840,6 +1840,7 @@ dependencies = [
  "model2vec-rs",
  "ori-api",
  "pastey",
+ "proc-macro2",
  "ratatui",
  "regex",
  "reqwest",

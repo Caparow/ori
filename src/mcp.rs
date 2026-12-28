@@ -18,9 +18,7 @@ impl Server {
 
 fn tool(op: &Operation) -> Tool {
     let read = op.effect == Effect::Read;
-    let serde_json::Value::Object(output) = op.result.schema(op.name) else {
-        unreachable!("operation output schema must be an object")
-    };
+    let output = operations::into_arguments(op.result.schema(op.name));
     Tool::new(op.name, op.description, op.input_schema())
         .with_annotations(
             ToolAnnotations::new()
@@ -36,7 +34,7 @@ fn tool(op: &Operation) -> Tool {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Use project_list to find projects or project_add to register one.\nUse an absolute path inside a registered project, or all=true for workspace reads.\nTo start or resume work or after a context compaction, call recap first; use project_status for attention lists and timeline for the latest events.\nUse task_list or search_query to find work.\nRead task_show before editing; use if_revision to guard writes.\nAlways pass author as agent with session when acting as an agent.\nUse owner only for an action by the owner.\nA numeric decision answer selects a one-based option; a string records literal text.\nFollow next_cursor using the same filters; task_read opens pinned fields and events.\nUse search_read with a hit token to read the source.")
+            .with_instructions("Use project_list to find projects or project_add to register one.\nUse an absolute path inside a registered project, or all=true for workspace reads. Use the exact project root for project_add, project_remove and task_move.to_project.\nTo start or resume work or after a context compaction, call recap first; use project_status for attention lists and timeline for the latest events.\nUse task_list or search_query to find work.\nRead task_show before editing; use if_revision to guard writes.\nAlways pass author as agent with session when acting as an agent.\nUse owner only for an action by the owner.\nA numeric decision answer selects a one-based option; a string records literal text.\nFollow next_cursor using the same filters; task_read opens pinned fields and events.\nUse search_read with a hit token to read the source.")
     }
     async fn list_tools(
         &self,
@@ -73,7 +71,7 @@ impl ServerHandler for Server {
             if matches!(op.result, Output::Timeline) {
                 crate::human::render_timeline(&mut bytes, &value, true)
             } else {
-                crate::human::render(&mut bytes, &value, op.name, op.result)
+                crate::human::render(&mut bytes, &value, op, None)
             }
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
             let summary = String::from_utf8(bytes).expect("human renderer writes UTF-8 text");

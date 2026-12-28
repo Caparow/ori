@@ -1,20 +1,33 @@
 use super::*;
+use crate::limits::*;
+use crate::vocabulary::{
+    FLOW_FILTERS, FLOW_STATES, KINDS, RELATIONS, STATUS_VALUES, TIMELINE_EVENTS, TIMELINE_GROUPS,
+};
 use Kind::*;
 
-pub(crate) const STATUS_VALUES: &[&str] =
-    &["planned", "in-progress", "blocked", "paused", "closed"];
+const GROUP_KEYS: [&str; TIMELINE_GROUPS.len()] = {
+    let mut keys = [""; TIMELINE_GROUPS.len()];
+    let mut i = 0;
+    while i < TIMELINE_GROUPS.len() {
+        keys[i] = TIMELINE_GROUPS[i].key;
+        i += 1;
+    }
+    keys
+};
+
 const NONNEGATIVE: Kind = Range(0, i64::MAX as u64);
-pub(crate) const FLOW_STATES: &[&str] = &["running", "waiting", "paused", "closed"];
 
 macro_rules! fields {
     ($($id:ident => ($name:literal, $kind:expr, $description:literal)),+,) => {
-        $(pub(super) const $id: Field = Field { name: $name, kind: $kind, description: $description, required: true, cli: Form::Flag };)+
+        $(pub(super) const $id: Field = Field { name: $name, kind: $kind, description: $description, required: true, nonempty: false, cli: Form::Flag };)+
     };
 }
 
 fields! {
+    DIRECTORY => ("directory", Path, "Absolute directory to resolve."),
     PROJECT => ("project", Path, "Absolute path."),
     ALL => ("all", Bool, "All projects."),
+    PROJECT_ORDER => ("project_order", List, "all=true: canonical paths first, [] for registry order. Disables task_list root merging."),
     PROJECT_KEY => ("key", Text, "Prefix for project task IDs."),
     PASS_KEY => ("key", Text, "Pass key within the root budget."),
     PRIORITIES => ("priorities", Bool, "Include priority tasks."),
@@ -59,21 +72,24 @@ fields! {
     IF_REV => ("if_revision", NONNEGATIVE, "Revision guard."),
     REQUEST => ("request_key", Text, "Idempotency key."),
     TEXT => ("text", Text, "Query or entry text."),
+    LIST_WORDS => ("words", Text, "Words that must all occur in the task ID or title, or with all=true in the project label. Adds no ancestors."),
     LIST_TEXT => ("text", Text, "Case-folded substring of ID, title, description, tags, notes or requirements. Includes ancestors."),
     LIST_TITLE => ("title", Text, "Title phrase. Combined with desc using AND."),
     LIST_DESC => ("desc", Text, "Description phrase. Combined with title using AND."),
-    ROOT => ("root", Bool, "Select the project root."),
-    ATTENTION => ("attention", Enum(&["needs_input","blocked","in_progress"]), "Active non-decision attention queue."),
+    ROOT => ("root", Bool, "Use the top level."),
+    ATTENTION => ("attention", Enum(&["needs_input","blocked","in_progress","in_progress_roots"]), "Active non-decision attention queue. in_progress_roots requires root=true and excludes waiting flows."),
     VIEW => ("view", Enum(&["all","archived","current","findings"]), "Task view."),
     FLOW_STATE => ("flow_state", Enum(FLOW_STATES), "Flow state."),
-    FLOW_FILTER => ("state", Enum(FLOW_STATES), "Flow state."),
-    CHILDREN => ("children", Bool, "Include child items."),
+    FLOW_ATTENTION => ("attention", Enum(&["waiting"]), "Waiting flows outside open decisions and blocked work."),
+    FLOW_FILTER => ("state", Enum(FLOW_FILTERS), "Flow state; active selects all but closed."),
+    CHILDREN => ("children", Bool, "Direct children of task or top level. parent implies direct. task alone includes descendants."),
     EXCLUDE_DECISIONS => ("exclude_decisions", Bool, "Exclude decisions and promote their non-decision descendants."),
-    TREE_CONTEXT => ("tree_context", Bool, "Include ancestors of rows matching type, status, tag or flow_state, marked context."),
+    TREE_CONTEXT => ("tree_context", Bool, "Include ancestors of rows matching type, status, tag, text, words or flow_state, marked context."),
     ACTIVE => ("active", Bool, "Require active work."),
     ARCHIVED => ("archived", Bool, "Archived work."),
-    UNASSIGNED => ("unassigned", Bool, "Require an unassigned task."),
+    UNASSIGNED => ("unassigned", Bool, "Findings without a parent, regardless of assignee."),
     DECISION_STATE => ("state", Enum(&["open","answered","any"]), "Decision resolution."),
+    INTERLEAVE => ("interleave", Bool, "Order the open decisions of all projects oldest first. Requires all and state=open, without task."),
     DIRECT => ("direct", Bool, "Select direct children only."),
     REASON => ("reason", Text, "Reason."),
     ANSWER => ("answer", Answer, "One-based option index or literal answer."),
@@ -88,7 +104,7 @@ fields! {
     READ_LIMIT => ("limit", Range(1,READ_LIMIT_MAX), "Maximum UTF-8 bytes."),
     DASH_LIMIT => ("limit", Range(1,DASH_LIMIT_MAX), "Maximum rows."),
     STATUS_LIMIT => ("limit", Range(1,DASH_LIMIT_MAX), "Maximum rows in items, priority_items, reviews, blocked, in_progress and needs_input; the cursor advances items only."),
-    MODE => ("mode", Enum(&["ranked","words","exact","regex","semantic"]), "Ranked by default. Semantic requires vectors at startup."),
+    MODE => ("mode", Enum(crate::vocabulary::SEARCH_MODES), "Ranked by default. Semantic requires vectors at startup."),
     OWNER_ONLY => ("owner_only", Bool, "Only task itself."),
     DECISION_STATES => ("decision_state", EnumList(&["open","answered"]), "Resolution."),
     SOURCE_KINDS => ("source_kind", EnumList(&["entry","decision","status","history","log","flow","pass","artifact","file"]), "Source kinds."),
@@ -114,7 +130,8 @@ fields! {
     REVISION => ("revision", NONNEGATIVE, "Immutable artifact revision."),
     VERSIONS => ("versions", Bool, "Include the newest revisions."),
     LENGTH => ("length", Range(0,ARTIFACT_CHUNK_MAX), "Maximum binary bytes."),
-    EVENTS => ("event", Enum(&["created","updated","status","note","log","task_answer","task_reopen","archive","reopen","branch_archive","branch_reopen","move","task_link","task_unlink","import","artifact_add","artifact_replace","artifact_link","artifact_remove","flow_start","flow_pause","flow_await","flow_resume","flow_close","flow_retired","flow_budget_adopt","flow_pass_reserve","flow_pass_finish"]), "Timeline actions."),
+    GROUPS => ("groups", EnumList(&GROUP_KEYS), "Timeline groups instead of event. An empty list selects nothing."),
+    EVENTS => ("event", Enum(TIMELINE_EVENTS), "Timeline actions."),
     CHECKPOINT => ("checkpoint", String, "Resumable checkpoint."),
     WAIT_KEY => ("wait_key", Text, "Guard for this wait."),
     OUTCOME => ("outcome", Text, "Final outcome."),

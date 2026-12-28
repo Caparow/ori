@@ -1,10 +1,4 @@
-use crate::{
-    ledger::{Ledger, state_dir},
-    mcp::Server,
-    operations,
-    store::Store,
-};
-use anyhow::Result;
+use crate::{mcp::Server, operations, store::Store};
 use axum::{
     Extension, Json, Router,
     extract::{Query, Request, State},
@@ -18,12 +12,24 @@ use rmcp::transport::streamable_http_server::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::Ipv4Addr;
-mod shutdown;
+pub(crate) mod shutdown;
 mod transfer;
+mod api {
+    pub(super) type Error = crate::error::OriError;
+    pub(super) type Api<T> = std::result::Result<T, Error>;
+}
+use api::{Api, Error};
+pub(crate) mod vocabulary;
 
-type Error = crate::error::OriError;
-type Api<T> = std::result::Result<T, Error>;
+impl crate::rpc::Executor for Store {
+    async fn call_operation(
+        &self,
+        op: &'static operations::Operation,
+        args: serde_json::Map<String, Value>,
+    ) -> Api<Value> {
+        self.call_operation(op, args).await
+    }
+}
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -109,13 +115,24 @@ fn admit(port: u16, headers: &HeaderMap, path: &str, method: &Method) -> bool {
         let value = values.next()?.to_str().ok()?;
         values.next().is_none().then_some(value)
     }
-    let Some(actual) = single(headers, header::HOST).filter(|h| *h == host || *h == localhost)
+    fn authority(port: u16, value: &str) -> &str {
+        if port == 80 {
+            value.strip_suffix(":80").unwrap_or(value)
+        } else {
+            value
+        }
+    }
+    let Some(actual) = single(headers, header::HOST)
+        .map(|h| authority(port, h))
+        .filter(|h| *h == authority(port, &host) || *h == authority(port, &localhost))
     else {
         return false;
     };
     let origin = single(headers, header::ORIGIN);
     let mismatch = headers.contains_key(header::ORIGIN)
-        && !origin.is_some_and(|o| o == format!("http://{actual}"));
+        && !origin
+            .and_then(|o| o.strip_prefix("http://"))
+            .is_some_and(|o| authority(port, o) == actual);
     let browser_post = path.starts_with("/admin/api/") && method == Method::POST;
     let browser_import = path.starts_with("/cli/")
         && (headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-mode"));
@@ -159,7 +176,7 @@ const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const STYLESHEET: &str = "text/css; charset=utf-8";
 
 /// Portal assets: served path, content type and body.
-static ASSETS: [(&str, &str, &str); 19] = [
+static ASSETS: [(&str, &str, &str); 27] = [
     (
         "/api/browser.mjs",
         JAVASCRIPT,
@@ -176,6 +193,38 @@ static ASSETS: [(&str, &str, &str); 19] = [
         include_str!("admin/commands.js"),
     ),
     ("/admin/app.js", JAVASCRIPT, include_str!("admin/app.js")),
+    (
+        "/admin/decision_card.js",
+        JAVASCRIPT,
+        include_str!("admin/decision_card.js"),
+    ),
+    (
+        "/admin/router.js",
+        JAVASCRIPT,
+        include_str!("admin/router.js"),
+    ),
+    (
+        "/admin/layers.js",
+        JAVASCRIPT,
+        include_str!("admin/layers.js"),
+    ),
+    ("/admin/live.js", JAVASCRIPT, include_str!("admin/live.js")),
+    (
+        "/admin/shell.js",
+        JAVASCRIPT,
+        include_str!("admin/shell.js"),
+    ),
+    (
+        "/admin/paging.js",
+        JAVASCRIPT,
+        include_str!("admin/paging.js"),
+    ),
+    ("/admin/tags.js", JAVASCRIPT, include_str!("admin/tags.js")),
+    (
+        "/admin/read_errors.js",
+        JAVASCRIPT,
+        include_str!("admin/read_errors.js"),
+    ),
     (
         "/admin/refresh.js",
         JAVASCRIPT,
@@ -247,64 +296,12 @@ static ASSETS: [(&str, &str, &str); 19] = [
     ),
 ];
 
-fn parse_artifact_roots(roots: &std::ffi::OsStr) -> Result<Vec<std::path::PathBuf>> {
-    std::env::split_paths(roots)
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| {
-            anyhow::ensure!(
-                path.is_absolute(),
-                "ORI_ARTIFACT_ROOTS entry {} must be an absolute path",
-                path.display()
-            );
-            Ok(path)
-        })
-        .collect()
-}
-
-#[test]
-fn artifact_roots_skip_empty_entries_and_reject_relative_paths() {
-    let roots = parse_artifact_roots(std::ffi::OsStr::new(":/one::/two:")).unwrap();
-    assert_eq!(roots, ["/one", "/two"].map(std::path::PathBuf::from));
-    assert!(
-        parse_artifact_roots(std::ffi::OsStr::new(""))
-            .unwrap()
-            .is_empty()
-    );
-    let error = parse_artifact_roots(std::ffi::OsStr::new("/one:relative/dir")).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "ORI_ARTIFACT_ROOTS entry relative/dir must be an absolute path"
-    );
-}
-
-pub async fn serve(
+pub(crate) fn router(
     port: u16,
-    search: crate::search::SearchOptions,
-    mut artifact_roots: Vec<std::path::PathBuf>,
-) -> Result<()> {
-    if let Some(roots) = std::env::var_os("ORI_ARTIFACT_ROOTS") {
-        artifact_roots.extend(parse_artifact_roots(&roots)?);
-    }
-    let semantic = search.semantic();
-    let factory = search.factory();
-    // SAFETY: serve starts once, before opening any SQLite connection or starting ledger workers.
-    // Ori does not use SQLite's process-wide allocation counters or heap limits.
-    let status =
-        unsafe { rusqlite::ffi::sqlite3_config(rusqlite::ffi::SQLITE_CONFIG_MEMSTATUS, 0_i32) };
-    anyhow::ensure!(
-        status == rusqlite::ffi::SQLITE_OK,
-        "configure SQLite allocation statistics: {status}"
-    );
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    let port = listener.local_addr()?.port();
-    let store = Store::with_search(
-        Ledger::open(state_dir()?)?.with_artifact_roots(artifact_roots)?,
-        factory,
-    );
-    store.start_search()?;
+    store: Store,
+    semantic_fix: Option<&'static str>,
+    stopping: tokio::sync::watch::Receiver<bool>,
+) -> Router {
     let server = Server::new(store.clone());
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -314,8 +311,6 @@ pub async fn serve(
         LocalSessionManager::default().into(),
         config,
     );
-    let (shutdown, stopping) = tokio::sync::watch::channel(false);
-    let listener = shutdown::ServerSocket(listener, stopping.clone());
     let assets = ASSETS
         .iter()
         .fold(Router::new(), |router, &(path, kind, body)| {
@@ -324,7 +319,7 @@ pub async fn serve(
                 get(async move || ([(header::CONTENT_TYPE, kind)], body)),
             )
         });
-    let app = assets
+    assets
         .route("/", get(panel))
         .route(
             "/favicon.ico",
@@ -352,7 +347,7 @@ pub async fn serve(
                     format!(
                         "export const daemonVersion = \"{}\";\n{}",
                         env!("CARGO_PKG_VERSION"),
-                        crate::vocabulary::module()
+                        vocabulary::module()
                     ),
                 )
             }),
@@ -367,41 +362,28 @@ pub async fn serve(
         .route(crate::daemon::DOWNLOAD, get(transfer::artifact))
         .route(
             "/api/{service}/{method}",
-            post(crate::transport::http::<crate::rpc::Services>),
+            post(crate::transport::http::<crate::rpc::Services<Store>>),
         )
         .route(
             crate::daemon::WS,
-            get(crate::transport::websocket::<crate::rpc::Services>),
+            get(crate::transport::websocket::<crate::rpc::Services<Store>>),
         )
         .layer(Extension(crate::rpc::Services::new(
             store.clone(),
-            semantic,
+            semantic_fix,
         )))
         .route_service(crate::daemon::MCP, mcp)
         .layer(middleware::from_fn(shutdown::admit))
         .layer(Extension(stopping))
         .with_state(store)
         .layer(middleware::from_fn_with_state(port, local_access))
-        .into_make_service_with_connect_info::<shutdown::Dispatched>();
-    eprintln!("Ori listening on {}/", crate::daemon::origin(port));
-    let drain = shutdown.clone();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = interrupt.recv() => {},
-                _ = terminate.recv() => {},
-            }
-            shutdown.send_replace(true);
-        })
-        .await?;
-    // Upgraded WebSockets outlive hyper and retain a receiver until admitted work finishes.
-    drain.closed().await;
-    Ok(())
 }
 
 #[cfg(test)]
 mod changes_tests {
     use super::*;
+    use crate::ledger::Ledger;
+    use anyhow::Result;
     use futures_util::StreamExt;
 
     #[tokio::test]
@@ -412,8 +394,14 @@ mod changes_tests {
         let ledger = Ledger::open(temp.path().join("registry"))?;
         let store = Store::with_search(ledger, crate::search::SearchOptions::default().factory());
         let project = store
-            .register(project.to_str().unwrap().to_owned(), None)
-            .await?;
+            .call(
+                "project_add",
+                operations::into_arguments(json!({"project":project})),
+            )
+            .await?["project"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let status = || {
             store.call(
                 "project_status",
@@ -450,6 +438,46 @@ mod changes_tests {
         assert_eq!(committed, initial + WRITES);
         assert_eq!(frames.next().await.unwrap()?, snapshot(committed));
         Ok(())
+    }
+}
+
+#[test]
+fn portal_text_changes_follow_the_operation_catalog() {
+    use crate::services::camel;
+
+    let mut table = String::from("const TEXT_CHANGES = Object.freeze({\n");
+    for op in operations::OPERATIONS {
+        let fields: Vec<_> = op
+            .fields
+            .iter()
+            .filter(|field| field.is_text_change())
+            .map(|field| camel(field.name))
+            .collect();
+        if !fields.is_empty() {
+            table.push_str(&format!("  {}: {:?},\n", camel(op.name), fields.join(" ")));
+        }
+    }
+    table.push_str("});");
+    assert!(
+        include_str!("admin/api.js").contains(&table),
+        "Expected generated table:\n{table}"
+    );
+}
+
+#[test]
+fn http_default_port_is_optional_for_same_origin_requests() {
+    for host in ["127.0.0.1", "localhost"] {
+        for authority in [host.to_owned(), format!("{host}:80")] {
+            for origin in [format!("http://{host}"), format!("http://{host}:80")] {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::HOST, authority.parse().unwrap());
+                headers.insert(header::ORIGIN, origin.parse().unwrap());
+                assert!(admit(80, &headers, "/admin/api/a", &Method::POST));
+                assert!(!admit(81, &headers, "/admin/api/a", &Method::POST));
+                headers.insert(header::ORIGIN, "http://localhost".parse().unwrap());
+                assert_eq!(admit(80, &headers, "/", &Method::GET), host == "localhost");
+            }
+        }
     }
 }
 

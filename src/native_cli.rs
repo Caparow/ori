@@ -42,37 +42,43 @@ fn help(op: &Operation) -> String {
         let form = match f.cli {
             Form::AuthorFlags => "--owner | --author AGENT --session SESSION".into(),
             Form::Positional => format!("{} or {}", f.name.to_uppercase(), f.flag()),
-            Form::EnumFlags => f
-                .enum_flags()
-                .map(|(_, flag)| flag)
+            Form::EnumFlags => std::iter::once(f.flag())
+                .chain(f.enum_flags().map(|(_, flag)| flag))
                 .collect::<Vec<_>>()
                 .join(" | "),
             Form::File => format!("FILE or {}", f.flag()),
             Form::Rest => format!("TARGET... or {}", f.flag()),
             _ => f.flag(),
         };
-        let description = if f.name == "file" {
-            "Local file to upload (or - for stdin)."
-        } else {
-            f.description
+        let description = match f.name {
+            "project"
+                if matches!(
+                    op.handler,
+                    operations::Handler::Register | operations::Handler::Unregister
+                ) =>
+            {
+                "Exact project root, relative or absolute."
+            }
+            "project" => "Project directory or a subdirectory, relative or absolute.",
+            "file" => "Local file to upload (or - for stdin).",
+            "bytes_base64" if f.cli == Form::File => {
+                "FILE reads raw bytes from a local file or - for stdin. --bytes-base64 accepts encoded bytes."
+            }
+            _ => f.description,
         };
         text.push_str(&format!("  {form:36} {description}"));
-        if matches!(
-            op.handler,
-            operations::Handler::Search
-                | operations::Handler::Timeline
-                | operations::Handler::Recap
-        ) {
-            match f.kind {
-                Kind::Enum(values) | Kind::EnumList(values) => {
-                    text.push_str(&format!(" [{}]", values.join(", ")));
-                }
-                Kind::Range(min, max) => text.push_str(&format!(" [{min}–{max}]")),
-                _ => {}
+        match f.kind {
+            Kind::Enum(values) | Kind::EnumList(values) | Kind::NullableEnum(values) => {
+                text.push_str(&format!(" [{}]", values.join(", ")));
             }
-            if f.cli == Form::Repeat {
-                text.push_str(" Repeatable.");
-            }
+            Kind::Range(min, max) => text.push_str(&format!(" [{min}–{max}]")),
+            _ => {}
+        }
+        if matches!(f.cli, Form::Repeat | Form::Rest) {
+            text.push_str(" Repeatable.");
+        }
+        if matches!(f.name, "groups" | "project_order") {
+            text.push_str(&format!(" Use {}= for an empty list.", f.flag()));
         }
         text.push('\n');
     }
@@ -86,6 +92,11 @@ fn help(op: &Operation) -> String {
         text.push_str("  --answer TEXT sets literal text, including digits. --answer-index N selects an option.\n");
     }
     text
+}
+fn wants_help(args: &[&str]) -> bool {
+    args.iter()
+        .take_while(|&&arg| arg != "--")
+        .any(|&arg| matches!(arg, "-h" | "--help"))
 }
 fn insert(args: &mut Map<String, Value>, name: &str, value: Value) -> Result<()> {
     ensure!(
@@ -201,7 +212,7 @@ impl Native {
             ensure!(native.project.is_none(), "status takes no project");
             native.action = match &tokens[1..] {
                 [] => Action::Status,
-                ["--help" | "-h"] => Action::Help(
+                args if wants_help(args) => Action::Help(
                     "Usage: ori status [--port PORT] [--json]\nShow daemon status, links and workspace counts.\n".into(),
                 ),
                 _ => bail!("usage: ori status [--port PORT] [--json]"),
@@ -210,7 +221,7 @@ impl Native {
         }
         if let Some(rest) = tokens.strip_prefix(&["project", "import"]) {
             native.action = match rest {
-                ["--help" | "-h"] => Action::Help(include_str!("project-import.md").into()),
+                args if wants_help(args) => Action::Help(include_str!("project-import.md").into()),
                 ["--", path] => Action::Import(PathBuf::from(path)),
                 [path] if !path.starts_with('-') && !path.is_empty() => {
                     Action::Import(PathBuf::from(path))
@@ -250,9 +261,9 @@ impl Native {
             op.cli()
         );
         let tail = &tokens[op.path.len()..];
-        if matches!(tail.first(), Some(&"--help" | &"-h")) {
+        if wants_help(tail) {
             native.action = Action::Help(if save {
-                "Usage: ori artifact save NAME [--task ID] [--revision R] [-o FILE]\n".into()
+                "Usage: ori artifact save NAME [--task ID] [--revision R] [-o FILE] [--project PATH] [--port PORT] [--json]\nUse --name NAME instead of NAME or --output FILE instead of -o FILE.\n".into()
             } else if init {
                 "Usage: ori init [PATH | --project PATH] [--key KEY] [--port PORT] [--json]\nAlias for ori project add. Register PATH or the current directory.\n".into()
             } else {
@@ -358,8 +369,18 @@ impl Native {
             let f = op
                 .fields
                 .iter()
+                .filter(|f| !save || matches!(f.name, "name" | "task" | "revision"))
                 .find(|f| f.flag() == flag)
-                .with_context(|| format!("unknown option {flag} for {}", op.cli()))?;
+                .with_context(|| {
+                    format!(
+                        "unknown option {flag} for {}",
+                        if save {
+                            "artifact save".into()
+                        } else {
+                            op.cli()
+                        }
+                    )
+                })?;
             let v = if matches!(f.kind, Kind::Bool) && inline.is_none() {
                 match tail.get(i).copied() {
                     Some("true" | "false") => {
@@ -372,14 +393,16 @@ impl Native {
             } else {
                 input(f, take(inline, tail, &mut i, flag)?, false)?
             };
-            if matches!(f.cli, Form::Repeat | Form::Rest) {
-                native
-                    .args
-                    .entry(f.name)
-                    .or_insert_with(|| json!([]))
-                    .as_array_mut()
-                    .unwrap()
-                    .push(v);
+            if matches!(f.name, "project_order" | "groups") && v == "" {
+                insert(&mut native.args, f.name, json!([]))?;
+            } else if matches!(f.cli, Form::Repeat | Form::Rest) {
+                if let Some(values) = native.args.get_mut(f.name) {
+                    let values = values.as_array_mut().unwrap();
+                    ensure!(!values.is_empty(), "specify {} once", f.name);
+                    values.push(v);
+                } else {
+                    native.args.insert(f.name.into(), json!([v]));
+                }
             } else {
                 insert(&mut native.args, f.name, v)?;
             }

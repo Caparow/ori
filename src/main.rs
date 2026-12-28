@@ -1,19 +1,29 @@
+mod bootstrap;
+#[cfg(test)]
+mod boundary_tests;
 mod browser;
 mod cli;
+mod client_transfer;
 mod daemon;
+#[cfg(test)]
+mod dependency_tests;
 mod error;
+mod filesystem;
 mod human;
 mod ledger;
+mod limits;
 mod mcp;
 mod native_cli;
 mod native_client;
 mod operations;
+mod presentation;
 mod records;
 mod rpc;
 mod rpc_client;
 mod search;
 mod services;
 mod status;
+mod storage_error;
 mod store;
 mod transport;
 mod tui;
@@ -25,19 +35,6 @@ use cli::{Cli, Command, McpCommand};
 use std::io::{self, Write};
 
 const TUI_WORKERS: usize = 2;
-
-fn directory(path: &std::path::Path, missing_ok: bool) -> Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(md) => ensure!(
-            md.is_dir(),
-            "expected a physical directory: {}",
-            path.display()
-        ),
-        Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    Ok(())
-}
 
 fn main() {
     if let Err(error) = execute() {
@@ -92,11 +89,22 @@ fn execute() -> Result<()> {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    ensure!(
+        cli.project.is_none()
+            || matches!(
+                cli.command,
+                Command::Tui { .. }
+                    | Command::Mcp {
+                        command: McpCommand::Call { .. }
+                    }
+            ),
+        "--project applies to tui and project-scoped calls"
+    );
     let mcp = match cli.command {
         Command::Serve {
             search,
             artifact_roots,
-        } => return browser::serve(cli.port, search, artifact_roots).await,
+        } => return bootstrap::serve(cli.port, search, artifact_roots).await,
         Command::Tui { path, theme } => {
             ensure!(
                 path.is_none() || cli.project.is_none(),
@@ -106,36 +114,51 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Mcp { command } => command,
     };
-    let peer = native_client::connect(cli.port).await?;
     match mcp {
         McpCommand::Tools => writeln!(
             io::stdout().lock(),
             "{}",
-            serde_json::to_string_pretty(&peer.list_all_tools().await?)?
+            serde_json::to_string_pretty(
+                &native_client::connect(cli.port)
+                    .await?
+                    .list_all_tools()
+                    .await?
+            )?
         )?,
         McpCommand::Call {
             tool,
             mut arguments,
         } => {
+            let op = operations::lookup(&tool).ok();
+            let all = arguments.get("all") == Some(&serde_json::Value::Bool(true));
             if let Some(path) = cli.project {
-                ensure!(
-                    !arguments.contains_key("project") && !arguments.contains_key("all"),
-                    "specify project once"
-                );
+                if arguments.contains_key("project") || all {
+                    return Err(error::OriError::new(
+                        error::ErrorCode::InvalidArgument,
+                        "specify project once",
+                    )
+                    .into());
+                }
                 arguments.insert(
                     "project".into(),
                     serde_json::json!(std::path::absolute(path)?),
                 );
             }
-            if !arguments.contains_key("project")
-                && arguments.get("all") != Some(&serde_json::Value::Bool(true))
-                && operations::lookup(&tool).is_ok_and(|op| op.has("project"))
+            if !arguments.contains_key("project") && !all && op.is_some_and(|op| op.has("project"))
             {
+                if op.is_some_and(|op| op.handler == operations::Handler::Unregister) {
+                    return Err(error::OriError::new(
+                        error::ErrorCode::InvalidArgument,
+                        "missing project",
+                    )
+                    .into());
+                }
                 arguments.insert(
                     "project".into(),
                     serde_json::json!(std::env::current_dir()?),
                 );
             }
+            let peer = native_client::connect(cli.port).await?;
             let result = native_client::call_tool(peer.peer(), &tool, arguments).await?;
             writeln!(
                 io::stdout().lock(),

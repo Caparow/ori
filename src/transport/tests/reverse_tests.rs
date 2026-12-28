@@ -13,6 +13,8 @@ type Adapters = (Transport<[u8], Vec<u8>>, Transport<str, String>);
 struct Host(mpsc::UnboundedSender<Adapters>);
 
 impl Invoke for Host {
+    const REVERSE_CALLS: bool = true;
+
     fn connected(&self, ueba: Transport<[u8], Vec<u8>>, json: Transport<str, String>) {
         self.0.send((ueba, json)).unwrap();
     }
@@ -20,6 +22,24 @@ impl Invoke for Host {
         let (Payload::Json(bytes) | Payload::Ueba(bytes)) = payload;
         Ok(bytes.to_vec())
     }
+}
+
+#[tokio::test]
+async fn only_participating_services_receive_reverse_calls() {
+    assert!(peer::connect(&Arc::new(Echo::default())).is_none());
+    let (tx, mut peers) = mpsc::unbounded_channel();
+    let (calls, mut outgoing) = peer::connect(&Host(tx)).unwrap();
+    let (_, json) = peers.try_recv().unwrap();
+    let pending = tokio::spawn(json("Echo", "read", "{}"));
+    let (id, message) = timeout(WAIT, outgoing.recv()).await.unwrap().unwrap();
+    assert!(calls.contains(id));
+    let reply = message.into_text().unwrap().replace("kind\":0", "kind\":1");
+    calls.settle(frame::Frame::json(&reply).unwrap());
+    assert_eq!(
+        timeout(WAIT, pending).await.unwrap().unwrap().unwrap(),
+        "{}"
+    );
+    assert!(!calls.contains(id));
 }
 
 type Socket =

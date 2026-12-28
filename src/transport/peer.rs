@@ -1,8 +1,19 @@
-use super::{
-    Invoke, MAX_FRAME_BYTES, MAX_PENDING,
-    frame::{Body, Call, Encoding, Frame},
-    valid_name,
-};
+use super::frame::{Body, Call, Encoding, Failure, Frame, MAX_FRAME_BYTES, Payload, valid_name};
+pub(super) const MAX_PENDING: usize = 16;
+pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) trait Invoke: Clone + Send + Sync + 'static {
+    const REVERSE_CALLS: bool = false;
+
+    /// The adapters belong to this connection only and can be passed to a generated client.
+    fn connected(&self, _ueba: Transport<[u8], Vec<u8>>, _json: Transport<str, String>) {}
+    fn invoke(
+        &self,
+        service: &str,
+        method: &str,
+        payload: Payload<'_>,
+    ) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send;
+}
+
 use axum::{body::Bytes, extract::ws::Message};
 use std::{
     collections::HashMap,
@@ -31,6 +42,16 @@ struct Pending {
 #[derive(Clone, Default)]
 pub(super) struct PendingCalls(Arc<Mutex<HashMap<Uuid, Pending>>>);
 
+type Outgoing = mpsc::Receiver<(Uuid, Message)>;
+
+pub(super) fn connect<S: Invoke>(service: &S) -> Option<(PendingCalls, Outgoing)> {
+    S::REVERSE_CALLS.then(|| {
+        let calls = PendingCalls::default();
+        let outgoing = calls.connected(service, REPLY_TIMEOUT);
+        (calls, outgoing)
+    })
+}
+
 // Dropping the generated client's future also cancels correlation and frees capacity.
 struct Registration {
     id: Uuid,
@@ -44,11 +65,7 @@ impl Drop for Registration {
 }
 
 impl PendingCalls {
-    pub fn connected(
-        &self,
-        service: &impl Invoke,
-        deadline: Duration,
-    ) -> mpsc::Receiver<(Uuid, Message)> {
+    pub fn connected(&self, service: &impl Invoke, deadline: Duration) -> Outgoing {
         let (outgoing, rx) = mpsc::channel(MAX_PENDING);
         let binary = Peer {
             calls: self.clone(),

@@ -9,6 +9,120 @@ fn command(args: &[&str]) -> Result<Native> {
 }
 
 #[test]
+fn save_uses_download_options() -> Result<()> {
+    for field in ["--versions", "--limit=1", "--cursor=x"] {
+        let Err(error) = command(&["artifact", "save", "plan", field]) else {
+            panic!("{field}")
+        };
+        assert!(error.to_string().contains("unknown option"), "{error}");
+    }
+    for flag in ["-o", "--output"] {
+        let save = command(&[
+            "artifact",
+            "save",
+            "--name",
+            "plan",
+            "--task",
+            "A",
+            "--revision",
+            "2",
+            flag,
+            "path",
+        ])?;
+        assert!(matches!(save.action, Action::Save(p) if p == std::path::Path::new("path")));
+    }
+    Ok(())
+}
+
+#[test]
+fn help_after_options_respects_literal_operands() -> Result<()> {
+    for (args, terms) in [
+        (
+            &["artifact", "save", "plan", "--help"][..],
+            &["--task", "--revision", "-o FILE", "--output", "--name"][..],
+        ),
+        (
+            &["artifact", "add", "file", "-h"],
+            &["--file", "--bytes-base64", "stdin"],
+        ),
+        (
+            &["artifact", "upload", "chunk", "u", "-h"],
+            &["FILE", "--bytes-base64", "stdin"],
+        ),
+        (
+            &["task", "add", "--title", "T", "--help"],
+            &["Repeatable.", "backlog_item"],
+        ),
+        (
+            &["task", "list", "--tag", "tag", "--help"],
+            &["top level", "parent", "assignee", "--project-order="],
+        ),
+        (&["project", "import", "snapshot", "-h"], &["SNAPSHOT"]),
+    ] {
+        let Action::Help(text) = command(args)?.action else {
+            panic!("{args:?}")
+        };
+        for term in terms {
+            assert!(text.contains(term), "{term}: {text}");
+        }
+    }
+    assert_eq!(
+        command(&["task", "note", "A", "--", "--help"])?.args["text"],
+        "--help"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_filters_fail_before_connecting() -> Result<()> {
+    for args in [
+        &["task", "list", "--attention", "in_progress_roots"][..],
+        &["task", "list", "--all", "--tree-context"],
+        &["task", "list", "--tree-context", "--type", "task", "--root"],
+        &["timeline", "--all", "--task", "A"],
+        &["timeline", "--descendants"],
+        &["recap", "--descendants"],
+        &[
+            "timeline",
+            "--since",
+            "2026-01-01T01:00:00+01:00",
+            "--until",
+            "2026-01-01T00:00:00Z",
+        ],
+        &["task", "list", "--tag", "bad!"],
+        &["search", "query", "x", "--tag", "bad!"],
+        &["search", "query", "x", "--since", "not-a-date"],
+        &[
+            "search",
+            "query",
+            "x",
+            "--since",
+            "2026-01-01T01:00:00+01:00",
+            "--until",
+            "2026-01-01T00:00:00Z",
+        ],
+        &[
+            "task",
+            "add",
+            "--type",
+            "task",
+            "--title",
+            "T",
+            "--severity",
+            "high",
+        ],
+        &[
+            "task", "add", "--type", "decision", "--title", "Q", "--status", "closed",
+        ],
+    ] {
+        assert!(command(args).is_err(), "{args:?}");
+    }
+    command(&["timeline", "--groups="])?;
+    command(&["task", "list", "--tree-context", "--tag", "ok"])?;
+    Ok(())
+}
+
+#[test]
 fn generated_commands_preserve_literal_values_and_repeatable_flags() -> Result<()> {
     let value = command(&["task", "note", "A", "--", "--port"])?;
     assert_eq!(value.args["text"], "--port");
@@ -24,6 +138,83 @@ fn generated_commands_preserve_literal_values_and_repeatable_flags() -> Result<(
     let list = command(&["task", "list", "--blocking", "false", "--project=."])?;
     assert_eq!(list.args["blocking"], false);
     assert_eq!(list.project, Some(PathBuf::from(".")));
+    Ok(())
+}
+
+#[test]
+fn empty_list_flags_exclude_values_in_both_orders() {
+    let mut accepted = Vec::new();
+    for (prefix, flag, value, field) in [
+        (&["timeline"][..], "--groups", "logs", "groups"),
+        (
+            &["task", "list", "--all"][..],
+            "--project-order",
+            "/a",
+            "project_order",
+        ),
+    ] {
+        let empty = format!("{flag}=");
+        for flags in [[flag, value, &empty], [&empty, flag, value]] {
+            let args = [prefix, &flags].concat();
+            match command(&args) {
+                Ok(_) => accepted.push(args.join(" ")),
+                Err(error) => assert_eq!(error.to_string(), format!("specify {field} once")),
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "accepted {accepted:?}");
+}
+
+#[test]
+fn ordered_pages_and_timeline_filters() -> Result<()> {
+    assert_eq!(
+        command(&["project", "resolve", "/work"])?.args["directory"],
+        "/work"
+    );
+    assert_eq!(
+        command(&["task", "projects", "T-1", "--all"])?.args["task"],
+        "T-1"
+    );
+    assert_eq!(
+        command(&["task", "list", "--all", "--project-order="])?.args["project_order"],
+        json!([])
+    );
+    assert_eq!(
+        command(&[
+            "task",
+            "decisions",
+            "--all",
+            "--project-order",
+            "/b",
+            "--project-order",
+            "/a"
+        ])?
+        .args["project_order"],
+        json!(["/b", "/a"])
+    );
+    assert!(command(&["task", "list", "--project-order", "/b"]).is_err());
+    assert!(
+        command(&[
+            "task",
+            "decisions",
+            "--all",
+            "--open",
+            "--interleave",
+            "--project-order",
+            "/b"
+        ])
+        .is_err()
+    );
+    assert_eq!(
+        command(&["timeline", "--groups="])?.args["groups"],
+        json!([])
+    );
+    assert_eq!(
+        command(&["timeline", "--groups", "logs", "--groups", "notes"])?.args["groups"],
+        json!(["logs", "notes"])
+    );
+    assert!(command(&["timeline", "--event", "created", "--groups", "notes"]).is_err());
+    assert!(command(&["recap", "--groups", "notes"]).is_err());
     Ok(())
 }
 

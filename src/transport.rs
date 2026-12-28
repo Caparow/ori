@@ -14,74 +14,42 @@ use axum::{
 use std::{collections::HashSet, time::Duration};
 use tokio::{sync::watch, task::JoinSet, time::timeout};
 
+use crate::error::{ErrorCode, OriError};
+
+impl OriError {
+    pub(crate) fn status(&self) -> StatusCode {
+        self.code.status()
+    }
+}
+
+impl ErrorCode {
+    pub(crate) fn status(self) -> StatusCode {
+        use ErrorCode::*;
+        match self {
+            InvalidArgument | CursorInvalid => StatusCode::BAD_REQUEST,
+            UnregisteredProject | NotFound => StatusCode::NOT_FOUND,
+            Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            DaemonUnreachable | ProjectUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::CONFLICT,
+        }
+    }
+}
+
 mod frame;
 mod parameters;
 mod peer;
-pub(crate) use peer::Transport;
+pub(crate) use frame::{Failure, Payload};
+use frame::{MAX_FRAME_BYTES, valid_name};
+pub(crate) use peer::Invoke;
+use peer::MAX_PENDING;
+#[cfg(test)]
+use peer::REPLY_TIMEOUT;
+#[cfg(test)]
+use peer::Transport;
 #[cfg(test)]
 mod tests;
 
-const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
-const MAX_NAME_BYTES: usize = 255;
-const MAX_PENDING: usize = 16;
-const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
-
-pub(crate) enum Payload<'a> {
-    Json(&'a [u8]),
-    Ueba(&'a [u8]),
-}
-
-pub(crate) trait Invoke: Clone + Send + Sync + 'static {
-    /// The adapters belong to this connection only and can be passed to a generated client.
-    fn connected(&self, _ueba: Transport<[u8], Vec<u8>>, _json: Transport<str, String>) {}
-    fn invoke(
-        &self,
-        service: &str,
-        method: &str,
-        payload: Payload<'_>,
-    ) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send;
-}
-
-#[derive(Debug)]
-pub(crate) struct Failure {
-    status: StatusCode,
-    message: String,
-    content_type: &'static str,
-}
-
-impl Failure {
-    pub(crate) fn json(status: StatusCode, message: String) -> Self {
-        Self {
-            status,
-            message,
-            content_type: "application/json",
-        }
-    }
-
-    pub(crate) fn protocol(status: StatusCode, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-            content_type: "text/plain; charset=utf-8",
-        }
-    }
-}
-
-impl IntoResponse for Failure {
-    fn into_response(self) -> Response {
-        (
-            self.status,
-            [(CONTENT_TYPE, self.content_type)],
-            self.message,
-        )
-            .into_response()
-    }
-}
-
-fn valid_name(name: &str) -> bool {
-    (1..=MAX_NAME_BYTES).contains(&name.len())
-}
 
 fn media_type(headers: &HeaderMap) -> Result<mime::Mime, Failure> {
     let malformed = || Failure::protocol(StatusCode::BAD_REQUEST, "Malformed Content-Type");
@@ -152,8 +120,7 @@ async fn sent(socket: &mut WebSocket, message: Message) -> bool {
 }
 
 async fn serve<S: Invoke>(mut socket: WebSocket, service: S, mut stop: watch::Receiver<bool>) {
-    let calls = peer::PendingCalls::default();
-    let mut outgoing = calls.connected(&service, REPLY_TIMEOUT);
+    let mut reverse = peer::connect(&service);
     let mut jobs = JoinSet::new();
     let mut pending = HashSet::new();
     loop {
@@ -165,8 +132,12 @@ async fn serve<S: Invoke>(mut socket: WebSocket, service: S, mut stop: watch::Re
                 assert!(pending.remove(&id));
                 if !sent(&mut socket, response).await { break; }
             }
-            Some((id,message))=outgoing.recv() => {
-                if calls.contains(id) && !sent(&mut socket, message).await { break; }
+            Some((live, message)) = async {
+                let (calls, outgoing) = reverse.as_mut()?;
+                let (id, message) = outgoing.recv().await?;
+                Some((calls.contains(id), message))
+            }, if reverse.is_some() => {
+                if live && !sent(&mut socket, message).await { break; }
             }
             message = socket.recv() => {
                 let request = match message {
@@ -177,7 +148,12 @@ async fn serve<S: Invoke>(mut socket: WebSocket, service: S, mut stop: watch::Re
                 };
                 let request=match request {
                     Some(frame::Frame::Request(request))=>request,
-                    Some(reply) if !outgoing.is_closed()=>{calls.settle(reply);continue;}
+                    Some(reply) => {
+                        let Some((calls, outgoing)) = &reverse else { break };
+                        if outgoing.is_closed() { break; }
+                        calls.settle(reply);
+                        continue;
+                    }
                     _=>break,
                 };
                 if !pending.insert(request.id) {break;}
@@ -197,8 +173,10 @@ async fn serve<S: Invoke>(mut socket: WebSocket, service: S, mut stop: watch::Re
     }
     // A disconnected peer can no longer receive replies. Finish admitted mutations before
     // releasing the shutdown receiver, including when hyper already returned after upgrade.
-    outgoing.close();
-    calls.disconnect();
+    if let Some((calls, mut outgoing)) = reverse {
+        outgoing.close();
+        calls.disconnect();
+    }
     drop(socket);
     while let Some(done) = jobs.join_next().await {
         done.expect("RPC handler panicked");

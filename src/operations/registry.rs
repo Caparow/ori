@@ -18,6 +18,7 @@ operations! {
     (project remove, Unregister, Mutation, RemovedProject, "Unregister an exact project root without deleting its files.", [
         PROJECT.form(Form::Positional)
     ]),
+    (project resolve, Resolve, Read, Resolution, "Find the nearest registered project or unregistered ledger.", [DIRECTORY.form(Form::Positional)]),
     (project list, Projects, Read, Projects, "List registered projects.", []),
     (project status, Status, Read, Dashboard, "Read counts and work needing attention.", [
         PROJECT.form(Form::Positional).optional(), ALL.optional(), PRIORITIES.optional(),
@@ -28,14 +29,14 @@ operations! {
         DESCENDANTS.optional(), EVENTS.filter(), SINCE.optional(), UNTIL.optional(),
         DASH_LIMIT.optional(), CURSOR.optional()
     ]),
-    (timeline, Timeline, Read, Timeline, "Latest events, newest first, for what just happened. Omit event for all except logs. Supply exact types to include.", [
-        PROJECT.form(Form::Positional).optional(), ALL.optional(), TASK.optional(),
+    (timeline, Timeline, Read, Timeline, "Latest events, newest first. Omit event and groups for all except logs.", [
+        PROJECT.form(Form::Positional).optional(), ALL.optional(), TASK.optional(), GROUPS.form(Form::Repeat).optional(),
         DESCENDANTS.optional(), EVENTS.filter(), SINCE.optional(), UNTIL.optional(),
         DASH_LIMIT.optional(), CURSOR.optional()
     ]),
     (task add, Work, Mutation, Item, "Create a task or decision.", [
         LENS.optional(), VERDICT.optional(), REVIEWED.optional(),
-        PROJECT, TYPE, TITLE, DESC.optional(), PARENT.optional(), TAGS.filter(),
+        PROJECT, TYPE, TITLE, DESC.optional(), PARENT.optional(), TAGS.form(Form::Repeat).optional(),
         OPTIONS.form(Form::Repeat).optional(), STATUS.optional(), NEXT.optional(),
         ASSIGNEE.optional(), ACCEPTANCE.optional(), POSITION.optional(), WORKING.optional(),
         PR.optional(), SEVERITY.optional(), FINDING.optional(), EVIDENCE.optional(),
@@ -47,11 +48,14 @@ operations! {
         PROJECT, TASK.form(Form::Positional)
     ]),
     (task list, Tasks, Read, Items, "List matching tasks in tree order.", [
-        PROJECT.optional(), ALL.optional(), PARENT.optional(), ROOT.optional(), TASK.optional(),
-        TYPE.optional(), STATUS.optional(), LIST_TEXT.optional(), LIST_TITLE.optional(), LIST_DESC.optional(),
+        PROJECT.optional(), ALL.optional(), PROJECT_ORDER.form(Form::Repeat).optional(), PARENT.optional(), ROOT.optional(), TASK.optional(),
+        TYPE.optional(), STATUS.optional(), LIST_TEXT.optional(), LIST_WORDS.optional(), LIST_TITLE.optional(), LIST_DESC.optional(),
         VIEW.optional(), TAG_FILTER.filter(), ATTENTION.optional(), FLOW_STATE.optional(), CHILDREN.optional(),
         ACTIVE.optional(), UNASSIGNED.optional(), BLOCKING.optional(), TREE_CONTEXT.optional(), EXCLUDE_DECISIONS.optional(),
         TASK_LIMIT.optional(), CURSOR.optional()
+    ]),
+    (task projects, TaskProjects, Read, Projects, "Find projects containing an exact task ID.", [
+        PROJECT.optional(), ALL.optional(), TASK.form(Form::Positional)
     ]),
     (task tags, TaskTags, Read, Tags, "Count task tags, most common first.", [
         PROJECT.optional(), ALL.optional(), TAG_VIEW.optional(), TAG_ACTIVE_ONLY.optional(),
@@ -60,13 +64,13 @@ operations! {
     (task decisions, Decisions, Read, Items, "List open or answered decision previews.", [
         PROJECT.optional(), ALL.optional(), TASK.form(Form::Positional).optional(),
         DECISION_STATE.form(Form::EnumFlags).optional(), TEXT.optional(), DIRECT.optional(),
-        LIMIT.optional(), CURSOR.optional()
+        INTERLEAVE.optional(), PROJECT_ORDER.form(Form::Repeat).optional(), LIMIT.optional(), CURSOR.optional()
     ]),
     (task update, Work, Mutation, Item, "Change the supplied task fields.", [
         LENS.change(), VERDICT.change(), REVIEWED.change(),
         PROJECT, TASK.form(Form::Positional), STATUS.optional(), REASON.optional(),
         TITLE.optional(), DESC.optional(), OPTIONS.form(Form::Repeat).optional(),
-        TAGS.filter(), ADD_TAGS.filter(), REMOVE_TAGS.filter(),
+        TAGS.form(Form::Repeat).optional(), ADD_TAGS.filter(), REMOVE_TAGS.filter(),
         ASSIGNEE.optional(), NEXT.optional(), ACCEPTANCE.optional(), POSITION.optional(),
         WORKING.optional(), PR.optional(), SEVERITY.optional(), FINDING.optional(),
         EVIDENCE.optional(), AFFECTED.optional(), BLOCKING.optional(), DISPOSITION.optional(),
@@ -105,11 +109,11 @@ operations! {
     ]),
     (task link, Work, Mutation, Items, "Link a task to one or more targets.", [
         PROJECT, TASK.form(Form::Positional), RELATION.form(Form::EnumFlags),
-        TARGETS.form(Form::Rest), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+        TARGETS.nonempty().form(Form::Rest), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (task unlink, Work, Mutation, Items, "Remove specified task links.", [
         PROJECT, TASK.form(Form::Positional), RELATION.form(Form::EnumFlags),
-        TARGETS.form(Form::Rest), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+        TARGETS.nonempty().form(Form::Rest), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (task links, Work, Read, Items, "List incoming and outgoing task links.", [
         PROJECT, TASK.form(Form::Positional), LIMIT.optional(), CURSOR.optional()
@@ -154,7 +158,8 @@ operations! {
         PROJECT, TASK.optional(), DIRECT.optional(), LIMIT.optional(), CURSOR.optional()
     ]),
     (artifact show, Artifact, Read, Artifact, "Read artifact metadata at a revision.", [
-        PROJECT, NAME.form(Form::Positional), TASK.optional(), REVISION.optional(), VERSIONS.optional()
+        PROJECT, NAME.form(Form::Positional), TASK.optional(), REVISION.optional(), VERSIONS.optional(),
+        LIMIT.optional(), CURSOR.optional()
     ]),
     (artifact read, Artifact, Read, Bytes, "Read a verified range of stored bytes.", [
         PROJECT, NAME.form(Form::Positional), TASK.optional(), OFFSET.optional(), LENGTH.optional(),
@@ -164,7 +169,7 @@ operations! {
         PROJECT, NAME.form(Form::Positional), TASK.optional(), IF_REV, AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (flow list, Flows, Read, Items, "List matching flows.", [
-        PROJECT.optional(), ALL.optional(), FLOW_FILTER.optional(), LIMIT.optional(),
+        PROJECT.optional(), ALL.optional(), FLOW_FILTER.optional(), FLOW_ATTENTION.optional(), LIMIT.optional(),
         CURSOR.optional()
     ]),
     (flow status, Flow, Read, Flow, "Read the flow and budget. Use task_read for continued fields.", [

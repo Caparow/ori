@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn token(input: &str) -> (&str, &str) {
     let n = input
@@ -26,60 +26,62 @@ fn value(input: &str, allow_empty: bool) -> Option<(String, &str)> {
     None
 }
 
-fn encoded_data(value: &str) -> Option<&str> {
-    let mut parts = value.split('\'');
+fn encoded_data(value: &str) -> Option<(bool, &str)> {
+    let mut parts = value.splitn(3, '\'');
     let charset = parts.next()?;
     parts.next()?;
-    if charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("us-ascii") {
-        parts.next()
-    } else {
-        None
-    }
+    let ascii = charset.eq_ignore_ascii_case("us-ascii");
+    let data = parts.next()?;
+    (ascii || charset.eq_ignore_ascii_case("utf-8")).then_some((ascii, data))
 }
 
-fn valid_escapes(value: &str) -> bool {
-    let mut decoded = Vec::with_capacity(value.len());
+fn decode(value: &str, decoded: &mut Vec<u8>) -> Option<()> {
     let mut bytes = value.bytes();
     while let Some(b) = bytes.next() {
         if b == b'%' {
-            let Some(hi) = bytes.next().and_then(|b| char::from(b).to_digit(16)) else {
-                return false;
-            };
-            let Some(lo) = bytes.next().and_then(|b| char::from(b).to_digit(16)) else {
-                return false;
-            };
+            let hi = char::from(bytes.next()?).to_digit(16)?;
+            let lo = char::from(bytes.next()?).to_digit(16)?;
             decoded.push((hi * 16 + lo) as u8);
         } else {
             decoded.push(b);
         }
     }
-    std::str::from_utf8(&decoded).is_ok()
+    Some(())
+}
+
+fn valid_text(decoded: &[u8], ascii: bool) -> Option<()> {
+    if ascii {
+        decoded.is_ascii().then_some(())
+    } else {
+        std::str::from_utf8(decoded).ok().map(|_| ())
+    }
 }
 
 // RFC 2231 permits splitting a UTF-8 sequence over several numbered parameters.
 // Validate the assembled octets, preserving literal percent signs in plain pieces.
-fn valid_encoding(name: &str, fields: &HashMap<String, String>) -> bool {
-    if let Some(single) = fields.get(&format!("{name}*")) {
-        return encoded_data(single).is_none_or(valid_escapes);
-    }
-    let mut joined = String::new();
-    for i in 0..fields.len() {
-        let key = format!("{name}*{i}");
-        if let Some(plain) = fields.get(&key) {
-            joined.push_str(&plain.replace('%', "%25"));
-        } else if let Some(encoded) = fields.get(&format!("{key}*")) {
-            if i == 0 {
-                if let Some(data) = encoded_data(encoded) {
-                    joined.push_str(data);
-                }
-            } else {
-                joined.push_str(encoded);
-            }
-        } else {
-            break;
+fn continuations(parts: BTreeMap<(usize, bool), &str>) -> Option<()> {
+    let mut joined = Vec::new();
+    let mut ascii = false;
+    let mut previous = 0usize;
+    for ((index, encoded), value) in parts {
+        if index > previous.saturating_add(1) {
+            valid_text(&joined, ascii)?;
+            joined.clear();
         }
+        if encoded && index == 0 {
+            let Some((us_ascii, data)) = encoded_data(value) else {
+                return Some(());
+            };
+            ascii = us_ascii;
+            decode(data, &mut joined)?;
+        } else if encoded {
+            decode(value, &mut joined)?;
+        } else {
+            joined.extend_from_slice(value.as_bytes());
+        }
+        previous = index;
     }
-    valid_escapes(&joined)
+    valid_text(&joined, ascii)
 }
 
 pub(super) fn validate(mut rest: &str) -> Option<()> {
@@ -100,13 +102,24 @@ pub(super) fn validate(mut rest: &str) -> Option<()> {
         }
         rest = suffix.strip_prefix(';')?;
     }
-    for key in fields.keys() {
-        if let Some((name, "0" | "0*" | "")) = key.split_once('*')
-            && !name.is_empty()
-            && !valid_encoding(name, &fields)
-        {
-            return None;
+    let mut groups = HashMap::new();
+    for (key, value) in &fields {
+        let Some((name, part)) = key.split_once('*') else {
+            continue;
+        };
+        if part.is_empty() {
+            if let Some((ascii, data)) = encoded_data(value) {
+                let mut bytes = Vec::new();
+                decode(data, &mut bytes)?;
+                valid_text(&bytes, ascii)?;
+            }
+        } else if let Ok(index) = part.strip_suffix('*').unwrap_or(part).parse::<usize>() {
+            let parts = groups.entry(name).or_insert_with(BTreeMap::new);
+            parts.insert((index, part.ends_with('*')), value.as_str());
         }
+    }
+    for parts in groups.into_values() {
+        continuations(parts)?;
     }
     Some(())
 }

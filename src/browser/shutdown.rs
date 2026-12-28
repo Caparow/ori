@@ -30,10 +30,10 @@ pub(super) async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|v| *v).await;
 }
 
-pub(super) struct ServerSocket(pub TcpListener, pub watch::Receiver<bool>);
+pub(crate) struct ServerSocket(pub TcpListener, pub watch::Receiver<bool>);
 
 #[derive(Clone, Default)]
-pub(super) struct Dispatched(Arc<AtomicBool>);
+pub(crate) struct Dispatched(Arc<AtomicBool>);
 
 impl Connected<IncomingStream<'_, ServerSocket>> for Dispatched {
     fn connect_info(stream: IncomingStream<'_, ServerSocket>) -> Self {
@@ -41,7 +41,7 @@ impl Connected<IncomingStream<'_, ServerSocket>> for Dispatched {
     }
 }
 
-pub(super) struct Reader<R> {
+pub(crate) struct Reader<R> {
     socket: R,
     dispatched: Dispatched,
     stop: Option<BoxFuture<'static, ()>>,
@@ -122,6 +122,19 @@ pub(super) async fn admit(
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn dispatched_request_retains_its_reader_during_drain() -> io::Result<()> {
+        let (stop, receiver) = watch::channel(false);
+        let mut stream = Reader::new(tokio::io::repeat(1), receiver);
+        stream.dispatched.0.store(true, Ordering::Release);
+        stop.send_replace(true);
+        assert_eq!(stream.read(&mut [0]).await?, 1);
+        assert!(!stop.is_closed());
+        drop(stream);
+        stop.closed().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn late_connection_stays_at_eof_after_shutdown() -> io::Result<()> {

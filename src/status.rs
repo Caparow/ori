@@ -1,12 +1,12 @@
 use crate::{
     error::OriError,
-    rpc_client::{Http, TransportError, Unreachable, json_only},
+    rpc_client::{Http, disconnected, json_only, refusal},
 };
 use anyhow::Result;
 use ori_api::{
     baboon_runtime::BaboonCodecContext,
     ori::api::{
-        Failure, project_service_client::ProjectServiceClient, projectservice::projectstatus,
+        project_service_client::ProjectServiceClient, projectservice::projectstatus,
         status_service_client::StatusServiceClient, statusservice::settings,
     },
 };
@@ -40,19 +40,6 @@ struct Status {
     counts: Option<Counts>,
 }
 
-fn refusal(status: reqwest::StatusCode, envelope: Result<Failure>) -> TransportError {
-    match envelope {
-        Ok(failure) => match serde_json::from_value::<OriError>(
-            failure.to_json_value().expect("generated failure"),
-        ) {
-            Ok(error) => error.into(),
-            Err(_) => format!("{}: {}\n{}", failure.code, failure.message, failure.fix).into(),
-        },
-        Err(_) if status == reqwest::StatusCode::SERVICE_UNAVAILABLE => Unreachable.into(),
-        Err(error) => error.context(format!("Ori returned HTTP {status}")).into(),
-    }
-}
-
 impl Status {
     async fn read(port: u16) -> Result<Self> {
         let http = Http::new(port);
@@ -60,7 +47,7 @@ impl Status {
         let client = StatusServiceClient::new(json_only, http.json(refusal), ctx.clone());
         let projects = ProjectServiceClient::new(json_only, http.json(refusal), ctx);
         let error = |error: Box<dyn std::error::Error>| -> anyhow::Error {
-            if error.is::<Unreachable>() {
+            if disconnected(error.as_ref()) {
                 return OriError::unreachable(port).into();
             }
             match error.downcast::<OriError>() {

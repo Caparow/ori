@@ -14,12 +14,12 @@ use std::{
 #[command(
     version,
     about = "Manage project task ledgers",
-    after_help = "Additional commands:\n  init [PATH]    Register a project (alias for project add).\n  status         Show daemon status, links and workspace counts.\n\nLedger commands: recap, timeline, project, task, search, artifact, flow.\nRun ori GROUP --help for operations. Bare ori displays workspace status."
+    after_help = "Additional commands:\n  init [PATH]    Register a project (alias for project add).\n  status         Show daemon status, links and workspace counts.\n\nLedger commands: recap, timeline, project, task, search, artifact, flow.\nRun ori GROUP --help for operations. Bare ori displays workspace status.\nUse --json for ledger commands, init and status.\nUse --project PATH for project-scoped ledger commands, init, tui and mcp call."
 )]
 pub struct Cli {
     #[arg(long, default_value_t = crate::daemon::DEFAULT_PORT, global = true)]
     pub port: u16,
-    #[arg(long, global = true)]
+    #[arg(long, global = true, hide = true)]
     pub project: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
@@ -39,16 +39,25 @@ pub enum Command {
         artifact_roots: Vec<PathBuf>,
     },
     /// Open the interactive ledger workbench.
+    #[command(after_help = "Use --project PATH instead of PATH to select a project.")]
     Tui {
         path: Option<PathBuf>,
-        #[arg(long,value_enum,default_value_t=crate::tui::Theme::Terminal)]
-        theme: crate::tui::Theme,
+        /// Colour theme; ORI_THEME sets the default. auto follows the terminal background and uses terminal without 256-colour support. NO_COLOR always uses terminal.
+        #[arg(long,value_enum,env=theme_variable(),hide_env=true,default_value_t=crate::tui::ThemeChoice::Auto)]
+        theme: crate::tui::ThemeChoice,
     },
     /// Inspect MCP tools or call one with JSON arguments.
     Mcp {
         #[command(subcommand)]
         command: McpCommand,
     },
+}
+/// Name of the theme variable, or none when it is unset or empty.
+fn theme_variable() -> Option<&'static str> {
+    const THEME_VARIABLE: &str = "ORI_THEME";
+    std::env::var_os(THEME_VARIABLE)
+        .is_some_and(|value| !value.is_empty())
+        .then_some(THEME_VARIABLE)
 }
 fn artifact_root(path: PathBuf) -> Result<PathBuf> {
     anyhow::ensure!(
@@ -61,6 +70,9 @@ fn artifact_root(path: PathBuf) -> Result<PathBuf> {
 #[derive(Subcommand)]
 pub enum McpCommand {
     Tools,
+    #[command(
+        after_help = "Use --project PATH for a project-scoped call without a project in its JSON arguments."
+    )]
     Call {
         tool: String,
         #[arg(default_value="{}",value_parser=json_input::<Map<String,Value>>)]

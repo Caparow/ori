@@ -3,7 +3,6 @@ mod projection;
 use crate::{
     error::{ErrorCode, OriError},
     operations,
-    store::Store,
     transport::{self, Invoke, Payload},
 };
 use axum::http::StatusCode;
@@ -14,26 +13,35 @@ use ori_api::{
         statusservice::{getversioninfo, settings, streams},
     },
 };
+use serde::{Deserialize, de::value::StrDeserializer};
 use serde_json::{Value, json};
 
+pub(crate) trait Executor: Clone + Send + Sync + 'static {
+    fn call_operation(
+        &self,
+        op: &'static operations::Operation,
+        args: serde_json::Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, OriError>> + Send;
+}
+
 #[derive(Clone)]
-pub(crate) struct Services {
-    store: Store,
+pub(crate) struct Services<S> {
+    store: S,
     status: StatusService,
 }
 
-impl Services {
-    pub(crate) fn new(store: Store, semantic: bool) -> Self {
+impl<S: Executor> Services<S> {
+    pub(crate) fn new(store: S, semantic_fix: Option<&'static str>) -> Self {
         Self {
             store,
-            status: StatusService { semantic },
+            status: StatusService { semantic_fix },
         }
     }
 }
 
 #[derive(Clone)]
 struct StatusService {
-    semantic: bool,
+    semantic_fix: Option<&'static str>,
 }
 
 fn invalid(message: impl ToString) -> transport::Failure {
@@ -52,9 +60,11 @@ impl From<OriError> for Failure {
 }
 
 fn refusal(failure: Failure) -> transport::Failure {
-    let code = serde_json::from_value(json!(failure.code)).expect("Ori error code");
-    let status = OriError::new(code, &failure.message).status();
-    transport::Failure::json(status, failure.to_json().expect("generated failure"))
+    let code = ErrorCode::deserialize(StrDeserializer::<serde::de::value::Error>::new(
+        &failure.code,
+    ))
+    .expect("Ori error code");
+    transport::Failure::json(code.status(), failure.to_json().expect("generated failure"))
 }
 
 impl api::StatusService for StatusService {
@@ -74,9 +84,8 @@ impl api::StatusService for StatusService {
         _: settings::input::In,
     ) -> Result<settings::out::Out, settings::err::Err> {
         Ok(settings::out::Out {
-            semantic_search: self.semantic,
-            semantic_fix: (!self.semantic)
-                .then(|| crate::search::SearchOptions::SEMANTIC_FIX.into()),
+            semantic_search: self.semantic_fix.is_none(),
+            semantic_fix: self.semantic_fix.map(str::to_owned),
         })
     }
 
@@ -89,7 +98,7 @@ impl api::StatusService for StatusService {
     }
 }
 
-async fn execute(store: &Store, name: &str, input: Value) -> Result<Value, OriError> {
+async fn execute(store: &impl Executor, name: &str, input: Value) -> Result<Value, OriError> {
     let op = operations::lookup(name).expect("service method must have an operation");
     let args = projection::arguments(op, input);
     let result = store.call_operation(op, args).await?;
@@ -114,22 +123,22 @@ fn encode_binary(value: impl BaboonBinEncode) -> Result<Vec<u8>, transport::Fail
 
 macro_rules! implementation {
     (StatusService $domain:ident { $($methods:tt)* }) => {
-        impl Services {
+        impl<S: Executor> Services<S> {
             fn $domain(&self) -> &StatusService {
                 &self.status
             }
         }
     };
     ($service:ident $domain:ident { $( $op:ident $module:ident, )+ }) => {
-        struct $service<'a>(&'a Store);
+        struct $service<'a, S>(&'a S);
 
-        impl Services {
-            fn $domain(&self) -> $service<'_> {
+        impl<S: Executor> Services<S> {
+            fn $domain(&self) -> $service<'_, S> {
                 $service(&self.store)
             }
         }
 
-        impl api::$service for $service<'_> {
+        impl<S: Executor> api::$service for $service<'_, S> {
             $(
                 async fn $op(
                     &self,
@@ -154,7 +163,7 @@ macro_rules! serve {
             $( [<$method:snake>] [<$method:lower>], )+
         });)+
 
-        impl Invoke for Services {
+        impl<S: Executor> Invoke for Services<S> {
             async fn invoke(
                 &self,
                 service: &str,
@@ -190,18 +199,168 @@ macro_rules! serve {
 
 crate::services::declare!(serve);
 
+#[cfg(test)]
+#[derive(Clone)]
+struct TestExecutor {
+    ledger: std::sync::Arc<crate::ledger::Ledger>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(test)]
+impl Executor for TestExecutor {
+    async fn call_operation(
+        &self,
+        op: &'static operations::Operation,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<Value, OriError> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        op.validate(&args).map_err(OriError::classify)?;
+        let search = crate::search::memory_tests::Memory::new(
+            std::sync::Weak::<crate::ledger::Ledger>::new(),
+            String::new(),
+        );
+        self.ledger
+            .execute_operation(op, args, &search)
+            .map_err(OriError::classify)
+    }
+}
+
+#[tokio::test]
+async fn one_operation_per_project_lookup_and_hydrated_page() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().canonicalize()?.join("work");
+    std::fs::create_dir(&path)?;
+    let ledger = crate::ledger::Ledger::open(temp.path().join("registry"))?;
+    let project = ledger.register(path.to_str().unwrap())?;
+    let owner = json!({"kind":"owner"});
+    let root = ledger.native_call(
+        &project,
+        "task_add",
+        &json!({"type":"task","title":"Root","author":owner}),
+    )?["id"]
+        .take();
+    let child = ledger.native_call(
+        &project,
+        "task_add",
+        &json!({"type":"decision","parent":root,"title":"Choose","options":["A"],"author":owner}),
+    )?["id"]
+        .take();
+    ledger.native_call(
+        &project,
+        "task_link",
+        &json!({"task":root,"targets":[child],"relation":"block","author":owner}),
+    )?;
+    let store = TestExecutor {
+        ledger: std::sync::Arc::new(ledger),
+        calls: Default::default(),
+    };
+    let services = Services::new(store.clone(), None);
+    let args = api::taskservice::tasklist::input::In::from_json_value(
+        json!({"all":true,"projectOrder":[],"limit":"1"}),
+    )
+    .unwrap();
+    let input = encode_binary(args).unwrap_or_else(|_| panic!("encode taskList"));
+    let output = services
+        .invoke("TaskService", "taskList", Payload::Ueba(&input))
+        .await
+        .unwrap_or_else(|_| panic!("taskList failed"));
+    let page: api::taskservice::tasklist::out::Out =
+        decode_binary(&output).unwrap_or_else(|_| panic!("decode taskList"));
+    assert_eq!(page.next_project.as_ref(), Some(&project));
+    assert!(page.unavailable.is_empty() && !page.items[0].context);
+    assert_eq!(store.calls.swap(0, std::sync::atomic::Ordering::Relaxed), 1);
+    for (service, method, args, pointer, expected) in [
+        (
+            "ProjectService",
+            "projectResolve",
+            json!({"directory":project}),
+            "/root",
+            json!(project),
+        ),
+        (
+            "ProjectService",
+            "projectStatus",
+            json!({"project":project}),
+            "/items/0/context",
+            json!(false),
+        ),
+        (
+            "TaskService",
+            "taskProjects",
+            json!({"all":true,"task":root}),
+            "/projects",
+            json!([project]),
+        ),
+        (
+            "TaskService",
+            "taskList",
+            json!({"all":true,"projectOrder":[],"text":"Choose","treeContext":true}),
+            "/items/0/context",
+            json!(true),
+        ),
+        (
+            "TaskService",
+            "taskLinks",
+            json!({"project":project,"task":root}),
+            "/items/0/peer/id",
+            child.clone(),
+        ),
+        (
+            "TaskService",
+            "taskShow",
+            json!({"project":project,"task":child}),
+            "/task/optionsTotal",
+            json!("1"),
+        ),
+        (
+            "DecisionService",
+            "taskDecisions",
+            json!({"all":true,"projectOrder":[project]}),
+            "/items/0/optionPreviews/0/label",
+            json!("A"),
+        ),
+        (
+            "ActivityService",
+            "timeline",
+            json!({"project":project,"groups":["decisions"]}),
+            "/items/0/taskId",
+            child,
+        ),
+    ] {
+        let bytes = serde_json::to_vec(&args)?;
+        let result = services
+            .invoke(service, method, Payload::Json(&bytes))
+            .await
+            .unwrap_or_else(|_| panic!("{method} failed"));
+        let row: Value = serde_json::from_slice(&result)?;
+        assert_eq!(row.pointer(pointer), Some(&expected), "{method}: {row}");
+        assert_eq!(
+            store.calls.swap(0, std::sync::atomic::Ordering::Relaxed),
+            1,
+            "{method}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn flow_pass_finish_clears_next_for_mcp_and_rpc() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let project = temp.path().canonicalize()?.join("work");
     std::fs::create_dir(&project)?;
     let ledger = crate::ledger::Ledger::open(temp.path().join("registry"))?;
-    let store = Store::with_search(ledger, crate::search::SearchOptions::default().factory());
-    let project = store
-        .register(project.to_str().unwrap().to_owned(), None)
-        .await?;
-    let call =
-        |name: &'static str, args: Value| store.call(name, args.as_object().unwrap().clone());
+    let project = ledger.register(project.to_str().unwrap())?;
+    let store = TestExecutor {
+        ledger: std::sync::Arc::new(ledger),
+        calls: Default::default(),
+    };
+    let call = |name: &'static str, args: Value| {
+        store.call_operation(
+            operations::lookup(name).unwrap(),
+            args.as_object().unwrap().clone(),
+        )
+    };
     let owner = json!({"kind":"owner"});
     for rpc in [false, true] {
         let added = call("task_add", json!({"project":project,"author":owner,"type":"task","title":"Review","next":"Inspect"})).await?;

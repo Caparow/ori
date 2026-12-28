@@ -1,4 +1,54 @@
-use super::{Failure, Payload, valid_name};
+use axum::{
+    http::{StatusCode, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+};
+pub(super) const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
+const MAX_NAME_BYTES: usize = 255;
+pub(crate) enum Payload<'a> {
+    Json(&'a [u8]),
+    Ueba(&'a [u8]),
+}
+
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub(super) status: StatusCode,
+    message: String,
+    content_type: &'static str,
+}
+
+impl Failure {
+    pub(crate) fn json(status: StatusCode, message: String) -> Self {
+        Self {
+            status,
+            message,
+            content_type: "application/json",
+        }
+    }
+
+    pub(crate) fn protocol(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            content_type: "text/plain; charset=utf-8",
+        }
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            [(CONTENT_TYPE, self.content_type)],
+            self.message,
+        )
+            .into_response()
+    }
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
+    (1..=MAX_NAME_BYTES).contains(&name.len())
+}
+
 use axum::{body::Bytes, extract::ws::Message};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -111,15 +161,15 @@ impl Frame {
         let (id, mut input) = input.split_first_chunk()?;
         let id = Uuid::from_bytes_le(*id);
         if kind == ERROR {
-            let message = string(&mut input, super::MAX_FRAME_BYTES)?;
+            let message = string(&mut input, MAX_FRAME_BYTES)?;
             return input.is_empty().then_some(Self::Error {
                 id,
                 encoding: Encoding::Ueba,
                 message,
             });
         }
-        let service = string(&mut input, super::MAX_NAME_BYTES)?;
-        let method = string(&mut input, super::MAX_NAME_BYTES)?;
+        let service = string(&mut input, MAX_NAME_BYTES)?;
+        let method = string(&mut input, MAX_NAME_BYTES)?;
         let (size, input) = input.split_first_chunk()?;
         if usize::try_from(i32::from_le_bytes(*size)).ok()? != input.len() {
             return None;
