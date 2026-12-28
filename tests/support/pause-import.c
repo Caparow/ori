@@ -1,4 +1,11 @@
 #include "pause-rename.c"
+#include <sys/stat.h>
+
+int WRAP(mkdirat)(int fd, const char *path, mode_t mode) {
+    if (!strncmp(path, ".import-", 8)) pause_publication("prepare", 0);
+    return ORIGINAL(mkdirat)(fd, path, mode);
+}
+INSTALL(mkdirat)
 
 int WRAP(linkat)(int from_fd, const char *from, int to_fd, const char *to, int flags) {
     pause_publication(to, 0);
@@ -7,3 +14,5 @@ int WRAP(linkat)(int from_fd, const char *from, int to_fd, const char *to, int f
     return result;
 }
 INSTALL(linkat)
+
+#include "received.c"

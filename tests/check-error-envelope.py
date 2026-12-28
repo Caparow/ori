@@ -1,6 +1,5 @@
 """Check errors returned to actual MCP and HTTP callers of a private daemon."""
 from contextlib import ExitStack
-import json
 import os
 from pathlib import Path
 import shutil
@@ -89,7 +88,8 @@ def verify(binary, root):
             assert actual == wire_detail, (tool, actual, wire_detail)
             if detail is not None:
                 expected["detail"] = detail
-            assert mcp.call(tool, project, error=code, **args) == expected, tool
+            refused = mcp.call(tool, project, error=code, **args)
+            assert refused == expected, tool
 
         task = created["id"]
         started = mcp.call("flow_start", project, author={"kind":"owner"}, task=task)
@@ -129,7 +129,9 @@ def verify(binary, root):
 
         under_file = regular / "sub"
         for path in (missing, regular, under_file):
-            assert str(path) in refused_registration(path, directory_fix)["message"], path
+            directory = str(path)
+            refusal = refused_registration(path, directory_fix)
+            assert directory in refusal["message"], path
         # The CLI resolves a relative path against its working directory, so only the absolute cases are asserted.
         for path in (missing, regular, under_file):
             result = subprocess.run([*cli, "project", "add", str(path)], cwd=root, text=True, capture_output=True,
@@ -167,8 +169,7 @@ def verify(binary, root):
             status, body = post(url, f"{service}/{route}", {"project": str(lost)})
             if status != 503 or body.get("code") != "project_unavailable":
                 errors.append(("missing ledger folder", route, status, body))
-            if mcp.call(tool, lost, error="project_unavailable").get("code") != "project_unavailable":
-                errors.append(("missing ledger folder MCP", tool))
+            mcp.call(tool, lost, error="project_unavailable")
         status, body = post(url, "ProjectService/projectStatus", {"all": True})
         entry = [p for p in body.get("projects", []) if p.get("project") == str(lost)]
         if status != 200 or len(entry) != 1 or entry[0].get("error", {}).get("code") != "project_unavailable":
@@ -224,13 +225,14 @@ def check_unreachable_folders(binary, root, errors):
             requests = [("gone", gone)]
             if restricted:
                 requests += [("blocked parent", blocked), ("denied subdirectory", nested / "sub" / "deep")]
+            single_gone = {}
             for name, path in requests:
                 for route in ("ProjectService/projectStatus", "TaskService/taskList"):
                     status, body = post(url, route, {"project": str(path)})
                     if status != 503 or body.get("code") != "project_unavailable":
                         errors.append(("unreachable folder", name, route, status, body))
                     if name == "gone":
-                        single_gone = body
+                        single_gone[route] = body
                 try:
                     mcp.call("task_list", path, error="project_unavailable")
                 except AssertionError as failure:
@@ -241,9 +243,10 @@ def check_unreachable_folders(binary, root, errors):
                 if status != 200 or rows.get(str(path), {}).get("error", {}).get("code") != "project_unavailable":
                     errors.append(("unreachable folder workspace", name, status, body))
             row_error = rows.get(str(gone), {}).get("error", {})
-            if (row_error.get("message"), row_error.get("fix")) != (single_gone.get("message"), single_gone.get("fix")):
-                errors.append(("missing folder reads differently per scope", single_gone, row_error))
-            for scope, failure in (("single", single_gone), ("row", row_error)):
+            for route, single in single_gone.items():
+                if (row_error.get("message"), row_error.get("fix")) != (single.get("message"), single.get("fix")):
+                    errors.append(("missing folder reads differently per scope", route, single, row_error))
+            for scope, failure in [*single_gone.items(), ("row", row_error)]:
                 cause = failure.get("cause")
                 if not cause or not failure.get("message", "").endswith(cause) or str(gone) not in cause:
                     errors.append(("unreachable error without its cause", scope, failure))
@@ -319,9 +322,7 @@ def check_damaged_ledgers(binary, root, errors):
                     status, body = post(url, route, {"project": str(directory), **payload})
                     if status != 503 or body.get("code") != "project_unavailable":
                         errors.append(("damaged ledger", name, route, status, body))
-                if mcp.call("task_add", directory, type="task", title="New", author=author,
-                            error="project_unavailable").get("code") != "project_unavailable":
-                    errors.append(("damaged ledger MCP", name))
+                mcp.call("task_add", directory, type="task", title="New", author=author, error="project_unavailable")
             status, body = post(url, "ProjectService/projectStatus", {"all": True})
             rows = {p.get("project"): p for p in body.get("projects", [])}
             for name, directory in projects.items():

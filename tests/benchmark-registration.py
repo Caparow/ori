@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Time registration and explicit import on fresh copies of a static snapshot."""
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import re
+from support.daemon import Daemon
+from support.registration import launch
 import shutil
 import sqlite3
 import subprocess
@@ -20,14 +21,15 @@ def clone(source, project):
     project.mkdir(parents=True)
     dest = project / "snapshot"
     if sys.platform == "darwin":
-        subprocess.run(["/bin/cp", "-cRp", source, dest], check=True)
+        subprocess.run(["/bin/cp", "-cRp", source, dest], check=True, timeout=300)
     elif sys.platform.startswith("linux"):
-        subprocess.run(["cp", "--reflink=auto", "-a", source, dest], check=True)
+        subprocess.run(["cp", "--reflink=auto", "-a", source, dest], check=True, timeout=300)
     else:
         shutil.copytree(source, dest, symlinks=True)
 
 
 UNOBSERVED = object()
+IMPORT_SECONDS = 300
 
 
 def observed_state(database, project):
@@ -68,30 +70,26 @@ def measure(source, directory, binary, workers):
     env.pop("ORI_WORKERS", None)
     if workers is not None:
         env["ORI_WORKERS"] = str(workers)
-    daemon = subprocess.Popen([binary, "--port", "0", "serve"], env=env, stderr=subprocess.PIPE, text=True)
-    try:
-        line = daemon.stderr.readline()
-        port = re.search(r"127\.0\.0\.1:(\d+)/", line)
-        if not port:
-            raise RuntimeError(line + daemon.stderr.read())
+    with ExitStack() as stack:
+        server = Daemon(stack, binary, directory / "home", env)
+        cli = server.cli
+        daemon = server.process
         result = {
             "binary": str(binary), "workers": workers, "platform": platform.platform(),
             "logical_cpus": os.cpu_count(), "start_utc": datetime.now(timezone.utc).isoformat(),
             "load_start": os.getloadavg(),
         }
         start = time.monotonic()
-        cli = [binary, "--port", port[1]]
-        subprocess.run([*cli, "project", "add"], cwd=project, env=env, capture_output=True, check=True)
+        subprocess.run([*cli, "project", "add"], cwd=project, env=env, capture_output=True, check=True, timeout=300)
         result["registration_seconds"] = time.monotonic() - start
         start = time.monotonic()
-        client = subprocess.Popen(
-            [*cli, "project", "import", "snapshot"], cwd=project, env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
+        client = launch(stack, [*cli, "project", "import", "snapshot"], project, env=env)
         committed = None
         previous = 0.0
-        while client.poll() is None:
+        while True:
             before = time.monotonic() - start
+            if before >= IMPORT_SECONDS:
+                raise TimeoutError("Import client did not finish")
             if committed is None:
                 state = observed_state(database, project)
                 if state == (2,):
@@ -100,11 +98,11 @@ def measure(source, directory, binary, workers):
                 if state is not UNOBSERVED:
                     previous = before
             try:
-                client.wait(timeout=0.2)
+                _, error = client.communicate(timeout=0.2)
+                break
             except subprocess.TimeoutExpired:
                 pass
         done = time.monotonic() - start
-        _, error = client.communicate()
         result.update(
             load_end=os.getloadavg(), exit=client.returncode, diagnostic=error,
             sql_committed_seconds=committed,
@@ -115,10 +113,16 @@ def measure(source, directory, binary, workers):
             assert state == (2,), state
             if committed is None:
                 result["sql_committed_seconds"] = [previous, done]
-    finally:
         daemon.terminate()
-        _, status, usage = os.wait4(daemon.pid, 0)
-        daemon.returncode = os.waitstatus_to_exitcode(status)
+        deadline = time.monotonic() + 10
+        while True:
+            pid, status, usage = os.wait4(daemon.pid, os.WNOHANG)
+            if pid:
+                daemon.returncode = os.waitstatus_to_exitcode(status)
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Registration daemon did not exit")
+            time.sleep(.01)
     result.update(
         daemon_peak_rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
         daemon_user_seconds=usage.ru_utime, daemon_kernel_seconds=usage.ru_stime,

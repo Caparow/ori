@@ -70,11 +70,12 @@ def verify(binary, root):
         finish = dict(upload=stage["upload"], size=len(raw), sha256=digest, request_key="finish-once")
         stored = api.call("artifact_upload_finish", project, author={"kind":"owner"}, **finish)
         assert event(scoped) == ("change", {"project":str(project),"generation":generation+3})
-        assert api.call("artifact_upload_finish", project, author={"kind":"owner"}, **finish) == stored
+        finish_reply = api.call("artifact_upload_finish", project, author={"kind":"owner"}, **finish)
+        assert finish_reply == stored
         api.call("flow_start", project, author={"kind":"owner"}, task=added["id"])
         assert event(scoped) == ("change", {"project":str(project),"generation":generation+4})
-        for _ in range(3):
-            event(workspace)
+        for offset in (2, 3, 4):
+            assert event(workspace) == ("change", {"project": str(project), "generation": generation + offset})
         destination = root / "destination"
         destination.mkdir()
         invoke(cli, destination, "project", "add")
@@ -82,10 +83,13 @@ def verify(binary, root):
         assert registered["project"] == str(destination)
         args = dict(task=added["id"], to_project=str(destination), request_key="move-once")
         moved = api.call("task_move", project, author={"kind":"owner"}, **args)
-        changes = dict((row["project"],row["generation"]) for _,row in (event(workspace),event(workspace)))
+        moved_events = event(workspace), event(workspace)
+        assert all(kind == "change" for kind, row in moved_events), moved_events
+        changes = dict((row["project"],row["generation"]) for _,row in moved_events)
         assert changes == {str(project):generation+5,str(destination):registered["generation"]+1}
         assert api.call("task_show", destination, task=moved["id"])["title"] == "Correct"
-        assert api.call("task_move", project, author={"kind":"owner"}, **args) == moved
+        move_reply = api.call("task_move", project, author={"kind":"owner"}, **args)
+        assert move_reply == moved
         started = time.monotonic()
         daemon.close()
         assert time.monotonic() - started < 2

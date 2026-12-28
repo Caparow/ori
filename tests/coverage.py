@@ -10,6 +10,8 @@ import sys
 import tempfile
 from urllib.parse import urlparse
 
+import support
+
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
@@ -120,11 +122,11 @@ def main():
     parent.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
     print("Coverage evidence:", output, flush=True)
-    for name in ["unit", "public", "browser", "node"]:
+    for name in ["unit", "public", "browser"]:
         (output / name).mkdir()
     env = dict(os.environ)
     env.setdefault("CARGO_TARGET_DIR", str(ROOT / "target/coverage-build"))
-    env.update(NODE_V8_COVERAGE=str(output / "node"), ORI_BROWSER_COVERAGE=str(output / "browser"))
+    env["ORI_BROWSER_COVERAGE"] = str(output / "browser")
     if not env.get("ORI_MODEL_DIR"):
         raise RuntimeError("use nix develop to supply the pinned offline embedding model")
     versions = {cmd: run(args, stdout=subprocess.PIPE).stdout.strip() for cmd, args in [
@@ -137,8 +139,10 @@ def main():
     missing = PUBLIC_CHECKS - {s.stem.removeprefix("check-") for s in suites}
     if missing:
         raise RuntimeError(f"missing required public suites: {sorted(missing)}")
-    if not any(s.name.startswith("check-tui") for s in suites) and not args.measure:
-        raise RuntimeError("missing real PTY check-tui suite")
+    if not args.measure:
+        missing = {"check-tui.py", "check-tui-colors.py", "check-tui-workflows.py"} - {s.name for s in suites}
+        if missing:
+            raise RuntimeError(f"missing real PTY suites: {sorted(missing)}")
     for suite in suites:
         runtime = {".py": sys.executable, ".mjs": "node", ".sh": "bash"}[suite.suffix]
         command = [runtime, suite, binary]

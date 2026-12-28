@@ -1,12 +1,11 @@
 """Private state, shutdown with unfinished requests, and admitted writes."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import fcntl
 import http.client
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import socket
 import sqlite3
@@ -18,26 +17,17 @@ import unittest
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from support.daemon import Daemon
 from support.harness import Mcp
+from support.registration import opened, interpose
 binary = str(Path(sys.argv.pop(1)).resolve(strict=True))
 
 
 @contextmanager
 def daemon(env):
-    with subprocess.Popen([binary, "--port", "0", "serve"], env=env, stderr=subprocess.PIPE, text=True) as proc:
-        try:
-            line = proc.stderr.readline()
-            port = re.search(r"127\.0\.0\.1:(\d+)/", line)
-            assert port, line
-            yield proc, int(port[1]), Mcp([binary, "--port", port[1]])
-        finally:
-            if proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    raise
+    with ExitStack() as stack:
+        server = Daemon(stack, binary, env.get("ORI_HOME"), env, exit_seconds=5)
+        yield server.process, int(server.cli[2]), Mcp(server.cli)
 
 
 def wait_until(condition):
@@ -57,12 +47,25 @@ def stopped(port):
         return True
 
 
-def opened(pid, directory):
-    files = Path(f"/proc/{pid}/fd")
-    if files.exists():
-        return any(fd.resolve() == directory for fd in files.iterdir())
-    names = subprocess.check_output(["lsof", "-nP", "-p", str(pid), "-Fn"], text=True)
-    return "n" + str(directory) in names.splitlines()
+def status_line(client):
+    deadline = time.monotonic() + client.gettimeout()
+    response = bytearray()
+    while b"\r\n" not in response:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, response
+        client.settimeout(remaining)
+        data = client.recv(100)
+        assert data, response
+        response.extend(data)
+    return bytes(response).split(b"\r\n", 1)[0]
+
+
+def partial_header(client, directory):
+    directory.mkdir()
+    prefix = b"POST /mcp HTTP/1.1\r\nHost: "
+    path = directory / str(client.getsockname()[1])
+    client.sendall(prefix)
+    wait_until(lambda: path.exists() and path.read_bytes() == prefix)
 
 
 class Lifecycle(unittest.TestCase):
@@ -108,12 +111,17 @@ class Lifecycle(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(key + " must be absolute", result.stderr)
 
+    def observe_requests(self):
+        self.env.update(interpose(self.root, Path(__file__).parent / "support/received.c"))
+
     def test_shutdown(self):
+        self.observe_requests()
         unregistered = self.root / "unregistered"
         unregistered.mkdir()
         for sig in (signal.SIGINT, signal.SIGTERM):
             for mode in ("idle", "sse", "headers", "json", "mcp", "upload"):
-                with self.subTest(sig=sig, mode=mode), daemon(self.env) as (proc, port, mcp):
+                received = self.root / f"received-{sig}-{mode}"
+                with self.subTest(sig=sig, mode=mode), daemon(dict(self.env, ORI_TEST_RECEIVED=str(received))) as (proc, port, mcp):
                     mcp.call("project_add", self.project)
                     origin = f"http://127.0.0.1:{port}"
                     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
@@ -124,8 +132,7 @@ class Lifecycle(unittest.TestCase):
                                 self.assertEqual(proc.wait(timeout=3), 0)
                             continue
                         if mode == "headers":
-                            client.sendall(b"POST /mcp HTTP/1.1\r\nHost: ")
-                            time.sleep(.15)
+                            partial_header(client, received)
                         elif mode != "idle":
                             path = "/mcp" if mode == "mcp" else "/api/ProjectService/projectAdd"
                             content = "application/json"
@@ -140,7 +147,7 @@ class Lifecycle(unittest.TestCase):
                             client.sendall((f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\n"
                                             f"Content-Type: {content}\r\nAccept: application/json, text/event-stream\r\n"
                                             "Content-Length: 900000\r\nExpect: 100-continue\r\n\r\n").encode())
-                            self.assertIn(b"100 Continue", client.recv(100))
+                            self.assertIn(b"100 Continue", status_line(client))
                             client.sendall(data)
                             if mode == "upload":
                                 with closing(sqlite3.connect(self.project / ".ori/ledger.db")) as db:
@@ -157,6 +164,7 @@ class Lifecycle(unittest.TestCase):
                         self.assertEqual(db.execute("SELECT project FROM projects").fetchall(), [(str(self.project),)])
 
     def test_response_drain(self):
+        self.observe_requests()
         for sig in (signal.SIGTERM, signal.SIGINT):
             for check in (self.blocked_write, self.pipelined, self.keepalive, self.slow_reader):
                 with self.subTest(sig=sig, check=check.__name__):
@@ -170,7 +178,7 @@ class Lifecycle(unittest.TestCase):
             try:
                 fcntl.flock(guard, fcntl.LOCK_EX)
                 pending = pool.submit(mcp.call, "project_add", project)
-                wait_until(lambda: opened(proc.pid, project))
+                wait_until(lambda: opened(proc.pid, project, guard))
                 self.assertFalse(pending.done())
                 proc.send_signal(sig)
                 wait_until(lambda: stopped(port))
@@ -185,13 +193,14 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(mcp.call("project_status", project)["project"], str(project))
 
     def keepalive(self, sig):
-        with daemon(self.env) as (proc, port, _), closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+        received = self.root / f"keepalive-{sig}"
+        env = dict(self.env, ORI_TEST_RECEIVED=str(received))
+        with daemon(env) as (proc, port, _), closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as client:
             client.request("GET", "/")
             response = client.getresponse()
             self.assertEqual(response.status, 200)
             response.read()
-            client.sock.sendall(b"POST /mcp HTTP/1.1\r\nHost: ")
-            time.sleep(.15)
+            partial_header(client.sock, received)
             proc.send_signal(sig)
             self.assertEqual(proc.wait(timeout=3), 0)
 
@@ -210,7 +219,7 @@ class Lifecycle(unittest.TestCase):
             try:
                 fcntl.flock(guard, fcntl.LOCK_EX)
                 client.sendall(request(first) + request(second))
-                wait_until(lambda: opened(proc.pid, first))
+                wait_until(lambda: opened(proc.pid, first, guard))
                 proc.send_signal(sig)
                 wait_until(lambda: stopped(port))
             finally:

@@ -2,8 +2,8 @@
 import base64
 from hashlib import sha256
 import json
-from pathlib import Path
-import runpy
+from support.paging import Chunks
+from support.search import until
 
 OWNER = {"kind": "owner"}
 AGENT = {"kind": "agent", "agent": "release-reviewer", "session": "winter-build"}
@@ -100,8 +100,10 @@ def verify(call, invalid, cli, root):
     assert ids(on("task_decisions", task=task, state="answered", direct=True)) == {question}
     assert ids(on("task_decisions", task=task, state="open", direct=True)) == {unanswered}
     assert ids(on("task_decisions", task=other, state="any")) == set()
-    assert ids(call("task_decisions", all=True, state="answered", text="Matrix")) == {question}
-    assert ids(call("task_decisions", all=True, state="open", text="Matrix")) == {unanswered}
+    for state, expected in (("answered", question), ("open", unanswered)):
+        response = call("task_decisions", all=True, state=state, text="Matrix")
+        assert ids(response) == {expected}
+        assert [row["project"] for row in response["items"]] == [str(alpha)]
     guarded("task_reopen", task=question, reason="Review the recorded choice", author=AGENT, if_revision=answered["revision"])
     assert show(question)["resolution"] == "open" and show(question)["answer"] is None
     assert latest(question, "task_reopen")["reason"] == "Review the recorded choice"
@@ -125,7 +127,7 @@ def verify(call, invalid, cli, root):
     assert event["reason"] == "New evidence" and event["author"] == AGENT
 
     def edges(task):
-        return {(r["source"], r["relation"], r["target"]) for r in on("task_links", task=task)["items"]}
+        return {(r["edge"]["source"], r["edge"]["relation"], r["edge"]["target"]) for r in on("task_links", task=task)["items"]}
 
     invoke(cli, alpha, "task", "link", task, "--blocks", other, child)
     on("task_link", author=OWNER, task=task, relation="duplicate", targets=[other, child])
@@ -148,8 +150,10 @@ def verify(call, invalid, cli, root):
     cursor = log_event["cursor"]
     raw = ""
     next_cursor = cursor
+    progress = Chunks()
     while next_cursor:
         part = on("task_read", task=task, cursor=next_cursor, limit=4000)
+        progress.accept(next_cursor, part)
         raw += part["text"]
         next_cursor = part["next_cursor"]
     assert json.loads(raw)["text"] == text and json.loads(raw)["event_id"] == log_event["event_id"]
@@ -157,8 +161,10 @@ def verify(call, invalid, cli, root):
     continuation = next(c for c in event["continuations"] if c["field"] == "/text")
     restored = event["text"]
     cursor = continuation["cursor"]
+    progress = Chunks(continuation)
     while cursor:
         part = on("task_read", task=task, cursor=cursor, limit=5000)
+        progress.accept(cursor, part)
         restored += part["text"]
         cursor = part["next_cursor"]
     assert restored == text
@@ -184,17 +190,21 @@ def flows(on, invalid, guarded, project, task, other):
         return guarded(tool, task=task, if_revision=before["revision"], **args)
 
     assert status(task)["state"] == status(other)["state"] == "absent"
-    assert change("flow_start", author=OWNER)["state"] == "running"
+    started = change("flow_start", author=OWNER)
+    assert started["state"] == "running"
     assert status(task)["state"] == "running" and status(other)["state"] == "absent"
     assert [r["id"] for r in on("task_list", flow_state="running")["items"]] == [task]
     assert on("task_list", flow_state="waiting")["items"] == []
-    assert change("flow_pause", author=OWNER, checkpoint="pause point", next="read evidence")["state"] == "paused"
+    paused = change("flow_pause", author=OWNER, checkpoint="pause point", next="read evidence")
+    assert paused["state"] == "paused"
     assert status(task)["checkpoint"] == "pause point" and status(task)["next"] == "read evidence"
     change("flow_resume", author=OWNER)
-    assert change("flow_await", author=OWNER, reason="Matrix approval", wait_key="matrix-approval")["state"] == "waiting"
+    waiting = change("flow_await", author=OWNER, reason="Matrix approval", wait_key="matrix-approval")
+    assert waiting["state"] == "waiting"
     assert status(task)["wait"] == {"reason": "Matrix approval", "key": "matrix-approval"}
     invalid("flow_resume", "conflict", author=OWNER, project=str(project), task=task, wait_key="unrelated", answer="Ignore this")
-    assert change("flow_resume", author=OWNER, answer="Matrix approval granted", wait_key="matrix-approval")["state"] == "running"
+    resumed = change("flow_resume", author=OWNER, answer="Matrix approval granted", wait_key="matrix-approval")
+    assert resumed["state"] == "running"
     assert status(task)["wait"] is None
     first_page = on("task_history", task=task, limit=1)
     event, = first_page["events"]
@@ -213,7 +223,8 @@ def flows(on, invalid, guarded, project, task, other):
     assert on("flow_pass_assert_idle", task=other)["idle"]
     guarded("flow_pass_finish", author=OWNER, task=task, key="matrix-review", outcome="Bytes confirmed", if_revision=reserved["revision"])
     assert not status(task)["open_passes"] and on("flow_pass_assert_idle", task=task)["idle"]
-    assert change("flow_close", author=OWNER, outcome="Matrix complete")["state"] == "closed"
+    closed = change("flow_close", author=OWNER, outcome="Matrix complete")
+    assert closed["state"] == "closed"
     assert status(task)["outcome"] == "Matrix complete" and status(other)["state"] == "absent"
 
 
@@ -239,7 +250,8 @@ def artifacts(on, guarded, invalid, project, task, other):
     finish = dict(upload=upload, size=len(payload), sha256=sha256(payload).hexdigest(), request_key="matrix-finish")
     invalid("artifact_upload_finish", "integrity_error", author=OWNER, project=str(project), **dict(finish, sha256="0" * 64))
     staged = on("artifact_upload_finish", author=OWNER, **finish)
-    assert on("artifact_upload_finish", author=OWNER, **finish) == staged
+    replayed = on("artifact_upload_finish", author=OWNER, **finish)
+    assert replayed == staged
     assert "address" not in staged and staged["task_id"] == task
     assert staged == on("artifact_show",task=task,name=name)
     assert base64.b64decode(on("artifact_read", task=task, name=name, revision=staged["revision"])["bytes_base64"]) == payload
@@ -257,14 +269,13 @@ def artifacts(on, guarded, invalid, project, task, other):
 
 
 def search(call, on, invalid, alpha, beta, task, other, remote):
-    support = runpy.run_path(str(Path(__file__).resolve().parents[1] / "check-unified-search.py"))
     marker = "MatrixReadNavaid"
     text = f"start {marker} end"
     on("task_update", author=OWNER, task=task, desc=text)
     on("task_update", author=OWNER, task=other, desc=f"other {marker}")
     call("task_update", author=OWNER, project=str(beta), task=remote, desc=f"remote {marker}")
     query = lambda **args: call("search_query", text=marker, mode="exact", verbose=True, **args)["items"]
-    global_hits = support["until"](lambda: query(all=True), lambda rows: len(rows) == 3)
+    global_hits = until(lambda: query(all=True), lambda rows: len(rows) == 3)
     assert {(r["project"], r["task_id"]) for r in global_hits} == {
         (str(alpha), task), (str(alpha), other), (str(beta), remote),
     }

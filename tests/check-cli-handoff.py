@@ -49,6 +49,9 @@ def check(binary, root):
         invoke("artifact", "add", revised, *scope, "--name", path, "--if-revision", guard)
         invoke("artifact", "add", "-", *scope, "--name", path, "--if-revision", guard, stdin=b"stale", error="conflict")
         copy = root / "download.md"
+        for flags in (("--versions",), ("--versions", "--limit", "1"), ("--versions", "--cursor", "x")):
+            invoke("artifact", "save", path, *scope, "-o", copy, *flags, error="invalid_argument")
+            assert not copy.exists()
         invoke("artifact", "save", path, *scope, "-o", copy)
         assert copy.read_bytes() == revised.read_bytes()
         copy.write_bytes(b"local edits")

@@ -1,17 +1,7 @@
 """Seed the same disposable workspace for terminal, browser and protocol checks."""
 import base64
-from contextlib import ExitStack
-import json
-import os
-from pathlib import Path
-import runpy
-import sys
-import time
-
-support = Path(__file__).resolve().parent
-harness = runpy.run_path(str(support / "harness.py"))
-Mcp, invoke = harness["Mcp"], harness["invoke"]
-start = runpy.run_path(str(support / "daemon.py"))["start_daemon"]
+from support.harness import Mcp, invoke
+from support.search import until
 
 
 def seed(cli, directory):
@@ -47,20 +37,8 @@ def seed(cli, directory):
                                     (blocked, "writer-notes.txt", "Merge evidence for both writers.\n")]:
         mcp.call("artifact_add", active, author={"kind":"owner"}, task=task, name=filename, filename=filename,
                  bytes_base64=base64.b64encode(content.encode()).decode())
-    deadline = time.monotonic() + 15
-    while not any(hit.get("task") == phase for hit in
-                  mcp.call("search_query", active, text="merge", mode="exact")["items"]):
-        if time.monotonic() >= deadline:
-            raise AssertionError("Search did not index the milestone description")
-        time.sleep(.05)
+    until(lambda: mcp.call("search_query", active, text="merge", mode="exact")["items"],
+          lambda hits: any(hit.get("task") == phase for hit in hits),
+          "Search did not index the milestone description", timeout=15, interval=.05)
     return {"project": str(active), "empty": str(empty), "unregistered": str(unregistered), "root": root,
             "phase": phase, "blocked": blocked, "progress": progress, "decisions": decisions}
-
-
-if __name__ == "__main__":
-    binary, directory = Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True)
-    with ExitStack() as stack:
-        cli = start(stack, str(binary), directory / "registry", os.environ)
-        print(json.dumps({"port": cli[2], **seed(cli, directory)}), flush=True)
-        # The browser harness closes stdin when it finishes with the daemon.
-        sys.stdin.read()

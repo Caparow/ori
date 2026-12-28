@@ -1,6 +1,13 @@
 import json
+import os
+from support.daemon import start_daemon
 import subprocess
 from urllib.request import Request, urlopen
+
+
+def mcp_content(reply):
+    value = reply.get("structuredContent")
+    return value if value is not None else json.loads(reply["content"][0]["text"])
 
 
 class Mcp:
@@ -33,9 +40,7 @@ class Mcp:
 
     def call(self, tool, project, *, error=None, **args):
         reply = self.send("tools/call", {"name": tool, "arguments": {"project": str(project), **args}})
-        value = reply.get("structuredContent")
-        if value is None:
-            value = json.loads(reply["content"][0]["text"])
+        value = mcp_content(reply)
         if error is None:
             assert not reply.get("isError"), (tool, value)
         else:
@@ -47,3 +52,18 @@ def invoke(cli, project, *args):
     result = subprocess.run([*cli, *args], cwd=project, text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, (args, result.stderr, result.stdout)
     return result.stdout
+
+
+def connect(stack, binary, home):
+    cli = start_daemon(stack, binary, home, os.environ)
+    return cli, Mcp(cli)
+
+
+def ids_after_move(result, source, destination):
+    assert result["project"] == str(destination)
+    rows = result["mapping"]
+    assert all(row["source_project"] == str(source) and row["destination_project"] == str(destination)
+               for row in rows), rows
+    ids = {row["source_id"]: row["destination_id"] for row in rows}
+    assert len(rows) == len(ids) == len(set(ids.values())), rows
+    return ids
