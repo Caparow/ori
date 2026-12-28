@@ -67,6 +67,8 @@ export function createModalHost(dialog, toasts) {
   }
   function attach(layer) {
     dialog.dataset.size = layer.size;
+    if (layer.root.dataset.dialog === "bulk-delete") dialog.setAttribute("role", "alertdialog");
+    else dialog.removeAttribute("role");
     // Keep the live region outside the inert background and attached across layer changes.
     if (toasts.parentNode !== dialog) dialog.append(toasts);
     dialog.querySelector(":scope > [data-layer]")?.remove();
@@ -147,6 +149,7 @@ export function createModalHost(dialog, toasts) {
         attach(below);
       } else {
         retainDrawer();
+        dialog.removeAttribute("role");
         dialog.before(toasts);
         dialog.replaceChildren();
         if (below === null && dialog.open) dialog.close();

@@ -155,7 +155,7 @@ export function boot(window) {
   const ui = {
     api,
     vocabulary,
-    taskView: { mode: "tree" },
+    taskView: { mode: "tree", selection: null },
     clock,
     storage,
     readErrors: Object.freeze({ storage, name, toast, refresh: refreshAll, refocus: refocusReadErrors }),
@@ -353,6 +353,7 @@ export function boot(window) {
     clearConnecting();
     const empty = live.overview().status.projects.length === 0;
     const key = (empty ? "empty:" : "") + route.view + "\n" + (route.project ?? "");
+    if (state.mounted?.key !== key || route.view !== "tasks" && route.tab !== "tasks") ui.taskView.selection = null;
     if (state.mounted !== null && state.mounted.key === key && state.mounted.view.update(route)) return;
     state.mounted?.view.dispose();
     const view = empty ? emptyWorkspace(ui, viewRoot, route.view, register) : mountView(ui, viewRoot, route);
@@ -761,6 +762,7 @@ export function boot(window) {
     scheduleZone();
   });
   window.addEventListener("pagehide", () => {
+    layers.dismissBulk();
     disconnect();
     saveEntry();
   });

@@ -5,6 +5,7 @@
 .subfilters-end:has([hidden]){display:none}
 .tree-rows{--leading:12px;--disc-column:calc(var(--step) + 4px);--indent-limit:round(down,50cqw,var(--step));--row-pad:7px;--line-height:22px}
 .tree-branch{position:relative}
+.tree-rows:has(.bulk-check input){--leading:48px;--indent-limit:min(calc(6 * var(--step)),round(down,35cqw,var(--step)))}
 .guide{display:none;position:absolute;pointer-events:none;top:calc(var(--row-pad) + var(--line-height) / 2 + 7px);bottom:0;left:calc(var(--leading) + min(var(--d) * var(--step),var(--indent-limit)) + var(--step) / 2 - .5px);width:clamp(0px,calc(var(--indent-limit) - var(--d) * var(--step)),1px);background:repeating-linear-gradient(to bottom,currentColor 0 3px,transparent 3px 6px);color:var(--guide);opacity:.72;z-index:1}
 .row[aria-expanded=true]:not([hidden])+.guide:not(:last-child){display:block}
 .row[aria-selected=true]+.guide{color:var(--guide-strong)}

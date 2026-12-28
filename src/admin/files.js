@@ -1,12 +1,14 @@
-// Read-only file lists and artifact details.
+// Project and task file lists and artifact details.
 import { bindShortcut, listKeys, actor, ancestorPath, button, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, relativeTime, zoneLabel } from "/admin/dom.js";
-import { CURSOR_STALE, readLeadingPages, readPages } from "/admin/paging.js";
+import { CURSOR_STALE, readLeadingPages, readListPages } from "/admin/paging.js";
+import { createSelection, emptySelection } from "/admin/selection.js";
 
 const HASH_DIGITS = 8;
+const FILES_PER_PAGE = 50;
 
 const LIST = "artifact_list";
 const SHOW = "artifact_show";
-const READ_ONLY = "Files are read-only here. Agents store and link files over MCP or the CLI.";
+const READ_ONLY = "Files are read-only here. Use Select to rename or permanently delete.";
 const WEB_LINK = /^(https?|ftp|mailto):/i;
 const MARKDOWN = /\.(md|markdown)$/i;
 const TEXT = /\.(txt|text|csv|tsv|log|jsonl?|toml|ya?ml|ini|xml|html?|css|m?js|jsx|tsx?|py|rs|go|java|c|h|cpp|sh|sql|diff|patch)$/i;
@@ -150,22 +152,23 @@ function versionsDisclosure(ui, scope, file, key, restoreDownload) {
   return details;
 }
 
-function renderRow(ui, project, file, withTask, restoreDownload) {
-  const scope = { project, task: file.task_id ?? null };
+function renderRow(ui, project, file, withTask, restoreDownload, retired, check) {
+  const scope = { project, task: file.task_id ?? null, ...retired ? { revision: file.revision } : {} };
   const key = JSON.stringify([project, scope.task, file.name]);
   const action = actions(ui, scope, file);
   action.dataset.focus = "file-action:" + file.source + ":" + key;
   const open = () => ui.dialogs.openArtifact({ ...scope, name: file.name });
   const stored = file.source === "stored";
   const source = stored ? (file.sha256 ? "sha256:" + file.sha256.slice(0, HASH_DIGITS) + "…" : "Stored by Ori") : file.url || file.location;
-  const row = el("div", { class: "file-row", "data-file": file.name,
+  const row = el("div", { class: "file-row", "data-file": file.name, "data-owner": scope.task ?? "Project",
     onClick: (event) => { if (!event.target.closest("button,a,details")) open(); } },
     el("div", { class: "file-main" },
       el("span", { class: "file-icon", "data-storage": file.source, "aria-hidden": "true" }, stored ? "▤" : "↗"),
       el("button", { type: "button", class: "file-name", title: "Show details of " + file.name,
         "data-focus": "artifact:" + key,
         onClick: open }, file.name),
-      el("div", { class: "file-info" }, actor(file.author), " ", el("span", { class: "id", title: source, "data-prefix": stored }, source))),
+      el("div", { class: "file-info" }, actor(file.author), " ", el("span", { class: "id", title: source, "data-prefix": stored }, source)),
+      withTask ? null : el("span", { class: "file-owner muted" }, scope.task)),
     withTask ? el("span", { class: "file-owner" }, scope.task === null ? "Project" :
       el("button", { type: "button", class: "link-btn", "data-focus": "file-owner:" + key,
         onClick: () => ui.dialogs.openTask({ project, id: scope.task }) }, scope.task)) : null,
@@ -181,7 +184,7 @@ function renderRow(ui, project, file, withTask, restoreDownload) {
     el("span", {}, relativeTime(ui.clock, file.recorded_at)),
     size(file.size, ui.clock.locale),
     el("div", { class: "file-actions", hidden: true }, action,
-      file.version_count > 1 ? versionsDisclosure(ui, scope, file, key, restoreDownload) : null));
+      file.version_count > 1 ? versionsDisclosure(ui, scope, file, key, restoreDownload) : null), check);
   bindDownload(row, () => action);
   return row;
 }
@@ -200,22 +203,61 @@ export function fileList(ui, scope) {
   const panel = el("div", { class: "panel" });
   const header = el("div", { class: "file-header" }, ["File", ...withTask ? ["Task"] : [], "Storage", "Rev", "Updated", "Size"]
     .map((text) => el("span", {}, text)));
+  let disposed = false;
+  let retired = false;
+  let pages = 1;
+  let generation = 0;
   let previous = new Map();
-  function render(items) {
-    if (panel.parentElement !== root) root.replaceChildren(el("p", { class: "file-read-only muted" }, READ_ONLY), panel);
+  const state = emptySelection();
+  const choice = (value, label) => el("label", {}, el("input", { type: "radio", value, name: "fileScope",
+    checked: value === "current", onChange: () => switchScope(value === "retired") }), label);
+  // A drawer and the project list can both be mounted. Each radio group needs its own form owner.
+  const switcher = el("form", { onSubmit: event => event.preventDefault() },
+    el("div", { class: "file-scope", role: "radiogroup", "aria-label": "File history" },
+      choice("current", "Current"), choice("retired", "Retired")));
+  const bulk = createSelection(ui, root, state, { drawer: !withTask, switcher, retired: () => retired, switchScope });
+  const tools = el("div", { class: "file-tools" }, el("p", { class: "file-read-only muted" }, READ_ONLY), bulk.select);
+  const failure = el("div", {});
+  root.append(tools, bulk.bar, failure, panel);
+  const review = el("button", { type: "button", class: "btn small", "data-bulk": "retired",
+    onClick: () => bulk.start(true) }, "Review retired");
+  const more = button("Load more", () => {
+    if (more.disabled) return;
+    more.disabled = true;
+    pages += 1;
+    ui.live.refreshPanel(list);
+  }, "btn small");
+
+  function switchScope(next) {
+    generation += 1;
+    retired = next;
+    state.picks.clear();
+    pages = 1;
+    previous.clear();
+    panel.replaceChildren(el("p", { class: "file-empty muted", role: "status" }, "Loading…"));
+    failure.replaceChildren();
+    switcher.querySelector('[value="' + (retired ? "retired" : "current") + '"]').checked = true;
+    bulk.loading(true);
+    ui.live.refreshPanel(list);
+  }
+
+  function render(items, hasMore) {
     const current = new Map();
     const active = root.ownerDocument.activeElement;
     let restoreSummary = null;
+    const focus = root.contains(active) && active.dataset.focus;
+    const focusedIndex = [...previous.values()].findIndex(({ row }) => row.contains(active));
+    const firstNew = previous.size;
     for (const file of items) {
       const key = JSON.stringify([file.task_id, file.name]);
       const existing = previous.get(key);
-      if (existing && existing.revision === file.revision) {
+      if (existing && existing.revision === file.revision && existing.versions === file.version_count) {
         current.set(key, existing);
         continue;
       }
       const focusedDownload = existing?.row.contains(active) && active.matches(".file-revision a") ? active.href : null;
-      const row = renderRow(ui, scope.project, file, withTask, focusedDownload);
-      current.set(key, { revision: file.revision, row });
+      const row = renderRow(ui, scope.project, file, withTask, focusedDownload, retired, bulk.check(file));
+      current.set(key, { revision: file.revision, versions: file.version_count, row });
       if (existing && existing.row.querySelector("[data-revision]").ariaExpanded === "true") {
         row.querySelector("[data-revision]").click();
         const details = row.querySelector("details");
@@ -224,29 +266,53 @@ export function fileList(ui, scope) {
       if (focusedDownload) restoreSummary = row.querySelector("summary");
     }
     previous = current;
-    arrangeChildren(panel, items.length ? [header, ...[...current.values()].map(({ row }) => row)]
-      : [el("p", { class: "file-empty muted" }, "No files or links yet.")]);
+    const rows = [...current.values()].map(({ row }) => row);
+    more.disabled = false;
+    arrangeChildren(panel, items.length ? [header, ...rows, ...hasMore ? [more] : []]
+      : [el("p", { class: "file-empty muted" }, retired ? "No retired files." : ["No files or links yet. ", review])]);
+    bulk.refresh();
     if (restoreSummary) restoreSummary.focus({ preventScroll: true });
+    else if ((focusedIndex >= 0 || active === more) && !active.isConnected) {
+      const same = focus && [...root.querySelectorAll("[data-focus]")].find(node => node.dataset.focus === focus);
+      const index = active === more ? firstNew : focusedIndex;
+      (same || rows[Math.min(index, rows.length - 1)]?.querySelector(".file-name") ||
+        (state.active ? bulk.bar.querySelector("[data-bulk=done]") : bulk.select)).focus({ preventScroll: true });
+    }
   }
-  function load() {
-    return readPages(ui.api, LIST, argsFor(scope));
-  }
-  let disposed = false;
-  return {
+
+  const list = {
     el: root,
     async refresh(change) {
+      const current = ++generation;
+      const valid = () => !disposed && current === generation;
       try {
-        const items = scope.task === null ? await load() : scope.items();
-        if (!disposed && change.canApply()) render(items);
+        if (!withTask && !retired) {
+          const items = scope.items();
+          if (!change.canApply()) return;
+          pages = Math.min(pages, Math.max(1, Math.ceil(items.length / FILES_PER_PAGE)));
+          render(items.slice(0, pages * FILES_PER_PAGE), items.length > pages * FILES_PER_PAGE);
+        } else {
+          const page = await readListPages(ui.api, LIST, { ...argsFor(scope), limit: FILES_PER_PAGE,
+            ...retired ? { retired: true } : {} }, pages, valid);
+          if (!valid() || !change.canApply()) return;
+          pages = page.pages;
+          render(page.items, page.cursor !== null);
+        }
+        failure.replaceChildren();
       } catch (error) {
         if (!ui.api.isError(error, null) || ui.api.isUnreachable(error)) throw error;
-        if (!disposed && change.canApply()) root.replaceChildren(operationError("Ori did not read the files.", error));
+        if (!valid() || !change.canApply()) return;
+        bulk.loading(true);
+        failure.replaceChildren(operationError("Ori did not read the files.", error),
+          button("Retry", () => ui.live.refreshPanel(list), "btn small"));
       }
     },
     dispose() {
       disposed = true;
+      bulk.dispose();
     },
   };
+  return list;
 }
 
 /** The head of a file dialog: the path row above the file name. The loading frame builds the same head, so Close stays put. */
@@ -364,7 +430,8 @@ export async function openArtifactDialog(ui, host, ref) {
     revisions.open = body.querySelector("details")?.open === true;
     revisions.addEventListener("toggle", updateZone);
     const previous = file.sha256 && current?.file.sha256 === file.sha256 ? body.querySelector(".file-preview") : null;
-    body.replaceChildren(facts, source, revisions, refreshError, moreError, el("p", { class: "file-read-only muted" }, READ_ONLY));
+    body.replaceChildren(facts, source, revisions, refreshError, moreError,
+      el("p", { class: "file-read-only muted" }, "Files are read-only here. Agents store and link files over MCP or the CLI."));
     if (file.source === "stored" && (TEXT.test(file.name) || MARKDOWN.test(file.name))) {
       const box = previous ?? el("div", { class: "file-preview" }, "Loading preview…");
       revisions.before(box);

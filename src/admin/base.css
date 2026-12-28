@@ -1,5 +1,6 @@
 *,*::before,*::after{box-sizing:border-box}
-html{height:100%;scroll-padding-top:var(--top)}
+html{height:100%;--list-top:calc(var(--top) + var(--bulk-height,0px));scroll-padding-top:var(--list-top);scroll-padding-bottom:0px}
+@media(max-width:520px){html{--list-top:var(--top);scroll-padding-bottom:var(--bulk-height,0px)}}
 body{min-height:100%;margin:0;background:var(--canvas);color:var(--ink);font:var(--w-regular) var(--text-base)/1.45 var(--ui);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 input,select,textarea{font:inherit;color:inherit}
 input::placeholder,textarea::placeholder{color:var(--faint);opacity:1}

@@ -101,7 +101,7 @@ export function mountTasks(ui, root, route) {
   }, LOAD_MORE);
   const note = el("span", {});
   const panel = el("div", { class: "workspace-tasks-panel" },
-    controls.toolbar,
+    controls.toolbar, controls.bulk.bar,
     treeErrors,
     el("div", { class: "panel" }, groups, paging.failure, footer));
   workspacePage(ui, root, TASKS, VIEW_TITLES.tasks, el("span", {}, "Hierarchical task ledger across all readable projects"),
@@ -148,6 +148,7 @@ export function mountTasks(ui, root, route) {
         else collapsed.add(project);
         ui.storage.write(COLLAPSED_KEY, [...collapsed]);
         showGroup(button, name, tree, !tree.hidden);
+        controls.bulk.sync();
       },
     });
     return button;
@@ -229,6 +230,7 @@ export function mountTasks(ui, root, route) {
           project, expanded, selection: selection && selection.project === project ? selection.id : null,
           returningToTree: returningToTree && !collapsedGroups.has(project),
           phone: phoneTags(win).matches,
+          bulk: controls.bulk,
           tagFilterOpen: controls.tagFilterOpen,
           onTagClick: controls.onTagClick,
           onActivate: (row, action) => onActivate(project, expanded, row, action),

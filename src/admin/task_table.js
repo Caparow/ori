@@ -18,12 +18,12 @@ function navigate(titles, current, key) {
   }
 }
 
-function tableRow(ui, row, above, { workspace, tags }) {
+function tableRow(ui, row, above, { workspace, tags, bulk }) {
   const name = workspace ? ui.projects.name(row.project) : null;
   const { title, dot, link } = taskButtons(ui.vocabulary, row, above, name, FOCUS + taskKey(row),
     { class: "task-table-open" }, { class: "task-table-parent" });
   const task = el("td", { class: "task-table-main" },
-    el("div", { class: "task-table-meta" }, el("span", { class: "id" }, row.id), dot, ui.vocabulary.kinds[row.type]),
+    el("div", { class: "task-table-meta" }, bulk.check(row), el("span", { class: "id" }, row.id), dot, ui.vocabulary.kinds[row.type]),
     title, link);
   const cell = (label, value) => el("td", {}, el("span", { class: "task-table-label" }, label), value);
   const article = el("tr", { "data-task-id": row.id, "data-project": row.project },
@@ -67,7 +67,7 @@ export function createTaskTable(ui, root, options) {
     const style = win.getComputedStyle(target);
     const inset = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
     const start = parseFloat(win.getComputedStyle(doc.documentElement).scrollPaddingTop) + (row ? head.offsetHeight : 0) + inset;
-    const end = doc.documentElement.clientHeight - inset;
+    const end = doc.documentElement.clientHeight - inset - parseFloat(win.getComputedStyle(doc.documentElement).scrollPaddingBottom);
     const control = target.getBoundingClientRect();
     if (control.top >= start && control.bottom <= end) return;
     const box = row && row.offsetHeight <= end - start ? row.getBoundingClientRect() : control;
@@ -139,6 +139,7 @@ export function createTaskTable(ui, root, options) {
     footer.hidden = !more;
     footer.replaceChildren(...(more ? [load] : []));
     items.render(entries, selection, more, previous);
+    options.bulk.sync();
   }
 
   function reset() {

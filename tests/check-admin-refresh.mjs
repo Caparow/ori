@@ -560,6 +560,41 @@ async function sentTaskInput(operation, fields) {
 
 const reviewFields = { lens: "design", verdict: "pass", revision_reviewed: "rev-a" };
 const task = "BCN-T-1";
+test("Cleanup requests retain target owners, signed revisions, modes, status and nullable changes", async () => {
+  const revision = "9223372036854775807";
+  const items = [{ task, if_revision: revision }];
+  const targets = [{ task, ifRevision: revision }];
+  const patch = await sentTaskInput("task_update_bulk", { items, status: "closed", disposition: "rejected", reason: "Out of scope",
+    add_tags: ["new"], remove_tags: ["old"], assignee: "Pat" });
+  assert.deepEqual(patch.items, targets);
+  assert.deepEqual([patch.status, patch.disposition, patch.reason, patch.addTags, patch.removeTags, patch.assignee],
+    ["closed", "rejected", "Out of scope", ["new"], ["old"], { value: "Pat" }]);
+  const clear = await sentTaskInput("task_update_bulk", { items, assignee: null });
+  assert.deepEqual(clear.assignee, { value: null });
+  assert.deepEqual([clear.status, clear.disposition, clear.reason], [null, null, null]);
+  assert.equal((await sentTaskInput("task_update_bulk", { items, status: "paused" })).assignee, null);
+  const preview = await sentTaskInput("task_delete", { items, dry_run: true, recursive: true });
+  assert.deepEqual([preview.items, preview.dryRun, preview.recursive, preview.requestKey, preview.snapshot],
+    [targets, true, true, null, null]);
+  const files = [{ name: "a", if_revision: 1 }, { name: "a", task, if_revision: revision }];
+  const owners = [{ name: "a", task: null, ifRevision: "1" }, { name: "a", task, ifRevision: revision }];
+  const rename = await sentTaskInput("artifact_update", { items: files.map(item => ({ ...item, new_name: "b" })) });
+  assert.deepEqual(rename.items, owners.map(item => ({ ...item, newName: "b" })));
+  const prune = await sentTaskInput("artifact_delete", { items: files, dry_run: false, keep_current: true,
+    snapshot: "preview", request_key: "approved" });
+  assert.deepEqual([prune.items, prune.dryRun, prune.keepCurrent, prune.requestKey, prune.snapshot],
+    [owners, false, true, "approved", "preview"]);
+  assert.equal((await sentTaskInput("artifact_list", { retired: true })).retired, true);
+});
+
+test("Offline gating blocks all four cleanup operations before dispatch", async () => {
+  const api = createApi(() => assert.fail("Offline request"));
+  api.blockWrites(true);
+  for (const operation of ["task_update_bulk", "task_delete", "artifact_update", "artifact_delete"]) {
+    await assert.rejects(api.call(operation, {}), api.isUnreachable);
+  }
+});
+
 for (const mode of ["omitted", "set", "cleared"]) {
   test("task_update encodes " + mode + " review fields", async () => {
     const fields = mode === "set" ? reviewFields : mode === "cleared"

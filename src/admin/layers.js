@@ -6,6 +6,7 @@ import { FORM_KINDS, openForm } from "/admin/forms.js";
 import { fileDialogFrame, fileLoadingHead, openArtifactDialog } from "/admin/files.js";
 import { openSearch } from "/admin/search.js";
 import { openCommands } from "/admin/commands.js";
+import { openBulkDialog } from "/admin/bulk.js";
 
 const FORM_KEY = "form:";
 const SEARCH_KEY = "search";
@@ -46,6 +47,9 @@ export function createLayers(host, ui, routes, { enqueue, commands, closeSheet, 
     if (route.form !== null) items.push({ key: FORM_KEY + route.form, kind: "form", ref: null });
     else if (route.search !== null) items.push({ key: SEARCH_KEY, kind: "search", ref: null });
     else if (route.tool) items.push({ key: route.tool, kind: "tool", ref: null });
+    // Bulk actions live only in this document, never in a URL or a history entry.
+    const last = stack.at(-1);
+    if (last?.kind === "bulk" && last.route === route) items.push(last);
     return items;
   }
 
@@ -92,6 +96,12 @@ export function createLayers(host, ui, routes, { enqueue, commands, closeSheet, 
   }
 
   const dialogs = {
+    openBulk(context) {
+      if (writesBlocked() || stack.at(-1)?.kind === "bulk" || routes.pending()) return;
+      const layer = { key: "bulk", kind: "bulk", route: ui.router.route(), handle: host.open(), stale: new Set() };
+      stack.push(layer);
+      layer.object = openBulkDialog(ui, layer.handle, context);
+    },
     openTask(ref, tab) {
       const kind = ref.type === "decision" ? "decision" : "task";
       const dialog = Object.freeze({ kind, project: ref.project, id: ref.id, tab: tab ?? TASK_TABS[0] });
@@ -130,6 +140,7 @@ export function createLayers(host, ui, routes, { enqueue, commands, closeSheet, 
       if (pending) return pending;
       const route = ui.router.route();
       if (stack.length === 0) return true;
+      if (dismissBulk()) return true;
       const root = stack.at(-1).handle.root();
       if (root !== null && !drafts.confirmDiscard(root)) return false;
       if (routes.entry().pushed) return returnToOpener();
@@ -145,6 +156,12 @@ export function createLayers(host, ui, routes, { enqueue, commands, closeSheet, 
       return true;
     },
   };
+
+  function dismissBulk() {
+    if (stack.at(-1)?.kind !== "bulk") return false;
+    discardTop(true);
+    return true;
+  }
 
   // Modal layers: after every render the host's stack equals the route's chain.
   function syncLayers(route) {
@@ -272,7 +289,7 @@ export function createLayers(host, ui, routes, { enqueue, commands, closeSheet, 
   }
 
   return {
-    dialogs, syncLayers, confirmLayers, openLayer,
+    dialogs, syncLayers, confirmLayers, openLayer, dismissBulk,
     roots: () => stack.map((layer) => layer.handle.root()).filter((root) => root !== null),
     acceptsKeys() {
       const layer = stack.at(-1);
@@ -308,7 +325,7 @@ export function createLayerRefresh(stack, drafts, enqueue) {
   async function refresh(part, projects, overview, { canRefresh, refreshOwner, refreshPart }) {
     for (const layer of [...stack]) {
       if (!stack.includes(layer)) continue;
-      if (layer.kind === "form" || layer.kind === "tool") continue;
+      if (layer.kind === "form" || layer.kind === "tool" || layer.kind === "bulk") continue;
       const scoped = layer.kind === "search" || projects.has(layer.ref.project);
       if (!scoped || !(part.fetch || part.layers.has(layer))) continue;
       const root = layer.handle.root();

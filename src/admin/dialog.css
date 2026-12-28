@@ -50,6 +50,12 @@ form.dlg-frame>.dlg-body{scroll-padding:4px}
 .task-path .path button{font:var(--text-compact) var(--mono)}
 .task-scope{font-size:var(--text-compact);margin-bottom:10px}
 .task-dialog[data-tab=timeline] .dlg-body{padding-top:0}
+.task-dialog[data-tab=files] .dlg-body{--bulk-height:0px;scroll-padding-top:var(--bulk-height)}
+.task-pin-status:not(:empty){margin-block:8px;color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:520px){
+  .task-dialog[data-tab=files] .dlg-body{scroll-padding:0 0 var(--bulk-height)}
+  #modal[data-size=bulk]{--dialog-width:100vw;--dialog-gap:0px;height:100dvh;border-radius:0}
+}
 .task-dialog[data-tab=timeline] .task-scope{padding-top:16px;margin-bottom:0}
 .task-dialog .dlg-head>:empty{display:none}
 .task-dialog select[name=status]{font-weight:var(--w-regular);width:112px;padding-inline:8px 22px}

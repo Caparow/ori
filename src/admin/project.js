@@ -156,7 +156,8 @@ export function mountProject(ui, root, route) {
           "data-write": true,
           onClick: () => ui.dialogs.openForm("new-task", Object.freeze({ project, task: null, path: null })),
         }, "Create the first task"),
-        button("Copy import command", () => copyText(root.ownerDocument.defaultView, IMPORT_COMMAND, ui.toast), "btn")),
+        button("Copy import command", () => copyText(root.ownerDocument.defaultView, IMPORT_COMMAND, ui.toast), "btn"),
+        el("a", { class: "btn", href: ui.router.href(ui.router.page("project", project, "files", {})) }, "Files")),
       el("p", { class: "faint project-note" }, "Ori keeps this ledger in ", el("span", { class: "id project-path" }, project + "/.ori/"),
         ". Git ignores it.")));
   }
@@ -178,7 +179,7 @@ export function mountProject(ui, root, route) {
     const status = await ui.api.call("project_status", { project });
     if (state.disposed || !change.canApply()) return;
     state.overview = change.overview;
-    if (projectIsEmpty(status.counts)) {
+    if (projectIsEmpty(status.counts) && state.route.tab !== "files") {
       showEmpty();
       return;
     }

@@ -36,10 +36,10 @@ from support.rpc import client, post
 ADMIN = Path(__file__).resolve().parents[1] / "src/admin"
 # Plan 3.5: /admin/portal.css concatenates these files in this order.
 CSS_ORDER = ("tokens", "base", "shell", "tree", "task_table", "swimlanes", "project", "needs", "workspace", "decision", "timeline", "dialog",
-             "forms", "files", "search")
+             "forms", "files", "selection", "bulk", "search")
 MODULES = ("app", "commands", "api", "dom", "rail", "tree", "task_items", "task_table", "swimlanes", "project", "decision", "needs", "workspace", "timeline",
            "task", "forms", "files", "search", "refresh", "paging", "read_errors", "shell", "tags", "layers",
-           "live", "router", "decision_card")
+           "live", "router", "decision_card", "selection", "bulk")
 # Plan 3.3 import graph; vocabulary is the daemon's /admin/vocabulary.js.
 IMPORTS = {
     "app": {"api", "dom", "paging", "shell", "read_errors", "router", "layers", "live", "project", "needs",
@@ -48,7 +48,9 @@ IMPORTS = {
     "api": {"../../api/browser.mjs"},
     "dom": set(),
     "rail": {"dom", "timeline"},
-    "tree": {"tags", "dom", "paging", "swimlanes", "task_table"},
+    "tree": {"tags", "dom", "paging", "swimlanes", "task_table", "selection"},
+    "selection": {"dom"},
+    "bulk": {"dom", "tags", "paging"},
     "task_items": {"dom"},
     "task_table": {"dom", "task_items"},
     "swimlanes": {"dom", "task_items"},
@@ -59,14 +61,14 @@ IMPORTS = {
     "timeline": {"dom", "paging", "read_errors"},
     "task": {"tags", "dom", "paging", "decision_card", "forms", "files", "timeline"},
     "forms": {"tags", "dom", "paging"},
-    "files": {"dom", "paging"},
+    "files": {"dom", "paging", "selection"},
     "search": {"tags", "dom", "paging"},
     "refresh": set(),
     "paging": {"dom"},
     "read_errors": {"dom"},
     "shell": {"refresh", "dom"},
     "tags": {"dom", "read_errors"},
-    "layers": {"api", "dom", "router", "task", "forms", "files", "search", "commands"},
+    "layers": {"api", "dom", "router", "task", "forms", "files", "search", "commands", "bulk"},
     "live": {"paging"},
     "router": {"task", "forms", "project", "tree", "workspace", "decision", "timeline", "search"},
     "decision_card": {"tags", "dom", "paging"},

@@ -611,13 +611,14 @@ async function empty(base, fixture) {
   await wait(() => modalRoot("[data-form=new-task]"), "Create the first task opens the new-task form");
   await closeModal();
   await evaluate("navigator.clipboard.writeText('')");
-  await press("#view .project-empty .project-actions .btn:not(.you)");
+  const copy = "#view .project-empty .project-actions button.btn:not(.you)";
+  await press(copy);
   await toastShows("Copied: " + IMPORT_COMMAND);
   assert.equal(await evaluate("navigator.clipboard.readText()"), IMPORT_COMMAND);
   // Without the permission the copy fails visibly and shows the command to copy by hand.
   const origin = new URL(base).origin;
   await cdp("Browser.setPermission", { origin, permission: { name: "clipboard-write" }, setting: "denied" });
-  await press("#view .project-empty .project-actions .btn:not(.you)");
+  await press(copy);
   await toastShows("Could not copy (");
   assert.equal(await evaluate("document.querySelector('#toasts .copy-by-hand').innerText"), IMPORT_COMMAND);
   await grantClipboard(origin);
@@ -1558,7 +1559,7 @@ async function taskToolbar(base, fixture) {
       assert.deepEqual(controls.map(c => c.label), [allTasks ? "Filter tasks in all projects" : "Filter tasks",
         "Open", "All", "Archived", "All statusesPlannedIn progressBlockedPausedClosed",
         "All typesBacklog itemDefectMilestonePull requestSubtaskTask", "Any flowClosedPausedRunningWaiting", "Tag",
-        "Top-level only", allTasks ? "Clear filters" : "Clear", "Tree", "Table", "Kanban", "Swimlanes"]);
+        "Top-level only", allTasks ? "Clear filters" : "Clear", "Select", "Tree", "Table", "Kanban", "Swimlanes"]);
       for (const control of controls) assert(control.height >= TOUCH_HEIGHT, name + " control is 40px high at " + width + js(control));
       assert(await evaluate("document.documentElement.scrollWidth<=innerWidth"), name + " has no page overflow at " + width);
     }

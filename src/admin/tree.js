@@ -4,6 +4,7 @@ import { button, childProgress, el, flowHints, flowIndicator, flowTooltip, focus
 import { listPaging, readListPages } from "/admin/paging.js";
 import { createSwimlanes, projectLanes } from "/admin/swimlanes.js";
 import { createTaskTable } from "/admin/task_table.js";
+import { createSelection, emptySelection } from "/admin/selection.js";
 
 export const PROJECT_TASK_FILTERS = Object.freeze({ prefix: "p", segment: "filter", search: "q" });
 const PAGE_LIMIT = 256;
@@ -98,7 +99,7 @@ function watchTreeTags(root) {
  * Returns the `role=group` element holding the rows; collapsed branches stay in it, hidden. The last visible row
  * carries `data-last`, which removes its separator.
  */
-export function treeRows(ui, rows, { project, expanded, selection, returningToTree, phone, tagFilterOpen, onActivate, onTagClick }) {
+export function treeRows(ui, rows, { project, expanded, selection, returningToTree, phone, tagFilterOpen, onActivate, onTagClick, bulk }) {
   const depths = new Map();
   const branches = new Map();
   const items = new Map();
@@ -108,7 +109,7 @@ export function treeRows(ui, rows, { project, expanded, selection, returningToTr
     const depth = above === undefined ? 0 : above + 1;
     depths.set(row.id, depth);
     if (above !== undefined) parents.set(row.id, row.parent);
-    items.set(row.id, rowItem(ui, row, depth, project, phone));
+    items.set(row.id, rowItem(ui, row, depth, project, phone, bulk.check(row)));
   }
   const group = el("div", {
     class: "tree-rows",
@@ -181,6 +182,7 @@ export function treeRows(ui, rows, { project, expanded, selection, returningToTr
     const selected = state.selection === null ? null : items.get(state.selection);
     if (selected !== null && selected.hidden) select(items.get(row.id), selected === group.ownerDocument.activeElement);
     mark();
+    bulk.sync();
     onActivate(row, ACTIONS.toggle);
   }
 
@@ -204,7 +206,7 @@ export function treeRows(ui, rows, { project, expanded, selection, returningToTr
   });
   group.addEventListener("keydown", (event) => {
     // Modified keys belong to the browser, for example Alt+← and Cmd+← for Back.
-    if (event.altKey || event.metaKey || event.ctrlKey || event.target.closest("a, button.task-tag")) return;
+    if (event.altKey || event.metaKey || event.ctrlKey || event.target.closest("a, button.task-tag, .bulk-check")) return;
     const item = event.target.closest("[role=treeitem]");
     if (item === null || !items.has(item.dataset.taskId)) return;
     const row = byItem.get(item);
@@ -263,7 +265,7 @@ export function treeRows(ui, rows, { project, expanded, selection, returningToTr
   return group;
 }
 
-function rowItem(ui, row, depth, project, phone) {
+function rowItem(ui, row, depth, project, phone, check) {
   const flow = taskFlow(row);
   const { marker, label } = flowIndicator(ui.vocabulary.flows, flow);
   const stateText = flowTooltip(ui.vocabulary.flows, flow, label);
@@ -279,7 +281,7 @@ function rowItem(ui, row, depth, project, phone) {
     "data-focus": ROW_FOCUS + project + "#" + row.id,
     style: { "--d": String(depth) },
   },
-  el("span", { class: "cell" }, disc,
+  check, el("span", { class: "cell" }, disc,
     el("span", { class: "rowmain" },
       el("span", { class: "row-key" }, el("span", { class: "id" }, row.id),
         el("button", { class: "flow-info", type: "button", tabindex: "-1", "aria-label": stateText }, marker)),
@@ -337,6 +339,7 @@ export function taskTreeControls(ui, root, route, config) {
     };
   }
   const query = filtersOf(route);
+  const bulk = createSelection(ui, root, ui.taskView.selection ??= emptySelection(), null);
   let pages = 1;
   let first = true;
   let disposed = false;
@@ -415,7 +418,7 @@ export function taskTreeControls(ui, root, route, config) {
       "aria-pressed": String(query.roots), onClick: () => subfilter("root", query.roots ? "" : "1") }, "Top-level only"), clear);
   const onTagClick = tag => subfilter("tag", toggleTag(query.tags, tag).join(","));
   const options = {
-    query, paging, onTagClick, tagFilterOpen: tagFilter.isOpen, workspace: scope.all === true,
+    query, paging, bulk, onTagClick, tagFilterOpen: tagFilter.isOpen, workspace: scope.all === true,
     tags: row => inlineTags(row, phoneTags(win).matches),
     activate: config.activate, render: config.render,
   };
@@ -436,6 +439,7 @@ export function taskTreeControls(ui, root, route, config) {
     table?.reset();
     if (loadedOnce) {
       config.render(mode === "tree");
+      bulk.sync();
       if (mode === "tree") {
         const selected = root.querySelector('[role="treeitem"][aria-selected="true"]');
         if (selected?.checkVisibility()) selected.focus();
@@ -447,7 +451,7 @@ export function taskTreeControls(ui, root, route, config) {
       type: "button", "data-task-view": mode, "data-focus": "task-view:" + mode,
       "aria-pressed": String(ui.taskView.mode === mode), onClick: () => switchView(mode),
     }, label)));
-  const toolbar = el("div", { class: "tree-tools" }, inputWrap.wrap, show, subfilters, picker);
+  const toolbar = el("div", { class: "tree-tools" }, inputWrap.wrap, show, subfilters, bulk.select, picker);
   function updateClear() {
     clear.hidden = !(query.filter !== DEFAULT_FILTER || query.text || query.type || query.status || query.flow || query.tags.length || query.roots);
   }
@@ -494,6 +498,7 @@ export function taskTreeControls(ui, root, route, config) {
         route = next;
         if (incoming.text === query.text && incoming.tags.join() === query.tags.join()) return true;
         Object.assign(query, incoming);
+        bulk.loading(true);
         tagFilter.sync(query.tags);
         if (input.value !== query.text) {
           input.value = query.text;
@@ -522,10 +527,12 @@ export function taskTreeControls(ui, root, route, config) {
         pages = loaded.pages;
         loadedOnce = true;
         apply(loaded, change);
+        bulk.refresh();
         if (loaded.more && loaded.cursor === null && board.isConnected()) board.announceCompletion();
       },
       dispose() {
         disposed = true;
+        bulk.dispose();
         unwatchTags();
         board.reset();
         table?.reset();
@@ -534,7 +541,7 @@ export function taskTreeControls(ui, root, route, config) {
       },
     };
   }
-  return { toolbar, query, paging, view, clearText, clearButton, clearAllFilters, chooseFilter,
+  return { toolbar, bulk, query, paging, view, clearText, clearButton, clearAllFilters, chooseFilter,
     tagFilterOpen: tagFilter.isOpen, onTagClick, board, renderFlat };
 }
 
@@ -594,7 +601,7 @@ export function mountTree(ui, root, route) {
   const contents = el("div", {}, tree);
   const foot = el("div", { class: "more-row" });
   root.replaceChildren(el("div", { class: "tree-panel", "data-component": "tree", "data-project": project },
-    controls.toolbar,
+    controls.toolbar, controls.bulk.bar,
     el("div", { class: "panel" }, contents, paging.failure, foot),
     el("div", { class: "subfilters-end" }, expandAllBtn)));
 
@@ -617,6 +624,7 @@ export function mountTree(ui, root, route) {
     }
     if (!forcedOpen(state.query)) persistExpansion();
     render(false);
+    controls.bulk.sync();
     expandAllBtn.focus({ preventScroll: true });
   }
 
@@ -705,7 +713,7 @@ export function mountTree(ui, root, route) {
   }
 
   function render(returningToTree) {
-    const focused = tree.contains(doc.activeElement) ? doc.activeElement.closest("[role=treeitem]") : null;
+    const focused = tree.contains(doc.activeElement) ? doc.activeElement : null;
     state.expanded = expandedBranches(state.rows, project, state.query, {
       remembered: state.memoryExpanded,
       overrides: forcedOpen(state.query) ? state.sessionOverrides : state.overrides,
@@ -737,6 +745,7 @@ export function mountTree(ui, root, route) {
         selection: state.selection,
         returningToTree,
         phone: phoneTags(win).matches,
+        bulk: controls.bulk,
         tagFilterOpen: controls.tagFilterOpen,
         onActivate,
         onTagClick: controls.onTagClick,
@@ -747,8 +756,7 @@ export function mountTree(ui, root, route) {
     updateExpandAllButton();
     renderFoot();
     if (focused === null) return;
-    const again = [...tree.querySelectorAll("[role=treeitem]")].find((item) => item.dataset.taskId === focused.dataset.taskId);
-    if (again !== undefined) again.focus();
+    if (!focusControl(tree, focused.dataset.focus)) tree.querySelector('[role=treeitem][tabindex="0"]')?.focus();
   }
 
   return controls.view((memory, typing) => {

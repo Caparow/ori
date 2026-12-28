@@ -1,4 +1,4 @@
-// A read-only view of the task list. Both scopes keep their existing query, selection and continuation.
+// Both scopes keep their existing query, selection and continuation.
 import { childProgress, el, severityTag, statusChip, statusOptions } from "/admin/dom.js";
 import { createTaskItems, parentRows, taskButtons, taskKey } from "/admin/task_items.js";
 
@@ -72,15 +72,16 @@ function reveal(target, scroll, bar) {
     scroll.scrollTop += movement(port.top + clearance, port.top + scroll.clientHeight, "top", "bottom", target.getBoundingClientRect(), rect());
   }
   const start = pageStart + (nested ? 0 : clearance);
-  win.scrollBy(0, movement(start, viewport.clientHeight, "top", "bottom", target.getBoundingClientRect(), rect()));
+  const end = viewport.clientHeight - parseFloat(win.getComputedStyle(viewport).scrollPaddingBottom);
+  win.scrollBy(0, movement(start, end, "top", "bottom", target.getBoundingClientRect(), rect()));
   if (nested) {
     const clip = Math.ceil(pageStart - bar.getBoundingClientRect().top);
     const bounds = rect() ?? target.getBoundingClientRect();
-    if (clip > 0 && bounds.bottom + clip <= viewport.clientHeight) win.scrollBy(0, -clip);
+    if (clip > 0 && bounds.bottom + clip <= end) win.scrollBy(0, -clip);
   }
 }
 
-function cardNode(vocabulary, row, above, lane, tags, projectName) {
+function cardNode(vocabulary, row, above, lane, tags, projectName, check) {
   const { title, dot, link } = taskButtons(vocabulary, row, above, projectName, FOCUS + taskKey(row),
     { class: "swim-card-open", "data-lane": lane }, { class: "swim-parent-btn" });
   title.firstElementChild.className = "swim-card-title";
@@ -91,7 +92,7 @@ function cardNode(vocabulary, row, above, lane, tags, projectName) {
   if (severity) severity.prepend(el("span", { class: "sr" }, "Severity: "));
   const article = el("article", { class: "swim-card", "data-task-id": row.id, "data-project": row.project },
     projectName ? el("span", { class: "swim-card-project" }, projectName) : null,
-    el("div", { class: "swim-card-top" },
+    el("div", { class: "swim-card-top" }, check,
       el("span", { class: "swim-card-id" }, el("span", { class: "id" }, row.id), dot),
       rejected ? el("span", { class: "swim-top-end" }, statusChip(vocabulary, row)) : null),
     title, link,
@@ -166,6 +167,7 @@ export function createSwimlanes(ui, root, options) {
       empty.textContent = pill ? "No " + vocabulary.status[pill].toLowerCase() + " tasks in loaded rows. Choose another status or All." : "";
     }
     cards.syncStop();
+    options.bulk.sync();
     if (cards.hasStop()) loadStatus.textContent = "";
   }
 
@@ -199,6 +201,7 @@ export function createSwimlanes(ui, root, options) {
         if (grid.hidden) folded.delete(key);
         else folded.add(key);
         sync();
+        options.bulk.sync();
       },
     });
     function sync() {
@@ -249,7 +252,7 @@ export function createSwimlanes(ui, root, options) {
               el("span", { class: "swim-col-label" }, statusName(key)), el("span", {}, column.length)));
           for (const row of column) {
             const projectName = kanban && workspace ? ui.projects.name(row.project) : null;
-            const card = cardNode(vocabulary, row, above(row), index, tags, projectName);
+            const card = cardNode(vocabulary, row, above(row), index, tags, projectName, options.bulk.check(row));
             entries.push(card);
             cell.append(card.article);
           }

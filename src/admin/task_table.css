@@ -2,7 +2,7 @@
 .task-table-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between;padding:9px 12px;color:var(--muted);font-size:var(--text-compact)}
 .task-table-sort{display:none;max-width:100%}
 .task-table{width:100%;table-layout:fixed;border-spacing:0;text-align:left;font-size:var(--text-detail)}
-.task-table thead{position:sticky;top:var(--top);z-index:2;background:var(--tree-head)}
+.task-table thead{position:sticky;top:var(--list-top);z-index:2;background:var(--tree-head)}
 .task-table :is(th,td){vertical-align:middle;text-align:left;border-top:1px solid var(--tree-sep);padding:8px;overflow-wrap:anywhere}
 .task-table th{font-weight:var(--w-semibold);font-size:var(--text-compact);padding-block:4px;color:var(--muted);border-bottom:1px solid var(--line)}
 .task-table th button{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:var(--ctrl-h-sm);font-weight:inherit}

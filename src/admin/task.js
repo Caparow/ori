@@ -195,18 +195,20 @@ function textComposer(ui, scope, kind, files) {
     placeholder: log ? "Log progress on " + scope.task : "Add a note",
     "aria-label": log ? "Log entry" : "Note" });
   const picker = el("select", { name: "artifact", class: "ctrl-select" });
+  const pinStatus = el("div", { class: "task-pin-status", role: "status" });
   const pinField = el("label", { class: "task-pin", hidden: true }, "Evidence for this entry", picker);
   const pin = button("Pin a file", () => {
-    pinField.hidden = !pinField.hidden;
-    pin.setAttribute("aria-expanded", String(!pinField.hidden));
-    if (!pinField.hidden) picker.focus();
+    if (pinField.hidden) {
+      selectPin(candidates[Number(picker.value)]);
+      append.draft.markDirty();
+      picker.focus();
+    } else selectPin(null);
   }, "btn small");
   pin.setAttribute("aria-expanded", "false");
   const append = composer(ui, log ? "task_log" : "task_note", "Ori did not add the " + (log ? "log entry." : "note."), () => {
     input.value = "";
     input.classList.remove("multiline");
-    pinField.hidden = true;
-    pin.setAttribute("aria-expanded", "false");
+    selectPin(null);
     ui.toast(toast);
   });
   const submit = el("button", { type: "submit", class: "btn you", "data-write": true }, log ? "Append" : "Add note");
@@ -217,26 +219,56 @@ function textComposer(ui, scope, kind, files) {
   });
   input.addEventListener("input", () => input.classList.toggle("multiline", input.value.includes("\n")));
   append.form.append(el("div", { class: "task-composer" }, input, submit));
-  if (log) append.form.append(pin, pinField);
-  let candidates;
+  if (log) append.form.append(pin, pinField, pinStatus);
+  let candidates = [];
+  let selected = null;
+  let checking = 0;
+  picker.addEventListener("change", () => selectPin(candidates[Number(picker.value)]));
+
+  function selectPin(file) {
+    selected = file;
+    pinField.hidden = !selected;
+    pin.textContent = selected ? "Remove pin" : "Pin a file";
+    pin.setAttribute("aria-expanded", String(Boolean(selected)));
+    setFiles(candidates);
+  }
+  async function verifyPin(file, request) {
+    const label = file.task_id + " · " + file.name + " · r" + file.revision;
+    pinStatus.textContent = "Checking " + label + "…";
+    submit.disabled = true;
+    try {
+      await ui.api.call("artifact_show", { project: scope.project, task: file.task_id, name: file.name, revision: file.revision });
+      if (checking !== request) return;
+      pinStatus.textContent = "Keeping " + label + ". Choose a current file to replace this pin.";
+      submit.disabled = false;
+    } catch (error) {
+      if (!ui.api.isError(error, null)) throw error;
+      if (checking !== request) return;
+      pinStatus.replaceChildren(label + " is unavailable. Remove the pin or choose another file. ",
+        button("Retry", () => verifyPin(file, ++checking), "btn small"));
+    }
+  }
   function setFiles(items) {
-    const selected = candidates?.[Number(picker.value)];
+    if (!log) return;
+    checking += 1;
     candidates = items;
+    const index = selected ? items.findIndex(item => item.name === selected.name &&
+      item.task_id === selected.task_id && item.revision === selected.revision) : 0;
     picker.replaceChildren(...items.map((item, i) => el("option", { value: i }, item.name +
       (items.filter((file) => file.name === item.name).length > 1 ? " · " + item.task_id : ""))));
-    const index = selected === undefined ? 0 :
-      items.findIndex((item) => item.name === selected.name && item.task_id === selected.task_id && item.revision === selected.revision);
-    picker.value = String(index);
-    pin.disabled = !items.length;
-    pin.title = items.length ? "" : "No files in this branch to pin";
+    picker.selectedIndex = index;
+    pin.disabled = !items.length && !selected;
+    pin.title = pin.disabled ? "No files in this branch to pin" : "";
+    pinStatus.replaceChildren();
+    submit.disabled = false;
+    if (index < 0) verifyPin(selected, checking);
   }
   setFiles(files);
   append.connect(submit, () => {
     const text = input.value.trim();
     if (!text) return null;
-    const file = pinField.hidden ? undefined : candidates[Number(picker.value)];
-    return { ...scope, text, ...(file === undefined ? {} :
-      { artifact: file.name, artifact_owner: file.task_id, artifact_revision: file.revision }) };
+    return { ...scope, text, ...selected ?
+      { artifact: selected.name, artifact_owner: selected.task_id, artifact_revision: selected.revision } : {} };
   });
   return { ...append, setFiles };
 }
@@ -799,7 +831,7 @@ export async function openTaskDialog(ui, host, ref, isActive) {
       return { el: log, activity: entries, paint() {
         if (snapshot.readOnly && writer.form.isConnected && !ui.drafts.dirty(writer.form)) writer.form.remove();
         if (!snapshot.readOnly && !writer.form.isConnected) entries.root.before(writer.form);
-        if (!ui.drafts.dirty(writer.form)) writer.setFiles(snapshot.files);
+        writer.setFiles(snapshot.files);
       }, refresh() {}, dispose() {} };
     }
     if (key === TIMELINE) {
@@ -934,6 +966,15 @@ export async function openTaskDialog(ui, host, ref, isActive) {
       await active.refresh(change);
     },
     async defer(reload) {
+      // The drawer may be holding an unsent Log entry while Files changes independently of the task revision.
+      if (selected === FILES_TAB || mounted(LOG)) {
+        const files = await readPages(ui.api, "artifact_list", scope);
+        if (!root.isConnected || !ui.drafts.dirty(root)) return;
+        snapshot.files = files;
+        paintTabs();
+        if (selected === FILES_TAB) ui.live.refreshPanel(active);
+        else if (selected === LOG) active.paint();
+      }
       const { events: [latest] } = await ui.api.call(TASK_HISTORY, { ...scope, limit: 1 });
       if (!root.isConnected || !ui.drafts.dirty(root) || latest === undefined || latest.revision <= snapshot.task.revision) return;
       if (deferred.firstElementChild === null) {
