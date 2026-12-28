@@ -1506,6 +1506,62 @@ mod file_rows {
         app
     }
 
+    fn check_selection(make_app: fn() -> App) {
+        use theme::Role;
+        for theme in THEMES {
+            let palette = theme.palette();
+            let mut fill = ratatui::buffer::Cell::default();
+            fill.set_style(
+                palette
+                    .style(Role::Selection)
+                    .patch(palette.style(Role::SelectionText)),
+            );
+            let mut app = make_app();
+            let inspector = app.inspector.is_some();
+            for (selected, key) in [(0, KeyCode::Home), (1, KeyCode::Down), (0, KeyCode::Up)] {
+                press(&mut app, key);
+                let (buffer, hits) = render_buffer_with_theme(&mut app, 80, 24, now(), theme);
+                let mut records = 0;
+                for (rect, hit) in hits {
+                    let index = match hit {
+                        Hit::Open(i) if !inspector => i,
+                        Hit::InspectorIndex(i) if inspector => i,
+                        _ => continue,
+                    };
+                    records += 1;
+                    let hint = inspector && index == 0 && selected == 0;
+                    assert_eq!(rect.height, 2 + u16::from(hint));
+                    for y in rect.top()..rect.bottom() {
+                        let marked = index == selected && y < rect.top() + 2;
+                        assert_eq!(
+                            buffer[(rect.x, y)].symbol() == theme::SELECTION_BAR,
+                            marked,
+                            "{theme:?} row {y}"
+                        );
+                        for x in rect.left() + 1..rect.right() {
+                            assert_eq!(
+                                buffer[(x, y)].style() == fill.style(),
+                                marked,
+                                "{theme:?} cell {x},{y}"
+                            );
+                        }
+                    }
+                }
+                assert_eq!(records, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn project_file_selection_covers_both_lines() {
+        check_selection(project_files);
+    }
+
+    #[test]
+    fn inspector_file_selection_excludes_the_save_hint() {
+        check_selection(inspector_files);
+    }
+
     fn check(mut app: App, width: u16, height: u16) {
         let screen = render_at(&mut app, width, height, now()).0;
         let lines: Vec<&str> = screen.lines().collect();

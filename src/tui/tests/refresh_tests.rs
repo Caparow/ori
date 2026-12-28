@@ -4931,6 +4931,30 @@ fn bracket_preserves_inspector_scroll_on_replay() {
 }
 
 #[test]
+fn bracket_replay_keeps_the_visible_log_body_when_the_heading_is_above_the_viewport() {
+    let mut app = log_tab_burst();
+    let mut entries = burst_events(15);
+    entries[0]["text"] = json!("one\ntwo\nthree");
+    let page = json!({"record":burst_task(15),"page":{"items":entries,"next_cursor":"next"}});
+    respond(&mut app, page.clone());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::PageDown);
+    let before = render(&mut app, 120, 24).0;
+    assert!(
+        before.contains("▌tl 13") && before.matches('▌').count() == 1,
+        "{before}"
+    );
+    let scroll = app.inspector.as_ref().unwrap().scroll;
+    press(&mut app, KeyCode::Char(']'));
+    stale_page(&mut app);
+    respond(&mut app, page);
+    respond(&mut app, json!({"items":[page_row(100)]}));
+    let after = render(&mut app, 120, 24).0;
+    assert_eq!(app.inspector.as_ref().unwrap().scroll, scroll, "{after}");
+}
+
+#[test]
 fn last_bracket_page_draws_task_in_load_more_slot() {
     let mut app = ready();
     let ids = (0..130).map(|n| format!("T{n}")).collect::<Vec<_>>();

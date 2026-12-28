@@ -590,9 +590,11 @@ def check_selection(view, bars, grid, where):
         assert bars == expected, (where, bars)
         focus_bars = int(view == "decision-written")
         assert sum(glyph == SELECTION_BAR for row in grid for glyph, _ in row) == bars + focus_bars, where
-    if view in T4_LISTS:
-        assert bars == sum(glyph == SELECTION_BAR for row in grid for glyph, _ in row) == 1, where
-    if view.startswith("task"):
+    two_lines = view in ("project-files", "task-files", "task-log-populated")
+    if view in T4_LISTS or two_lines:
+        expected = 2 if two_lines else 1
+        assert bars == sum(glyph == SELECTION_BAR for row in grid for glyph, _ in row) == expected, where
+    elif view.startswith("task"):
         assert bars <= 1, f"{where}: more than one selected row"
     if view in INPUT_VIEWS:
         assert not bars, f"{where}: focused field received the selection fill"

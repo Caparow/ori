@@ -65,6 +65,7 @@ struct Row {
     parts: Vec<Part>,
     section: Option<String>,
     index: Option<usize>,
+    selection_limit: Option<u16>,
     wrap: bool,
     indent: u16,
     chip: Vec<Span<'static>>,
@@ -81,6 +82,7 @@ impl Row {
             parts,
             section: None,
             index: None,
+            selection_limit: Some(1),
             wrap: true,
             indent: 0,
             chip: Vec::new(),
@@ -1141,6 +1143,7 @@ fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Ve
         };
         rows.push(Row {
             index: Some(index),
+            selection_limit: Some(FILE_ROW_HEIGHT),
             wrap: false,
             indent: 2,
             ..Row::parts(vec![
@@ -1170,7 +1173,7 @@ fn file_rows(files: &[Value], selected: usize, width: u16, now: Timestamp) -> Ve
     rows
 }
 
-pub(super) const PROJECT_FILE_ROWS: u16 = 2;
+pub(super) const FILE_ROW_HEIGHT: u16 = 2;
 
 pub(super) fn project_files(
     frame: &mut Frame,
@@ -1185,7 +1188,7 @@ pub(super) fn project_files(
         if index == app.rows.len() {
             1
         } else {
-            PROJECT_FILE_ROWS
+            FILE_ROW_HEIGHT
         }
     };
     for (index, y) in widgets::paged_window(frame, app, area, height, p) {
@@ -1194,7 +1197,7 @@ pub(super) fn project_files(
             continue;
         };
         let cell = Rect {
-            height: PROJECT_FILE_ROWS.min(area.height - y),
+            height: FILE_ROW_HEIGHT.min(area.height - y),
             ..row_within(area, y)
         };
         let inner = usize::from(cell.width).saturating_sub(4);
@@ -1255,7 +1258,7 @@ pub(super) fn project_files(
                 p.style(Role::Muted),
             );
         }
-        p.select(frame.buffer_mut(), first, index == app.loc.index);
+        p.select(frame.buffer_mut(), cell, index == app.loc.index);
         output.placement.row(index, cell);
         output.targets.push((cell, Hit::Open(index)));
     }
@@ -1377,18 +1380,22 @@ fn log(
         let instant = event["recorded_at"]
             .as_str()
             .unwrap_or(text(&event["recorded_date"]));
-        rows.push(Row {
-            index: Some(index),
-            ..Row::heading(format!(
+        let mut parts = vec![
+            bold(format!(
                 "{}  {}",
                 time.clock(instant),
                 author_label(crate::tui::app::event_author(event))
-            ))
-        });
-        rows.push(Row::plain(text(&event["text"])));
+            )),
+            part(format!("\n{}", text(&event["text"])), Role::Text),
+        ];
         if let Some(name) = event["artifact"]["name"].as_str() {
-            rows.push(Row::muted(format!("Pinned file  {name}")));
+            parts.push(part(format!("\nPinned file  {name}"), Role::Muted));
         }
+        rows.push(Row {
+            index: Some(index),
+            selection_limit: None,
+            ..Row::parts(parts)
+        });
     }
     if rows.is_empty() {
         rows.push(Row::muted("No log entries yet."));
@@ -1451,7 +1458,7 @@ impl Column<'_> {
         top: usize,
         selected: Option<usize>,
     ) {
-        for row in rows {
+        for (source, row) in self.rows.iter().zip(rows) {
             let first = row.start.max(top);
             let last = (row.start + row.height).min(top + usize::from(self.area.height));
             if first >= last {
@@ -1475,16 +1482,18 @@ impl Column<'_> {
             }
             frame.render_widget(row.paragraph.scroll(((first - row.start) as u16, 0)), text);
             if let Some(index) = row.index {
-                let rect = Rect::new(text.x - 1, text.y, text.width + 1, 1);
+                let rect = Rect::new(text.x - 1, text.y, text.width + 1, text.height);
+                let end = source
+                    .selection_limit
+                    .map_or(last, |limit| last.min(row.start + usize::from(limit)));
                 p.select(
                     frame.buffer_mut(),
-                    rect,
-                    Some(index) == selected && first == row.start,
+                    Rect {
+                        height: end.saturating_sub(first) as u16,
+                        ..rect
+                    },
+                    Some(index) == selected,
                 );
-                let rect = Rect {
-                    height: text.height,
-                    ..rect
-                };
                 output.placement.row(index, rect);
                 if selected == Some(index) {
                     output.placement.selected = Some(rect);
@@ -1510,13 +1519,31 @@ fn draw_scrolling(
     let selected = Some(task.index);
     let mut scroll = task.scroll;
     let mut anchor = task.anchor;
+    if task.tab == TaskTab::Log {
+        let height = usize::from(columns[0].area.height);
+        if let Some(row) = layouts[0]
+            .iter()
+            .find(|row| row.index == selected && row.height > height)
+        {
+            let first = row.start.min(u16::MAX as usize) as u16;
+            let last = (row.start + row.height - height).min(u16::MAX as usize) as u16;
+            if reveal {
+                scroll = scroll.clamp(first, last);
+            }
+            output.outcome.log_scroll = Some(first..=last);
+        }
+    }
     let max_scroll = scroll_columns(
         columns,
         &layouts,
         &mut scroll,
         &mut anchor,
-        selected.filter(|_| reveal),
-        |_| 1 + usize::from(task.tab == TaskTab::Work),
+        selected.filter(|_| reveal && output.outcome.log_scroll.is_none()),
+        |row, restored_visible| match task.tab {
+            TaskTab::Log => (!restored_visible).then_some(row.height),
+            TaskTab::Work => Some(2),
+            _ => Some(1),
+        },
     );
     output.outcome.task_scroll = Some((scroll, anchor));
     let top = usize::from(scroll);
@@ -1551,7 +1578,7 @@ fn scroll_columns(
     scroll: &mut u16,
     anchor: &mut ColumnAnchor,
     selected: Option<usize>,
-    reveal_height: impl Fn(&LaidOutRow) -> usize,
+    reveal_height: impl Fn(&LaidOutRow, bool) -> Option<usize>,
 ) -> usize {
     let column_max = |column: &Column<'_>, rows: &[LaidOutRow]| {
         rows.last().map_or(0, |row| {
@@ -1587,15 +1614,19 @@ fn scroll_columns(
             .skip(position + 1)
             .find(|(_, r)| r.index.is_some())
             .filter(|(i, _)| column.rows[*i].continuation);
+        let restored_visible =
+            restored.is_some() && row.start < top + height && row.start + row.height > top;
         let visible = continuation
             .map(|(_, next)| next.start + next.height - row.start)
             .filter(|&need| restored.is_none() && need <= height)
-            .unwrap_or_else(|| reveal_height(row));
-        let limit = column_max(column, rows);
-        top = top
-            .min(row.start)
-            .min(limit)
-            .max((row.start + visible).saturating_sub(height).min(limit));
+            .or_else(|| reveal_height(row, restored_visible));
+        if let Some(visible) = visible {
+            let limit = column_max(column, rows);
+            top = top
+                .min(row.start)
+                .min(limit)
+                .max((row.start + visible).saturating_sub(height).min(limit));
+        }
     }
     let first = layouts
         .iter()
@@ -1990,7 +2021,7 @@ fn draw_file(
         &mut scroll,
         &mut anchor,
         selected,
-        |row| row.height,
+        |row, _| Some(row.height),
     );
     output.outcome.file_scroll = Some((scroll, anchor));
     let mut targets = Output::default();

@@ -1254,7 +1254,7 @@ fn task_files_save_the_opened_revision_and_gate_the_digest() {
                 .iter()
                 .filter(|cell| cell.symbol() == theme::SELECTION_BAR)
                 .count();
-            assert_eq!(bars, 1, "{width}x{height}");
+            assert_eq!(bars, 2, "{width}x{height}");
             for (rect, hit) in hits {
                 if matches!(hit, Hit::Inspector(_) | Hit::InspectorIndex(_)) {
                     assert!(
@@ -3548,6 +3548,161 @@ fn tag_filter_label_and_search_facet_keep_one_colour() {
     press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Char(' '));
     uniform(&mut app, "Tag: #api");
+}
+
+#[test]
+fn log_selection_covers_the_wrapped_body_and_pin_only_for_the_active_entry() {
+    let (mut app, _) = selected_inspector(None);
+    let task = app.inspector.as_mut().unwrap();
+    task.tab = app::TaskTab::Log;
+    task.questions = vec![
+        json!({"event_id":"E1","type":"log","task_id":"T1","text":"Checked ".repeat(16),
+            "recorded_at":"1970-01-01T00:00:00Z","author":{"kind":"owner"},"artifact":{"name":"report.txt"}}),
+        json!({"event_id":"E2","type":"log","task_id":"T1","text":"Approved",
+            "recorded_at":"1970-01-01T00:01:00Z","author":{"kind":"owner"}}),
+    ];
+    for selected in [0, 1] {
+        let (screen, hits) = render(&mut app, 80, 24);
+        let lines: Vec<_> = screen.lines().collect();
+        let start = |i| {
+            hits.iter()
+                .find_map(|(r, hit)| {
+                    matches!(hit, Hit::InspectorIndex(j) if i == *j).then_some(usize::from(r.y))
+                })
+                .unwrap()
+        };
+        let first = start(0);
+        let second = start(1);
+        assert!(lines[first + 2].contains("Checked"), "{screen}");
+        assert!(
+            lines[second - 2].contains("Pinned file  report.txt"),
+            "{screen}"
+        );
+        assert!(lines[second + 1].contains("Approved"), "{screen}");
+        let marked = if selected == 0 {
+            first..second - 1
+        } else {
+            second..second + 2
+        };
+        for (y, line) in lines.iter().enumerate() {
+            assert_eq!(
+                line.contains(theme::SELECTION_BAR),
+                marked.contains(&y),
+                "row {y}\n{screen}"
+            );
+        }
+        if selected == 0 {
+            press(&mut app, KeyCode::Down);
+        } else {
+            for y in [first + 1, second - 2] {
+                let cell = Rect::new(4, y as u16, 1, 1);
+                mouse(
+                    &mut app,
+                    &hits,
+                    cell,
+                    MouseEventKind::Down(MouseButton::Left),
+                );
+                let task = app.inspector.as_ref().unwrap();
+                assert_eq!((task.tab, task.index), (app::TaskTab::Log, 0));
+                assert!(task.event_detail.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn tall_log_scrolls_before_moving_to_the_next_or_previous_record() {
+    let body = (0..36).map(|i| format!("Panel {i:02}")).collect::<Vec<_>>();
+    for more in [false, true] {
+        let (mut app, _) = selected_inspector(None);
+        let task = app.inspector.as_mut().unwrap();
+        task.tab = app::TaskTab::Log;
+        task.questions = vec![
+            json!({"event_id":"E1","type":"log","text":"Lead record"}),
+            json!({"event_id":"E2","type":"log","text":body.join("\n"),
+                "recorded_at":"1970-01-01T00:01:00Z","author":{"kind":"owner"},"artifact":{"name":"report.txt"}}),
+        ];
+        if more {
+            task.next = json!("next");
+        } else {
+            task.questions
+                .push(json!({"event_id":"E3","type":"log","text":"Tail record"}));
+        }
+        render(&mut app, 80, 24);
+        for (key, target) in [(KeyCode::Down, 2), (KeyCode::Up, 0)] {
+            press(&mut app, key);
+            let mut screen = render(&mut app, 80, 24).0;
+            let heading = "▌00:01  You";
+            let pin = "▌Pinned file  report.txt";
+            let (start, end) = if key == KeyCode::Down {
+                (heading, pin)
+            } else {
+                (pin, heading)
+            };
+            assert!(screen.contains(start) && !screen.contains(end), "{screen}");
+            let mut seen = vec![false; body.len()];
+            for _ in 0..body.len() + 2 {
+                for (i, line) in body.iter().enumerate() {
+                    seen[i] |= screen.contains(&format!("▌{line}"));
+                }
+                if screen.contains(end) {
+                    break;
+                }
+                let before = app.inspector.as_ref().unwrap().scroll;
+                press(&mut app, key);
+                screen = render(&mut app, 80, 24).0;
+                let task = app.inspector.as_ref().unwrap();
+                assert_eq!(task.index, 1, "{key:?}\n{screen}");
+                assert_eq!(task.scroll.abs_diff(before), 1, "{key:?}\n{screen}");
+            }
+            assert!(screen.contains(end) && seen.iter().all(|v| *v), "{screen}");
+            press(&mut app, key);
+            let screen = render(&mut app, 80, 24).0;
+            assert_eq!(app.inspector.as_ref().unwrap().index, target, "{screen}");
+            assert!(app.requests.is_empty());
+        }
+        for (key, index) in [
+            (KeyCode::Down, 1),
+            (KeyCode::PageDown, 1),
+            (KeyCode::PageUp, 1),
+            (KeyCode::End, 2),
+            (KeyCode::Home, 0),
+        ] {
+            let before = app.inspector.as_ref().unwrap().scroll;
+            press(&mut app, key);
+            let screen = render(&mut app, 80, 24).0;
+            let task = app.inspector.as_ref().unwrap();
+            assert_eq!(task.index, index, "{key:?}\n{screen}");
+            if matches!(key, KeyCode::PageDown | KeyCode::PageUp) {
+                assert_eq!(task.scroll.abs_diff(before), 10, "{key:?}\n{screen}");
+            }
+            assert!(app.requests.is_empty());
+        }
+    }
+}
+
+#[test]
+fn log_selection_follows_the_visible_body_after_scrolling_past_the_heading() {
+    let (mut app, _) = selected_inspector(None);
+    let task = app.inspector.as_mut().unwrap();
+    task.tab = app::TaskTab::Log;
+    task.questions = vec![
+        json!({"event_id":"E1","type":"log","task_id":"T1","text":"Checked\n".repeat(25),
+        "recorded_at":"1970-01-01T00:00:00Z","author":{"kind":"owner"}}),
+    ];
+    render(&mut app, 80, 24);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    let (screen, _) = render(&mut app, 80, 24);
+    assert!(
+        !screen.contains("00:00  You") && screen.contains("Checked"),
+        "{screen}"
+    );
+    assert_eq!(
+        screen.matches("▌Checked").count(),
+        screen.matches("Checked").count(),
+        "{screen}"
+    );
 }
 
 #[test]

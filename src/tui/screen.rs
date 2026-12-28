@@ -234,6 +234,7 @@ pub(in crate::tui) fn draw(
         // Keep the backdrop's scroll clamps and motion, but discard its list placement.
         output.outcome.animated = backdrop.outcome.animated;
         output.outcome.task_scroll = backdrop.outcome.task_scroll;
+        output.outcome.log_scroll = backdrop.outcome.log_scroll;
         output.outcome.file_scroll = backdrop.outcome.file_scroll;
         output.outcome.detail_scroll = backdrop.outcome.detail_scroll;
         output.outcome.scroll = backdrop.outcome.scroll;
@@ -631,7 +632,7 @@ impl BrowseLayout {
                 View::Workspace | View::Inbox(_) => overview::minimum_rows(app),
                 View::Tree(_) => tree::MIN_ROWS,
                 View::AllTasks(_) => 1 + tree::GROUP_MIN_ROWS,
-                View::ProjectFiles => task::PROJECT_FILE_ROWS,
+                View::ProjectFiles => task::FILE_ROW_HEIGHT,
                 View::Timeline => timeline::minimum_rows(app, self.restarted),
                 View::Projects(_) | View::AllFlows(_) => workspace::LIST_MIN_ROWS,
                 _ => 0,

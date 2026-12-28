@@ -99,6 +99,7 @@ pub(in crate::tui) struct Inspector {
     pub(super) requested: Option<SectionPage>,
     pub index: usize,
     pub scroll: u16,
+    pub(super) log_scroll: Option<std::ops::RangeInclusive<u16>>,
     pub reveal: bool,
     pub loaded: bool,
     pub error: String,
@@ -280,6 +281,7 @@ impl Inspector {
     }
 
     fn restore_position(&mut self, selected: Option<Value>, first: Option<Value>, follow: bool) {
+        self.log_scroll = None;
         let index = first
             .filter(|_| !follow)
             .and_then(|key| self.actions().position(|action| action.identity() == key));
@@ -308,6 +310,7 @@ impl Inspector {
         self.missing_selection = None;
         self.timeline_details = false;
         self.scroll = 0;
+        self.log_scroll = None;
         self.anchor = Default::default();
         self.loaded = false;
         self.questions.clear();
@@ -553,6 +556,7 @@ impl Inspector {
     pub fn select(&mut self, index: usize) {
         if index != self.index {
             self.timeline_details = false;
+            self.log_scroll = None;
         }
         self.missing_selection = None;
         self.index = index;
@@ -560,7 +564,12 @@ impl Inspector {
 
     pub fn step(&mut self, delta: isize) {
         let next = self.navigation_index(delta);
-        if next == self.index && delta != 0 {
+        let within_log = self.log_scroll.as_ref().is_some_and(|lines| match delta {
+            -1 => self.scroll > *lines.start(),
+            1 => self.scroll < *lines.end(),
+            _ => false,
+        });
+        if within_log || (next == self.index && delta != 0) {
             self.scroll = self.scroll.saturating_add_signed(delta.signum() as i16);
             self.reveal = false;
         } else {
@@ -891,6 +900,7 @@ impl App {
             requested: None,
             index: 0,
             scroll: 0,
+            log_scroll: None,
             reveal: false,
             loaded: false,
             error: String::new(),
