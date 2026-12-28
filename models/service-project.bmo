@@ -20,6 +20,15 @@ root service ProjectService {
     data err { error: Failure }
   )
 
+  def projectResolve (
+    data in { directory: str }
+    data out {
+      root: opt[str]
+      registered: bit
+    }
+    data err { error: Failure }
+  )
+
   def projectList (
     data in {}
     data out { projects: lst[str] }

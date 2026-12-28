@@ -1,6 +1,7 @@
 import { type BaboonGeneratedLatest } from '../../../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../../../BaboonSharedRuntime';
 export declare class In implements BaboonGeneratedLatest {
+    private readonly _groups;
     private readonly _all;
     private readonly _cursor;
     private readonly _descendants;
@@ -10,7 +11,8 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _since;
     private readonly _task;
     private readonly _until;
-    constructor(all: boolean | undefined, cursor: string | undefined, descendants: boolean | undefined, event: Array<string> | undefined, limit: bigint | undefined, project: string | undefined, since: string | undefined, task: string | undefined, until: string | undefined);
+    constructor(groups: Array<string> | undefined, all: boolean | undefined, cursor: string | undefined, descendants: boolean | undefined, event: Array<string> | undefined, limit: bigint | undefined, project: string | undefined, since: string | undefined, task: string | undefined, until: string | undefined);
+    get groups(): Array<string> | undefined;
     get all(): boolean | undefined;
     get cursor(): string | undefined;
     get descendants(): boolean | undefined;
@@ -22,6 +24,7 @@ export declare class In implements BaboonGeneratedLatest {
     get until(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        groups?: Array<string> | undefined;
         all?: boolean | undefined;
         cursor?: string | undefined;
         descendants?: boolean | undefined;
@@ -33,6 +36,7 @@ export declare class In implements BaboonGeneratedLatest {
         until?: string | undefined;
     }): In;
     static fromPlain(obj: {
+        groups: Array<string> | undefined;
         all: boolean | undefined;
         cursor: string | undefined;
         descendants: boolean | undefined;

@@ -9,6 +9,8 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
     private readonly _error;
     private readonly _openTasks;
     private readonly _openDecisions;
+    private readonly _answeredDecisions;
+    private readonly _allDecisions;
     private readonly _blocked;
     private readonly _inProgress;
     private readonly _needsInput;
@@ -16,7 +18,8 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
     private readonly _waitingFlows;
     private readonly _attention;
     private readonly _states;
-    constructor(project: string, key: string | undefined, defaultKey: string | undefined, lastActivityAt: string | undefined, error: Failure | undefined, openTasks: bigint | undefined, openDecisions: bigint | undefined, blocked: bigint | undefined, inProgress: bigint | undefined, needsInput: bigint | undefined, runningFlows: bigint | undefined, waitingFlows: bigint | undefined, attention: bigint | undefined, states: Record<string, bigint> | undefined);
+    private readonly _flowStates;
+    constructor(project: string, key: string | undefined, defaultKey: string | undefined, lastActivityAt: string | undefined, error: Failure | undefined, openTasks: bigint | undefined, openDecisions: bigint | undefined, answeredDecisions: bigint | undefined, allDecisions: bigint | undefined, blocked: bigint | undefined, inProgress: bigint | undefined, needsInput: bigint | undefined, runningFlows: bigint | undefined, waitingFlows: bigint | undefined, attention: bigint | undefined, states: Record<string, bigint> | undefined, flowStates: Record<string, bigint> | undefined);
     get project(): string;
     get key(): string | undefined;
     get defaultKey(): string | undefined;
@@ -24,6 +27,8 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
     get error(): Failure | undefined;
     get openTasks(): bigint | undefined;
     get openDecisions(): bigint | undefined;
+    get answeredDecisions(): bigint | undefined;
+    get allDecisions(): bigint | undefined;
     get blocked(): bigint | undefined;
     get inProgress(): bigint | undefined;
     get needsInput(): bigint | undefined;
@@ -31,6 +36,7 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
     get waitingFlows(): bigint | undefined;
     get attention(): bigint | undefined;
     get states(): Record<string, bigint> | undefined;
+    get flowStates(): Record<string, bigint> | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         project?: string;
@@ -40,6 +46,8 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
         error?: Failure | undefined;
         openTasks?: bigint | undefined;
         openDecisions?: bigint | undefined;
+        answeredDecisions?: bigint | undefined;
+        allDecisions?: bigint | undefined;
         blocked?: bigint | undefined;
         inProgress?: bigint | undefined;
         needsInput?: bigint | undefined;
@@ -47,6 +55,7 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
         waitingFlows?: bigint | undefined;
         attention?: bigint | undefined;
         states?: Record<string, bigint> | undefined;
+        flowStates?: Record<string, bigint> | undefined;
     }): ProjectSummary;
     static fromPlain(obj: {
         project: string;
@@ -56,6 +65,8 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
         error: Failure | undefined;
         openTasks: bigint | undefined;
         openDecisions: bigint | undefined;
+        answeredDecisions: bigint | undefined;
+        allDecisions: bigint | undefined;
         blocked: bigint | undefined;
         inProgress: bigint | undefined;
         needsInput: bigint | undefined;
@@ -63,6 +74,7 @@ export declare class ProjectSummary implements BaboonGeneratedLatest {
         waitingFlows: bigint | undefined;
         attention: bigint | undefined;
         states: Record<string, bigint> | undefined;
+        flowStates: Record<string, bigint> | undefined;
     }): ProjectSummary;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

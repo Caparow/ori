@@ -1,5 +1,6 @@
 import {type BaboonGeneratedLatest} from '../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../BaboonSharedRuntime'
+import {ArchiveInfo, ArchiveInfo_JsonCodec, ArchiveInfo_UEBACodec} from './ArchiveInfo'
 import {Artifact, Artifact_JsonCodec, Artifact_UEBACodec} from './Artifact'
 import {Author, Author_JsonCodec, Author_UEBACodec} from './Author'
 import {BranchCounts, BranchCounts_JsonCodec, BranchCounts_UEBACodec} from './BranchCounts'
@@ -52,7 +53,8 @@ export class TaskDetail implements BaboonGeneratedLatest {
     private readonly _freeResponse: boolean | undefined;
     private readonly _reason: string | undefined;
     private readonly _answeredAt: string | undefined;
-    private readonly _asker: Author | undefined;
+    private readonly _optionsTotal: bigint | undefined;
+    private readonly _archive: ArchiveInfo | undefined;
     private readonly _resolution: string | undefined;
     private readonly _answer: string | undefined;
     private readonly _chosenOption: bigint | undefined;
@@ -67,7 +69,7 @@ export class TaskDetail implements BaboonGeneratedLatest {
     private readonly _ancestorsOmitted: bigint;
     private readonly _continuations: Array<Continuation> | undefined;
 
-    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, asker: Author | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined) {
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, optionsTotal: bigint | undefined, archive: ArchiveInfo | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined) {
         this._lens = lens
         this._verdict = verdict
         this._revisionReviewed = revisionReviewed
@@ -109,7 +111,8 @@ export class TaskDetail implements BaboonGeneratedLatest {
         this._freeResponse = freeResponse
         this._reason = reason
         this._answeredAt = answeredAt
-        this._asker = asker
+        this._optionsTotal = optionsTotal
+        this._archive = archive
         this._resolution = resolution
         this._answer = answer
         this._chosenOption = chosenOption
@@ -248,8 +251,11 @@ export class TaskDetail implements BaboonGeneratedLatest {
     public get answeredAt(): string | undefined {
         return this._answeredAt;
     }
-    public get asker(): Author | undefined {
-        return this._asker;
+    public get optionsTotal(): bigint | undefined {
+        return this._optionsTotal;
+    }
+    public get archive(): ArchiveInfo | undefined {
+        return this._archive;
     }
     public get resolution(): string | undefined {
         return this._resolution;
@@ -334,7 +340,8 @@ export class TaskDetail implements BaboonGeneratedLatest {
             freeResponse: this._freeResponse !== undefined ? this._freeResponse : undefined,
             reason: this._reason !== undefined ? this._reason : undefined,
             answeredAt: this._answeredAt !== undefined ? this._answeredAt : undefined,
-            asker: this._asker !== undefined ? this._asker : undefined,
+            optionsTotal: this._optionsTotal !== undefined ? this._optionsTotal : undefined,
+            archive: this._archive !== undefined ? this._archive : undefined,
             resolution: this._resolution !== undefined ? this._resolution : undefined,
             answer: this._answer !== undefined ? this._answer : undefined,
             chosenOption: this._chosenOption !== undefined ? this._chosenOption : undefined,
@@ -351,7 +358,7 @@ export class TaskDetail implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; parentTitle?: string | undefined; root?: TaskRef; createdAt?: string | undefined; updatedAt?: string | undefined; author?: Author | undefined; origin?: string | undefined; desc?: string | undefined; requirements?: Array<string> | undefined; acceptance?: string | undefined; next?: string | undefined; position?: string | undefined; assignee?: string | undefined; disposition?: string | undefined; workingRevision?: string | undefined; prUrl?: string | undefined; findingKind?: string | undefined; findingStatus?: string | undefined; affected?: string | undefined; blocking?: boolean | undefined; severity?: string | undefined; evidence?: string | undefined; artifact?: Artifact | undefined; notes?: Array<TaskNote> | undefined; notesPreview?: NotePreview | undefined; references?: Array<string> | undefined; options?: Array<string> | undefined; freeResponse?: boolean | undefined; reason?: string | undefined; answeredAt?: string | undefined; asker?: Author | undefined; resolution?: string | undefined; answer?: string | undefined; chosenOption?: bigint | undefined; answerer?: Author | undefined; ancestorHistorical?: boolean | undefined; historical?: boolean; needsInput?: boolean; pendingDecision?: PendingDecision | undefined; counts?: TaskCounts; branchCounts?: BranchCounts; ancestors?: Array<TaskRef>; ancestorsOmitted?: bigint; continuations?: Array<Continuation> | undefined}): TaskDetail {
+    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; parentTitle?: string | undefined; root?: TaskRef; createdAt?: string | undefined; updatedAt?: string | undefined; author?: Author | undefined; origin?: string | undefined; desc?: string | undefined; requirements?: Array<string> | undefined; acceptance?: string | undefined; next?: string | undefined; position?: string | undefined; assignee?: string | undefined; disposition?: string | undefined; workingRevision?: string | undefined; prUrl?: string | undefined; findingKind?: string | undefined; findingStatus?: string | undefined; affected?: string | undefined; blocking?: boolean | undefined; severity?: string | undefined; evidence?: string | undefined; artifact?: Artifact | undefined; notes?: Array<TaskNote> | undefined; notesPreview?: NotePreview | undefined; references?: Array<string> | undefined; options?: Array<string> | undefined; freeResponse?: boolean | undefined; reason?: string | undefined; answeredAt?: string | undefined; optionsTotal?: bigint | undefined; archive?: ArchiveInfo | undefined; resolution?: string | undefined; answer?: string | undefined; chosenOption?: bigint | undefined; answerer?: Author | undefined; ancestorHistorical?: boolean | undefined; historical?: boolean; needsInput?: boolean; pendingDecision?: PendingDecision | undefined; counts?: TaskCounts; branchCounts?: BranchCounts; ancestors?: Array<TaskRef>; ancestorsOmitted?: bigint; continuations?: Array<Continuation> | undefined}): TaskDetail {
         return new TaskDetail(
             'lens' in overrides ? overrides.lens! : this._lens,
             'verdict' in overrides ? overrides.verdict! : this._verdict,
@@ -394,7 +401,8 @@ export class TaskDetail implements BaboonGeneratedLatest {
             'freeResponse' in overrides ? overrides.freeResponse! : this._freeResponse,
             'reason' in overrides ? overrides.reason! : this._reason,
             'answeredAt' in overrides ? overrides.answeredAt! : this._answeredAt,
-            'asker' in overrides ? overrides.asker! : this._asker,
+            'optionsTotal' in overrides ? overrides.optionsTotal! : this._optionsTotal,
+            'archive' in overrides ? overrides.archive! : this._archive,
             'resolution' in overrides ? overrides.resolution! : this._resolution,
             'answer' in overrides ? overrides.answer! : this._answer,
             'chosenOption' in overrides ? overrides.chosenOption! : this._chosenOption,
@@ -411,7 +419,7 @@ export class TaskDetail implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; parentTitle: string | undefined; root: TaskRef; createdAt: string | undefined; updatedAt: string | undefined; author: Author | undefined; origin: string | undefined; desc: string | undefined; requirements: Array<string> | undefined; acceptance: string | undefined; next: string | undefined; position: string | undefined; assignee: string | undefined; disposition: string | undefined; workingRevision: string | undefined; prUrl: string | undefined; findingKind: string | undefined; findingStatus: string | undefined; affected: string | undefined; blocking: boolean | undefined; severity: string | undefined; evidence: string | undefined; artifact: Artifact | undefined; notes: Array<TaskNote> | undefined; notesPreview: NotePreview | undefined; references: Array<string> | undefined; options: Array<string> | undefined; freeResponse: boolean | undefined; reason: string | undefined; answeredAt: string | undefined; asker: Author | undefined; resolution: string | undefined; answer: string | undefined; chosenOption: bigint | undefined; answerer: Author | undefined; ancestorHistorical: boolean | undefined; historical: boolean; needsInput: boolean; pendingDecision: PendingDecision | undefined; counts: TaskCounts; branchCounts: BranchCounts; ancestors: Array<TaskRef>; ancestorsOmitted: bigint; continuations: Array<Continuation> | undefined}): TaskDetail {
+    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; parentTitle: string | undefined; root: TaskRef; createdAt: string | undefined; updatedAt: string | undefined; author: Author | undefined; origin: string | undefined; desc: string | undefined; requirements: Array<string> | undefined; acceptance: string | undefined; next: string | undefined; position: string | undefined; assignee: string | undefined; disposition: string | undefined; workingRevision: string | undefined; prUrl: string | undefined; findingKind: string | undefined; findingStatus: string | undefined; affected: string | undefined; blocking: boolean | undefined; severity: string | undefined; evidence: string | undefined; artifact: Artifact | undefined; notes: Array<TaskNote> | undefined; notesPreview: NotePreview | undefined; references: Array<string> | undefined; options: Array<string> | undefined; freeResponse: boolean | undefined; reason: string | undefined; answeredAt: string | undefined; optionsTotal: bigint | undefined; archive: ArchiveInfo | undefined; resolution: string | undefined; answer: string | undefined; chosenOption: bigint | undefined; answerer: Author | undefined; ancestorHistorical: boolean | undefined; historical: boolean; needsInput: boolean; pendingDecision: PendingDecision | undefined; counts: TaskCounts; branchCounts: BranchCounts; ancestors: Array<TaskRef>; ancestorsOmitted: bigint; continuations: Array<Continuation> | undefined}): TaskDetail {
         return new TaskDetail(
             obj.lens,
             obj.verdict,
@@ -454,7 +462,8 @@ export class TaskDetail implements BaboonGeneratedLatest {
             obj.freeResponse,
             obj.reason,
             obj.answeredAt,
-            obj.asker,
+            obj.optionsTotal,
+            obj.archive,
             obj.resolution,
             obj.answer,
             obj.chosenOption,
@@ -551,7 +560,8 @@ export class TaskDetail_JsonCodec {
             "freeResponse": value.freeResponse === undefined ? null : value.freeResponse,
             "reason": value.reason === undefined ? null : value.reason,
             "answeredAt": value.answeredAt === undefined ? null : value.answeredAt,
-            "asker": value.asker === undefined ? null : Author_JsonCodec.instance.encode(BaboonCodecContext.Default, value.asker),
+            "optionsTotal": value.optionsTotal === undefined ? null : value.optionsTotal.toString(),
+            "archive": value.archive === undefined ? null : ArchiveInfo_JsonCodec.instance.encode(BaboonCodecContext.Default, value.archive),
             "resolution": value.resolution === undefined ? null : value.resolution,
             "answer": value.answer === undefined ? null : value.answer,
             "chosenOption": value.chosenOption === undefined ? null : value.chosenOption.toString(),
@@ -615,7 +625,8 @@ export class TaskDetail_JsonCodec {
             obj["freeResponse"] === undefined || obj["freeResponse"] === null ? undefined : obj["freeResponse"] === undefined || obj["freeResponse"] === null ? undefined : obj["freeResponse"] as boolean,
             obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] as string,
             obj["answeredAt"] === undefined || obj["answeredAt"] === null ? undefined : obj["answeredAt"] === undefined || obj["answeredAt"] === null ? undefined : obj["answeredAt"] as string,
-            obj["asker"] === undefined || obj["asker"] === null ? undefined : obj["asker"] === undefined || obj["asker"] === null ? undefined : Author_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["asker"]),
+            obj["optionsTotal"] === undefined || obj["optionsTotal"] === null ? undefined : obj["optionsTotal"] === undefined || obj["optionsTotal"] === null ? undefined : BaboonInt64.read(obj["optionsTotal"], "i64/u64"),
+            obj["archive"] === undefined || obj["archive"] === null ? undefined : obj["archive"] === undefined || obj["archive"] === null ? undefined : ArchiveInfo_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["archive"]),
             obj["resolution"] === undefined || obj["resolution"] === null ? undefined : obj["resolution"] === undefined || obj["resolution"] === null ? undefined : obj["resolution"] as string,
             obj["answer"] === undefined || obj["answer"] === null ? undefined : obj["answer"] === undefined || obj["answer"] === null ? undefined : obj["answer"] as string,
             obj["chosenOption"] === undefined || obj["chosenOption"] === null ? undefined : obj["chosenOption"] === undefined || obj["chosenOption"] === null ? undefined : BaboonInt64.read(obj["chosenOption"], "i64/u64"),
@@ -1286,11 +1297,27 @@ export class TaskDetail_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
-                if (value.asker === undefined) {
+                if (value.optionsTotal === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
                 BinTools.writeByte(buffer, 1);
-                Author_UEBACodec.instance.encode(ctx, value.asker, buffer);
+                BinTools.writeI64(buffer, value.optionsTotal);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.archive === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                ArchiveInfo_UEBACodec.instance.encode(ctx, value.archive, buffer);
             }
                 const after = buffer.position();
                 const length = after - before;
@@ -1427,7 +1454,7 @@ export class TaskDetail_UEBACodec {
                 BranchCounts_UEBACodec.instance.encode(ctx, value.branchCounts, buffer);
                 const after = buffer.position();
                 const length = after - before;
-                if (!(length === 25)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length === 33)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 
             }
             {
@@ -1691,11 +1718,17 @@ export class TaskDetail_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.answeredAt);
             }
-            if (value.asker === undefined) {
+            if (value.optionsTotal === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
                 BinTools.writeByte(writer, 1);
-                Author_UEBACodec.instance.encode(ctx, value.asker, writer);
+                BinTools.writeI64(writer, value.optionsTotal);
+            }
+            if (value.archive === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                ArchiveInfo_UEBACodec.instance.encode(ctx, value.archive, writer);
             }
             if (value.resolution === undefined) {
                 BinTools.writeByte(writer, 0);
@@ -1759,8 +1792,8 @@ export class TaskDetail_UEBACodec {
             return TaskDetail_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 48);
-        if (ctx.useIndices && indexCount !== 48) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 49);
+        if (ctx.useIndices && indexCount !== 49) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const lens = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const verdict = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const revisionReviewed = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -1802,7 +1835,8 @@ export class TaskDetail_UEBACodec {
         const freeResponse = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const reason = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const answeredAt = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
-        const asker = (BinTools.readByte(reader) === 0 ? undefined : Author_UEBACodec.instance.decode(ctx, reader));
+        const optionsTotal = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
+        const archive = (BinTools.readByte(reader) === 0 ? undefined : ArchiveInfo_UEBACodec.instance.decode(ctx, reader));
         const resolution = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const answer = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const chosenOption = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
@@ -1858,7 +1892,8 @@ export class TaskDetail_UEBACodec {
             freeResponse,
             reason,
             answeredAt,
-            asker,
+            optionsTotal,
+            archive,
             resolution,
             answer,
             chosenOption,

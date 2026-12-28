@@ -67,7 +67,7 @@ export class In_JsonCodec {
         if (this !== In_JsonCodec.lazyInstance.value) {
           return In_JsonCodec.lazyInstance.value.encode(ctx, value)
         }
-
+    
         return {
             "project": value.project,
         }
@@ -76,7 +76,7 @@ export class In_JsonCodec {
         if (this !== In_JsonCodec .lazyInstance.value) {
             return In_JsonCodec.lazyInstance.value.decode(ctx, json)
         }
-
+    
         const obj = json as Record<string, unknown>;
         return new In (
             obj["project"] as string,
@@ -107,7 +107,7 @@ export class In_UEBACodec {
         if (this !== In_UEBACodec.lazyInstance.value) {
             In_UEBACodec.lazyInstance.value.encode(ctx, value, writer); return;
         }
-
+    
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
@@ -128,12 +128,12 @@ export class In_UEBACodec {
             BinTools.writeString(writer, value.project);
         }
     }
-
+    
     public decode(ctx: BaboonCodecContext, reader: BaboonBinReader): In {
         if (this !== In_UEBACodec .lazyInstance.value) {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
-
+    
         const indexCount = BinTools.consumeIndex(reader, 1);
         if (ctx.useIndices && indexCount !== 1) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = BinTools.readString(reader);

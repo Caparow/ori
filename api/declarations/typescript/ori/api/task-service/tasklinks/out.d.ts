@@ -1,27 +1,27 @@
 import { type BaboonGeneratedLatest } from '../../../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../../../BaboonSharedRuntime';
-import { TaskLink } from '../../TaskLink';
+import { ListedLink } from '../../ListedLink';
 export declare class Out implements BaboonGeneratedLatest {
     private readonly _project;
     private readonly _generation;
     private readonly _items;
     private readonly _nextCursor;
-    constructor(project: string, generation: bigint, items: Array<TaskLink>, nextCursor: string | undefined);
+    constructor(project: string, generation: bigint, items: Array<ListedLink>, nextCursor: string | undefined);
     get project(): string;
     get generation(): bigint;
-    get items(): Array<TaskLink>;
+    get items(): Array<ListedLink>;
     get nextCursor(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         project?: string;
         generation?: bigint;
-        items?: Array<TaskLink>;
+        items?: Array<ListedLink>;
         nextCursor?: string | undefined;
     }): Out;
     static fromPlain(obj: {
         project: string;
         generation: bigint;
-        items: Array<TaskLink>;
+        items: Array<ListedLink>;
         nextCursor: string | undefined;
     }): Out;
     static readonly BaboonDomainVersion = "1.0.0";

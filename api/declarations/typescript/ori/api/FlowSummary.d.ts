@@ -15,9 +15,10 @@ export declare class FlowSummary implements BaboonGeneratedLatest {
     private readonly _budget;
     private readonly _since;
     private readonly _budgetRoot;
+    private readonly _taskBlocked;
     private readonly _ancestors;
     private readonly _ancestorsOmitted;
-    constructor(project: string | undefined, taskId: string, state: string, revision: bigint, title: string, checkpoint: string | undefined, wait: Wait | undefined, outcome: string | undefined, budget: Budget | undefined, since: string | undefined, budgetRoot: string | undefined, ancestors: Array<TaskRef>, ancestorsOmitted: bigint);
+    constructor(project: string | undefined, taskId: string, state: string, revision: bigint, title: string, checkpoint: string | undefined, wait: Wait | undefined, outcome: string | undefined, budget: Budget | undefined, since: string | undefined, budgetRoot: string | undefined, taskBlocked: boolean | undefined, ancestors: Array<TaskRef>, ancestorsOmitted: bigint);
     get project(): string | undefined;
     get taskId(): string;
     get state(): string;
@@ -29,6 +30,7 @@ export declare class FlowSummary implements BaboonGeneratedLatest {
     get budget(): Budget | undefined;
     get since(): string | undefined;
     get budgetRoot(): string | undefined;
+    get taskBlocked(): boolean | undefined;
     get ancestors(): Array<TaskRef>;
     get ancestorsOmitted(): bigint;
     toJSON(): Record<string, unknown>;
@@ -44,6 +46,7 @@ export declare class FlowSummary implements BaboonGeneratedLatest {
         budget?: Budget | undefined;
         since?: string | undefined;
         budgetRoot?: string | undefined;
+        taskBlocked?: boolean | undefined;
         ancestors?: Array<TaskRef>;
         ancestorsOmitted?: bigint;
     }): FlowSummary;
@@ -59,6 +62,7 @@ export declare class FlowSummary implements BaboonGeneratedLatest {
         budget: Budget | undefined;
         since: string | undefined;
         budgetRoot: string | undefined;
+        taskBlocked: boolean | undefined;
         ancestors: Array<TaskRef>;
         ancestorsOmitted: bigint;
     }): FlowSummary;

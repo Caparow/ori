@@ -1,3 +1,4 @@
+use crate::ori::api::archive_info::ArchiveInfo;
 use crate::ori::api::artifact::Artifact;
 use crate::ori::api::author::Author;
 use crate::ori::api::branch_counts::BranchCounts;
@@ -51,7 +52,8 @@ pub struct TaskDetail {
     pub free_response: Option<bool>,
     pub reason: Option<String>,
     pub answered_at: Option<String>,
-    pub asker: Option<Author>,
+    pub options_total: Option<i64>,
+    pub archive: Option<ArchiveInfo>,
     pub resolution: Option<String>,
     pub answer: Option<String>,
     pub chosen_option: Option<i64>,
@@ -271,7 +273,11 @@ impl TaskDetail {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
-        obj.insert("asker".to_string(), match &self.asker {
+        obj.insert("optionsTotal".to_string(), match &self.options_total {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::Value::String(((*v)).to_string()),
+        });
+        obj.insert("archive".to_string(), match &self.archive {
             None => serde_json::Value::Null,
             Some(v) => (*v).encode_json(ctx)?,
         });
@@ -495,9 +501,13 @@ impl TaskDetail {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("TaskDetail: {}", e)))?),
             },
-            asker: match obj.get("asker") {
+            options_total: match obj.get("optionsTotal") {
                 None | Some(serde_json::Value::Null) => None,
-                Some(v) => Some(Author::decode_json(ctx, v)?),
+                Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "TaskDetail")?),
+            },
+            archive: match obj.get("archive") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(ArchiveInfo::decode_json(ctx, v)?),
             },
             resolution: match obj.get("resolution") {
                 None | Some(serde_json::Value::Null) => None,
@@ -551,7 +561,7 @@ impl TaskDetail {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for TaskDetail {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        48
+        49
     }
 }
 
@@ -1179,7 +1189,23 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskDetail {
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
-                match &value.asker {
+                match &value.options_total {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([9, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.archive {
                 None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
                 Some(v) => {
                     crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
@@ -1321,7 +1347,7 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskDetail {
                 value.branch_counts.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
-                if !(length == 25) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length == 33) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 
             }
             {
@@ -1616,7 +1642,14 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskDetail {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
-            match &value.asker {
+            match &value.options_total {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
+            match &value.archive {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
                 Some(v) => {
                     crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
@@ -1847,9 +1880,13 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskDetail {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
-        let asker = {
+        let options_total = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
-            if tag == 0 { None } else { Some(Author::decode_ueba(ctx, reader)?) }
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
+        };
+        let archive = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(ArchiveInfo::decode_ueba(ctx, reader)?) }
         };
         let resolution = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
@@ -1933,7 +1970,8 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskDetail {
             free_response,
             reason,
             answered_at,
-            asker,
+            options_total,
+            archive,
             resolution,
             answer,
             chosen_option,

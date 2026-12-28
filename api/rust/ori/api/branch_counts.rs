@@ -2,6 +2,7 @@
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BranchCounts {
+    pub tasks: i64,
     pub open_decisions: i64,
     pub artifacts: i64,
     pub decisions: i64,
@@ -44,6 +45,7 @@ impl BranchCounts {
     /// fields that hold a UEBA payload, provided `ctx` carries a facade.
     pub fn encode_json(&self, _ctx: &crate::baboon_runtime::BaboonCodecContext) -> Result<serde_json::Value, crate::any_opaque::BaboonCodecError> {
         let mut obj = serde_json::Map::new();
+        obj.insert("tasks".to_string(), serde_json::Value::String((self.tasks).to_string()));
         obj.insert("openDecisions".to_string(), serde_json::Value::String((self.open_decisions).to_string()));
         obj.insert("artifacts".to_string(), serde_json::Value::String((self.artifacts).to_string()));
         obj.insert("decisions".to_string(), serde_json::Value::String((self.decisions).to_string()));
@@ -54,6 +56,7 @@ impl BranchCounts {
     pub fn decode_json(_ctx: &crate::baboon_runtime::BaboonCodecContext, wire: &serde_json::Value) -> Result<Self, crate::any_opaque::BaboonCodecError> {
         let obj = crate::baboon_runtime::json_tools::expect_object(wire, "BranchCounts")?;
         Ok(Self {
+            tasks: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "tasks", "BranchCounts")?, "BranchCounts")?,
             open_decisions: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "openDecisions", "BranchCounts")?, "BranchCounts")?,
             artifacts: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "artifacts", "BranchCounts")?, "BranchCounts")?,
             decisions: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "decisions", "BranchCounts")?, "BranchCounts")?,
@@ -73,6 +76,15 @@ impl crate::baboon_runtime::BaboonBinEncode for BranchCounts {
         if ctx.use_indices() {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x01)?;
             let mut buffer: Vec<u8> = Vec::new();
+            {
+                let before = buffer.len();
+                
+                value.tasks.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length == 8) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                
+            }
             {
                 let before = buffer.len();
                 
@@ -103,6 +115,7 @@ impl crate::baboon_runtime::BaboonBinEncode for BranchCounts {
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
+            value.tasks.encode_ueba(ctx, writer)?;
             value.open_decisions.encode_ueba(ctx, writer)?;
             value.artifacts.encode_ueba(ctx, writer)?;
             value.decisions.encode_ueba(ctx, writer)?;
@@ -117,10 +130,12 @@ impl crate::baboon_runtime::BaboonBinDecode for BranchCounts {
         if ctx.use_indices() {
             if index.len() != <Self as crate::baboon_runtime::BaboonBinCodecIndexed>::index_elements_count(ctx) as usize { return Err("Unexpected UEBA index count".into()); }
         }
+        let tasks = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let open_decisions = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let artifacts = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let decisions = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         Ok(BranchCounts {
+            tasks,
             open_decisions,
             artifacts,
             decisions,

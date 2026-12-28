@@ -6,7 +6,7 @@ pub struct Out {
     pub project: Option<String>,
     pub generation: Option<i64>,
     pub items: Vec<FlowSummary>,
-    pub unavailable: Option<Vec<UnavailableProject>>,
+    pub unavailable: Vec<UnavailableProject>,
     pub next_cursor: Option<String>,
 }
 
@@ -62,15 +62,12 @@ impl Out {
             }
             serde_json::Value::Array(items)
         });
-        obj.insert("unavailable".to_string(), match &self.unavailable {
-            None => serde_json::Value::Null,
-            Some(v) => {
+        obj.insert("unavailable".to_string(), {
             let mut items = Vec::new();
-            for item in ((*v)).iter() {
+            for item in (self.unavailable).iter() {
                 items.push((*item).encode_json(ctx)?);
             }
             serde_json::Value::Array(items)
-        },
         });
         obj.insert("nextCursor".to_string(), match &self.next_cursor {
             None => serde_json::Value::Null,
@@ -98,15 +95,12 @@ impl Out {
                 }
                 items
             },
-            unavailable: match obj.get("unavailable") {
-                None | Some(serde_json::Value::Null) => None,
-                Some(v) => Some({
+            unavailable: {
                 let mut items = Vec::new();
-                for item in crate::baboon_runtime::json_tools::expect_array(v, "Out")?.iter() {
+                for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "unavailable", "Out")?, "Out")?.iter() {
                     items.push(UnavailableProject::decode_json(ctx, item)?);
                 }
                 items
-            }),
             },
             next_cursor: match obj.get("nextCursor") {
                 None | Some(serde_json::Value::Null) => None,
@@ -176,15 +170,9 @@ impl crate::baboon_runtime::BaboonBinEncode for Out {
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
-                match &value.unavailable {
-                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
-                Some(v) => {
-                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
-                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
-                    for item in (v).iter() {
-                        item.encode_ueba(ctx, &mut buffer)?;
-                    }
-                }
+                crate::baboon_runtime::bin_tools::write_i32(&mut buffer, value.unavailable.len() as i32)?;
+            for item in (value.unavailable).iter() {
+                item.encode_ueba(ctx, &mut buffer)?;
             }
                 let after = buffer.len();
                 let length = after - before;
@@ -229,15 +217,9 @@ impl crate::baboon_runtime::BaboonBinEncode for Out {
             for item in (value.items).iter() {
                 item.encode_ueba(ctx, writer)?;
             }
-            match &value.unavailable {
-                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
-                Some(v) => {
-                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
-                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
-                    for item in (v).iter() {
-                        item.encode_ueba(ctx, writer)?;
-                    }
-                }
+            crate::baboon_runtime::bin_tools::write_i32(writer, value.unavailable.len() as i32)?;
+            for item in (value.unavailable).iter() {
+                item.encode_ueba(ctx, writer)?;
             }
             match &value.next_cursor {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
@@ -270,11 +252,8 @@ impl crate::baboon_runtime::BaboonBinDecode for Out {
             (0..count).map(|_| Ok(FlowSummary::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
         };
         let unavailable = {
-            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
-            if tag == 0 { None } else { Some({
             let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
             (0..count).map(|_| Ok(UnavailableProject::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
-        }) }
         };
         let next_cursor = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;

@@ -1,14 +1,14 @@
 import {type BaboonGeneratedLatest} from '../../../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../../../BaboonSharedRuntime'
-import {TaskLink, TaskLink_JsonCodec, TaskLink_UEBACodec} from '../../TaskLink'
+import {ListedLink, ListedLink_JsonCodec, ListedLink_UEBACodec} from '../../ListedLink'
 
 export class Out implements BaboonGeneratedLatest {
     private readonly _project: string;
     private readonly _generation: bigint;
-    private readonly _items: Array<TaskLink>;
+    private readonly _items: Array<ListedLink>;
     private readonly _nextCursor: string | undefined;
 
-    constructor(project: string, generation: bigint, items: Array<TaskLink>, nextCursor: string | undefined) {
+    constructor(project: string, generation: bigint, items: Array<ListedLink>, nextCursor: string | undefined) {
         this._project = project
         this._generation = generation
         this._items = items
@@ -21,7 +21,7 @@ export class Out implements BaboonGeneratedLatest {
     public get generation(): bigint {
         return this._generation;
     }
-    public get items(): Array<TaskLink> {
+    public get items(): Array<ListedLink> {
         return this._items;
     }
     public get nextCursor(): string | undefined {
@@ -37,7 +37,7 @@ export class Out implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {project?: string; generation?: bigint; items?: Array<TaskLink>; nextCursor?: string | undefined}): Out {
+    public with(overrides: {project?: string; generation?: bigint; items?: Array<ListedLink>; nextCursor?: string | undefined}): Out {
         return new Out(
             'project' in overrides ? overrides.project! : this._project,
             'generation' in overrides ? overrides.generation! : this._generation,
@@ -46,7 +46,7 @@ export class Out implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {project: string; generation: bigint; items: Array<TaskLink>; nextCursor: string | undefined}): Out {
+    public static fromPlain(obj: {project: string; generation: bigint; items: Array<ListedLink>; nextCursor: string | undefined}): Out {
         return new Out(
             obj.project,
             obj.generation,
@@ -96,7 +96,7 @@ export class Out_JsonCodec {
         return {
             "project": value.project,
             "generation": value.generation.toString(),
-            "items": Array.from(value.items).map(item => TaskLink_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "items": Array.from(value.items).map(item => ListedLink_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "nextCursor": value.nextCursor === undefined ? null : value.nextCursor,
         }
     }
@@ -109,7 +109,7 @@ export class Out_JsonCodec {
         return new Out (
             obj["project"] as string,
             BaboonInt64.read(obj["generation"], "i64/u64"),
-            (obj["items"] as unknown[]).map(item => TaskLink_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            (obj["items"] as unknown[]).map(item => ListedLink_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             obj["nextCursor"] === undefined || obj["nextCursor"] === null ? undefined : obj["nextCursor"] === undefined || obj["nextCursor"] === null ? undefined : obj["nextCursor"] as string,
         )
     }
@@ -168,7 +168,7 @@ export class Out_UEBACodec {
             BinTools.writeI32(writer, before);
                 BinTools.writeI32(buffer, Array.from(value.items).length);
             for (const item of value.items) {
-                TaskLink_UEBACodec.instance.encode(ctx, item, buffer);
+                ListedLink_UEBACodec.instance.encode(ctx, item, buffer);
             }
                 const after = buffer.position();
                 const length = after - before;
@@ -199,7 +199,7 @@ export class Out_UEBACodec {
             BinTools.writeI64(writer, value.generation);
             BinTools.writeI32(writer, Array.from(value.items).length);
             for (const item of value.items) {
-                TaskLink_UEBACodec.instance.encode(ctx, item, writer);
+                ListedLink_UEBACodec.instance.encode(ctx, item, writer);
             }
             if (value.nextCursor === undefined) {
                 BinTools.writeByte(writer, 0);
@@ -219,7 +219,7 @@ export class Out_UEBACodec {
         if (ctx.useIndices && indexCount !== 3) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = BinTools.readString(reader);
         const generation = BinTools.readI64(reader);
-        const items = Array.from({ length: BinTools.readI32(reader) }, () => TaskLink_UEBACodec.instance.decode(ctx, reader));
+        const items = Array.from({ length: BinTools.readI32(reader) }, () => ListedLink_UEBACodec.instance.decode(ctx, reader));
         const nextCursor = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new Out(
             project,

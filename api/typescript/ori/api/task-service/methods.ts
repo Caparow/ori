@@ -9,6 +9,7 @@ export * as tasklist from './tasklist/index';
 export * as tasklog from './tasklog/index';
 export * as taskmove from './taskmove/index';
 export * as tasknote from './tasknote/index';
+export * as taskprojects from './taskprojects/index';
 export * as taskread from './taskread/index';
 export * as taskreopen from './taskreopen/index';
 export * as taskshow from './taskshow/index';

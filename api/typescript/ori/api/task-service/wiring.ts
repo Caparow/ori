@@ -19,6 +19,8 @@ import {In_JsonCodec as taskmove_In_JsonCodec, In_UEBACodec as taskmove_In_UEBAC
 import {Out_JsonCodec as taskmove_Out_JsonCodec, Out_UEBACodec as taskmove_Out_UEBACodec} from './taskmove/out'
 import {In_JsonCodec as tasknote_In_JsonCodec, In_UEBACodec as tasknote_In_UEBACodec} from './tasknote/in'
 import {Out_JsonCodec as tasknote_Out_JsonCodec, Out_UEBACodec as tasknote_Out_UEBACodec} from './tasknote/out'
+import {In_JsonCodec as taskprojects_In_JsonCodec, In_UEBACodec as taskprojects_In_UEBACodec} from './taskprojects/in'
+import {Out_JsonCodec as taskprojects_Out_JsonCodec, Out_UEBACodec as taskprojects_Out_UEBACodec} from './taskprojects/out'
 import {In_JsonCodec as taskread_In_JsonCodec, In_UEBACodec as taskread_In_UEBACodec} from './taskread/in'
 import {Out_JsonCodec as taskread_Out_JsonCodec, Out_UEBACodec as taskread_Out_UEBACodec} from './taskread/out'
 import {In_JsonCodec as taskreopen_In_JsonCodec, In_UEBACodec as taskreopen_In_UEBACodec} from './taskreopen/in'
@@ -53,6 +55,11 @@ export async function invokeJson_TaskService(
             const decoded = tasklist_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
             const result = await impl.taskList(decoded);
             return JSON.stringify(tasklist_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
+        }
+        case "taskProjects": {
+            const decoded = taskprojects_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
+            const result = await impl.taskProjects(decoded);
+            return JSON.stringify(taskprojects_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
         }
         case "taskTags": {
             const decoded = tasktags_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
@@ -148,6 +155,14 @@ export async function invokeUeba_TaskService(
             const result = await impl.taskList(decoded);
             const writer = new BaboonBinWriter();
             tasklist_Out_UEBACodec.instance.encode(ctx, result, writer);
+            return writer.toBytes();
+        }
+        case "taskProjects": {
+            const reader = new BaboonBinReader(data);
+            const decoded = taskprojects_In_UEBACodec.instance.decode(ctx, reader);
+            const result = await impl.taskProjects(decoded);
+            const writer = new BaboonBinWriter();
+            taskprojects_Out_UEBACodec.instance.encode(ctx, result, writer);
             return writer.toBytes();
         }
         case "taskTags": {

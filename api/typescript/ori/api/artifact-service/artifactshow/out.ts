@@ -4,30 +4,38 @@ import {Artifact, Artifact_JsonCodec, Artifact_UEBACodec} from '../../Artifact'
 
 export class Out implements BaboonGeneratedLatest {
     private readonly _artifact: Artifact;
+    private readonly _nextCursor: string | undefined;
 
-    constructor(artifact: Artifact) {
+    constructor(artifact: Artifact, nextCursor: string | undefined) {
         this._artifact = artifact
+        this._nextCursor = nextCursor
     }
 
     public get artifact(): Artifact {
         return this._artifact;
     }
+    public get nextCursor(): string | undefined {
+        return this._nextCursor;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
-            artifact: this._artifact
+            artifact: this._artifact,
+            nextCursor: this._nextCursor !== undefined ? this._nextCursor : undefined
         };
     }
 
-    public with(overrides: {artifact?: Artifact}): Out {
+    public with(overrides: {artifact?: Artifact; nextCursor?: string | undefined}): Out {
         return new Out(
-            'artifact' in overrides ? overrides.artifact! : this._artifact
+            'artifact' in overrides ? overrides.artifact! : this._artifact,
+            'nextCursor' in overrides ? overrides.nextCursor! : this._nextCursor
         );
     }
 
-    public static fromPlain(obj: {artifact: Artifact}): Out {
+    public static fromPlain(obj: {artifact: Artifact; nextCursor: string | undefined}): Out {
         return new Out(
-            obj.artifact
+            obj.artifact,
+            obj.nextCursor
         );
     }
 
@@ -71,6 +79,7 @@ export class Out_JsonCodec {
     
         return {
             "artifact": Artifact_JsonCodec.instance.encode(BaboonCodecContext.Default, value.artifact),
+            "nextCursor": value.nextCursor === undefined ? null : value.nextCursor,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): Out {
@@ -81,6 +90,7 @@ export class Out_JsonCodec {
         const obj = json as Record<string, unknown>;
         return new Out (
             Artifact_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["artifact"]),
+            obj["nextCursor"] === undefined || obj["nextCursor"] === null ? undefined : obj["nextCursor"] === undefined || obj["nextCursor"] === null ? undefined : obj["nextCursor"] as string,
         )
     }
 
@@ -123,10 +133,32 @@ export class Out_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.nextCursor === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.nextCursor);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
             Artifact_UEBACodec.instance.encode(ctx, value.artifact, writer);
+            if (value.nextCursor === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.nextCursor);
+            }
         }
     }
     
@@ -135,11 +167,13 @@ export class Out_UEBACodec {
             return Out_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 1);
-        if (ctx.useIndices && indexCount !== 1) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 2);
+        if (ctx.useIndices && indexCount !== 2) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const artifact = Artifact_UEBACodec.instance.decode(ctx, reader);
+        const nextCursor = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new Out(
             artifact,
+            nextCursor,
         );
     }
 

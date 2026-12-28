@@ -1,6 +1,7 @@
 import {type BaboonGeneratedLatest} from '../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../BaboonSharedRuntime'
 import {Author, Author_JsonCodec, Author_UEBACodec} from './Author'
+import {OptionPreview, OptionPreview_JsonCodec, OptionPreview_UEBACodec} from './OptionPreview'
 import {TaskRef, TaskRef_JsonCodec, TaskRef_UEBACodec} from './TaskRef'
 
 export class DecisionSummary implements BaboonGeneratedLatest {
@@ -20,16 +21,18 @@ export class DecisionSummary implements BaboonGeneratedLatest {
     private readonly _reason: string | undefined;
     private readonly _answeredAt: string | undefined;
     private readonly _desc: string | undefined;
-    private readonly _options: Array<string>;
+    private readonly _descTruncated: boolean;
+    private readonly _optionPreviews: Array<OptionPreview>;
     private readonly _optionsTotal: bigint;
     private readonly _freeResponse: boolean;
     private readonly _ancestorHistorical: boolean;
     private readonly _resolution: string | undefined;
     private readonly _answer: string | undefined;
+    private readonly _answerTruncated: boolean;
     private readonly _chosenOption: bigint | undefined;
     private readonly _answerer: Author | undefined;
 
-    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, asker: Author | undefined, createdAt: string | undefined, root: TaskRef, reason: string | undefined, answeredAt: string | undefined, desc: string | undefined, options: Array<string>, optionsTotal: bigint, freeResponse: boolean, ancestorHistorical: boolean, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined) {
+    constructor(project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, asker: Author | undefined, createdAt: string | undefined, root: TaskRef, reason: string | undefined, answeredAt: string | undefined, desc: string | undefined, descTruncated: boolean, optionPreviews: Array<OptionPreview>, optionsTotal: bigint, freeResponse: boolean, ancestorHistorical: boolean, resolution: string | undefined, answer: string | undefined, answerTruncated: boolean, chosenOption: bigint | undefined, answerer: Author | undefined) {
         this._project = project
         this._id = id
         this._parent = parent
@@ -46,12 +49,14 @@ export class DecisionSummary implements BaboonGeneratedLatest {
         this._reason = reason
         this._answeredAt = answeredAt
         this._desc = desc
-        this._options = options
+        this._descTruncated = descTruncated
+        this._optionPreviews = optionPreviews
         this._optionsTotal = optionsTotal
         this._freeResponse = freeResponse
         this._ancestorHistorical = ancestorHistorical
         this._resolution = resolution
         this._answer = answer
+        this._answerTruncated = answerTruncated
         this._chosenOption = chosenOption
         this._answerer = answerer
     }
@@ -104,8 +109,11 @@ export class DecisionSummary implements BaboonGeneratedLatest {
     public get desc(): string | undefined {
         return this._desc;
     }
-    public get options(): Array<string> {
-        return this._options;
+    public get descTruncated(): boolean {
+        return this._descTruncated;
+    }
+    public get optionPreviews(): Array<OptionPreview> {
+        return this._optionPreviews;
     }
     public get optionsTotal(): bigint {
         return this._optionsTotal;
@@ -121,6 +129,9 @@ export class DecisionSummary implements BaboonGeneratedLatest {
     }
     public get answer(): string | undefined {
         return this._answer;
+    }
+    public get answerTruncated(): boolean {
+        return this._answerTruncated;
     }
     public get chosenOption(): bigint | undefined {
         return this._chosenOption;
@@ -147,18 +158,20 @@ export class DecisionSummary implements BaboonGeneratedLatest {
             reason: this._reason !== undefined ? this._reason : undefined,
             answeredAt: this._answeredAt !== undefined ? this._answeredAt : undefined,
             desc: this._desc !== undefined ? this._desc : undefined,
-            options: this._options,
+            descTruncated: this._descTruncated,
+            optionPreviews: this._optionPreviews,
             optionsTotal: this._optionsTotal,
             freeResponse: this._freeResponse,
             ancestorHistorical: this._ancestorHistorical,
             resolution: this._resolution !== undefined ? this._resolution : undefined,
             answer: this._answer !== undefined ? this._answer : undefined,
+            answerTruncated: this._answerTruncated,
             chosenOption: this._chosenOption !== undefined ? this._chosenOption : undefined,
             answerer: this._answerer !== undefined ? this._answerer : undefined
         };
     }
 
-    public with(overrides: {project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; parentTitle?: string | undefined; asker?: Author | undefined; createdAt?: string | undefined; root?: TaskRef; reason?: string | undefined; answeredAt?: string | undefined; desc?: string | undefined; options?: Array<string>; optionsTotal?: bigint; freeResponse?: boolean; ancestorHistorical?: boolean; resolution?: string | undefined; answer?: string | undefined; chosenOption?: bigint | undefined; answerer?: Author | undefined}): DecisionSummary {
+    public with(overrides: {project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; parentTitle?: string | undefined; asker?: Author | undefined; createdAt?: string | undefined; root?: TaskRef; reason?: string | undefined; answeredAt?: string | undefined; desc?: string | undefined; descTruncated?: boolean; optionPreviews?: Array<OptionPreview>; optionsTotal?: bigint; freeResponse?: boolean; ancestorHistorical?: boolean; resolution?: string | undefined; answer?: string | undefined; answerTruncated?: boolean; chosenOption?: bigint | undefined; answerer?: Author | undefined}): DecisionSummary {
         return new DecisionSummary(
             'project' in overrides ? overrides.project! : this._project,
             'id' in overrides ? overrides.id! : this._id,
@@ -176,18 +189,20 @@ export class DecisionSummary implements BaboonGeneratedLatest {
             'reason' in overrides ? overrides.reason! : this._reason,
             'answeredAt' in overrides ? overrides.answeredAt! : this._answeredAt,
             'desc' in overrides ? overrides.desc! : this._desc,
-            'options' in overrides ? overrides.options! : this._options,
+            'descTruncated' in overrides ? overrides.descTruncated! : this._descTruncated,
+            'optionPreviews' in overrides ? overrides.optionPreviews! : this._optionPreviews,
             'optionsTotal' in overrides ? overrides.optionsTotal! : this._optionsTotal,
             'freeResponse' in overrides ? overrides.freeResponse! : this._freeResponse,
             'ancestorHistorical' in overrides ? overrides.ancestorHistorical! : this._ancestorHistorical,
             'resolution' in overrides ? overrides.resolution! : this._resolution,
             'answer' in overrides ? overrides.answer! : this._answer,
+            'answerTruncated' in overrides ? overrides.answerTruncated! : this._answerTruncated,
             'chosenOption' in overrides ? overrides.chosenOption! : this._chosenOption,
             'answerer' in overrides ? overrides.answerer! : this._answerer
         );
     }
 
-    public static fromPlain(obj: {project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; parentTitle: string | undefined; asker: Author | undefined; createdAt: string | undefined; root: TaskRef; reason: string | undefined; answeredAt: string | undefined; desc: string | undefined; options: Array<string>; optionsTotal: bigint; freeResponse: boolean; ancestorHistorical: boolean; resolution: string | undefined; answer: string | undefined; chosenOption: bigint | undefined; answerer: Author | undefined}): DecisionSummary {
+    public static fromPlain(obj: {project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; parentTitle: string | undefined; asker: Author | undefined; createdAt: string | undefined; root: TaskRef; reason: string | undefined; answeredAt: string | undefined; desc: string | undefined; descTruncated: boolean; optionPreviews: Array<OptionPreview>; optionsTotal: bigint; freeResponse: boolean; ancestorHistorical: boolean; resolution: string | undefined; answer: string | undefined; answerTruncated: boolean; chosenOption: bigint | undefined; answerer: Author | undefined}): DecisionSummary {
         return new DecisionSummary(
             obj.project,
             obj.id,
@@ -205,12 +220,14 @@ export class DecisionSummary implements BaboonGeneratedLatest {
             obj.reason,
             obj.answeredAt,
             obj.desc,
-            obj.options,
+            obj.descTruncated,
+            obj.optionPreviews,
             obj.optionsTotal,
             obj.freeResponse,
             obj.ancestorHistorical,
             obj.resolution,
             obj.answer,
+            obj.answerTruncated,
             obj.chosenOption,
             obj.answerer
         );
@@ -271,12 +288,14 @@ export class DecisionSummary_JsonCodec {
             "reason": value.reason === undefined ? null : value.reason,
             "answeredAt": value.answeredAt === undefined ? null : value.answeredAt,
             "desc": value.desc === undefined ? null : value.desc,
-            "options": Array.from(value.options),
+            "descTruncated": value.descTruncated,
+            "optionPreviews": Array.from(value.optionPreviews).map(item => OptionPreview_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "optionsTotal": value.optionsTotal.toString(),
             "freeResponse": value.freeResponse,
             "ancestorHistorical": value.ancestorHistorical,
             "resolution": value.resolution === undefined ? null : value.resolution,
             "answer": value.answer === undefined ? null : value.answer,
+            "answerTruncated": value.answerTruncated,
             "chosenOption": value.chosenOption === undefined ? null : value.chosenOption.toString(),
             "answerer": value.answerer === undefined ? null : Author_JsonCodec.instance.encode(BaboonCodecContext.Default, value.answerer),
         }
@@ -304,12 +323,14 @@ export class DecisionSummary_JsonCodec {
             obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] as string,
             obj["answeredAt"] === undefined || obj["answeredAt"] === null ? undefined : obj["answeredAt"] === undefined || obj["answeredAt"] === null ? undefined : obj["answeredAt"] as string,
             obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] as string,
-            (obj["options"] as unknown[]).map(item => item as string),
+            obj["descTruncated"] as boolean,
+            (obj["optionPreviews"] as unknown[]).map(item => OptionPreview_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             BaboonInt64.read(obj["optionsTotal"], "i64/u64"),
             obj["freeResponse"] as boolean,
             obj["ancestorHistorical"] as boolean,
             obj["resolution"] === undefined || obj["resolution"] === null ? undefined : obj["resolution"] === undefined || obj["resolution"] === null ? undefined : obj["resolution"] as string,
             obj["answer"] === undefined || obj["answer"] === null ? undefined : obj["answer"] === undefined || obj["answer"] === null ? undefined : obj["answer"] as string,
+            obj["answerTruncated"] as boolean,
             obj["chosenOption"] === undefined || obj["chosenOption"] === null ? undefined : obj["chosenOption"] === undefined || obj["chosenOption"] === null ? undefined : BaboonInt64.read(obj["chosenOption"], "i64/u64"),
             obj["answerer"] === undefined || obj["answerer"] === null ? undefined : obj["answerer"] === undefined || obj["answerer"] === null ? undefined : Author_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["answerer"]),
         )
@@ -555,11 +576,20 @@ export class DecisionSummary_UEBACodec {
             }
             {
                 const before = buffer.position();
+                
+                BinTools.writeBool(buffer, value.descTruncated);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                
+            }
+            {
+                const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
-                BinTools.writeI32(buffer, Array.from(value.options).length);
-            for (const item of value.options) {
-                BinTools.writeString(buffer, item);
+                BinTools.writeI32(buffer, Array.from(value.optionPreviews).length);
+            for (const item of value.optionPreviews) {
+                OptionPreview_UEBACodec.instance.encode(ctx, item, buffer);
             }
                 const after = buffer.position();
                 const length = after - before;
@@ -625,6 +655,15 @@ export class DecisionSummary_UEBACodec {
                 if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                
+                BinTools.writeBool(buffer, value.answerTruncated);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                
             }
             {
                 const before = buffer.position();
@@ -715,9 +754,10 @@ export class DecisionSummary_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.desc);
             }
-            BinTools.writeI32(writer, Array.from(value.options).length);
-            for (const item of value.options) {
-                BinTools.writeString(writer, item);
+            BinTools.writeBool(writer, value.descTruncated);
+            BinTools.writeI32(writer, Array.from(value.optionPreviews).length);
+            for (const item of value.optionPreviews) {
+                OptionPreview_UEBACodec.instance.encode(ctx, item, writer);
             }
             BinTools.writeI64(writer, value.optionsTotal);
             BinTools.writeBool(writer, value.freeResponse);
@@ -734,6 +774,7 @@ export class DecisionSummary_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.answer);
             }
+            BinTools.writeBool(writer, value.answerTruncated);
             if (value.chosenOption === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -772,12 +813,14 @@ export class DecisionSummary_UEBACodec {
         const reason = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const answeredAt = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const desc = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
-        const options = Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader));
+        const descTruncated = BinTools.readBool(reader);
+        const optionPreviews = Array.from({ length: BinTools.readI32(reader) }, () => OptionPreview_UEBACodec.instance.decode(ctx, reader));
         const optionsTotal = BinTools.readI64(reader);
         const freeResponse = BinTools.readBool(reader);
         const ancestorHistorical = BinTools.readBool(reader);
         const resolution = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const answer = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const answerTruncated = BinTools.readBool(reader);
         const chosenOption = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const answerer = (BinTools.readByte(reader) === 0 ? undefined : Author_UEBACodec.instance.decode(ctx, reader));
         return new DecisionSummary(
@@ -797,12 +840,14 @@ export class DecisionSummary_UEBACodec {
             reason,
             answeredAt,
             desc,
-            options,
+            descTruncated,
+            optionPreviews,
             optionsTotal,
             freeResponse,
             ancestorHistorical,
             resolution,
             answer,
+            answerTruncated,
             chosenOption,
             answerer,
         );

@@ -92,7 +92,11 @@ export function connection(origin: string, protocol: "http" | "ws") {
     const reader = new BaboonBinReader(new Uint8Array(bytes));
     const kind = BinTools.readByte(reader);
     if (BinTools.readUuid(reader) !== messageId) throw new Error("Unexpected message ID");
-    if (kind === 2) reject(BinTools.readString(reader), undefined);
+    if (kind === 2) {
+      const message = BinTools.readString(reader);
+      if (reader.remaining()) throw new Error("Trailing bytes");
+      reject(message, undefined);
+    }
     if (kind !== 1 || BinTools.readString(reader) !== serviceName ||
         BinTools.readString(reader) !== methodName) throw new Error("Unexpected reply");
     const data = BinTools.readBytes(reader);

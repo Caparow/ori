@@ -1,5 +1,6 @@
 import { type BaboonGeneratedLatest } from '../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../BaboonSharedRuntime';
+import { ArchiveInfo } from './ArchiveInfo';
 import { Artifact } from './Artifact';
 import { Author } from './Author';
 import { BranchCounts } from './BranchCounts';
@@ -51,7 +52,8 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
     private readonly _freeResponse;
     private readonly _reason;
     private readonly _answeredAt;
-    private readonly _asker;
+    private readonly _optionsTotal;
+    private readonly _archive;
     private readonly _resolution;
     private readonly _answer;
     private readonly _chosenOption;
@@ -65,7 +67,7 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
     private readonly _ancestors;
     private readonly _ancestorsOmitted;
     private readonly _continuations;
-    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, asker: Author | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined);
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, optionsTotal: bigint | undefined, archive: ArchiveInfo | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined);
     get lens(): string | undefined;
     get verdict(): string | undefined;
     get revisionReviewed(): string | undefined;
@@ -107,7 +109,8 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
     get freeResponse(): boolean | undefined;
     get reason(): string | undefined;
     get answeredAt(): string | undefined;
-    get asker(): Author | undefined;
+    get optionsTotal(): bigint | undefined;
+    get archive(): ArchiveInfo | undefined;
     get resolution(): string | undefined;
     get answer(): string | undefined;
     get chosenOption(): bigint | undefined;
@@ -164,7 +167,8 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
         freeResponse?: boolean | undefined;
         reason?: string | undefined;
         answeredAt?: string | undefined;
-        asker?: Author | undefined;
+        optionsTotal?: bigint | undefined;
+        archive?: ArchiveInfo | undefined;
         resolution?: string | undefined;
         answer?: string | undefined;
         chosenOption?: bigint | undefined;
@@ -221,7 +225,8 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
         freeResponse: boolean | undefined;
         reason: string | undefined;
         answeredAt: string | undefined;
-        asker: Author | undefined;
+        optionsTotal: bigint | undefined;
+        archive: ArchiveInfo | undefined;
         resolution: string | undefined;
         answer: string | undefined;
         chosenOption: bigint | undefined;

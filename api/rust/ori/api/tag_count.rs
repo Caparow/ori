@@ -82,12 +82,12 @@ impl crate::baboon_runtime::BaboonBinEncode for TagCount {
             }
             {
                 let before = buffer.len();
-
+                
                 value.count.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 8) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-
+                
             }
             writer.write_all(&buffer)?;
         } else {

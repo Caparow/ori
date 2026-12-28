@@ -3,6 +3,8 @@ import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../.
 export declare class DashboardCounts implements BaboonGeneratedLatest {
     private readonly _openTasks;
     private readonly _openDecisions;
+    private readonly _answeredDecisions;
+    private readonly _allDecisions;
     private readonly _blocked;
     private readonly _inProgress;
     private readonly _needsInput;
@@ -16,9 +18,11 @@ export declare class DashboardCounts implements BaboonGeneratedLatest {
     private readonly _archivedTasks;
     private readonly _artifacts;
     private readonly _flows;
-    constructor(openTasks: bigint, openDecisions: bigint, blocked: bigint, inProgress: bigint, needsInput: bigint, runningFlows: bigint, waitingFlows: bigint | undefined, attention: bigint, states: Record<string, bigint>, projects: bigint, activeProjects: bigint, allTasks: bigint | undefined, archivedTasks: bigint | undefined, artifacts: bigint | undefined, flows: bigint | undefined);
+    constructor(openTasks: bigint, openDecisions: bigint, answeredDecisions: bigint | undefined, allDecisions: bigint | undefined, blocked: bigint, inProgress: bigint, needsInput: bigint, runningFlows: bigint, waitingFlows: bigint | undefined, attention: bigint, states: Record<string, bigint>, projects: bigint, activeProjects: bigint, allTasks: bigint | undefined, archivedTasks: bigint | undefined, artifacts: bigint | undefined, flows: bigint | undefined);
     get openTasks(): bigint;
     get openDecisions(): bigint;
+    get answeredDecisions(): bigint | undefined;
+    get allDecisions(): bigint | undefined;
     get blocked(): bigint;
     get inProgress(): bigint;
     get needsInput(): bigint;
@@ -36,6 +40,8 @@ export declare class DashboardCounts implements BaboonGeneratedLatest {
     with(overrides: {
         openTasks?: bigint;
         openDecisions?: bigint;
+        answeredDecisions?: bigint | undefined;
+        allDecisions?: bigint | undefined;
         blocked?: bigint;
         inProgress?: bigint;
         needsInput?: bigint;
@@ -53,6 +59,8 @@ export declare class DashboardCounts implements BaboonGeneratedLatest {
     static fromPlain(obj: {
         openTasks: bigint;
         openDecisions: bigint;
+        answeredDecisions: bigint | undefined;
+        allDecisions: bigint | undefined;
         blocked: bigint;
         inProgress: bigint;
         needsInput: bigint;

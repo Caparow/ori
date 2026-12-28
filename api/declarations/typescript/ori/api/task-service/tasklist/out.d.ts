@@ -7,26 +7,30 @@ export declare class Out implements BaboonGeneratedLatest {
     private readonly _generation;
     private readonly _items;
     private readonly _unavailable;
+    private readonly _nextProject;
     private readonly _nextCursor;
-    constructor(project: string | undefined, generation: bigint | undefined, items: Array<TaskSummary>, unavailable: Array<UnavailableProject> | undefined, nextCursor: string | undefined);
+    constructor(project: string | undefined, generation: bigint | undefined, items: Array<TaskSummary>, unavailable: Array<UnavailableProject>, nextProject: string | undefined, nextCursor: string | undefined);
     get project(): string | undefined;
     get generation(): bigint | undefined;
     get items(): Array<TaskSummary>;
-    get unavailable(): Array<UnavailableProject> | undefined;
+    get unavailable(): Array<UnavailableProject>;
+    get nextProject(): string | undefined;
     get nextCursor(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         project?: string | undefined;
         generation?: bigint | undefined;
         items?: Array<TaskSummary>;
-        unavailable?: Array<UnavailableProject> | undefined;
+        unavailable?: Array<UnavailableProject>;
+        nextProject?: string | undefined;
         nextCursor?: string | undefined;
     }): Out;
     static fromPlain(obj: {
         project: string | undefined;
         generation: bigint | undefined;
         items: Array<TaskSummary>;
-        unavailable: Array<UnavailableProject> | undefined;
+        unavailable: Array<UnavailableProject>;
+        nextProject: string | undefined;
         nextCursor: string | undefined;
     }): Out;
     static readonly BaboonDomainVersion = "1.0.0";

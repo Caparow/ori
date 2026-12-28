@@ -3,14 +3,18 @@ import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../.
 import { Artifact } from '../../Artifact';
 export declare class Out implements BaboonGeneratedLatest {
     private readonly _artifact;
-    constructor(artifact: Artifact);
+    private readonly _nextCursor;
+    constructor(artifact: Artifact, nextCursor: string | undefined);
     get artifact(): Artifact;
+    get nextCursor(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         artifact?: Artifact;
+        nextCursor?: string | undefined;
     }): Out;
     static fromPlain(obj: {
         artifact: Artifact;
+        nextCursor: string | undefined;
     }): Out;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

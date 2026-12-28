@@ -1,20 +1,24 @@
 import { type BaboonGeneratedLatest } from '../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../BaboonSharedRuntime';
 export declare class BranchCounts implements BaboonGeneratedLatest {
+    private readonly _tasks;
     private readonly _openDecisions;
     private readonly _artifacts;
     private readonly _decisions;
-    constructor(openDecisions: bigint, artifacts: bigint, decisions: bigint);
+    constructor(tasks: bigint, openDecisions: bigint, artifacts: bigint, decisions: bigint);
+    get tasks(): bigint;
     get openDecisions(): bigint;
     get artifacts(): bigint;
     get decisions(): bigint;
     toJSON(): Record<string, unknown>;
     with(overrides: {
+        tasks?: bigint;
         openDecisions?: bigint;
         artifacts?: bigint;
         decisions?: bigint;
     }): BranchCounts;
     static fromPlain(obj: {
+        tasks: bigint;
         openDecisions: bigint;
         artifacts: bigint;
         decisions: bigint;

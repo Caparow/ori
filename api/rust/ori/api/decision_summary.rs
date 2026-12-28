@@ -1,4 +1,5 @@
 use crate::ori::api::author::Author;
+use crate::ori::api::option_preview::OptionPreview;
 use crate::ori::api::task_ref::TaskRef;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,12 +20,14 @@ pub struct DecisionSummary {
     pub reason: Option<String>,
     pub answered_at: Option<String>,
     pub desc: Option<String>,
-    pub options: Vec<String>,
+    pub desc_truncated: bool,
+    pub option_previews: Vec<OptionPreview>,
     pub options_total: i64,
     pub free_response: bool,
     pub ancestor_historical: bool,
     pub resolution: Option<String>,
     pub answer: Option<String>,
+    pub answer_truncated: bool,
     pub chosen_option: Option<i64>,
     pub answerer: Option<Author>,
 }
@@ -109,10 +112,11 @@ impl DecisionSummary {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
-        obj.insert("options".to_string(), {
+        obj.insert("descTruncated".to_string(), serde_json::to_value(&self.desc_truncated).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+        obj.insert("optionPreviews".to_string(), {
             let mut items = Vec::new();
-            for item in (self.options).iter() {
-                items.push(serde_json::to_value(&(*item)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
+            for item in (self.option_previews).iter() {
+                items.push((*item).encode_json(ctx)?);
             }
             serde_json::Value::Array(items)
         });
@@ -127,6 +131,7 @@ impl DecisionSummary {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
+        obj.insert("answerTruncated".to_string(), serde_json::to_value(&self.answer_truncated).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?);
         obj.insert("chosenOption".to_string(), match &self.chosen_option {
             None => serde_json::Value::Null,
             Some(v) => serde_json::Value::String(((*v)).to_string()),
@@ -185,10 +190,11 @@ impl DecisionSummary {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("DecisionSummary: {}", e)))?),
             },
-            options: {
+            desc_truncated: serde_json::from_value::<bool>(crate::baboon_runtime::json_tools::field(obj, "descTruncated", "DecisionSummary")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("DecisionSummary: {}", e)))?,
+            option_previews: {
                 let mut items = Vec::new();
-                for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "options", "DecisionSummary")?, "DecisionSummary")?.iter() {
-                    items.push(serde_json::from_value::<String>(item.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("DecisionSummary: {}", e)))?);
+                for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "optionPreviews", "DecisionSummary")?, "DecisionSummary")?.iter() {
+                    items.push(OptionPreview::decode_json(ctx, item)?);
                 }
                 items
             },
@@ -203,6 +209,7 @@ impl DecisionSummary {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("DecisionSummary: {}", e)))?),
             },
+            answer_truncated: serde_json::from_value::<bool>(crate::baboon_runtime::json_tools::field(obj, "answerTruncated", "DecisionSummary")?.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("DecisionSummary: {}", e)))?,
             chosen_option: match obj.get("chosenOption") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "DecisionSummary")?),
@@ -432,9 +439,18 @@ impl crate::baboon_runtime::BaboonBinEncode for DecisionSummary {
             }
             {
                 let before = buffer.len();
+                
+                value.desc_truncated.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                
+            }
+            {
+                let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
-                crate::baboon_runtime::bin_tools::write_i32(&mut buffer, value.options.len() as i32)?;
-            for item in (value.options).iter() {
+                crate::baboon_runtime::bin_tools::write_i32(&mut buffer, value.option_previews.len() as i32)?;
+            for item in (value.option_previews).iter() {
                 item.encode_ueba(ctx, &mut buffer)?;
             }
                 let after = buffer.len();
@@ -501,6 +517,15 @@ impl crate::baboon_runtime::BaboonBinEncode for DecisionSummary {
                 if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                
+                value.answer_truncated.encode_ueba(ctx, &mut buffer)?;
+                let after = buffer.len();
+                let length = after - before;
+                if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                
             }
             {
                 let before = buffer.len();
@@ -598,8 +623,9 @@ impl crate::baboon_runtime::BaboonBinEncode for DecisionSummary {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
-            crate::baboon_runtime::bin_tools::write_i32(writer, value.options.len() as i32)?;
-            for item in (value.options).iter() {
+            value.desc_truncated.encode_ueba(ctx, writer)?;
+            crate::baboon_runtime::bin_tools::write_i32(writer, value.option_previews.len() as i32)?;
+            for item in (value.option_previews).iter() {
                 item.encode_ueba(ctx, writer)?;
             }
             value.options_total.encode_ueba(ctx, writer)?;
@@ -619,6 +645,7 @@ impl crate::baboon_runtime::BaboonBinEncode for DecisionSummary {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
+            value.answer_truncated.encode_ueba(ctx, writer)?;
             match &value.chosen_option {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
                 Some(v) => {
@@ -684,9 +711,10 @@ impl crate::baboon_runtime::BaboonBinDecode for DecisionSummary {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
-        let options = {
+        let desc_truncated = crate::baboon_runtime::bin_tools::read_bool(reader)?;
+        let option_previews = {
             let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
-            (0..count).map(|_| Ok(crate::baboon_runtime::bin_tools::read_string(reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+            (0..count).map(|_| Ok(OptionPreview::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
         };
         let options_total = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let free_response = crate::baboon_runtime::bin_tools::read_bool(reader)?;
@@ -699,6 +727,7 @@ impl crate::baboon_runtime::BaboonBinDecode for DecisionSummary {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
+        let answer_truncated = crate::baboon_runtime::bin_tools::read_bool(reader)?;
         let chosen_option = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
@@ -724,12 +753,14 @@ impl crate::baboon_runtime::BaboonBinDecode for DecisionSummary {
             reason,
             answered_at,
             desc,
-            options,
+            desc_truncated,
+            option_previews,
             options_total,
             free_response,
             ancestor_historical,
             resolution,
             answer,
+            answer_truncated,
             chosen_option,
             answerer,
         })

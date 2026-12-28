@@ -1,10 +1,10 @@
-use crate::ori::api::task_link::TaskLink;
+use crate::ori::api::listed_link::ListedLink;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Out {
     pub project: String,
     pub generation: i64,
-    pub items: Vec<TaskLink>,
+    pub items: Vec<ListedLink>,
     pub next_cursor: Option<String>,
 }
 
@@ -70,7 +70,7 @@ impl Out {
             items: {
                 let mut items = Vec::new();
                 for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "items", "Out")?, "Out")?.iter() {
-                    items.push(TaskLink::decode_json(ctx, item)?);
+                    items.push(ListedLink::decode_json(ctx, item)?);
                 }
                 items
             },
@@ -173,7 +173,7 @@ impl crate::baboon_runtime::BaboonBinDecode for Out {
         let generation = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let items = {
             let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
-            (0..count).map(|_| Ok(TaskLink::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+            (0..count).map(|_| Ok(ListedLink::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
         };
         let next_cursor = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;

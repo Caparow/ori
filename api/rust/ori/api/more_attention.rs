@@ -81,48 +81,48 @@ impl crate::baboon_runtime::BaboonBinEncode for MoreAttention {
             let mut buffer: Vec<u8> = Vec::new();
             {
                 let before = buffer.len();
-
+                
                 value.decisions_open.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-
+                
             }
             {
                 let before = buffer.len();
-
+                
                 value.blocked.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-
+                
             }
             {
                 let before = buffer.len();
-
+                
                 value.in_progress.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-
+                
             }
             {
                 let before = buffer.len();
-
+                
                 value.needs_input.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-
+                
             }
             {
                 let before = buffer.len();
-
+                
                 value.reviews.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-
+                
             }
             writer.write_all(&buffer)?;
         } else {

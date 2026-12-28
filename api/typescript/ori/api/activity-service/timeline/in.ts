@@ -2,6 +2,7 @@ import {type BaboonGeneratedLatest} from '../../../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../../../BaboonSharedRuntime'
 
 export class In implements BaboonGeneratedLatest {
+    private readonly _groups: Array<string> | undefined;
     private readonly _all: boolean | undefined;
     private readonly _cursor: string | undefined;
     private readonly _descendants: boolean | undefined;
@@ -12,7 +13,8 @@ export class In implements BaboonGeneratedLatest {
     private readonly _task: string | undefined;
     private readonly _until: string | undefined;
 
-    constructor(all: boolean | undefined, cursor: string | undefined, descendants: boolean | undefined, event: Array<string> | undefined, limit: bigint | undefined, project: string | undefined, since: string | undefined, task: string | undefined, until: string | undefined) {
+    constructor(groups: Array<string> | undefined, all: boolean | undefined, cursor: string | undefined, descendants: boolean | undefined, event: Array<string> | undefined, limit: bigint | undefined, project: string | undefined, since: string | undefined, task: string | undefined, until: string | undefined) {
+        this._groups = groups
         this._all = all
         this._cursor = cursor
         this._descendants = descendants
@@ -24,6 +26,9 @@ export class In implements BaboonGeneratedLatest {
         this._until = until
     }
 
+    public get groups(): Array<string> | undefined {
+        return this._groups;
+    }
     public get all(): boolean | undefined {
         return this._all;
     }
@@ -54,6 +59,7 @@ export class In implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            groups: this._groups !== undefined ? this._groups : undefined,
             all: this._all !== undefined ? this._all : undefined,
             cursor: this._cursor !== undefined ? this._cursor : undefined,
             descendants: this._descendants !== undefined ? this._descendants : undefined,
@@ -66,8 +72,9 @@ export class In implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {all?: boolean | undefined; cursor?: string | undefined; descendants?: boolean | undefined; event?: Array<string> | undefined; limit?: bigint | undefined; project?: string | undefined; since?: string | undefined; task?: string | undefined; until?: string | undefined}): In {
+    public with(overrides: {groups?: Array<string> | undefined; all?: boolean | undefined; cursor?: string | undefined; descendants?: boolean | undefined; event?: Array<string> | undefined; limit?: bigint | undefined; project?: string | undefined; since?: string | undefined; task?: string | undefined; until?: string | undefined}): In {
         return new In(
+            'groups' in overrides ? overrides.groups! : this._groups,
             'all' in overrides ? overrides.all! : this._all,
             'cursor' in overrides ? overrides.cursor! : this._cursor,
             'descendants' in overrides ? overrides.descendants! : this._descendants,
@@ -80,8 +87,9 @@ export class In implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {all: boolean | undefined; cursor: string | undefined; descendants: boolean | undefined; event: Array<string> | undefined; limit: bigint | undefined; project: string | undefined; since: string | undefined; task: string | undefined; until: string | undefined}): In {
+    public static fromPlain(obj: {groups: Array<string> | undefined; all: boolean | undefined; cursor: string | undefined; descendants: boolean | undefined; event: Array<string> | undefined; limit: bigint | undefined; project: string | undefined; since: string | undefined; task: string | undefined; until: string | undefined}): In {
         return new In(
+            obj.groups,
             obj.all,
             obj.cursor,
             obj.descendants,
@@ -133,6 +141,7 @@ export class In_JsonCodec {
         }
     
         return {
+            "groups": value.groups === undefined ? null : Array.from(value.groups),
             "all": value.all === undefined ? null : value.all,
             "cursor": value.cursor === undefined ? null : value.cursor,
             "descendants": value.descendants === undefined ? null : value.descendants,
@@ -151,6 +160,7 @@ export class In_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new In (
+            obj["groups"] === undefined || obj["groups"] === null ? undefined : obj["groups"] === undefined || obj["groups"] === null ? undefined : (obj["groups"] as unknown[]).map(item => item as string),
             obj["all"] === undefined || obj["all"] === null ? undefined : obj["all"] === undefined || obj["all"] === null ? undefined : obj["all"] as boolean,
             obj["cursor"] === undefined || obj["cursor"] === null ? undefined : obj["cursor"] === undefined || obj["cursor"] === null ? undefined : obj["cursor"] as string,
             obj["descendants"] === undefined || obj["descendants"] === null ? undefined : obj["descendants"] === undefined || obj["descendants"] === null ? undefined : obj["descendants"] as boolean,
@@ -191,6 +201,25 @@ export class In_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.groups === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.groups).length);
+                for (const item of value.groups) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -341,6 +370,15 @@ export class In_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.groups === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.groups).length);
+                for (const item of value.groups) {
+                    BinTools.writeString(writer, item);
+                }
+            }
             if (value.all === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -406,8 +444,9 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 9);
-        if (ctx.useIndices && indexCount !== 9) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 10);
+        if (ctx.useIndices && indexCount !== 10) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const groups = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const all = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const cursor = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const descendants = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
@@ -418,6 +457,7 @@ export class In_UEBACodec {
         const task = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const until = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new In(
+            groups,
             all,
             cursor,
             descendants,

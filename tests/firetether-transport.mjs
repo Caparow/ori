@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { connect } from "node:net";
-import { once } from "node:events";
+
 import { ProjectService, StatusService } from "../api/index.ts";
 
 const [endpoint, checkout] = process.argv.slice(2);
@@ -26,10 +26,15 @@ for (const request of [
   for (const headers of ["Host: other.example", "Host: " + url.host + "\r\nOrigin: https://other.example"]) {
     const socket = connect(Number(url.port), url.hostname);
     try {
-      const response = once(socket, "data", { signal: AbortSignal.timeout(5000) });
+      const timeout = setTimeout(() => socket.destroy(new Error("No HTTP status line")), 5000);
+      socket.once("close", () => clearTimeout(timeout));
       socket.write(request + "\r\n" + headers + "\r\n\r\n" + (request.startsWith("POST") ? "{}" : ""));
-      const [bytes] = await response;
-      assert.match(bytes.toString(), /^HTTP\/1\.1 403 /);
+      let response = "";
+      for await (const bytes of socket) {
+        response += bytes.toString("ascii");
+        if (response.includes("\r\n")) break;
+      }
+      assert.match(response, /^HTTP\/1\.1 403 [^\r\n]*\r\n/);
     } finally {
       socket.destroy();
     }
@@ -63,8 +68,11 @@ try {
     const list = new ProjectService.methods.projectlist.In();
     const first = await projects.projectListJson(list);
     assert.deepEqual((await projects.projectList(list)).projects, first.projects);
-    await assert.rejects(peer.transportJson(ctx, "NoService", "unknown", "{}"));
-    await assert.rejects(peer.transportUeba(ctx, "NoService", "unknown", new Uint8Array()));
+    const unknown = encoding => ({ message: peer === http
+      ? "HttpClient " + encoding + " NoService/unknown failed: 404 Not Found Unknown service"
+      : "Unknown service" });
+    await assert.rejects(peer.transportJson(ctx, "NoService", "unknown", "{}"), unknown("JSON"));
+    await assert.rejects(peer.transportUeba(ctx, "NoService", "unknown", new Uint8Array()), unknown("UEBA"));
     assert.equal((await status.getVersionInfoJson(new StatusService.methods.getversioninfo.In())).current, "1.0.0");
   }
 } finally {

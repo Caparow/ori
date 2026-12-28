@@ -51,6 +51,24 @@ pub async fn invoke_json_project_service<Rt: IBaboonServiceRt>(
                 }
             }).await
         }
+        "projectResolve" => {
+            let input: Result<crate::ori::api::projectservice::projectresolve::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+                .and_then(|parsed| <crate::ori::api::projectservice::projectresolve::input::In>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed).map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)) {
+                Ok(v) => rt.pure(v),
+                Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.project_resolve(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                match v.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact).map(|j| j.to_string()) {
+                    Ok(s) => rt.pure(s),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
         "projectList" => {
             let input: Result<crate::ori::api::projectservice::projectlist::input::In, crate::baboon_service_wiring::BaboonWiringError> = match serde_json::from_str::<serde_json::Value>(data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
@@ -129,6 +147,26 @@ pub async fn invoke_ueba_project_service<Rt: IBaboonServiceRt>(
             };
             let output = rt.flat_map(input, |v| async move {
                 let call_result = impl_.project_remove(v).await;
+                rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
+            }).await;
+            rt.flat_map(output, |v| async move {
+                let mut out_buf = Vec::new();
+                match BaboonBinEncode::encode_ueba(&v, ctx, &mut out_buf) {
+                    Ok(()) => rt.pure(out_buf),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::EncoderFailed(method.clone(), Box::new(e))),
+                }
+            }).await
+        }
+        "projectResolve" => {
+            let input: Result<crate::ori::api::projectservice::projectresolve::input::In, crate::baboon_service_wiring::BaboonWiringError> = {
+                let mut cursor = std::io::Cursor::new(data);
+                match BaboonBinDecode::decode_ueba(ctx, &mut cursor) {
+                    Ok(v) => rt.pure(v),
+                    Err(e) => rt.fail(crate::baboon_service_wiring::BaboonWiringError::DecoderFailed(method.clone(), e)),
+                }
+            };
+            let output = rt.flat_map(input, |v| async move {
+                let call_result = impl_.project_resolve(v).await;
                 rt.left_map(call_result, |err| async move { crate::baboon_service_wiring::BaboonWiringError::CallFailed(method.clone(), Box::new(err)) }).await
             }).await;
             rt.flat_map(output, |v| async move {

@@ -10,6 +10,8 @@ pub struct ProjectSummary {
     pub error: Option<Failure>,
     pub open_tasks: Option<i64>,
     pub open_decisions: Option<i64>,
+    pub answered_decisions: Option<i64>,
+    pub all_decisions: Option<i64>,
     pub blocked: Option<i64>,
     pub in_progress: Option<i64>,
     pub needs_input: Option<i64>,
@@ -17,6 +19,7 @@ pub struct ProjectSummary {
     pub waiting_flows: Option<i64>,
     pub attention: Option<i64>,
     pub states: Option<BTreeMap<String, i64>>,
+    pub flow_states: Option<BTreeMap<String, i64>>,
 }
 
 
@@ -81,6 +84,14 @@ impl ProjectSummary {
             None => serde_json::Value::Null,
             Some(v) => serde_json::Value::String(((*v)).to_string()),
         });
+        obj.insert("answeredDecisions".to_string(), match &self.answered_decisions {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::Value::String(((*v)).to_string()),
+        });
+        obj.insert("allDecisions".to_string(), match &self.all_decisions {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::Value::String(((*v)).to_string()),
+        });
         obj.insert("blocked".to_string(), match &self.blocked {
             None => serde_json::Value::Null,
             Some(v) => serde_json::Value::String(((*v)).to_string()),
@@ -106,6 +117,16 @@ impl ProjectSummary {
             Some(v) => serde_json::Value::String(((*v)).to_string()),
         });
         obj.insert("states".to_string(), match &self.states {
+            None => serde_json::Value::Null,
+            Some(v) => {
+            let mut entries = serde_json::Map::new();
+            for (k, v) in ((*v)).iter() {
+                entries.insert(((*k)).clone(), serde_json::Value::String(((*v)).to_string()));
+            }
+            serde_json::Value::Object(entries)
+        },
+        });
+        obj.insert("flowStates".to_string(), match &self.flow_states {
             None => serde_json::Value::Null,
             Some(v) => {
             let mut entries = serde_json::Map::new();
@@ -147,6 +168,14 @@ impl ProjectSummary {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "ProjectSummary")?),
             },
+            answered_decisions: match obj.get("answeredDecisions") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "ProjectSummary")?),
+            },
+            all_decisions: match obj.get("allDecisions") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "ProjectSummary")?),
+            },
             blocked: match obj.get("blocked") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "ProjectSummary")?),
@@ -181,13 +210,23 @@ impl ProjectSummary {
                 entries
             }),
             },
+            flow_states: match obj.get("flowStates") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some({
+                let mut entries = std::collections::BTreeMap::new();
+                for (k, v) in crate::baboon_runtime::json_tools::expect_object(v, "ProjectSummary")?.iter() {
+                    entries.insert((k).clone(), crate::baboon_runtime::json_tools::read_i64(v, "ProjectSummary")?);
+                }
+                entries
+            }),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for ProjectSummary {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        14
+        17
     }
 }
 
@@ -291,6 +330,38 @@ impl crate::baboon_runtime::BaboonBinEncode for ProjectSummary {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
                 match &value.open_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([9, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.answered_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([9, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.all_decisions {
                 None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
                 Some(v) => {
                     crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
@@ -419,6 +490,26 @@ impl crate::baboon_runtime::BaboonBinEncode for ProjectSummary {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.flow_states {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(&mut buffer, v.len() as i32)?;
+                    for (k, v) in (v).iter() {
+                        k.encode_ueba(ctx, &mut buffer)?;
+                        v.encode_ueba(ctx, &mut buffer)?;
+                    }
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
@@ -459,6 +550,20 @@ impl crate::baboon_runtime::BaboonBinEncode for ProjectSummary {
                 }
             }
             match &value.open_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
+            match &value.answered_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
+            match &value.all_decisions {
                 None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
                 Some(v) => {
                     crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
@@ -518,6 +623,17 @@ impl crate::baboon_runtime::BaboonBinEncode for ProjectSummary {
                     }
                 }
             }
+            match &value.flow_states {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    crate::baboon_runtime::bin_tools::write_i32(writer, v.len() as i32)?;
+                    for (k, v) in (v).iter() {
+                        k.encode_ueba(ctx, writer)?;
+                        v.encode_ueba(ctx, writer)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -551,6 +667,14 @@ impl crate::baboon_runtime::BaboonBinDecode for ProjectSummary {
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
         };
         let open_decisions = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
+        };
+        let answered_decisions = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
+        };
+        let all_decisions = {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
         };
@@ -589,6 +713,17 @@ impl crate::baboon_runtime::BaboonBinDecode for ProjectSummary {
             }).collect::<Result<std::collections::BTreeMap<_, _>, Box<dyn std::error::Error>>>()?
         }) }
         };
+        let flow_states = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some({
+            let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
+            (0..count).map(|_| {
+                let k = crate::baboon_runtime::bin_tools::read_string(reader)?;
+                let v = crate::baboon_runtime::bin_tools::read_i64(reader)?;
+                Ok((k, v))
+            }).collect::<Result<std::collections::BTreeMap<_, _>, Box<dyn std::error::Error>>>()?
+        }) }
+        };
         Ok(ProjectSummary {
             project,
             key,
@@ -597,6 +732,8 @@ impl crate::baboon_runtime::BaboonBinDecode for ProjectSummary {
             error,
             open_tasks,
             open_decisions,
+            answered_decisions,
+            all_decisions,
             blocked,
             in_progress,
             needs_input,
@@ -604,6 +741,7 @@ impl crate::baboon_runtime::BaboonBinDecode for ProjectSummary {
             waiting_flows,
             attention,
             states,
+            flow_states,
         })
     }
 }

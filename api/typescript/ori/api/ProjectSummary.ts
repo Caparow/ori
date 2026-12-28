@@ -10,6 +10,8 @@ export class ProjectSummary implements BaboonGeneratedLatest {
     private readonly _error: Failure | undefined;
     private readonly _openTasks: bigint | undefined;
     private readonly _openDecisions: bigint | undefined;
+    private readonly _answeredDecisions: bigint | undefined;
+    private readonly _allDecisions: bigint | undefined;
     private readonly _blocked: bigint | undefined;
     private readonly _inProgress: bigint | undefined;
     private readonly _needsInput: bigint | undefined;
@@ -17,8 +19,9 @@ export class ProjectSummary implements BaboonGeneratedLatest {
     private readonly _waitingFlows: bigint | undefined;
     private readonly _attention: bigint | undefined;
     private readonly _states: Record<string, bigint> | undefined;
+    private readonly _flowStates: Record<string, bigint> | undefined;
 
-    constructor(project: string, key: string | undefined, defaultKey: string | undefined, lastActivityAt: string | undefined, error: Failure | undefined, openTasks: bigint | undefined, openDecisions: bigint | undefined, blocked: bigint | undefined, inProgress: bigint | undefined, needsInput: bigint | undefined, runningFlows: bigint | undefined, waitingFlows: bigint | undefined, attention: bigint | undefined, states: Record<string, bigint> | undefined) {
+    constructor(project: string, key: string | undefined, defaultKey: string | undefined, lastActivityAt: string | undefined, error: Failure | undefined, openTasks: bigint | undefined, openDecisions: bigint | undefined, answeredDecisions: bigint | undefined, allDecisions: bigint | undefined, blocked: bigint | undefined, inProgress: bigint | undefined, needsInput: bigint | undefined, runningFlows: bigint | undefined, waitingFlows: bigint | undefined, attention: bigint | undefined, states: Record<string, bigint> | undefined, flowStates: Record<string, bigint> | undefined) {
         this._project = project
         this._key = key
         this._defaultKey = defaultKey
@@ -26,6 +29,8 @@ export class ProjectSummary implements BaboonGeneratedLatest {
         this._error = error
         this._openTasks = openTasks
         this._openDecisions = openDecisions
+        this._answeredDecisions = answeredDecisions
+        this._allDecisions = allDecisions
         this._blocked = blocked
         this._inProgress = inProgress
         this._needsInput = needsInput
@@ -33,6 +38,7 @@ export class ProjectSummary implements BaboonGeneratedLatest {
         this._waitingFlows = waitingFlows
         this._attention = attention
         this._states = states
+        this._flowStates = flowStates
     }
 
     public get project(): string {
@@ -56,6 +62,12 @@ export class ProjectSummary implements BaboonGeneratedLatest {
     public get openDecisions(): bigint | undefined {
         return this._openDecisions;
     }
+    public get answeredDecisions(): bigint | undefined {
+        return this._answeredDecisions;
+    }
+    public get allDecisions(): bigint | undefined {
+        return this._allDecisions;
+    }
     public get blocked(): bigint | undefined {
         return this._blocked;
     }
@@ -77,6 +89,9 @@ export class ProjectSummary implements BaboonGeneratedLatest {
     public get states(): Record<string, bigint> | undefined {
         return this._states;
     }
+    public get flowStates(): Record<string, bigint> | undefined {
+        return this._flowStates;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
@@ -87,17 +102,20 @@ export class ProjectSummary implements BaboonGeneratedLatest {
             error: this._error !== undefined ? this._error : undefined,
             openTasks: this._openTasks !== undefined ? this._openTasks : undefined,
             openDecisions: this._openDecisions !== undefined ? this._openDecisions : undefined,
+            answeredDecisions: this._answeredDecisions !== undefined ? this._answeredDecisions : undefined,
+            allDecisions: this._allDecisions !== undefined ? this._allDecisions : undefined,
             blocked: this._blocked !== undefined ? this._blocked : undefined,
             inProgress: this._inProgress !== undefined ? this._inProgress : undefined,
             needsInput: this._needsInput !== undefined ? this._needsInput : undefined,
             runningFlows: this._runningFlows !== undefined ? this._runningFlows : undefined,
             waitingFlows: this._waitingFlows !== undefined ? this._waitingFlows : undefined,
             attention: this._attention !== undefined ? this._attention : undefined,
-            states: this._states !== undefined ? this._states : undefined
+            states: this._states !== undefined ? this._states : undefined,
+            flowStates: this._flowStates !== undefined ? this._flowStates : undefined
         };
     }
 
-    public with(overrides: {project?: string; key?: string | undefined; defaultKey?: string | undefined; lastActivityAt?: string | undefined; error?: Failure | undefined; openTasks?: bigint | undefined; openDecisions?: bigint | undefined; blocked?: bigint | undefined; inProgress?: bigint | undefined; needsInput?: bigint | undefined; runningFlows?: bigint | undefined; waitingFlows?: bigint | undefined; attention?: bigint | undefined; states?: Record<string, bigint> | undefined}): ProjectSummary {
+    public with(overrides: {project?: string; key?: string | undefined; defaultKey?: string | undefined; lastActivityAt?: string | undefined; error?: Failure | undefined; openTasks?: bigint | undefined; openDecisions?: bigint | undefined; answeredDecisions?: bigint | undefined; allDecisions?: bigint | undefined; blocked?: bigint | undefined; inProgress?: bigint | undefined; needsInput?: bigint | undefined; runningFlows?: bigint | undefined; waitingFlows?: bigint | undefined; attention?: bigint | undefined; states?: Record<string, bigint> | undefined; flowStates?: Record<string, bigint> | undefined}): ProjectSummary {
         return new ProjectSummary(
             'project' in overrides ? overrides.project! : this._project,
             'key' in overrides ? overrides.key! : this._key,
@@ -106,17 +124,20 @@ export class ProjectSummary implements BaboonGeneratedLatest {
             'error' in overrides ? overrides.error! : this._error,
             'openTasks' in overrides ? overrides.openTasks! : this._openTasks,
             'openDecisions' in overrides ? overrides.openDecisions! : this._openDecisions,
+            'answeredDecisions' in overrides ? overrides.answeredDecisions! : this._answeredDecisions,
+            'allDecisions' in overrides ? overrides.allDecisions! : this._allDecisions,
             'blocked' in overrides ? overrides.blocked! : this._blocked,
             'inProgress' in overrides ? overrides.inProgress! : this._inProgress,
             'needsInput' in overrides ? overrides.needsInput! : this._needsInput,
             'runningFlows' in overrides ? overrides.runningFlows! : this._runningFlows,
             'waitingFlows' in overrides ? overrides.waitingFlows! : this._waitingFlows,
             'attention' in overrides ? overrides.attention! : this._attention,
-            'states' in overrides ? overrides.states! : this._states
+            'states' in overrides ? overrides.states! : this._states,
+            'flowStates' in overrides ? overrides.flowStates! : this._flowStates
         );
     }
 
-    public static fromPlain(obj: {project: string; key: string | undefined; defaultKey: string | undefined; lastActivityAt: string | undefined; error: Failure | undefined; openTasks: bigint | undefined; openDecisions: bigint | undefined; blocked: bigint | undefined; inProgress: bigint | undefined; needsInput: bigint | undefined; runningFlows: bigint | undefined; waitingFlows: bigint | undefined; attention: bigint | undefined; states: Record<string, bigint> | undefined}): ProjectSummary {
+    public static fromPlain(obj: {project: string; key: string | undefined; defaultKey: string | undefined; lastActivityAt: string | undefined; error: Failure | undefined; openTasks: bigint | undefined; openDecisions: bigint | undefined; answeredDecisions: bigint | undefined; allDecisions: bigint | undefined; blocked: bigint | undefined; inProgress: bigint | undefined; needsInput: bigint | undefined; runningFlows: bigint | undefined; waitingFlows: bigint | undefined; attention: bigint | undefined; states: Record<string, bigint> | undefined; flowStates: Record<string, bigint> | undefined}): ProjectSummary {
         return new ProjectSummary(
             obj.project,
             obj.key,
@@ -125,13 +146,16 @@ export class ProjectSummary implements BaboonGeneratedLatest {
             obj.error,
             obj.openTasks,
             obj.openDecisions,
+            obj.answeredDecisions,
+            obj.allDecisions,
             obj.blocked,
             obj.inProgress,
             obj.needsInput,
             obj.runningFlows,
             obj.waitingFlows,
             obj.attention,
-            obj.states
+            obj.states,
+            obj.flowStates
         );
     }
 
@@ -181,6 +205,8 @@ export class ProjectSummary_JsonCodec {
             "error": value.error === undefined ? null : Failure_JsonCodec.instance.encode(BaboonCodecContext.Default, value.error),
             "openTasks": value.openTasks === undefined ? null : value.openTasks.toString(),
             "openDecisions": value.openDecisions === undefined ? null : value.openDecisions.toString(),
+            "answeredDecisions": value.answeredDecisions === undefined ? null : value.answeredDecisions.toString(),
+            "allDecisions": value.allDecisions === undefined ? null : value.allDecisions.toString(),
             "blocked": value.blocked === undefined ? null : value.blocked.toString(),
             "inProgress": value.inProgress === undefined ? null : value.inProgress.toString(),
             "needsInput": value.needsInput === undefined ? null : value.needsInput.toString(),
@@ -188,6 +214,7 @@ export class ProjectSummary_JsonCodec {
             "waitingFlows": value.waitingFlows === undefined ? null : value.waitingFlows.toString(),
             "attention": value.attention === undefined ? null : value.attention.toString(),
             "states": value.states === undefined ? null : Object.fromEntries(Object.entries(value.states).map(([k, v]) => [k, v.toString()])),
+            "flowStates": value.flowStates === undefined ? null : Object.fromEntries(Object.entries(value.flowStates).map(([k, v]) => [k, v.toString()])),
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): ProjectSummary {
@@ -204,6 +231,8 @@ export class ProjectSummary_JsonCodec {
             obj["error"] === undefined || obj["error"] === null ? undefined : obj["error"] === undefined || obj["error"] === null ? undefined : Failure_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["error"]),
             obj["openTasks"] === undefined || obj["openTasks"] === null ? undefined : obj["openTasks"] === undefined || obj["openTasks"] === null ? undefined : BaboonInt64.read(obj["openTasks"], "i64/u64"),
             obj["openDecisions"] === undefined || obj["openDecisions"] === null ? undefined : obj["openDecisions"] === undefined || obj["openDecisions"] === null ? undefined : BaboonInt64.read(obj["openDecisions"], "i64/u64"),
+            obj["answeredDecisions"] === undefined || obj["answeredDecisions"] === null ? undefined : obj["answeredDecisions"] === undefined || obj["answeredDecisions"] === null ? undefined : BaboonInt64.read(obj["answeredDecisions"], "i64/u64"),
+            obj["allDecisions"] === undefined || obj["allDecisions"] === null ? undefined : obj["allDecisions"] === undefined || obj["allDecisions"] === null ? undefined : BaboonInt64.read(obj["allDecisions"], "i64/u64"),
             obj["blocked"] === undefined || obj["blocked"] === null ? undefined : obj["blocked"] === undefined || obj["blocked"] === null ? undefined : BaboonInt64.read(obj["blocked"], "i64/u64"),
             obj["inProgress"] === undefined || obj["inProgress"] === null ? undefined : obj["inProgress"] === undefined || obj["inProgress"] === null ? undefined : BaboonInt64.read(obj["inProgress"], "i64/u64"),
             obj["needsInput"] === undefined || obj["needsInput"] === null ? undefined : obj["needsInput"] === undefined || obj["needsInput"] === null ? undefined : BaboonInt64.read(obj["needsInput"], "i64/u64"),
@@ -211,6 +240,7 @@ export class ProjectSummary_JsonCodec {
             obj["waitingFlows"] === undefined || obj["waitingFlows"] === null ? undefined : obj["waitingFlows"] === undefined || obj["waitingFlows"] === null ? undefined : BaboonInt64.read(obj["waitingFlows"], "i64/u64"),
             obj["attention"] === undefined || obj["attention"] === null ? undefined : obj["attention"] === undefined || obj["attention"] === null ? undefined : BaboonInt64.read(obj["attention"], "i64/u64"),
             obj["states"] === undefined || obj["states"] === null ? undefined : obj["states"] === undefined || obj["states"] === null ? undefined : Object.fromEntries(Object.entries(obj["states"] as Record<string, unknown>).map(([k, v]) => [k, BaboonInt64.read(v, "i64/u64")])),
+            obj["flowStates"] === undefined || obj["flowStates"] === null ? undefined : obj["flowStates"] === undefined || obj["flowStates"] === null ? undefined : Object.fromEntries(Object.entries(obj["flowStates"] as Record<string, unknown>).map(([k, v]) => [k, BaboonInt64.read(v, "i64/u64")])),
         )
     }
 
@@ -353,6 +383,38 @@ export class ProjectSummary_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.answeredDecisions === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.answeredDecisions);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.allDecisions === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.allDecisions);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 if (value.blocked === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
@@ -468,6 +530,29 @@ export class ProjectSummary_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.flowStates === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                {
+                    const entries = Object.entries(value.flowStates);
+                    BinTools.writeI32(buffer, entries.length);
+                    for (const [k, v] of entries) {
+                        BinTools.writeString(buffer, k);
+                        BinTools.writeI64(buffer, v);
+                    }
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -507,6 +592,18 @@ export class ProjectSummary_UEBACodec {
             } else {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeI64(writer, value.openDecisions);
+            }
+            if (value.answeredDecisions === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.answeredDecisions);
+            }
+            if (value.allDecisions === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.allDecisions);
             }
             if (value.blocked === undefined) {
                 BinTools.writeByte(writer, 0);
@@ -557,6 +654,19 @@ export class ProjectSummary_UEBACodec {
                     }
                 }
             }
+            if (value.flowStates === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                {
+                    const entries = Object.entries(value.flowStates);
+                    BinTools.writeI32(writer, entries.length);
+                    for (const [k, v] of entries) {
+                        BinTools.writeString(writer, k);
+                        BinTools.writeI64(writer, v);
+                    }
+                }
+            }
         }
     }
     
@@ -565,8 +675,8 @@ export class ProjectSummary_UEBACodec {
             return ProjectSummary_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 14);
-        if (ctx.useIndices && indexCount !== 14) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 17);
+        if (ctx.useIndices && indexCount !== 17) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = BinTools.readString(reader);
         const key = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const defaultKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -574,6 +684,8 @@ export class ProjectSummary_UEBACodec {
         const error = (BinTools.readByte(reader) === 0 ? undefined : Failure_UEBACodec.instance.decode(ctx, reader));
         const openTasks = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const openDecisions = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
+        const answeredDecisions = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
+        const allDecisions = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const blocked = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const inProgress = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const needsInput = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
@@ -581,6 +693,7 @@ export class ProjectSummary_UEBACodec {
         const waitingFlows = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const attention = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const states = (BinTools.readByte(reader) === 0 ? undefined : Object.fromEntries(Array.from({ length: BinTools.readI32(reader) }, () => [BinTools.readString(reader), BinTools.readI64(reader)] as const)));
+        const flowStates = (BinTools.readByte(reader) === 0 ? undefined : Object.fromEntries(Array.from({ length: BinTools.readI32(reader) }, () => [BinTools.readString(reader), BinTools.readI64(reader)] as const)));
         return new ProjectSummary(
             project,
             key,
@@ -589,6 +702,8 @@ export class ProjectSummary_UEBACodec {
             error,
             openTasks,
             openDecisions,
+            answeredDecisions,
+            allDecisions,
             blocked,
             inProgress,
             needsInput,
@@ -596,6 +711,7 @@ export class ProjectSummary_UEBACodec {
             waitingFlows,
             attention,
             states,
+            flowStates,
         );
     }
 

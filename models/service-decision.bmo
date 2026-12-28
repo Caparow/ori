@@ -4,8 +4,10 @@ root service DecisionService {
       all: opt[bit]
       cursor: opt[str]
       direct: opt[bit]
+      interleave: opt[bit]
       limit: opt[i64]
       project: opt[str]
+      projectOrder: opt[lst[str]]
       state: opt[str]
       task: opt[str]
       text: opt[str]
@@ -14,7 +16,8 @@ root service DecisionService {
       project: opt[str]
       generation: opt[i64]
       items: lst[DecisionSummary]
-      unavailable: opt[lst[UnavailableProject]]
+      unavailable: lst[UnavailableProject]
+      nextProject: opt[str]
       nextCursor: opt[str]
     }
     data err { error: Failure }

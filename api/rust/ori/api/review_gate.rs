@@ -195,12 +195,12 @@ impl crate::baboon_runtime::BaboonBinEncode for ReviewGate {
             }
             {
                 let before = buffer.len();
-
+                
                 value.open_blocking_findings.encode_ueba(ctx, &mut buffer)?;
                 let after = buffer.len();
                 let length = after - before;
                 if !(length == 8) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
-
+                
             }
             writer.write_all(&buffer)?;
         } else {

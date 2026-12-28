@@ -75,7 +75,7 @@ export class TagCount_JsonCodec {
         if (this !== TagCount_JsonCodec.lazyInstance.value) {
           return TagCount_JsonCodec.lazyInstance.value.encode(ctx, value)
         }
-
+    
         return {
             "tag": value.tag,
             "count": value.count.toString(),
@@ -85,7 +85,7 @@ export class TagCount_JsonCodec {
         if (this !== TagCount_JsonCodec .lazyInstance.value) {
             return TagCount_JsonCodec.lazyInstance.value.decode(ctx, json)
         }
-
+    
         const obj = json as Record<string, unknown>;
         return new TagCount (
             obj["tag"] as string,
@@ -117,7 +117,7 @@ export class TagCount_UEBACodec {
         if (this !== TagCount_UEBACodec.lazyInstance.value) {
             TagCount_UEBACodec.lazyInstance.value.encode(ctx, value, writer); return;
         }
-
+    
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
@@ -134,12 +134,12 @@ export class TagCount_UEBACodec {
             }
             {
                 const before = buffer.position();
-
+                
                 BinTools.writeI64(buffer, value.count);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 8)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-
+                
             }
             writer.writeAll(buffer.toBytes());
         } else {
@@ -148,12 +148,12 @@ export class TagCount_UEBACodec {
             BinTools.writeI64(writer, value.count);
         }
     }
-
+    
     public decode(ctx: BaboonCodecContext, reader: BaboonBinReader): TagCount {
         if (this !== TagCount_UEBACodec .lazyInstance.value) {
             return TagCount_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
-
+    
         const indexCount = BinTools.consumeIndex(reader, 1);
         if (ctx.useIndices && indexCount !== 1) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const tag = BinTools.readString(reader);

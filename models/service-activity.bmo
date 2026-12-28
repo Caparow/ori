@@ -21,6 +21,7 @@ root service ActivityService {
 
   def timeline (
     data in {
+      groups: opt[lst[str]]
       all: opt[bit]
       cursor: opt[str]
       descendants: opt[bit]

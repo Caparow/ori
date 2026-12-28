@@ -1,8 +1,12 @@
 import {type BaboonGeneratedLatest} from '../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../BaboonSharedRuntime'
 import {Highlight, Highlight_JsonCodec, Highlight_UEBACodec} from './Highlight'
+import {TaskRef, TaskRef_JsonCodec, TaskRef_UEBACodec} from './TaskRef'
 
 export class SearchHit implements BaboonGeneratedLatest {
+    private readonly _ancestors: Array<TaskRef> | undefined;
+    private readonly _ancestorsOmitted: bigint | undefined;
+    private readonly _source: string | undefined;
     private readonly _type: string;
     private readonly _field: string;
     private readonly _text: string;
@@ -17,6 +21,7 @@ export class SearchHit implements BaboonGeneratedLatest {
     private readonly _taskId: string | undefined;
     private readonly _taskTitle: string | undefined;
     private readonly _taskStatus: string | undefined;
+    private readonly _taskDisposition: string | undefined;
     private readonly _taskArchived: boolean | undefined;
     private readonly _taskType: string | undefined;
     private readonly _sourceId: bigint | undefined;
@@ -40,7 +45,10 @@ export class SearchHit implements BaboonGeneratedLatest {
     private readonly _flowState: string | undefined;
     private readonly _waitKey: string | undefined;
 
-    constructor(type_: string, field: string, text: string, hit: string, line: bigint, project: string | undefined, task: string | undefined, artifact: string | undefined, truncated: boolean | undefined, semanticOnly: boolean | undefined, page: bigint | undefined, taskId: string | undefined, taskTitle: string | undefined, taskStatus: string | undefined, taskArchived: boolean | undefined, taskType: string | undefined, sourceId: bigint | undefined, sourceKey: string | undefined, sourceFamily: string | undefined, sourceKind: string | undefined, sourceLabel: string | undefined, snippetTruncatedStart: boolean | undefined, snippetTruncatedEnd: boolean | undefined, label: string | undefined, location: string | undefined, revision: string | undefined, digest: string | undefined, snippet: string | undefined, snippetStartByte: bigint | undefined, startByte: bigint | undefined, endByte: bigint | undefined, score: number | undefined, matchedBy: Array<string> | undefined, highlights: Array<Highlight> | undefined, flowState: string | undefined, waitKey: string | undefined) {
+    constructor(ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, source: string | undefined, type_: string, field: string, text: string, hit: string, line: bigint, project: string | undefined, task: string | undefined, artifact: string | undefined, truncated: boolean | undefined, semanticOnly: boolean | undefined, page: bigint | undefined, taskId: string | undefined, taskTitle: string | undefined, taskStatus: string | undefined, taskDisposition: string | undefined, taskArchived: boolean | undefined, taskType: string | undefined, sourceId: bigint | undefined, sourceKey: string | undefined, sourceFamily: string | undefined, sourceKind: string | undefined, sourceLabel: string | undefined, snippetTruncatedStart: boolean | undefined, snippetTruncatedEnd: boolean | undefined, label: string | undefined, location: string | undefined, revision: string | undefined, digest: string | undefined, snippet: string | undefined, snippetStartByte: bigint | undefined, startByte: bigint | undefined, endByte: bigint | undefined, score: number | undefined, matchedBy: Array<string> | undefined, highlights: Array<Highlight> | undefined, flowState: string | undefined, waitKey: string | undefined) {
+        this._ancestors = ancestors
+        this._ancestorsOmitted = ancestorsOmitted
+        this._source = source
         this._type = type_
         this._field = field
         this._text = text
@@ -55,6 +63,7 @@ export class SearchHit implements BaboonGeneratedLatest {
         this._taskId = taskId
         this._taskTitle = taskTitle
         this._taskStatus = taskStatus
+        this._taskDisposition = taskDisposition
         this._taskArchived = taskArchived
         this._taskType = taskType
         this._sourceId = sourceId
@@ -79,6 +88,15 @@ export class SearchHit implements BaboonGeneratedLatest {
         this._waitKey = waitKey
     }
 
+    public get ancestors(): Array<TaskRef> | undefined {
+        return this._ancestors;
+    }
+    public get ancestorsOmitted(): bigint | undefined {
+        return this._ancestorsOmitted;
+    }
+    public get source(): string | undefined {
+        return this._source;
+    }
     public get type_(): string {
         return this._type;
     }
@@ -120,6 +138,9 @@ export class SearchHit implements BaboonGeneratedLatest {
     }
     public get taskStatus(): string | undefined {
         return this._taskStatus;
+    }
+    public get taskDisposition(): string | undefined {
+        return this._taskDisposition;
     }
     public get taskArchived(): boolean | undefined {
         return this._taskArchived;
@@ -190,6 +211,9 @@ export class SearchHit implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            ancestors: this._ancestors !== undefined ? this._ancestors : undefined,
+            ancestorsOmitted: this._ancestorsOmitted !== undefined ? this._ancestorsOmitted : undefined,
+            source: this._source !== undefined ? this._source : undefined,
             type: this._type,
             field: this._field,
             text: this._text,
@@ -204,6 +228,7 @@ export class SearchHit implements BaboonGeneratedLatest {
             taskId: this._taskId !== undefined ? this._taskId : undefined,
             taskTitle: this._taskTitle !== undefined ? this._taskTitle : undefined,
             taskStatus: this._taskStatus !== undefined ? this._taskStatus : undefined,
+            taskDisposition: this._taskDisposition !== undefined ? this._taskDisposition : undefined,
             taskArchived: this._taskArchived !== undefined ? this._taskArchived : undefined,
             taskType: this._taskType !== undefined ? this._taskType : undefined,
             sourceId: this._sourceId !== undefined ? this._sourceId : undefined,
@@ -229,8 +254,11 @@ export class SearchHit implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {type?: string; field?: string; text?: string; hit?: string; line?: bigint; project?: string | undefined; task?: string | undefined; artifact?: string | undefined; truncated?: boolean | undefined; semanticOnly?: boolean | undefined; page?: bigint | undefined; taskId?: string | undefined; taskTitle?: string | undefined; taskStatus?: string | undefined; taskArchived?: boolean | undefined; taskType?: string | undefined; sourceId?: bigint | undefined; sourceKey?: string | undefined; sourceFamily?: string | undefined; sourceKind?: string | undefined; sourceLabel?: string | undefined; snippetTruncatedStart?: boolean | undefined; snippetTruncatedEnd?: boolean | undefined; label?: string | undefined; location?: string | undefined; revision?: string | undefined; digest?: string | undefined; snippet?: string | undefined; snippetStartByte?: bigint | undefined; startByte?: bigint | undefined; endByte?: bigint | undefined; score?: number | undefined; matchedBy?: Array<string> | undefined; highlights?: Array<Highlight> | undefined; flowState?: string | undefined; waitKey?: string | undefined}): SearchHit {
+    public with(overrides: {ancestors?: Array<TaskRef> | undefined; ancestorsOmitted?: bigint | undefined; source?: string | undefined; type?: string; field?: string; text?: string; hit?: string; line?: bigint; project?: string | undefined; task?: string | undefined; artifact?: string | undefined; truncated?: boolean | undefined; semanticOnly?: boolean | undefined; page?: bigint | undefined; taskId?: string | undefined; taskTitle?: string | undefined; taskStatus?: string | undefined; taskDisposition?: string | undefined; taskArchived?: boolean | undefined; taskType?: string | undefined; sourceId?: bigint | undefined; sourceKey?: string | undefined; sourceFamily?: string | undefined; sourceKind?: string | undefined; sourceLabel?: string | undefined; snippetTruncatedStart?: boolean | undefined; snippetTruncatedEnd?: boolean | undefined; label?: string | undefined; location?: string | undefined; revision?: string | undefined; digest?: string | undefined; snippet?: string | undefined; snippetStartByte?: bigint | undefined; startByte?: bigint | undefined; endByte?: bigint | undefined; score?: number | undefined; matchedBy?: Array<string> | undefined; highlights?: Array<Highlight> | undefined; flowState?: string | undefined; waitKey?: string | undefined}): SearchHit {
         return new SearchHit(
+            'ancestors' in overrides ? overrides.ancestors! : this._ancestors,
+            'ancestorsOmitted' in overrides ? overrides.ancestorsOmitted! : this._ancestorsOmitted,
+            'source' in overrides ? overrides.source! : this._source,
             'type' in overrides ? overrides.type! : this._type,
             'field' in overrides ? overrides.field! : this._field,
             'text' in overrides ? overrides.text! : this._text,
@@ -245,6 +273,7 @@ export class SearchHit implements BaboonGeneratedLatest {
             'taskId' in overrides ? overrides.taskId! : this._taskId,
             'taskTitle' in overrides ? overrides.taskTitle! : this._taskTitle,
             'taskStatus' in overrides ? overrides.taskStatus! : this._taskStatus,
+            'taskDisposition' in overrides ? overrides.taskDisposition! : this._taskDisposition,
             'taskArchived' in overrides ? overrides.taskArchived! : this._taskArchived,
             'taskType' in overrides ? overrides.taskType! : this._taskType,
             'sourceId' in overrides ? overrides.sourceId! : this._sourceId,
@@ -270,8 +299,11 @@ export class SearchHit implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {type: string; field: string; text: string; hit: string; line: bigint; project: string | undefined; task: string | undefined; artifact: string | undefined; truncated: boolean | undefined; semanticOnly: boolean | undefined; page: bigint | undefined; taskId: string | undefined; taskTitle: string | undefined; taskStatus: string | undefined; taskArchived: boolean | undefined; taskType: string | undefined; sourceId: bigint | undefined; sourceKey: string | undefined; sourceFamily: string | undefined; sourceKind: string | undefined; sourceLabel: string | undefined; snippetTruncatedStart: boolean | undefined; snippetTruncatedEnd: boolean | undefined; label: string | undefined; location: string | undefined; revision: string | undefined; digest: string | undefined; snippet: string | undefined; snippetStartByte: bigint | undefined; startByte: bigint | undefined; endByte: bigint | undefined; score: number | undefined; matchedBy: Array<string> | undefined; highlights: Array<Highlight> | undefined; flowState: string | undefined; waitKey: string | undefined}): SearchHit {
+    public static fromPlain(obj: {ancestors: Array<TaskRef> | undefined; ancestorsOmitted: bigint | undefined; source: string | undefined; type: string; field: string; text: string; hit: string; line: bigint; project: string | undefined; task: string | undefined; artifact: string | undefined; truncated: boolean | undefined; semanticOnly: boolean | undefined; page: bigint | undefined; taskId: string | undefined; taskTitle: string | undefined; taskStatus: string | undefined; taskDisposition: string | undefined; taskArchived: boolean | undefined; taskType: string | undefined; sourceId: bigint | undefined; sourceKey: string | undefined; sourceFamily: string | undefined; sourceKind: string | undefined; sourceLabel: string | undefined; snippetTruncatedStart: boolean | undefined; snippetTruncatedEnd: boolean | undefined; label: string | undefined; location: string | undefined; revision: string | undefined; digest: string | undefined; snippet: string | undefined; snippetStartByte: bigint | undefined; startByte: bigint | undefined; endByte: bigint | undefined; score: number | undefined; matchedBy: Array<string> | undefined; highlights: Array<Highlight> | undefined; flowState: string | undefined; waitKey: string | undefined}): SearchHit {
         return new SearchHit(
+            obj.ancestors,
+            obj.ancestorsOmitted,
+            obj.source,
             obj.type,
             obj.field,
             obj.text,
@@ -286,6 +318,7 @@ export class SearchHit implements BaboonGeneratedLatest {
             obj.taskId,
             obj.taskTitle,
             obj.taskStatus,
+            obj.taskDisposition,
             obj.taskArchived,
             obj.taskType,
             obj.sourceId,
@@ -350,6 +383,9 @@ export class SearchHit_JsonCodec {
         }
     
         return {
+            "ancestors": value.ancestors === undefined ? null : Array.from(value.ancestors).map(item => TaskRef_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "ancestorsOmitted": value.ancestorsOmitted === undefined ? null : value.ancestorsOmitted.toString(),
+            "source": value.source === undefined ? null : value.source,
             "type": value.type_,
             "field": value.field,
             "text": value.text,
@@ -364,6 +400,7 @@ export class SearchHit_JsonCodec {
             "taskId": value.taskId === undefined ? null : value.taskId,
             "taskTitle": value.taskTitle === undefined ? null : value.taskTitle,
             "taskStatus": value.taskStatus === undefined ? null : value.taskStatus,
+            "taskDisposition": value.taskDisposition === undefined ? null : value.taskDisposition,
             "taskArchived": value.taskArchived === undefined ? null : value.taskArchived,
             "taskType": value.taskType === undefined ? null : value.taskType,
             "sourceId": value.sourceId === undefined ? null : value.sourceId.toString(),
@@ -395,6 +432,9 @@ export class SearchHit_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new SearchHit (
+            obj["ancestors"] === undefined || obj["ancestors"] === null ? undefined : obj["ancestors"] === undefined || obj["ancestors"] === null ? undefined : (obj["ancestors"] as unknown[]).map(item => TaskRef_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            obj["ancestorsOmitted"] === undefined || obj["ancestorsOmitted"] === null ? undefined : obj["ancestorsOmitted"] === undefined || obj["ancestorsOmitted"] === null ? undefined : BaboonInt64.read(obj["ancestorsOmitted"], "i64/u64"),
+            obj["source"] === undefined || obj["source"] === null ? undefined : obj["source"] === undefined || obj["source"] === null ? undefined : obj["source"] as string,
             obj["type"] as string,
             obj["field"] as string,
             obj["text"] as string,
@@ -409,6 +449,7 @@ export class SearchHit_JsonCodec {
             obj["taskId"] === undefined || obj["taskId"] === null ? undefined : obj["taskId"] === undefined || obj["taskId"] === null ? undefined : obj["taskId"] as string,
             obj["taskTitle"] === undefined || obj["taskTitle"] === null ? undefined : obj["taskTitle"] === undefined || obj["taskTitle"] === null ? undefined : obj["taskTitle"] as string,
             obj["taskStatus"] === undefined || obj["taskStatus"] === null ? undefined : obj["taskStatus"] === undefined || obj["taskStatus"] === null ? undefined : obj["taskStatus"] as string,
+            obj["taskDisposition"] === undefined || obj["taskDisposition"] === null ? undefined : obj["taskDisposition"] === undefined || obj["taskDisposition"] === null ? undefined : obj["taskDisposition"] as string,
             obj["taskArchived"] === undefined || obj["taskArchived"] === null ? undefined : obj["taskArchived"] === undefined || obj["taskArchived"] === null ? undefined : obj["taskArchived"] as boolean,
             obj["taskType"] === undefined || obj["taskType"] === null ? undefined : obj["taskType"] === undefined || obj["taskType"] === null ? undefined : obj["taskType"] as string,
             obj["sourceId"] === undefined || obj["sourceId"] === null ? undefined : obj["sourceId"] === undefined || obj["sourceId"] === null ? undefined : BaboonInt64.read(obj["sourceId"], "i64/u64"),
@@ -462,6 +503,57 @@ export class SearchHit_UEBACodec {
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.ancestors === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.ancestors).length);
+                for (const item of value.ancestors) {
+                    TaskRef_UEBACodec.instance.encode(ctx, item, buffer);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.ancestorsOmitted === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.ancestorsOmitted);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.source === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.source);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
@@ -652,6 +744,22 @@ export class SearchHit_UEBACodec {
             } else {
                 BinTools.writeByte(buffer, 1);
                 BinTools.writeString(buffer, value.taskStatus);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.taskDisposition === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.taskDisposition);
             }
                 const after = buffer.position();
                 const length = after - before;
@@ -1020,6 +1128,27 @@ export class SearchHit_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            if (value.ancestors === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.ancestors).length);
+                for (const item of value.ancestors) {
+                    TaskRef_UEBACodec.instance.encode(ctx, item, writer);
+                }
+            }
+            if (value.ancestorsOmitted === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.ancestorsOmitted);
+            }
+            if (value.source === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.source);
+            }
             BinTools.writeString(writer, value.type_);
             BinTools.writeString(writer, value.field);
             BinTools.writeString(writer, value.text);
@@ -1078,6 +1207,12 @@ export class SearchHit_UEBACodec {
             } else {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.taskStatus);
+            }
+            if (value.taskDisposition === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.taskDisposition);
             }
             if (value.taskArchived === undefined) {
                 BinTools.writeByte(writer, 0);
@@ -1225,8 +1360,11 @@ export class SearchHit_UEBACodec {
             return SearchHit_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 35);
-        if (ctx.useIndices && indexCount !== 35) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 39);
+        if (ctx.useIndices && indexCount !== 39) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const ancestors = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => TaskRef_UEBACodec.instance.decode(ctx, reader)));
+        const ancestorsOmitted = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
+        const source = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const type_ = BinTools.readString(reader);
         const field = BinTools.readString(reader);
         const text = BinTools.readString(reader);
@@ -1241,6 +1379,7 @@ export class SearchHit_UEBACodec {
         const taskId = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const taskTitle = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const taskStatus = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const taskDisposition = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const taskArchived = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const taskType = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const sourceId = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
@@ -1264,6 +1403,9 @@ export class SearchHit_UEBACodec {
         const flowState = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const waitKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new SearchHit(
+            ancestors,
+            ancestorsOmitted,
+            source,
             type_,
             field,
             text,
@@ -1278,6 +1420,7 @@ export class SearchHit_UEBACodec {
             taskId,
             taskTitle,
             taskStatus,
+            taskDisposition,
             taskArchived,
             taskType,
             sourceId,

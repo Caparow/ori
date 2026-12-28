@@ -4,6 +4,8 @@ import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailu
 export class DashboardCounts implements BaboonGeneratedLatest {
     private readonly _openTasks: bigint;
     private readonly _openDecisions: bigint;
+    private readonly _answeredDecisions: bigint | undefined;
+    private readonly _allDecisions: bigint | undefined;
     private readonly _blocked: bigint;
     private readonly _inProgress: bigint;
     private readonly _needsInput: bigint;
@@ -18,9 +20,11 @@ export class DashboardCounts implements BaboonGeneratedLatest {
     private readonly _artifacts: bigint | undefined;
     private readonly _flows: bigint | undefined;
 
-    constructor(openTasks: bigint, openDecisions: bigint, blocked: bigint, inProgress: bigint, needsInput: bigint, runningFlows: bigint, waitingFlows: bigint | undefined, attention: bigint, states: Record<string, bigint>, projects: bigint, activeProjects: bigint, allTasks: bigint | undefined, archivedTasks: bigint | undefined, artifacts: bigint | undefined, flows: bigint | undefined) {
+    constructor(openTasks: bigint, openDecisions: bigint, answeredDecisions: bigint | undefined, allDecisions: bigint | undefined, blocked: bigint, inProgress: bigint, needsInput: bigint, runningFlows: bigint, waitingFlows: bigint | undefined, attention: bigint, states: Record<string, bigint>, projects: bigint, activeProjects: bigint, allTasks: bigint | undefined, archivedTasks: bigint | undefined, artifacts: bigint | undefined, flows: bigint | undefined) {
         this._openTasks = openTasks
         this._openDecisions = openDecisions
+        this._answeredDecisions = answeredDecisions
+        this._allDecisions = allDecisions
         this._blocked = blocked
         this._inProgress = inProgress
         this._needsInput = needsInput
@@ -41,6 +45,12 @@ export class DashboardCounts implements BaboonGeneratedLatest {
     }
     public get openDecisions(): bigint {
         return this._openDecisions;
+    }
+    public get answeredDecisions(): bigint | undefined {
+        return this._answeredDecisions;
+    }
+    public get allDecisions(): bigint | undefined {
+        return this._allDecisions;
     }
     public get blocked(): bigint {
         return this._blocked;
@@ -86,6 +96,8 @@ export class DashboardCounts implements BaboonGeneratedLatest {
         return {
             openTasks: this._openTasks,
             openDecisions: this._openDecisions,
+            answeredDecisions: this._answeredDecisions !== undefined ? this._answeredDecisions : undefined,
+            allDecisions: this._allDecisions !== undefined ? this._allDecisions : undefined,
             blocked: this._blocked,
             inProgress: this._inProgress,
             needsInput: this._needsInput,
@@ -102,10 +114,12 @@ export class DashboardCounts implements BaboonGeneratedLatest {
         };
     }
 
-    public with(overrides: {openTasks?: bigint; openDecisions?: bigint; blocked?: bigint; inProgress?: bigint; needsInput?: bigint; runningFlows?: bigint; waitingFlows?: bigint | undefined; attention?: bigint; states?: Record<string, bigint>; projects?: bigint; activeProjects?: bigint; allTasks?: bigint | undefined; archivedTasks?: bigint | undefined; artifacts?: bigint | undefined; flows?: bigint | undefined}): DashboardCounts {
+    public with(overrides: {openTasks?: bigint; openDecisions?: bigint; answeredDecisions?: bigint | undefined; allDecisions?: bigint | undefined; blocked?: bigint; inProgress?: bigint; needsInput?: bigint; runningFlows?: bigint; waitingFlows?: bigint | undefined; attention?: bigint; states?: Record<string, bigint>; projects?: bigint; activeProjects?: bigint; allTasks?: bigint | undefined; archivedTasks?: bigint | undefined; artifacts?: bigint | undefined; flows?: bigint | undefined}): DashboardCounts {
         return new DashboardCounts(
             'openTasks' in overrides ? overrides.openTasks! : this._openTasks,
             'openDecisions' in overrides ? overrides.openDecisions! : this._openDecisions,
+            'answeredDecisions' in overrides ? overrides.answeredDecisions! : this._answeredDecisions,
+            'allDecisions' in overrides ? overrides.allDecisions! : this._allDecisions,
             'blocked' in overrides ? overrides.blocked! : this._blocked,
             'inProgress' in overrides ? overrides.inProgress! : this._inProgress,
             'needsInput' in overrides ? overrides.needsInput! : this._needsInput,
@@ -122,10 +136,12 @@ export class DashboardCounts implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {openTasks: bigint; openDecisions: bigint; blocked: bigint; inProgress: bigint; needsInput: bigint; runningFlows: bigint; waitingFlows: bigint | undefined; attention: bigint; states: Record<string, bigint>; projects: bigint; activeProjects: bigint; allTasks: bigint | undefined; archivedTasks: bigint | undefined; artifacts: bigint | undefined; flows: bigint | undefined}): DashboardCounts {
+    public static fromPlain(obj: {openTasks: bigint; openDecisions: bigint; answeredDecisions: bigint | undefined; allDecisions: bigint | undefined; blocked: bigint; inProgress: bigint; needsInput: bigint; runningFlows: bigint; waitingFlows: bigint | undefined; attention: bigint; states: Record<string, bigint>; projects: bigint; activeProjects: bigint; allTasks: bigint | undefined; archivedTasks: bigint | undefined; artifacts: bigint | undefined; flows: bigint | undefined}): DashboardCounts {
         return new DashboardCounts(
             obj.openTasks,
             obj.openDecisions,
+            obj.answeredDecisions,
+            obj.allDecisions,
             obj.blocked,
             obj.inProgress,
             obj.needsInput,
@@ -183,6 +199,8 @@ export class DashboardCounts_JsonCodec {
         return {
             "openTasks": value.openTasks.toString(),
             "openDecisions": value.openDecisions.toString(),
+            "answeredDecisions": value.answeredDecisions === undefined ? null : value.answeredDecisions.toString(),
+            "allDecisions": value.allDecisions === undefined ? null : value.allDecisions.toString(),
             "blocked": value.blocked.toString(),
             "inProgress": value.inProgress.toString(),
             "needsInput": value.needsInput.toString(),
@@ -207,6 +225,8 @@ export class DashboardCounts_JsonCodec {
         return new DashboardCounts (
             BaboonInt64.read(obj["openTasks"], "i64/u64"),
             BaboonInt64.read(obj["openDecisions"], "i64/u64"),
+            obj["answeredDecisions"] === undefined || obj["answeredDecisions"] === null ? undefined : obj["answeredDecisions"] === undefined || obj["answeredDecisions"] === null ? undefined : BaboonInt64.read(obj["answeredDecisions"], "i64/u64"),
+            obj["allDecisions"] === undefined || obj["allDecisions"] === null ? undefined : obj["allDecisions"] === undefined || obj["allDecisions"] === null ? undefined : BaboonInt64.read(obj["allDecisions"], "i64/u64"),
             BaboonInt64.read(obj["blocked"], "i64/u64"),
             BaboonInt64.read(obj["inProgress"], "i64/u64"),
             BaboonInt64.read(obj["needsInput"], "i64/u64"),
@@ -268,6 +288,38 @@ export class DashboardCounts_UEBACodec {
                 const length = after - before;
                 if (!(length === 8)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.answeredDecisions === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.answeredDecisions);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.allDecisions === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.allDecisions);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
             }
             {
                 const before = buffer.position();
@@ -435,6 +487,18 @@ export class DashboardCounts_UEBACodec {
             BinTools.writeByte(writer, 0x00)
             BinTools.writeI64(writer, value.openTasks);
             BinTools.writeI64(writer, value.openDecisions);
+            if (value.answeredDecisions === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.answeredDecisions);
+            }
+            if (value.allDecisions === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.allDecisions);
+            }
             BinTools.writeI64(writer, value.blocked);
             BinTools.writeI64(writer, value.inProgress);
             BinTools.writeI64(writer, value.needsInput);
@@ -488,10 +552,12 @@ export class DashboardCounts_UEBACodec {
             return DashboardCounts_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 6);
-        if (ctx.useIndices && indexCount !== 6) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 8);
+        if (ctx.useIndices && indexCount !== 8) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const openTasks = BinTools.readI64(reader);
         const openDecisions = BinTools.readI64(reader);
+        const answeredDecisions = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
+        const allDecisions = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const blocked = BinTools.readI64(reader);
         const inProgress = BinTools.readI64(reader);
         const needsInput = BinTools.readI64(reader);
@@ -508,6 +574,8 @@ export class DashboardCounts_UEBACodec {
         return new DashboardCounts(
             openTasks,
             openDecisions,
+            answeredDecisions,
+            allDecisions,
             blocked,
             inProgress,
             needsInput,

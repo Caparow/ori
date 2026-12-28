@@ -61,6 +61,7 @@ root service TaskService {
       limit: opt[i64]
       parent: opt[str]
       project: opt[str]
+      projectOrder: opt[lst[str]]
       root: opt[bit]
       status: opt[str]
       tag: opt[lst[str]]
@@ -71,13 +72,28 @@ root service TaskService {
       type: opt[str]
       unassigned: opt[bit]
       view: opt[str]
+      words: opt[str]
     }
     data out {
       project: opt[str]
       generation: opt[i64]
       items: lst[TaskSummary]
-      unavailable: opt[lst[UnavailableProject]]
+      unavailable: lst[UnavailableProject]
+      nextProject: opt[str]
       nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
+  def taskProjects (
+    data in {
+      all: opt[bit]
+      project: opt[str]
+      task: str
+    }
+    data out {
+      projects: lst[str]
+      unavailable: lst[UnavailableProject]
     }
     data err { error: Failure }
   )
@@ -291,7 +307,7 @@ root service TaskService {
     data out {
       project: str
       generation: i64
-      items: lst[TaskLink]
+      items: lst[ListedLink]
       nextCursor: opt[str]
     }
     data err { error: Failure }

@@ -90,29 +90,35 @@ function inputs(name, args) {
   return wire;
 }
 
-function flatten(value) {
-  if (Array.isArray(value)) return value.map(flatten);
+function flatten(value, typed) {
+  if (typeof typed === "bigint") {
+    assert.equal(value, typed.toString());
+    assert(Number.isSafeInteger(Number(typed)));
+    return Number(typed);
+  }
+  if (Array.isArray(value)) return value.map((item, i) => flatten(item, typed[i]));
   if (value === null || typeof value !== "object") return value;
   const result = {};
   for (const [k, v] of Object.entries(value)) {
     if (k === "patch" && v) {
-      result.patch = flatten(v);
+      result.patch = flatten(Object.fromEntries(Object.entries(v).filter(([, field]) => field !== null)), typed.patch);
       for (const key of ["assignee", "next", "position", "pr_url", "lens", "verdict", "revision_reviewed"])
         if (result.patch[key]) result.patch[key] = result.patch[key].value;
     } else if (k === "payload") {
       if (v) {
-        const payload = flatten(Object.values(v)[0]);
+        const payload = flatten(Object.values(v)[0], typed.payload);
         for (const [field,item] of Object.entries(payload)) if (item !== null) result[field]=item;
       }
-    } else result[snake(k)] = flatten(v);
+    } else result[snake(k)] = flatten(v, typed[k]);
   }
   return result;
 }
 
-function decode(name, wire) {
-  const row = flatten(wire);
+function decode(name, wire, typed) {
+  const row = flatten(wire, typed);
   if (name === "task_move") return { ...row.task, mapping: row.mapping };
   if (name.startsWith("task_") && row.task) return row.task;
+  if (name === "artifact_show") return { ...row.artifact, next_cursor: row.next_cursor };
   if (name.startsWith("artifact_")) return row.artifact ?? row.upload ?? row;
   if (name.startsWith("flow_")) return row.flow ?? row.receipt ?? row;
   return row;
@@ -125,19 +131,20 @@ function remote(peer, format) {
     const request = In.jsonCodec().decode(ctx, inputs(name, args));
     const client = new Client(peer.ueba, peer.json);
     const output = await client[method + (format === "json" ? "Json" : "")](request);
-    return decode(name, Out.jsonCodec().encode(ctx, output));
+    return decode(name, Out.jsonCodec().encode(ctx, output), output);
   };
 }
 
-function normalize(value, dir, key) {
-  if (value == null) return null;
-  if (Array.isArray(value)) return value.map((item) => normalize(item, dir, ""));
+function normalize(value, dir, key, mcp) {
+  if (value == null) return value;
+  if (Array.isArray(value)) return value.map((item, i) => normalize(item, dir, "", mcp?.[i]));
   if (typeof value === "object") {
     if (key === "note") return value.text;
     return Object.fromEntries(
       Object.entries(value)
-        .filter(([, v]) => v != null)
-        .map(([k, v]) => [k === "note" ? "text" : k, normalize(v, dir, k)]),
+        // Generated optionals encode absent fields as null. Patch presence indicates an edit.
+        .filter(([k, v]) => v !== null || key === "patch" || !mcp || Object.hasOwn(mcp, k))
+        .map(([k, v]) => [k === "note" ? "text" : k, normalize(v, dir, k, mcp?.[k])]),
     );
   }
   if (
@@ -159,12 +166,11 @@ function normalize(value, dir, key) {
     assert(value.length > 0);
     return "<" + key + ">";
   }
-  if (key === "source_id" && /^\d+$/.test(value)) {
-    assert(Number(value) > 0);
-    return "<source_id>";
+  if (key === "source_id" && typeof value === "number") {
+    assert(Number.isSafeInteger(value) && value > 0);
+    return 0;
   }
-  if (typeof value === "boolean") return value;
-  return String(value).replaceAll(dir, "$dir");
+  return typeof value === "string" ? value.replaceAll(dir, "$dir") : value;
 }
 
 function encoded(method, request) {
@@ -281,12 +287,12 @@ async function rejectAuthors(peer, mcp, name, args) {
 
 async function exercise(dir, origin, baseline, protocol, format, connection) {
   const mcp = await control(origin);
-  const peer = protocol && (await connection(origin, protocol));
-  const call = peer ? remote(peer, format) : mcp.call;
   const project = dir + "/main";
   const other = dir + "/other";
   await mkdir(project);
   await mkdir(other);
+  const peer = protocol && (await connection(origin, protocol));
+  const call = peer ? remote(peer, format) : mcp.call;
   const checked = new Set();
   const checkAuthors = protocol === "http" && format === "json";
   const authored = new Set();
@@ -299,7 +305,7 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const result = await call(name, args).catch((e) => {
       throw new Error(name + " " + protocol + " " + format + " " + e.message);
     });
-    const sample = [name, normalize(result, dir, "")];
+    const sample = [name, normalize(result, dir, "", baseline[index]?.[1])];
     if (name === "task_read") {
       assert(result.eof);
       const event = JSON.parse(result.text);
@@ -325,11 +331,13 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     }
     await run("project_list", {});
     await run("project_add", { project, key: "ORI" });
+    assert.deepEqual(await run("project_resolve", {directory: project}), {root: project, registered: true});
     await run("project_add", { project: other, key: "DST" });
     await run("project_status", { project });
     const root = await run("task_add", { project, type: "task", title: "Main", author: owner });
     const task = root.id;
     const scope = { project, task };
+    assert.deepEqual((await run("task_projects",{all:true,task})).projects,[project]);
     const write = { ...scope, author: agent };
     const otherTask = await run("task_add", { project, type: "task", title: "Second", author: agent });
     const update = { ...write, next: "read", request_key: "one", if_revision: Number(root.revision) };
@@ -338,7 +346,7 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const before = await run("project_status", { project });
     await assert.rejects(call("task_update", { ...update, request_key: "two", next: "stale" }), (error) => {
       if (peer) assert.equal(error.status, protocol === "http" ? 409 : undefined);
-      const refusal = peer ? flatten(Failure.jsonCodec().encode(ctx, error.failure)) : JSON.parse(error.message);
+      const refusal = peer ? flatten(Failure.jsonCodec().encode(ctx, error.failure), error.failure) : JSON.parse(error.message);
       assert.equal(refusal.code, "conflict");
       assert.deepEqual(refusal.detail.changed_fields, ["next"]);
       assert.equal(Number(refusal.detail.current_revision), Number(updated.revision));
@@ -349,7 +357,9 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("task_note", { ...write, text: "note" });
     await run("task_log", { ...write, text: "log" });
     await run("task_link", { ...write, relation: "block", targets: [otherTask.id] });
-    await run("task_links", scope);
+    const [listed] = (await run("task_links", scope)).items;
+    assert.equal(listed.edge.target, otherTask.id);
+    assert.equal(listed.peer.id, otherTask.id);
     await run("task_unlink", { ...write, relation: "block", targets: [otherTask.id] });
     const q = await run("task_add", {
       project,
@@ -361,15 +371,30 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     });
     if (peer) await rejectWrites(peer, format, mcp.call, scope, otherTask.id, q.id, origin);
     await run("task_list", { project });
+    const context = await run("task_list", { project, words: "choose " + q.id, tree_context: true });
+    assert.deepEqual(context.items.map(row => row.id), [task, q.id]);
+    assert.equal(context.items[0].context, true);
+    assert.equal(context.items[1].context, false);
+    assert.deepEqual((await run("task_list", {project, text:q.id, tree_context:true})).items.map(i=>i.context), [true,false]);
     await run("project_status", { project });
-    await run("task_decisions", { project });
+    const [preview] = (await run("task_decisions", { project })).items;
+    assert.equal(preview.desc_truncated,false);
+    assert.deepEqual(preview.option_previews.map(v=>v.label),["First","Second"]);
+    assert(!("options" in preview));
+    await run("task_decisions", { all: true, state: "open", interleave: true });
     await run("task_answer", { project, task: q.id, answer: 2, author: owner });
+    const answered = await run("task_show", {project, task:q.id});
+    assert(answered.answered_at && Number(answered.options_total) === 2 && !("asker" in answered));
     await run("task_reopen", { project, task: q.id, author: owner });
     await run("task_answer", { project, task: q.id, answer: "2", author: owner });
     await run("task_show", { project, task: q.id });
     await run("task_move", { project, task: otherTask.id, parent:task, author:agent });
     const activity = await run("project_status", {project});
     assert.equal(activity.recent[0].id,otherTask.id);
+    await run("task_update", { project, task: otherTask.id, author: agent, status: "blocked", reason: "Needs keys" });
+    const [stuck] = (await run("task_list", { project, attention: "blocked" })).items;
+    assert.equal(stuck.reason, "Needs keys");
+    assert.deepEqual([stuck.root.id, stuck.ancestors.map(row => row.id)], [task, [task]]);
     const counts = (await run("task_show", scope)).counts;
     assert.equal(Number(counts.child_total), 1);
     assert.equal(Number(counts.child_done), 0);
@@ -381,6 +406,10 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const moved = { project: other, task: "DST-T-1", author: agent };
     await run("task_archive", { ...moved, archive_disposition: "cancelled" });
     await run("task_reopen", moved);
+    const ordered = await run("task_list", {all:true, root:true, project_order:[other], limit:1});
+    assert.equal(ordered.next_project, project);
+    assert.deepEqual(ordered.unavailable, []);
+    await run("task_decisions", {all:true, project_order:[]});
     const first = await run("task_list", { all: true, limit: 1 });
     assert(first.next_cursor);
     await run("task_list", { all: true, limit: 1, cursor: first.next_cursor });
@@ -399,7 +428,12 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     assert.equal(flow.continuations[0].field, "/checkpoint");
     await run("flow_resume", write);
     await run("flow_await", { ...write, reason: "reason", wait_key: "waiting" });
-    await run("flow_list", { all: true });
+    const [waitingFlow] = (await run("flow_list", { all: true, state: "active" })).items;
+    assert.equal(waitingFlow.task_blocked, false);
+    assert.deepEqual((await run("flow_list", { all: true, attention: "waiting" })).items, [waitingFlow]);
+    const scopedWaiting = await run("flow_list", { project, attention: "waiting" });
+    assert.deepEqual(scopedWaiting.unavailable, []);
+    assert.equal(scopedWaiting.items[0].task_id, waitingFlow.task_id);
     await run("flow_resume", { ...write, answer: "ok", wait_key: "waiting" });
     await run("flow_await", { ...write, reason: "second reply", wait_key: "again" });
     await run("flow_resume", { ...write, answer: "approved", wait_key: "again" });
@@ -407,12 +441,16 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const transitions = ["flow_start", "flow_pass_reserve", "flow_pass_finish", "flow_pause",
       "flow_resume", "flow_await", "flow_resume", "flow_await", "flow_resume", "flow_close"];
     const events = [];
+    const cursors = new Set();
     let cursor = null;
     do {
       const page = await run("timeline", { ...scope, event: [...new Set(transitions)], limit: 3,
         ...(cursor ? { cursor } : {}) });
       events.push(...page.items);
       cursor = page.next_cursor;
+      assert(events.length <= transitions.length);
+      assert(!cursor || (page.items.length && !cursors.has(cursor)));
+      cursors.add(cursor);
     } while (cursor);
     assert.deepEqual(events.map(event => event.type).reverse(), transitions);
     const pause = events.find(event => event.type === "flow_pause");
@@ -425,8 +463,13 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const file = { ...scope, name: "a.txt" };
     const added = await run("artifact_add", { ...file, author: owner, bytes_base64 });
     await run("artifact_read", { ...file, revision: Number(added.revision), offset: 2, length: 3 });
-    await run("artifact_show", { ...file, versions: true });
-    await run("artifact_remove", { ...file, if_revision: Number(added.revision), author: agent });
+    const replaced = await run("artifact_add", { ...file, author: owner, bytes_base64, if_revision: Number(added.revision) });
+    const versions = { ...file, versions: true, limit: 1 };
+    const newest = await run("artifact_show", versions);
+    assert(newest.next_cursor && newest.more);
+    const oldest = await run("artifact_show", { ...versions, cursor: newest.next_cursor });
+    assert.deepEqual([newest, oldest].map(page => Number(page.versions[0].revision)), [replaced, added].map(row => Number(row.revision)));
+    await run("artifact_remove", { ...file, if_revision: Number(replaced.revision), author: agent });
     await run("artifact_link", { ...write, name: "link", location: "https://example.org/file" });
     const { upload } = await run("artifact_upload_begin", { ...scope, name: "b.txt" });
     await run("artifact_upload_chunk", { project, upload, offset: 0, bytes_base64, sha256 });
@@ -435,6 +478,8 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("artifact_list", scope);
     assert.equal((await run("task_show", scope)).next, "Publish");
     await run("timeline", { project });
+    assert.deepEqual((await run("timeline", {project, groups:[]})).items,[]);
+    await run("timeline", {project, groups:["flows","decisions"]});
     await run("task_note", { ...write, text: "UniqueNeedle" + "x".repeat(24000) });
     const history = await run("task_history", scope);
     assert(history.events[0].continuations.length);
@@ -448,13 +493,13 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("recap", { project, limit: 5 });
     await run("project_status", { all: true });
     const query = { project, mode: "exact", text: "UniqueNeedle" };
-    const deadline = Date.now() + 15000;
-    while (!(await call("search_query", query)).items.length) {
-      assert(Date.now() < deadline);
-      await sleep(30);
-    }
+    await poll(async () => {
+      const page = await call("search_query", query);
+      return !page.partial && page.items.length === 1 && page.items[0].task === task;
+    }, "UniqueNeedle note");
     const found = await run("search_query", query);
     const detailed = await run("search_query", { ...query, verbose: true });
+    assert(Array.isArray(detailed.items[0].ancestors));
     assert.equal(detailed.items[0].task_archived, false);
     await run("search_read", { project, hit: found.items[0].hit, limit: 4 });
     const blocked = { project, author: owner, status: "blocked" };
@@ -472,6 +517,21 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const tagged = await run("task_add", { project, type: "task", title: "Tag check", author: owner, tags: ["Red", "blue"] });
     const taggedScope = { project, task: tagged.id };
     const taggedWrite = { ...taggedScope, author: owner };
+    const many = Array.from({length: 17}, (_, i) => String(i));
+    for (const [operation, args] of [
+      ["task_update", { ...taggedWrite, tags: many }],
+      ["task_update", { ...taggedWrite, add_tags: [" RED "], remove_tags: ["red"] }],
+      ["task_list", { project, tag: ["bad!"] }],
+      ["task_tags", { project, view: "all", archived: false }],
+    ]) {
+      await assert.rejects(call(operation, args), error => {
+        const refusal = peer ? error.failure : JSON.parse(error.message);
+        assert.equal(refusal.code, "invalid_argument");
+        return true;
+      });
+    }
+    assert.deepEqual((await call("task_list", {project, tag: many})).items, []);
+    await call("task_update", {...taggedWrite, remove_tags: many});
     assert.deepEqual((await run("task_show", taggedScope)).tags, ["blue", "red"]);
     await run("task_update", { ...taggedWrite, add_tags: ["green"], remove_tags: ["red"] });
     await run("task_update", { ...taggedWrite, status: "in-progress", tags: ["green", "navy"] });
@@ -481,6 +541,8 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     assert.deepEqual(changesByTag.items[1].tags_removed, ["red"]);
     assert.deepEqual(changesByTag.items[2].tags, ["blue", "red"]);
     await run("task_history", taggedScope);
+    const roots = await run("task_list", { project, root: true, attention: "in_progress_roots" });
+    assert(roots.items.some(row => row.id === tagged.id));
     const question = await run("task_add", { project, type: "decision", title: "Tagged?", author: owner, tags: ["green"] });
     assert.deepEqual((await run("task_decisions", { project })).items.find(row => row.id === question.id).tags, ["green"]);
     const taggedPage = await run("task_list", { project, tag: ["green", "navy"] });
@@ -501,6 +563,20 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     await run("project_status", { project });
     await run("task_update", { ...taggedWrite, verdict: null });
     await run("task_history", taggedScope);
+    await run("task_update", { ...taggedWrite, status: "closed", disposition: "rejected" });
+    const rejected = { project, mode: "exact", text: "Tag check", field: ["title"], status: ["closed"], verbose: true };
+    await poll(async () => {
+      const page = await call("search_query", rejected);
+      return !page.partial && page.items.length === 1;
+    }, "rejected task indexed");
+    const [hit] = (await run("search_query", rejected)).items;
+    assert.equal(hit.task_id, tagged.id);
+    assert.equal(hit.task_status, "closed");
+    assert.equal(hit.task_disposition, "rejected");
+    await run("task_update", { ...taggedWrite, status: "planned" });
+    const historyByStatus = await run("task_history", { ...taggedScope, status: ["planned", "closed"] });
+    assert.equal(historyByStatus.events[0].previous_disposition, "rejected");
+    assert.equal(historyByStatus.events[1].patch.disposition, "rejected");
     assert.equal((await run("project_remove", { project: other })).removed, true);
     assert.deepEqual(checked, new Set(mcp.catalog));
     if (checkAuthors) assert.equal(authored.size, 22);
@@ -508,6 +584,39 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     console.log(protocol || "MCP", format, checked.size, "operations", index, "calls");
   } finally {
     if (peer) peer.close();
+  }
+}
+
+async function checkBinaryFrames(connection) {
+  const socket = globalThis.WebSocket;
+  let response;
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    send(request) {
+      this.onmessage({data: response(request)});
+    }
+    close() {}
+  };
+  try {
+    const peer = connection("http://127.0.0.1", "ws");
+    const call = () => peer.ueba("Echo", "echo", Uint8Array.of(42));
+    response = request => Uint8Array.of(1, ...request.subarray(1)).buffer;
+    assert.deepEqual(await call(), Uint8Array.of(42));
+    const message = JSON.stringify({code: "conflict", message: "Refused", fix: "Check"});
+    const payload = new TextEncoder().encode(message);
+    const failure = request => Uint8Array.of(2, ...request.subarray(1, 17), payload.length, ...payload);
+    response = request => failure(request).buffer;
+    await assert.rejects(call(), error => error.failure?.code === "conflict");
+    response = request => Uint8Array.of(...failure(request), 0).buffer;
+    await assert.rejects(call(), /Trailing bytes/);
+    response = request => failure(request).slice(0, 17).buffer;
+    await assert.rejects(call(), error => !error.failure);
+    response = request => Uint8Array.of(9, ...request.subarray(1)).buffer;
+    await assert.rejects(call(), /Unexpected reply/);
+    peer.close();
+  } finally {
+    globalThis.WebSocket = socket;
   }
 }
 
@@ -556,6 +665,7 @@ const folder = await mkdtemp(resolve(tmpdir(), "ori-baboon-"));
 try {
   const examples = await buildConsumers(folder);
   const { connection } = examples;
+  await checkBinaryFrames(connection);
   const baseline = [];
   await daemon(folder, "off", (dir, origin) => exercise(dir, origin, baseline, null, null, connection));
   for (const protocol of ["http", "ws"]) {

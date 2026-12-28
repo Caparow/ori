@@ -14,6 +14,7 @@ export class In implements BaboonGeneratedLatest {
     private readonly _limit: bigint | undefined;
     private readonly _parent: string | undefined;
     private readonly _project: string | undefined;
+    private readonly _projectOrder: Array<string> | undefined;
     private readonly _root: boolean | undefined;
     private readonly _status: string | undefined;
     private readonly _tag: Array<string> | undefined;
@@ -24,8 +25,9 @@ export class In implements BaboonGeneratedLatest {
     private readonly _type: string | undefined;
     private readonly _unassigned: boolean | undefined;
     private readonly _view: string | undefined;
+    private readonly _words: string | undefined;
 
-    constructor(active: boolean | undefined, all: boolean | undefined, attention: string | undefined, blocking: boolean | undefined, children: boolean | undefined, cursor: string | undefined, desc: string | undefined, excludeDecisions: boolean | undefined, flowState: string | undefined, limit: bigint | undefined, parent: string | undefined, project: string | undefined, root: boolean | undefined, status: string | undefined, tag: Array<string> | undefined, task: string | undefined, text: string | undefined, title: string | undefined, treeContext: boolean | undefined, type_: string | undefined, unassigned: boolean | undefined, view: string | undefined) {
+    constructor(active: boolean | undefined, all: boolean | undefined, attention: string | undefined, blocking: boolean | undefined, children: boolean | undefined, cursor: string | undefined, desc: string | undefined, excludeDecisions: boolean | undefined, flowState: string | undefined, limit: bigint | undefined, parent: string | undefined, project: string | undefined, projectOrder: Array<string> | undefined, root: boolean | undefined, status: string | undefined, tag: Array<string> | undefined, task: string | undefined, text: string | undefined, title: string | undefined, treeContext: boolean | undefined, type_: string | undefined, unassigned: boolean | undefined, view: string | undefined, words: string | undefined) {
         this._active = active
         this._all = all
         this._attention = attention
@@ -38,6 +40,7 @@ export class In implements BaboonGeneratedLatest {
         this._limit = limit
         this._parent = parent
         this._project = project
+        this._projectOrder = projectOrder
         this._root = root
         this._status = status
         this._tag = tag
@@ -48,6 +51,7 @@ export class In implements BaboonGeneratedLatest {
         this._type = type_
         this._unassigned = unassigned
         this._view = view
+        this._words = words
     }
 
     public get active(): boolean | undefined {
@@ -86,6 +90,9 @@ export class In implements BaboonGeneratedLatest {
     public get project(): string | undefined {
         return this._project;
     }
+    public get projectOrder(): Array<string> | undefined {
+        return this._projectOrder;
+    }
     public get root(): boolean | undefined {
         return this._root;
     }
@@ -116,6 +123,9 @@ export class In implements BaboonGeneratedLatest {
     public get view(): string | undefined {
         return this._view;
     }
+    public get words(): string | undefined {
+        return this._words;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
@@ -131,6 +141,7 @@ export class In implements BaboonGeneratedLatest {
             limit: this._limit !== undefined ? this._limit : undefined,
             parent: this._parent !== undefined ? this._parent : undefined,
             project: this._project !== undefined ? this._project : undefined,
+            projectOrder: this._projectOrder !== undefined ? this._projectOrder : undefined,
             root: this._root !== undefined ? this._root : undefined,
             status: this._status !== undefined ? this._status : undefined,
             tag: this._tag !== undefined ? this._tag : undefined,
@@ -140,11 +151,12 @@ export class In implements BaboonGeneratedLatest {
             treeContext: this._treeContext !== undefined ? this._treeContext : undefined,
             type: this._type !== undefined ? this._type : undefined,
             unassigned: this._unassigned !== undefined ? this._unassigned : undefined,
-            view: this._view !== undefined ? this._view : undefined
+            view: this._view !== undefined ? this._view : undefined,
+            words: this._words !== undefined ? this._words : undefined
         };
     }
 
-    public with(overrides: {active?: boolean | undefined; all?: boolean | undefined; attention?: string | undefined; blocking?: boolean | undefined; children?: boolean | undefined; cursor?: string | undefined; desc?: string | undefined; excludeDecisions?: boolean | undefined; flowState?: string | undefined; limit?: bigint | undefined; parent?: string | undefined; project?: string | undefined; root?: boolean | undefined; status?: string | undefined; tag?: Array<string> | undefined; task?: string | undefined; text?: string | undefined; title?: string | undefined; treeContext?: boolean | undefined; type?: string | undefined; unassigned?: boolean | undefined; view?: string | undefined}): In {
+    public with(overrides: {active?: boolean | undefined; all?: boolean | undefined; attention?: string | undefined; blocking?: boolean | undefined; children?: boolean | undefined; cursor?: string | undefined; desc?: string | undefined; excludeDecisions?: boolean | undefined; flowState?: string | undefined; limit?: bigint | undefined; parent?: string | undefined; project?: string | undefined; projectOrder?: Array<string> | undefined; root?: boolean | undefined; status?: string | undefined; tag?: Array<string> | undefined; task?: string | undefined; text?: string | undefined; title?: string | undefined; treeContext?: boolean | undefined; type?: string | undefined; unassigned?: boolean | undefined; view?: string | undefined; words?: string | undefined}): In {
         return new In(
             'active' in overrides ? overrides.active! : this._active,
             'all' in overrides ? overrides.all! : this._all,
@@ -158,6 +170,7 @@ export class In implements BaboonGeneratedLatest {
             'limit' in overrides ? overrides.limit! : this._limit,
             'parent' in overrides ? overrides.parent! : this._parent,
             'project' in overrides ? overrides.project! : this._project,
+            'projectOrder' in overrides ? overrides.projectOrder! : this._projectOrder,
             'root' in overrides ? overrides.root! : this._root,
             'status' in overrides ? overrides.status! : this._status,
             'tag' in overrides ? overrides.tag! : this._tag,
@@ -167,11 +180,12 @@ export class In implements BaboonGeneratedLatest {
             'treeContext' in overrides ? overrides.treeContext! : this._treeContext,
             'type' in overrides ? overrides.type! : this._type,
             'unassigned' in overrides ? overrides.unassigned! : this._unassigned,
-            'view' in overrides ? overrides.view! : this._view
+            'view' in overrides ? overrides.view! : this._view,
+            'words' in overrides ? overrides.words! : this._words
         );
     }
 
-    public static fromPlain(obj: {active: boolean | undefined; all: boolean | undefined; attention: string | undefined; blocking: boolean | undefined; children: boolean | undefined; cursor: string | undefined; desc: string | undefined; excludeDecisions: boolean | undefined; flowState: string | undefined; limit: bigint | undefined; parent: string | undefined; project: string | undefined; root: boolean | undefined; status: string | undefined; tag: Array<string> | undefined; task: string | undefined; text: string | undefined; title: string | undefined; treeContext: boolean | undefined; type: string | undefined; unassigned: boolean | undefined; view: string | undefined}): In {
+    public static fromPlain(obj: {active: boolean | undefined; all: boolean | undefined; attention: string | undefined; blocking: boolean | undefined; children: boolean | undefined; cursor: string | undefined; desc: string | undefined; excludeDecisions: boolean | undefined; flowState: string | undefined; limit: bigint | undefined; parent: string | undefined; project: string | undefined; projectOrder: Array<string> | undefined; root: boolean | undefined; status: string | undefined; tag: Array<string> | undefined; task: string | undefined; text: string | undefined; title: string | undefined; treeContext: boolean | undefined; type: string | undefined; unassigned: boolean | undefined; view: string | undefined; words: string | undefined}): In {
         return new In(
             obj.active,
             obj.all,
@@ -185,6 +199,7 @@ export class In implements BaboonGeneratedLatest {
             obj.limit,
             obj.parent,
             obj.project,
+            obj.projectOrder,
             obj.root,
             obj.status,
             obj.tag,
@@ -194,7 +209,8 @@ export class In implements BaboonGeneratedLatest {
             obj.treeContext,
             obj.type,
             obj.unassigned,
-            obj.view
+            obj.view,
+            obj.words
         );
     }
 
@@ -249,6 +265,7 @@ export class In_JsonCodec {
             "limit": value.limit === undefined ? null : value.limit.toString(),
             "parent": value.parent === undefined ? null : value.parent,
             "project": value.project === undefined ? null : value.project,
+            "projectOrder": value.projectOrder === undefined ? null : Array.from(value.projectOrder),
             "root": value.root === undefined ? null : value.root,
             "status": value.status === undefined ? null : value.status,
             "tag": value.tag === undefined ? null : Array.from(value.tag),
@@ -259,6 +276,7 @@ export class In_JsonCodec {
             "type": value.type_ === undefined ? null : value.type_,
             "unassigned": value.unassigned === undefined ? null : value.unassigned,
             "view": value.view === undefined ? null : value.view,
+            "words": value.words === undefined ? null : value.words,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): In {
@@ -280,6 +298,7 @@ export class In_JsonCodec {
             obj["limit"] === undefined || obj["limit"] === null ? undefined : obj["limit"] === undefined || obj["limit"] === null ? undefined : BaboonInt64.read(obj["limit"], "i64/u64"),
             obj["parent"] === undefined || obj["parent"] === null ? undefined : obj["parent"] === undefined || obj["parent"] === null ? undefined : obj["parent"] as string,
             obj["project"] === undefined || obj["project"] === null ? undefined : obj["project"] === undefined || obj["project"] === null ? undefined : obj["project"] as string,
+            obj["projectOrder"] === undefined || obj["projectOrder"] === null ? undefined : obj["projectOrder"] === undefined || obj["projectOrder"] === null ? undefined : (obj["projectOrder"] as unknown[]).map(item => item as string),
             obj["root"] === undefined || obj["root"] === null ? undefined : obj["root"] === undefined || obj["root"] === null ? undefined : obj["root"] as boolean,
             obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] === undefined || obj["status"] === null ? undefined : obj["status"] as string,
             obj["tag"] === undefined || obj["tag"] === null ? undefined : obj["tag"] === undefined || obj["tag"] === null ? undefined : (obj["tag"] as unknown[]).map(item => item as string),
@@ -290,6 +309,7 @@ export class In_JsonCodec {
             obj["type"] === undefined || obj["type"] === null ? undefined : obj["type"] === undefined || obj["type"] === null ? undefined : obj["type"] as string,
             obj["unassigned"] === undefined || obj["unassigned"] === null ? undefined : obj["unassigned"] === undefined || obj["unassigned"] === null ? undefined : obj["unassigned"] as boolean,
             obj["view"] === undefined || obj["view"] === null ? undefined : obj["view"] === undefined || obj["view"] === null ? undefined : obj["view"] as string,
+            obj["words"] === undefined || obj["words"] === null ? undefined : obj["words"] === undefined || obj["words"] === null ? undefined : obj["words"] as string,
         )
     }
 
@@ -517,6 +537,25 @@ export class In_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.projectOrder === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.projectOrder).length);
+                for (const item of value.projectOrder) {
+                    BinTools.writeString(buffer, item);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 if (value.root === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
@@ -676,6 +715,22 @@ export class In_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.words === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.words);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -751,6 +806,15 @@ export class In_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.project);
             }
+            if (value.projectOrder === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.projectOrder).length);
+                for (const item of value.projectOrder) {
+                    BinTools.writeString(writer, item);
+                }
+            }
             if (value.root === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -814,6 +878,12 @@ export class In_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.view);
             }
+            if (value.words === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.words);
+            }
         }
     }
     
@@ -822,8 +892,8 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 22);
-        if (ctx.useIndices && indexCount !== 22) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 24);
+        if (ctx.useIndices && indexCount !== 24) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const active = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const all = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const attention = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -836,6 +906,7 @@ export class In_UEBACodec {
         const limit = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const parent = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const project = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const projectOrder = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const root = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const status = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const tag = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
@@ -846,6 +917,7 @@ export class In_UEBACodec {
         const type_ = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const unassigned = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const view = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const words = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new In(
             active,
             all,
@@ -859,6 +931,7 @@ export class In_UEBACodec {
             limit,
             parent,
             project,
+            projectOrder,
             root,
             status,
             tag,
@@ -869,6 +942,7 @@ export class In_UEBACodec {
             type_,
             unassigned,
             view,
+            words,
         );
     }
 

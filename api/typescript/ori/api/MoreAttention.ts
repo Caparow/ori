@@ -99,7 +99,7 @@ export class MoreAttention_JsonCodec {
         if (this !== MoreAttention_JsonCodec.lazyInstance.value) {
           return MoreAttention_JsonCodec.lazyInstance.value.encode(ctx, value)
         }
-
+    
         return {
             "decisionsOpen": value.decisionsOpen,
             "blocked": value.blocked,
@@ -112,7 +112,7 @@ export class MoreAttention_JsonCodec {
         if (this !== MoreAttention_JsonCodec .lazyInstance.value) {
             return MoreAttention_JsonCodec.lazyInstance.value.decode(ctx, json)
         }
-
+    
         const obj = json as Record<string, unknown>;
         return new MoreAttention (
             obj["decisionsOpen"] as boolean,
@@ -147,54 +147,54 @@ export class MoreAttention_UEBACodec {
         if (this !== MoreAttention_UEBACodec.lazyInstance.value) {
             MoreAttention_UEBACodec.lazyInstance.value.encode(ctx, value, writer); return;
         }
-
+    
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
             {
                 const before = buffer.position();
-
+                
                 BinTools.writeBool(buffer, value.decisionsOpen);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-
+                
             }
             {
                 const before = buffer.position();
-
+                
                 BinTools.writeBool(buffer, value.blocked);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-
+                
             }
             {
                 const before = buffer.position();
-
+                
                 BinTools.writeBool(buffer, value.inProgress);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-
+                
             }
             {
                 const before = buffer.position();
-
+                
                 BinTools.writeBool(buffer, value.needsInput);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-
+                
             }
             {
                 const before = buffer.position();
-
+                
                 BinTools.writeBool(buffer, value.reviews);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-
+                
             }
             writer.writeAll(buffer.toBytes());
         } else {
@@ -206,12 +206,12 @@ export class MoreAttention_UEBACodec {
             BinTools.writeBool(writer, value.reviews);
         }
     }
-
+    
     public decode(ctx: BaboonCodecContext, reader: BaboonBinReader): MoreAttention {
         if (this !== MoreAttention_UEBACodec .lazyInstance.value) {
             return MoreAttention_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
-
+    
         const indexCount = BinTools.consumeIndex(reader, 0);
         if (ctx.useIndices && indexCount !== 0) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const decisionsOpen = BinTools.readBool(reader);

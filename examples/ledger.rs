@@ -159,6 +159,37 @@ impl Request {
     }
 }
 
+#[test]
+fn binary_response_frames() -> Result<(), TransportError> {
+    let request = Request::new("service", "method", b"", false);
+    let decode = |bytes: Vec<u8>| request.decode(Message::Binary(bytes.into()));
+    let mut response = request.header(1)?;
+    bin_tools::write_bytes(&mut response, b"ok")?;
+    assert_eq!(decode(response)?, b"ok");
+    let mut error = vec![2];
+    error.extend(request.id.to_bytes_le());
+    bin_tools::write_string(
+        &mut error,
+        r#"{"code":"conflict","message":"Refused","fix":"Refresh"}"#,
+    )?;
+    assert!(decode(error.clone()).unwrap_err().is::<Refusal>());
+    error.push(0);
+    assert_eq!(
+        decode(error.clone()).unwrap_err().to_string(),
+        "Invalid error frame"
+    );
+    error.truncate(17);
+    assert_eq!(
+        decode(error).unwrap_err().to_string(),
+        "Malformed string length"
+    );
+    assert_eq!(
+        decode(request.header(3)?).unwrap_err().to_string(),
+        "Unexpected reply"
+    );
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();

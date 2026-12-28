@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 pub struct DashboardCounts {
     pub open_tasks: i64,
     pub open_decisions: i64,
+    pub answered_decisions: Option<i64>,
+    pub all_decisions: Option<i64>,
     pub blocked: i64,
     pub in_progress: i64,
     pub needs_input: i64,
@@ -58,6 +60,14 @@ impl DashboardCounts {
         let mut obj = serde_json::Map::new();
         obj.insert("openTasks".to_string(), serde_json::Value::String((self.open_tasks).to_string()));
         obj.insert("openDecisions".to_string(), serde_json::Value::String((self.open_decisions).to_string()));
+        obj.insert("answeredDecisions".to_string(), match &self.answered_decisions {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::Value::String(((*v)).to_string()),
+        });
+        obj.insert("allDecisions".to_string(), match &self.all_decisions {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::Value::String(((*v)).to_string()),
+        });
         obj.insert("blocked".to_string(), serde_json::Value::String((self.blocked).to_string()));
         obj.insert("inProgress".to_string(), serde_json::Value::String((self.in_progress).to_string()));
         obj.insert("needsInput".to_string(), serde_json::Value::String((self.needs_input).to_string()));
@@ -101,6 +111,14 @@ impl DashboardCounts {
         Ok(Self {
             open_tasks: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "openTasks", "DashboardCounts")?, "DashboardCounts")?,
             open_decisions: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "openDecisions", "DashboardCounts")?, "DashboardCounts")?,
+            answered_decisions: match obj.get("answeredDecisions") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "DashboardCounts")?),
+            },
+            all_decisions: match obj.get("allDecisions") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(crate::baboon_runtime::json_tools::read_i64(v, "DashboardCounts")?),
+            },
             blocked: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "blocked", "DashboardCounts")?, "DashboardCounts")?,
             in_progress: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "inProgress", "DashboardCounts")?, "DashboardCounts")?,
             needs_input: crate::baboon_runtime::json_tools::read_i64(crate::baboon_runtime::json_tools::field(obj, "needsInput", "DashboardCounts")?, "DashboardCounts")?,
@@ -141,7 +159,7 @@ impl DashboardCounts {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for DashboardCounts {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        6
+        8
     }
 }
 
@@ -168,6 +186,38 @@ impl crate::baboon_runtime::BaboonBinEncode for DashboardCounts {
                 let length = after - before;
                 if !(length == 8) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.answered_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([9, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.all_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([9, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
             {
                 let before = buffer.len();
@@ -331,6 +381,20 @@ impl crate::baboon_runtime::BaboonBinEncode for DashboardCounts {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
             value.open_tasks.encode_ueba(ctx, writer)?;
             value.open_decisions.encode_ueba(ctx, writer)?;
+            match &value.answered_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
+            match &value.all_decisions {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
             value.blocked.encode_ueba(ctx, writer)?;
             value.in_progress.encode_ueba(ctx, writer)?;
             value.needs_input.encode_ueba(ctx, writer)?;
@@ -391,6 +455,14 @@ impl crate::baboon_runtime::BaboonBinDecode for DashboardCounts {
         }
         let open_tasks = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let open_decisions = crate::baboon_runtime::bin_tools::read_i64(reader)?;
+        let answered_decisions = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
+        };
+        let all_decisions = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_i64(reader)?) }
+        };
         let blocked = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let in_progress = crate::baboon_runtime::bin_tools::read_i64(reader)?;
         let needs_input = crate::baboon_runtime::bin_tools::read_i64(reader)?;
@@ -429,6 +501,8 @@ impl crate::baboon_runtime::BaboonBinDecode for DashboardCounts {
         Ok(DashboardCounts {
             open_tasks,
             open_decisions,
+            answered_decisions,
+            all_decisions,
             blocked,
             in_progress,
             needs_input,

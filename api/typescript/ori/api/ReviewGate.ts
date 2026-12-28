@@ -115,7 +115,7 @@ export class ReviewGate_JsonCodec {
         if (this !== ReviewGate_JsonCodec.lazyInstance.value) {
           return ReviewGate_JsonCodec.lazyInstance.value.encode(ctx, value)
         }
-
+    
         return {
             "taskId": value.taskId,
             "project": value.project === undefined ? null : value.project,
@@ -130,7 +130,7 @@ export class ReviewGate_JsonCodec {
         if (this !== ReviewGate_JsonCodec .lazyInstance.value) {
             return ReviewGate_JsonCodec.lazyInstance.value.decode(ctx, json)
         }
-
+    
         const obj = json as Record<string, unknown>;
         return new ReviewGate (
             obj["taskId"] as string,
@@ -167,7 +167,7 @@ export class ReviewGate_UEBACodec {
         if (this !== ReviewGate_UEBACodec.lazyInstance.value) {
             ReviewGate_UEBACodec.lazyInstance.value.encode(ctx, value, writer); return;
         }
-
+    
         if (ctx.useIndices) {
             BinTools.writeByte(writer, 0x01);
             const buffer = new BaboonBinWriter();
@@ -259,12 +259,12 @@ export class ReviewGate_UEBACodec {
             }
             {
                 const before = buffer.position();
-
+                
                 BinTools.writeI64(buffer, value.openBlockingFindings);
                 const after = buffer.position();
                 const length = after - before;
                 if (!(length === 8)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-
+                
             }
             writer.writeAll(buffer.toBytes());
         } else {
@@ -298,12 +298,12 @@ export class ReviewGate_UEBACodec {
             BinTools.writeI64(writer, value.openBlockingFindings);
         }
     }
-
+    
     public decode(ctx: BaboonCodecContext, reader: BaboonBinReader): ReviewGate {
         if (this !== ReviewGate_UEBACodec .lazyInstance.value) {
             return ReviewGate_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
-
+    
         const indexCount = BinTools.consumeIndex(reader, 6);
         if (ctx.useIndices && indexCount !== 6) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const taskId = BinTools.readString(reader);

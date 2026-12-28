@@ -15,6 +15,7 @@ pub struct FlowSummary {
     pub budget: Option<Budget>,
     pub since: Option<String>,
     pub budget_root: Option<String>,
+    pub task_blocked: Option<bool>,
     pub ancestors: Vec<TaskRef>,
     pub ancestors_omitted: i64,
 }
@@ -88,6 +89,10 @@ impl FlowSummary {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
+        obj.insert("taskBlocked".to_string(), match &self.task_blocked {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
         obj.insert("ancestors".to_string(), {
             let mut items = Vec::new();
             for item in (self.ancestors).iter() {
@@ -135,6 +140,10 @@ impl FlowSummary {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("FlowSummary: {}", e)))?),
             },
+            task_blocked: match obj.get("taskBlocked") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<bool>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("FlowSummary: {}", e)))?),
+            },
             ancestors: {
                 let mut items = Vec::new();
                 for item in crate::baboon_runtime::json_tools::expect_array(crate::baboon_runtime::json_tools::field(obj, "ancestors", "FlowSummary")?, "FlowSummary")?.iter() {
@@ -149,7 +158,7 @@ impl FlowSummary {
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for FlowSummary {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        11
+        12
     }
 }
 
@@ -313,6 +322,22 @@ impl crate::baboon_runtime::BaboonBinEncode for FlowSummary {
             {
                 let before = buffer.len();
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.task_blocked {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([2, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
                 crate::baboon_runtime::bin_tools::write_i32(&mut buffer, value.ancestors.len() as i32)?;
             for item in (value.ancestors).iter() {
                 item.encode_ueba(ctx, &mut buffer)?;
@@ -388,6 +413,13 @@ impl crate::baboon_runtime::BaboonBinEncode for FlowSummary {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
+            match &value.task_blocked {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
             crate::baboon_runtime::bin_tools::write_i32(writer, value.ancestors.len() as i32)?;
             for item in (value.ancestors).iter() {
                 item.encode_ueba(ctx, writer)?;
@@ -436,6 +468,10 @@ impl crate::baboon_runtime::BaboonBinDecode for FlowSummary {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
+        let task_blocked = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_bool(reader)?) }
+        };
         let ancestors = {
             let count = crate::baboon_runtime::bin_tools::read_i32(reader)? as usize;
             (0..count).map(|_| Ok(TaskRef::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
@@ -453,6 +489,7 @@ impl crate::baboon_runtime::BaboonBinDecode for FlowSummary {
             budget,
             since,
             budget_root,
+            task_blocked,
             ancestors,
             ancestors_omitted,
         })

@@ -9,6 +9,7 @@ pub mod tasklist;
 pub mod tasklog;
 pub mod taskmove;
 pub mod tasknote;
+pub mod taskprojects;
 pub mod taskread;
 pub mod taskreopen;
 pub mod taskshow;

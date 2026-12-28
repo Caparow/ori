@@ -2,6 +2,7 @@ root service FlowService {
   def flowList (
     data in {
       all: opt[bit]
+      attention: opt[str]
       cursor: opt[str]
       limit: opt[i64]
       project: opt[str]
@@ -11,7 +12,7 @@ root service FlowService {
       project: opt[str]
       generation: opt[i64]
       items: lst[FlowSummary]
-      unavailable: opt[lst[UnavailableProject]]
+      unavailable: lst[UnavailableProject]
       nextCursor: opt[str]
     }
     data err { error: Failure }

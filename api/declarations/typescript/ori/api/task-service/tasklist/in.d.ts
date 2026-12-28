@@ -13,6 +13,7 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _limit;
     private readonly _parent;
     private readonly _project;
+    private readonly _projectOrder;
     private readonly _root;
     private readonly _status;
     private readonly _tag;
@@ -23,7 +24,8 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _type;
     private readonly _unassigned;
     private readonly _view;
-    constructor(active: boolean | undefined, all: boolean | undefined, attention: string | undefined, blocking: boolean | undefined, children: boolean | undefined, cursor: string | undefined, desc: string | undefined, excludeDecisions: boolean | undefined, flowState: string | undefined, limit: bigint | undefined, parent: string | undefined, project: string | undefined, root: boolean | undefined, status: string | undefined, tag: Array<string> | undefined, task: string | undefined, text: string | undefined, title: string | undefined, treeContext: boolean | undefined, type_: string | undefined, unassigned: boolean | undefined, view: string | undefined);
+    private readonly _words;
+    constructor(active: boolean | undefined, all: boolean | undefined, attention: string | undefined, blocking: boolean | undefined, children: boolean | undefined, cursor: string | undefined, desc: string | undefined, excludeDecisions: boolean | undefined, flowState: string | undefined, limit: bigint | undefined, parent: string | undefined, project: string | undefined, projectOrder: Array<string> | undefined, root: boolean | undefined, status: string | undefined, tag: Array<string> | undefined, task: string | undefined, text: string | undefined, title: string | undefined, treeContext: boolean | undefined, type_: string | undefined, unassigned: boolean | undefined, view: string | undefined, words: string | undefined);
     get active(): boolean | undefined;
     get all(): boolean | undefined;
     get attention(): string | undefined;
@@ -36,6 +38,7 @@ export declare class In implements BaboonGeneratedLatest {
     get limit(): bigint | undefined;
     get parent(): string | undefined;
     get project(): string | undefined;
+    get projectOrder(): Array<string> | undefined;
     get root(): boolean | undefined;
     get status(): string | undefined;
     get tag(): Array<string> | undefined;
@@ -46,6 +49,7 @@ export declare class In implements BaboonGeneratedLatest {
     get type_(): string | undefined;
     get unassigned(): boolean | undefined;
     get view(): string | undefined;
+    get words(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         active?: boolean | undefined;
@@ -60,6 +64,7 @@ export declare class In implements BaboonGeneratedLatest {
         limit?: bigint | undefined;
         parent?: string | undefined;
         project?: string | undefined;
+        projectOrder?: Array<string> | undefined;
         root?: boolean | undefined;
         status?: string | undefined;
         tag?: Array<string> | undefined;
@@ -70,6 +75,7 @@ export declare class In implements BaboonGeneratedLatest {
         type?: string | undefined;
         unassigned?: boolean | undefined;
         view?: string | undefined;
+        words?: string | undefined;
     }): In;
     static fromPlain(obj: {
         active: boolean | undefined;
@@ -84,6 +90,7 @@ export declare class In implements BaboonGeneratedLatest {
         limit: bigint | undefined;
         parent: string | undefined;
         project: string | undefined;
+        projectOrder: Array<string> | undefined;
         root: boolean | undefined;
         status: string | undefined;
         tag: Array<string> | undefined;
@@ -94,6 +101,7 @@ export declare class In implements BaboonGeneratedLatest {
         type: string | undefined;
         unassigned: boolean | undefined;
         view: string | undefined;
+        words: string | undefined;
     }): In;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

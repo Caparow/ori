@@ -7,14 +7,16 @@ export class Out implements BaboonGeneratedLatest {
     private readonly _project: string | undefined;
     private readonly _generation: bigint | undefined;
     private readonly _items: Array<TaskSummary>;
-    private readonly _unavailable: Array<UnavailableProject> | undefined;
+    private readonly _unavailable: Array<UnavailableProject>;
+    private readonly _nextProject: string | undefined;
     private readonly _nextCursor: string | undefined;
 
-    constructor(project: string | undefined, generation: bigint | undefined, items: Array<TaskSummary>, unavailable: Array<UnavailableProject> | undefined, nextCursor: string | undefined) {
+    constructor(project: string | undefined, generation: bigint | undefined, items: Array<TaskSummary>, unavailable: Array<UnavailableProject>, nextProject: string | undefined, nextCursor: string | undefined) {
         this._project = project
         this._generation = generation
         this._items = items
         this._unavailable = unavailable
+        this._nextProject = nextProject
         this._nextCursor = nextCursor
     }
 
@@ -27,8 +29,11 @@ export class Out implements BaboonGeneratedLatest {
     public get items(): Array<TaskSummary> {
         return this._items;
     }
-    public get unavailable(): Array<UnavailableProject> | undefined {
+    public get unavailable(): Array<UnavailableProject> {
         return this._unavailable;
+    }
+    public get nextProject(): string | undefined {
+        return this._nextProject;
     }
     public get nextCursor(): string | undefined {
         return this._nextCursor;
@@ -39,27 +44,30 @@ export class Out implements BaboonGeneratedLatest {
             project: this._project !== undefined ? this._project : undefined,
             generation: this._generation !== undefined ? this._generation : undefined,
             items: this._items,
-            unavailable: this._unavailable !== undefined ? this._unavailable : undefined,
+            unavailable: this._unavailable,
+            nextProject: this._nextProject !== undefined ? this._nextProject : undefined,
             nextCursor: this._nextCursor !== undefined ? this._nextCursor : undefined
         };
     }
 
-    public with(overrides: {project?: string | undefined; generation?: bigint | undefined; items?: Array<TaskSummary>; unavailable?: Array<UnavailableProject> | undefined; nextCursor?: string | undefined}): Out {
+    public with(overrides: {project?: string | undefined; generation?: bigint | undefined; items?: Array<TaskSummary>; unavailable?: Array<UnavailableProject>; nextProject?: string | undefined; nextCursor?: string | undefined}): Out {
         return new Out(
             'project' in overrides ? overrides.project! : this._project,
             'generation' in overrides ? overrides.generation! : this._generation,
             'items' in overrides ? overrides.items! : this._items,
             'unavailable' in overrides ? overrides.unavailable! : this._unavailable,
+            'nextProject' in overrides ? overrides.nextProject! : this._nextProject,
             'nextCursor' in overrides ? overrides.nextCursor! : this._nextCursor
         );
     }
 
-    public static fromPlain(obj: {project: string | undefined; generation: bigint | undefined; items: Array<TaskSummary>; unavailable: Array<UnavailableProject> | undefined; nextCursor: string | undefined}): Out {
+    public static fromPlain(obj: {project: string | undefined; generation: bigint | undefined; items: Array<TaskSummary>; unavailable: Array<UnavailableProject>; nextProject: string | undefined; nextCursor: string | undefined}): Out {
         return new Out(
             obj.project,
             obj.generation,
             obj.items,
             obj.unavailable,
+            obj.nextProject,
             obj.nextCursor
         );
     }
@@ -106,7 +114,8 @@ export class Out_JsonCodec {
             "project": value.project === undefined ? null : value.project,
             "generation": value.generation === undefined ? null : value.generation.toString(),
             "items": Array.from(value.items).map(item => TaskSummary_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
-            "unavailable": value.unavailable === undefined ? null : Array.from(value.unavailable).map(item => UnavailableProject_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "unavailable": Array.from(value.unavailable).map(item => UnavailableProject_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "nextProject": value.nextProject === undefined ? null : value.nextProject,
             "nextCursor": value.nextCursor === undefined ? null : value.nextCursor,
         }
     }
@@ -120,7 +129,8 @@ export class Out_JsonCodec {
             obj["project"] === undefined || obj["project"] === null ? undefined : obj["project"] === undefined || obj["project"] === null ? undefined : obj["project"] as string,
             obj["generation"] === undefined || obj["generation"] === null ? undefined : obj["generation"] === undefined || obj["generation"] === null ? undefined : BaboonInt64.read(obj["generation"], "i64/u64"),
             (obj["items"] as unknown[]).map(item => TaskSummary_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
-            obj["unavailable"] === undefined || obj["unavailable"] === null ? undefined : obj["unavailable"] === undefined || obj["unavailable"] === null ? undefined : (obj["unavailable"] as unknown[]).map(item => UnavailableProject_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            (obj["unavailable"] as unknown[]).map(item => UnavailableProject_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            obj["nextProject"] === undefined || obj["nextProject"] === null ? undefined : obj["nextProject"] === undefined || obj["nextProject"] === null ? undefined : obj["nextProject"] as string,
             obj["nextCursor"] === undefined || obj["nextCursor"] === null ? undefined : obj["nextCursor"] === undefined || obj["nextCursor"] === null ? undefined : obj["nextCursor"] as string,
         )
     }
@@ -203,14 +213,25 @@ export class Out_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
-                if (value.unavailable === undefined) {
+                BinTools.writeI32(buffer, Array.from(value.unavailable).length);
+            for (const item of value.unavailable) {
+                UnavailableProject_UEBACodec.instance.encode(ctx, item, buffer);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.nextProject === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
                 BinTools.writeByte(buffer, 1);
-                BinTools.writeI32(buffer, Array.from(value.unavailable).length);
-                for (const item of value.unavailable) {
-                    UnavailableProject_UEBACodec.instance.encode(ctx, item, buffer);
-                }
+                BinTools.writeString(buffer, value.nextProject);
             }
                 const after = buffer.position();
                 const length = after - before;
@@ -253,14 +274,15 @@ export class Out_UEBACodec {
             for (const item of value.items) {
                 TaskSummary_UEBACodec.instance.encode(ctx, item, writer);
             }
-            if (value.unavailable === undefined) {
+            BinTools.writeI32(writer, Array.from(value.unavailable).length);
+            for (const item of value.unavailable) {
+                UnavailableProject_UEBACodec.instance.encode(ctx, item, writer);
+            }
+            if (value.nextProject === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
                 BinTools.writeByte(writer, 1);
-                BinTools.writeI32(writer, Array.from(value.unavailable).length);
-                for (const item of value.unavailable) {
-                    UnavailableProject_UEBACodec.instance.encode(ctx, item, writer);
-                }
+                BinTools.writeString(writer, value.nextProject);
             }
             if (value.nextCursor === undefined) {
                 BinTools.writeByte(writer, 0);
@@ -276,18 +298,20 @@ export class Out_UEBACodec {
             return Out_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 5);
-        if (ctx.useIndices && indexCount !== 5) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 6);
+        if (ctx.useIndices && indexCount !== 6) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const generation = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const items = Array.from({ length: BinTools.readI32(reader) }, () => TaskSummary_UEBACodec.instance.decode(ctx, reader));
-        const unavailable = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => UnavailableProject_UEBACodec.instance.decode(ctx, reader)));
+        const unavailable = Array.from({ length: BinTools.readI32(reader) }, () => UnavailableProject_UEBACodec.instance.decode(ctx, reader));
+        const nextProject = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const nextCursor = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new Out(
             project,
             generation,
             items,
             unavailable,
+            nextProject,
             nextCursor,
         );
     }

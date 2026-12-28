@@ -111,6 +111,8 @@ root service ArtifactService {
 
   def artifactShow (
     data in {
+      cursor: opt[str]
+      limit: opt[i64]
       name: str
       project: str
       revision: opt[i64]
@@ -119,6 +121,7 @@ root service ArtifactService {
     }
     data out {
       artifact: Artifact
+      nextCursor: opt[str]
     }
     data err { error: Failure }
   )

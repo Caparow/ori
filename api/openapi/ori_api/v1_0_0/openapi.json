@@ -5,7 +5,7 @@
     "version" : "1.0.0"
   },
   "paths" : {
-
+    
   },
   "components" : {
     "schemas" : {
@@ -42,6 +42,41 @@
           }
         ],
         "description" : "ADT discriminator-wrapper encoding: encoded as a single-key JSON object {\"<Branch>\": { ...branch fields... }} where the key is the branch's short name and the value is that branch's field object. Exactly one branch key is present. Known branches: Choice, Literal."
+      },
+      "ori_api_ArchiveInfo" : {
+        "type" : "object",
+        "required" : [
+          "previousStatus",
+          "disposition"
+        ],
+        "properties" : {
+          "previousStatus" : {
+            "type" : "string"
+          },
+          "disposition" : {
+            "type" : "string"
+          },
+          "author" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_Author"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "recordedAt" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
       },
       "ori_api_Artifact" : {
         "type" : "object",
@@ -450,11 +485,16 @@
       "ori_api_BranchCounts" : {
         "type" : "object",
         "required" : [
+          "tasks",
           "openDecisions",
           "artifacts",
           "decisions"
         ],
         "properties" : {
+          "tasks" : {
+            "type" : "string",
+            "format" : "int64"
+          },
           "openDecisions" : {
             "type" : "string",
             "format" : "int64"
@@ -793,6 +833,28 @@
             "type" : "string",
             "format" : "int64"
           },
+          "answeredDecisions" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "allDecisions" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "blocked" : {
             "type" : "string",
             "format" : "int64"
@@ -914,10 +976,12 @@
           "revision",
           "archived",
           "root",
-          "options",
+          "descTruncated",
+          "optionPreviews",
           "optionsTotal",
           "freeResponse",
-          "ancestorHistorical"
+          "ancestorHistorical",
+          "answerTruncated"
         ],
         "properties" : {
           "project" : {
@@ -1021,10 +1085,13 @@
               }
             ]
           },
-          "options" : {
+          "descTruncated" : {
+            "type" : "boolean"
+          },
+          "optionPreviews" : {
             "type" : "array",
             "items" : {
-              "type" : "string"
+              "$ref" : "#/components/schemas/ori_api_OptionPreview"
             }
           },
           "optionsTotal" : {
@@ -1056,6 +1123,9 @@
                 "type" : "null"
               }
             ]
+          },
+          "answerTruncated" : {
+            "type" : "boolean"
           },
           "chosenOption" : {
             "oneOf" : [
@@ -2294,6 +2364,16 @@
               }
             ]
           },
+          "taskBlocked" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "ancestors" : {
             "type" : "array",
             "items" : {
@@ -2320,6 +2400,72 @@
           "endByte" : {
             "type" : "string",
             "format" : "int64"
+          }
+        }
+      },
+      "ori_api_LinkPeer" : {
+        "type" : "object",
+        "required" : [
+          "id",
+          "title",
+          "type",
+          "status",
+          "archived",
+          "ancestorHistorical"
+        ],
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "disposition" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "resolution" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "archived" : {
+            "type" : "boolean"
+          },
+          "ancestorHistorical" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ori_api_ListedLink" : {
+        "type" : "object",
+        "required" : [
+          "edge",
+          "peer"
+        ],
+        "properties" : {
+          "edge" : {
+            "$ref" : "#/components/schemas/ori_api_TaskLink"
+          },
+          "peer" : {
+            "$ref" : "#/components/schemas/ori_api_LinkPeer"
           }
         }
       },
@@ -2409,6 +2555,21 @@
           },
           "assignment" : {
             "type" : "string"
+          }
+        }
+      },
+      "ori_api_OptionPreview" : {
+        "type" : "object",
+        "required" : [
+          "label",
+          "truncated"
+        ],
+        "properties" : {
+          "label" : {
+            "type" : "string"
+          },
+          "truncated" : {
+            "type" : "boolean"
           }
         }
       },
@@ -2622,6 +2783,28 @@
               }
             ]
           },
+          "answeredDecisions" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "allDecisions" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "blocked" : {
             "oneOf" : [
               {
@@ -2689,6 +2872,20 @@
             ]
           },
           "states" : {
+            "oneOf" : [
+              {
+                "type" : "object",
+                "additionalProperties" : {
+                  "type" : "string",
+                  "format" : "int64"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "flowStates" : {
             "oneOf" : [
               {
                 "type" : "object",
@@ -2774,6 +2971,40 @@
           "line"
         ],
         "properties" : {
+          "ancestors" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ori_api_TaskRef"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ancestorsOmitted" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "source" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "type" : {
             "type" : "string"
           },
@@ -2872,6 +3103,16 @@
             ]
           },
           "taskStatus" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "taskDisposition" : {
             "oneOf" : [
               {
                 "type" : "string"
@@ -3560,10 +3801,21 @@
               }
             ]
           },
-          "asker" : {
+          "optionsTotal" : {
             "oneOf" : [
               {
-                "$ref" : "#/components/schemas/ori_api_Author"
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "archive" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_ArchiveInfo"
               },
               {
                 "type" : "null"
@@ -4147,7 +4399,8 @@
           "hasChildren",
           "childDone",
           "childTotal",
-          "needsInput"
+          "needsInput",
+          "context"
         ],
         "properties" : {
           "lens" : {
@@ -4252,6 +4505,60 @@
               }
             ]
           },
+          "reason" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "recordedAt" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "root" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TaskRef"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ancestors" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ori_api_TaskRef"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ancestorsOmitted" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "findingKind" : {
             "oneOf" : [
               {
@@ -4337,14 +4644,7 @@
             ]
           },
           "context" : {
-            "oneOf" : [
-              {
-                "type" : "boolean"
-              },
-              {
-                "type" : "null"
-              }
-            ]
+            "type" : "boolean"
           },
           "continuations" : {
             "oneOf" : [
@@ -4651,6 +4951,19 @@
       "ori_api_ActivityService_timeline_in" : {
         "type" : "object",
         "properties" : {
+          "groups" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "type" : "string"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "all" : {
             "oneOf" : [
               {
@@ -5280,6 +5593,27 @@
           "project"
         ],
         "properties" : {
+          "cursor" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "limit" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "name" : {
             "type" : "string"
           },
@@ -5327,6 +5661,16 @@
         "properties" : {
           "artifact" : {
             "$ref" : "#/components/schemas/ori_api_Artifact"
+          },
+          "nextCursor" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },
@@ -5696,6 +6040,16 @@
               }
             ]
           },
+          "interleave" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "limit" : {
             "oneOf" : [
               {
@@ -5711,6 +6065,19 @@
             "oneOf" : [
               {
                 "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "projectOrder" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "type" : "string"
+                }
               },
               {
                 "type" : "null"
@@ -5752,7 +6119,8 @@
       "ori_api_DecisionService_taskDecisions_out" : {
         "type" : "object",
         "required" : [
-          "items"
+          "items",
+          "unavailable"
         ],
         "properties" : {
           "project" : {
@@ -5783,12 +6151,15 @@
             }
           },
           "unavailable" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_UnavailableProject"
+            }
+          },
+          "nextProject" : {
             "oneOf" : [
               {
-                "type" : "array",
-                "items" : {
-                  "$ref" : "#/components/schemas/ori_api_UnavailableProject"
-                }
+                "type" : "string"
               },
               {
                 "type" : "null"
@@ -6081,6 +6452,16 @@
               }
             ]
           },
+          "attention" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "cursor" : {
             "oneOf" : [
               {
@@ -6127,7 +6508,8 @@
       "ori_api_FlowService_flowList_out" : {
         "type" : "object",
         "required" : [
-          "items"
+          "items",
+          "unavailable"
         ],
         "properties" : {
           "project" : {
@@ -6158,17 +6540,10 @@
             }
           },
           "unavailable" : {
-            "oneOf" : [
-              {
-                "type" : "array",
-                "items" : {
-                  "$ref" : "#/components/schemas/ori_api_UnavailableProject"
-                }
-              },
-              {
-                "type" : "null"
-              }
-            ]
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_UnavailableProject"
+            }
           },
           "nextCursor" : {
             "oneOf" : [
@@ -6769,6 +7144,49 @@
             "type" : "string"
           },
           "removed" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ori_api_ProjectService_projectResolve_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_ProjectService_projectResolve_in" : {
+        "type" : "object",
+        "required" : [
+          "directory"
+        ],
+        "properties" : {
+          "directory" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ori_api_ProjectService_projectResolve_out" : {
+        "type" : "object",
+        "required" : [
+          "registered"
+        ],
+        "properties" : {
+          "root" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "registered" : {
             "type" : "boolean"
           }
         }
@@ -8237,7 +8655,7 @@
           "items" : {
             "type" : "array",
             "items" : {
-              "$ref" : "#/components/schemas/ori_api_TaskLink"
+              "$ref" : "#/components/schemas/ori_api_ListedLink"
             }
           },
           "nextCursor" : {
@@ -8387,6 +8805,19 @@
               }
             ]
           },
+          "projectOrder" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "type" : "string"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
           "root" : {
             "oneOf" : [
               {
@@ -8489,13 +8920,24 @@
                 "type" : "null"
               }
             ]
+          },
+          "words" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },
       "ori_api_TaskService_taskList_out" : {
         "type" : "object",
         "required" : [
-          "items"
+          "items",
+          "unavailable"
         ],
         "properties" : {
           "project" : {
@@ -8526,12 +8968,15 @@
             }
           },
           "unavailable" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_UnavailableProject"
+            }
+          },
+          "nextProject" : {
             "oneOf" : [
               {
-                "type" : "array",
-                "items" : {
-                  "$ref" : "#/components/schemas/ori_api_UnavailableProject"
-                }
+                "type" : "string"
               },
               {
                 "type" : "null"
@@ -8882,6 +9327,69 @@
         "properties" : {
           "task" : {
             "$ref" : "#/components/schemas/ori_api_TaskReceipt"
+          }
+        }
+      },
+      "ori_api_TaskService_taskProjects_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_TaskService_taskProjects_in" : {
+        "type" : "object",
+        "required" : [
+          "task"
+        ],
+        "properties" : {
+          "all" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "project" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "task" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ori_api_TaskService_taskProjects_out" : {
+        "type" : "object",
+        "required" : [
+          "projects",
+          "unavailable"
+        ],
+        "properties" : {
+          "projects" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "unavailable" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_UnavailableProject"
+            }
           }
         }
       },

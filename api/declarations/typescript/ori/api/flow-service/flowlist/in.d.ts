@@ -2,12 +2,14 @@ import { type BaboonGeneratedLatest } from '../../../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../../../BaboonSharedRuntime';
 export declare class In implements BaboonGeneratedLatest {
     private readonly _all;
+    private readonly _attention;
     private readonly _cursor;
     private readonly _limit;
     private readonly _project;
     private readonly _state;
-    constructor(all: boolean | undefined, cursor: string | undefined, limit: bigint | undefined, project: string | undefined, state: string | undefined);
+    constructor(all: boolean | undefined, attention: string | undefined, cursor: string | undefined, limit: bigint | undefined, project: string | undefined, state: string | undefined);
     get all(): boolean | undefined;
+    get attention(): string | undefined;
     get cursor(): string | undefined;
     get limit(): bigint | undefined;
     get project(): string | undefined;
@@ -15,6 +17,7 @@ export declare class In implements BaboonGeneratedLatest {
     toJSON(): Record<string, unknown>;
     with(overrides: {
         all?: boolean | undefined;
+        attention?: string | undefined;
         cursor?: string | undefined;
         limit?: bigint | undefined;
         project?: string | undefined;
@@ -22,6 +25,7 @@ export declare class In implements BaboonGeneratedLatest {
     }): In;
     static fromPlain(obj: {
         all: boolean | undefined;
+        attention: string | undefined;
         cursor: string | undefined;
         limit: bigint | undefined;
         project: string | undefined;

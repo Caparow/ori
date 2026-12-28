@@ -16,10 +16,11 @@ export class FlowSummary implements BaboonGeneratedLatest {
     private readonly _budget: Budget | undefined;
     private readonly _since: string | undefined;
     private readonly _budgetRoot: string | undefined;
+    private readonly _taskBlocked: boolean | undefined;
     private readonly _ancestors: Array<TaskRef>;
     private readonly _ancestorsOmitted: bigint;
 
-    constructor(project: string | undefined, taskId: string, state: string, revision: bigint, title: string, checkpoint: string | undefined, wait: Wait | undefined, outcome: string | undefined, budget: Budget | undefined, since: string | undefined, budgetRoot: string | undefined, ancestors: Array<TaskRef>, ancestorsOmitted: bigint) {
+    constructor(project: string | undefined, taskId: string, state: string, revision: bigint, title: string, checkpoint: string | undefined, wait: Wait | undefined, outcome: string | undefined, budget: Budget | undefined, since: string | undefined, budgetRoot: string | undefined, taskBlocked: boolean | undefined, ancestors: Array<TaskRef>, ancestorsOmitted: bigint) {
         this._project = project
         this._taskId = taskId
         this._state = state
@@ -31,6 +32,7 @@ export class FlowSummary implements BaboonGeneratedLatest {
         this._budget = budget
         this._since = since
         this._budgetRoot = budgetRoot
+        this._taskBlocked = taskBlocked
         this._ancestors = ancestors
         this._ancestorsOmitted = ancestorsOmitted
     }
@@ -68,6 +70,9 @@ export class FlowSummary implements BaboonGeneratedLatest {
     public get budgetRoot(): string | undefined {
         return this._budgetRoot;
     }
+    public get taskBlocked(): boolean | undefined {
+        return this._taskBlocked;
+    }
     public get ancestors(): Array<TaskRef> {
         return this._ancestors;
     }
@@ -88,12 +93,13 @@ export class FlowSummary implements BaboonGeneratedLatest {
             budget: this._budget !== undefined ? this._budget : undefined,
             since: this._since !== undefined ? this._since : undefined,
             budgetRoot: this._budgetRoot !== undefined ? this._budgetRoot : undefined,
+            taskBlocked: this._taskBlocked !== undefined ? this._taskBlocked : undefined,
             ancestors: this._ancestors,
             ancestorsOmitted: this._ancestorsOmitted
         };
     }
 
-    public with(overrides: {project?: string | undefined; taskId?: string; state?: string; revision?: bigint; title?: string; checkpoint?: string | undefined; wait?: Wait | undefined; outcome?: string | undefined; budget?: Budget | undefined; since?: string | undefined; budgetRoot?: string | undefined; ancestors?: Array<TaskRef>; ancestorsOmitted?: bigint}): FlowSummary {
+    public with(overrides: {project?: string | undefined; taskId?: string; state?: string; revision?: bigint; title?: string; checkpoint?: string | undefined; wait?: Wait | undefined; outcome?: string | undefined; budget?: Budget | undefined; since?: string | undefined; budgetRoot?: string | undefined; taskBlocked?: boolean | undefined; ancestors?: Array<TaskRef>; ancestorsOmitted?: bigint}): FlowSummary {
         return new FlowSummary(
             'project' in overrides ? overrides.project! : this._project,
             'taskId' in overrides ? overrides.taskId! : this._taskId,
@@ -106,12 +112,13 @@ export class FlowSummary implements BaboonGeneratedLatest {
             'budget' in overrides ? overrides.budget! : this._budget,
             'since' in overrides ? overrides.since! : this._since,
             'budgetRoot' in overrides ? overrides.budgetRoot! : this._budgetRoot,
+            'taskBlocked' in overrides ? overrides.taskBlocked! : this._taskBlocked,
             'ancestors' in overrides ? overrides.ancestors! : this._ancestors,
             'ancestorsOmitted' in overrides ? overrides.ancestorsOmitted! : this._ancestorsOmitted
         );
     }
 
-    public static fromPlain(obj: {project: string | undefined; taskId: string; state: string; revision: bigint; title: string; checkpoint: string | undefined; wait: Wait | undefined; outcome: string | undefined; budget: Budget | undefined; since: string | undefined; budgetRoot: string | undefined; ancestors: Array<TaskRef>; ancestorsOmitted: bigint}): FlowSummary {
+    public static fromPlain(obj: {project: string | undefined; taskId: string; state: string; revision: bigint; title: string; checkpoint: string | undefined; wait: Wait | undefined; outcome: string | undefined; budget: Budget | undefined; since: string | undefined; budgetRoot: string | undefined; taskBlocked: boolean | undefined; ancestors: Array<TaskRef>; ancestorsOmitted: bigint}): FlowSummary {
         return new FlowSummary(
             obj.project,
             obj.taskId,
@@ -124,6 +131,7 @@ export class FlowSummary implements BaboonGeneratedLatest {
             obj.budget,
             obj.since,
             obj.budgetRoot,
+            obj.taskBlocked,
             obj.ancestors,
             obj.ancestorsOmitted
         );
@@ -179,6 +187,7 @@ export class FlowSummary_JsonCodec {
             "budget": value.budget === undefined ? null : Budget_JsonCodec.instance.encode(BaboonCodecContext.Default, value.budget),
             "since": value.since === undefined ? null : value.since,
             "budgetRoot": value.budgetRoot === undefined ? null : value.budgetRoot,
+            "taskBlocked": value.taskBlocked === undefined ? null : value.taskBlocked,
             "ancestors": Array.from(value.ancestors).map(item => TaskRef_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "ancestorsOmitted": value.ancestorsOmitted.toString(),
         }
@@ -201,6 +210,7 @@ export class FlowSummary_JsonCodec {
             obj["budget"] === undefined || obj["budget"] === null ? undefined : obj["budget"] === undefined || obj["budget"] === null ? undefined : Budget_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["budget"]),
             obj["since"] === undefined || obj["since"] === null ? undefined : obj["since"] === undefined || obj["since"] === null ? undefined : obj["since"] as string,
             obj["budgetRoot"] === undefined || obj["budgetRoot"] === null ? undefined : obj["budgetRoot"] === undefined || obj["budgetRoot"] === null ? undefined : obj["budgetRoot"] as string,
+            obj["taskBlocked"] === undefined || obj["taskBlocked"] === null ? undefined : obj["taskBlocked"] === undefined || obj["taskBlocked"] === null ? undefined : obj["taskBlocked"] as boolean,
             (obj["ancestors"] as unknown[]).map(item => TaskRef_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             BaboonInt64.read(obj["ancestorsOmitted"], "i64/u64"),
         )
@@ -392,6 +402,22 @@ export class FlowSummary_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.taskBlocked === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeBool(buffer, value.taskBlocked);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([2, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 BinTools.writeI32(buffer, Array.from(value.ancestors).length);
             for (const item of value.ancestors) {
                 TaskRef_UEBACodec.instance.encode(ctx, item, buffer);
@@ -460,6 +486,12 @@ export class FlowSummary_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.budgetRoot);
             }
+            if (value.taskBlocked === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeBool(writer, value.taskBlocked);
+            }
             BinTools.writeI32(writer, Array.from(value.ancestors).length);
             for (const item of value.ancestors) {
                 TaskRef_UEBACodec.instance.encode(ctx, item, writer);
@@ -473,8 +505,8 @@ export class FlowSummary_UEBACodec {
             return FlowSummary_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 11);
-        if (ctx.useIndices && indexCount !== 11) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 12);
+        if (ctx.useIndices && indexCount !== 12) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const taskId = BinTools.readString(reader);
         const state = BinTools.readString(reader);
@@ -486,6 +518,7 @@ export class FlowSummary_UEBACodec {
         const budget = (BinTools.readByte(reader) === 0 ? undefined : Budget_UEBACodec.instance.decode(ctx, reader));
         const since = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const budgetRoot = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const taskBlocked = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const ancestors = Array.from({ length: BinTools.readI32(reader) }, () => TaskRef_UEBACodec.instance.decode(ctx, reader));
         const ancestorsOmitted = BinTools.readI64(reader);
         return new FlowSummary(
@@ -500,6 +533,7 @@ export class FlowSummary_UEBACodec {
             budget,
             since,
             budgetRoot,
+            taskBlocked,
             ancestors,
             ancestorsOmitted,
         );

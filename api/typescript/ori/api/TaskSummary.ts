@@ -1,6 +1,7 @@
 import {type BaboonGeneratedLatest} from '../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../BaboonSharedRuntime'
 import {Continuation, Continuation_JsonCodec, Continuation_UEBACodec} from './Continuation'
+import {TaskRef, TaskRef_JsonCodec, TaskRef_UEBACodec} from './TaskRef'
 
 export class TaskSummary implements BaboonGeneratedLatest {
     private readonly _lens: string | undefined;
@@ -21,6 +22,11 @@ export class TaskSummary implements BaboonGeneratedLatest {
     private readonly _desc: string | undefined;
     private readonly _needsInput: boolean;
     private readonly _next: string | undefined;
+    private readonly _reason: string | undefined;
+    private readonly _recordedAt: string | undefined;
+    private readonly _root: TaskRef | undefined;
+    private readonly _ancestors: Array<TaskRef> | undefined;
+    private readonly _ancestorsOmitted: bigint | undefined;
     private readonly _findingKind: string | undefined;
     private readonly _blocking: boolean | undefined;
     private readonly _affected: string | undefined;
@@ -29,12 +35,12 @@ export class TaskSummary implements BaboonGeneratedLatest {
     private readonly _blocks: Array<string> | undefined;
     private readonly _blocksCount: bigint | undefined;
     private readonly _disposition: string | undefined;
-    private readonly _context: boolean | undefined;
+    private readonly _context: boolean;
     private readonly _continuations: Array<Continuation> | undefined;
     private readonly _flowState: string | undefined;
     private readonly _waitKey: string | undefined;
 
-    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean | undefined, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined) {
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, reason: string | undefined, recordedAt: string | undefined, root: TaskRef | undefined, ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined) {
         this._lens = lens
         this._verdict = verdict
         this._revisionReviewed = revisionReviewed
@@ -53,6 +59,11 @@ export class TaskSummary implements BaboonGeneratedLatest {
         this._desc = desc
         this._needsInput = needsInput
         this._next = next
+        this._reason = reason
+        this._recordedAt = recordedAt
+        this._root = root
+        this._ancestors = ancestors
+        this._ancestorsOmitted = ancestorsOmitted
         this._findingKind = findingKind
         this._blocking = blocking
         this._affected = affected
@@ -121,6 +132,21 @@ export class TaskSummary implements BaboonGeneratedLatest {
     public get next(): string | undefined {
         return this._next;
     }
+    public get reason(): string | undefined {
+        return this._reason;
+    }
+    public get recordedAt(): string | undefined {
+        return this._recordedAt;
+    }
+    public get root(): TaskRef | undefined {
+        return this._root;
+    }
+    public get ancestors(): Array<TaskRef> | undefined {
+        return this._ancestors;
+    }
+    public get ancestorsOmitted(): bigint | undefined {
+        return this._ancestorsOmitted;
+    }
     public get findingKind(): string | undefined {
         return this._findingKind;
     }
@@ -145,7 +171,7 @@ export class TaskSummary implements BaboonGeneratedLatest {
     public get disposition(): string | undefined {
         return this._disposition;
     }
-    public get context(): boolean | undefined {
+    public get context(): boolean {
         return this._context;
     }
     public get continuations(): Array<Continuation> | undefined {
@@ -178,6 +204,11 @@ export class TaskSummary implements BaboonGeneratedLatest {
             desc: this._desc !== undefined ? this._desc : undefined,
             needsInput: this._needsInput,
             next: this._next !== undefined ? this._next : undefined,
+            reason: this._reason !== undefined ? this._reason : undefined,
+            recordedAt: this._recordedAt !== undefined ? this._recordedAt : undefined,
+            root: this._root !== undefined ? this._root : undefined,
+            ancestors: this._ancestors !== undefined ? this._ancestors : undefined,
+            ancestorsOmitted: this._ancestorsOmitted !== undefined ? this._ancestorsOmitted : undefined,
             findingKind: this._findingKind !== undefined ? this._findingKind : undefined,
             blocking: this._blocking !== undefined ? this._blocking : undefined,
             affected: this._affected !== undefined ? this._affected : undefined,
@@ -186,14 +217,14 @@ export class TaskSummary implements BaboonGeneratedLatest {
             blocks: this._blocks !== undefined ? this._blocks : undefined,
             blocksCount: this._blocksCount !== undefined ? this._blocksCount : undefined,
             disposition: this._disposition !== undefined ? this._disposition : undefined,
-            context: this._context !== undefined ? this._context : undefined,
+            context: this._context,
             continuations: this._continuations !== undefined ? this._continuations : undefined,
             flowState: this._flowState !== undefined ? this._flowState : undefined,
             waitKey: this._waitKey !== undefined ? this._waitKey : undefined
         };
     }
 
-    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; hasChildren?: boolean; childDone?: bigint; childTotal?: bigint; desc?: string | undefined; needsInput?: boolean; next?: string | undefined; findingKind?: string | undefined; blocking?: boolean | undefined; affected?: string | undefined; severity?: string | undefined; assignee?: string | undefined; blocks?: Array<string> | undefined; blocksCount?: bigint | undefined; disposition?: string | undefined; context?: boolean | undefined; continuations?: Array<Continuation> | undefined; flowState?: string | undefined; waitKey?: string | undefined}): TaskSummary {
+    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; hasChildren?: boolean; childDone?: bigint; childTotal?: bigint; desc?: string | undefined; needsInput?: boolean; next?: string | undefined; reason?: string | undefined; recordedAt?: string | undefined; root?: TaskRef | undefined; ancestors?: Array<TaskRef> | undefined; ancestorsOmitted?: bigint | undefined; findingKind?: string | undefined; blocking?: boolean | undefined; affected?: string | undefined; severity?: string | undefined; assignee?: string | undefined; blocks?: Array<string> | undefined; blocksCount?: bigint | undefined; disposition?: string | undefined; context?: boolean; continuations?: Array<Continuation> | undefined; flowState?: string | undefined; waitKey?: string | undefined}): TaskSummary {
         return new TaskSummary(
             'lens' in overrides ? overrides.lens! : this._lens,
             'verdict' in overrides ? overrides.verdict! : this._verdict,
@@ -213,6 +244,11 @@ export class TaskSummary implements BaboonGeneratedLatest {
             'desc' in overrides ? overrides.desc! : this._desc,
             'needsInput' in overrides ? overrides.needsInput! : this._needsInput,
             'next' in overrides ? overrides.next! : this._next,
+            'reason' in overrides ? overrides.reason! : this._reason,
+            'recordedAt' in overrides ? overrides.recordedAt! : this._recordedAt,
+            'root' in overrides ? overrides.root! : this._root,
+            'ancestors' in overrides ? overrides.ancestors! : this._ancestors,
+            'ancestorsOmitted' in overrides ? overrides.ancestorsOmitted! : this._ancestorsOmitted,
             'findingKind' in overrides ? overrides.findingKind! : this._findingKind,
             'blocking' in overrides ? overrides.blocking! : this._blocking,
             'affected' in overrides ? overrides.affected! : this._affected,
@@ -228,7 +264,7 @@ export class TaskSummary implements BaboonGeneratedLatest {
         );
     }
 
-    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; hasChildren: boolean; childDone: bigint; childTotal: bigint; desc: string | undefined; needsInput: boolean; next: string | undefined; findingKind: string | undefined; blocking: boolean | undefined; affected: string | undefined; severity: string | undefined; assignee: string | undefined; blocks: Array<string> | undefined; blocksCount: bigint | undefined; disposition: string | undefined; context: boolean | undefined; continuations: Array<Continuation> | undefined; flowState: string | undefined; waitKey: string | undefined}): TaskSummary {
+    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; hasChildren: boolean; childDone: bigint; childTotal: bigint; desc: string | undefined; needsInput: boolean; next: string | undefined; reason: string | undefined; recordedAt: string | undefined; root: TaskRef | undefined; ancestors: Array<TaskRef> | undefined; ancestorsOmitted: bigint | undefined; findingKind: string | undefined; blocking: boolean | undefined; affected: string | undefined; severity: string | undefined; assignee: string | undefined; blocks: Array<string> | undefined; blocksCount: bigint | undefined; disposition: string | undefined; context: boolean; continuations: Array<Continuation> | undefined; flowState: string | undefined; waitKey: string | undefined}): TaskSummary {
         return new TaskSummary(
             obj.lens,
             obj.verdict,
@@ -248,6 +284,11 @@ export class TaskSummary implements BaboonGeneratedLatest {
             obj.desc,
             obj.needsInput,
             obj.next,
+            obj.reason,
+            obj.recordedAt,
+            obj.root,
+            obj.ancestors,
+            obj.ancestorsOmitted,
             obj.findingKind,
             obj.blocking,
             obj.affected,
@@ -320,6 +361,11 @@ export class TaskSummary_JsonCodec {
             "desc": value.desc === undefined ? null : value.desc,
             "needsInput": value.needsInput,
             "next": value.next === undefined ? null : value.next,
+            "reason": value.reason === undefined ? null : value.reason,
+            "recordedAt": value.recordedAt === undefined ? null : value.recordedAt,
+            "root": value.root === undefined ? null : TaskRef_JsonCodec.instance.encode(BaboonCodecContext.Default, value.root),
+            "ancestors": value.ancestors === undefined ? null : Array.from(value.ancestors).map(item => TaskRef_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "ancestorsOmitted": value.ancestorsOmitted === undefined ? null : value.ancestorsOmitted.toString(),
             "findingKind": value.findingKind === undefined ? null : value.findingKind,
             "blocking": value.blocking === undefined ? null : value.blocking,
             "affected": value.affected === undefined ? null : value.affected,
@@ -328,7 +374,7 @@ export class TaskSummary_JsonCodec {
             "blocks": value.blocks === undefined ? null : Array.from(value.blocks),
             "blocksCount": value.blocksCount === undefined ? null : value.blocksCount.toString(),
             "disposition": value.disposition === undefined ? null : value.disposition,
-            "context": value.context === undefined ? null : value.context,
+            "context": value.context,
             "continuations": value.continuations === undefined ? null : Array.from(value.continuations).map(item => Continuation_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "flowState": value.flowState === undefined ? null : value.flowState,
             "waitKey": value.waitKey === undefined ? null : value.waitKey,
@@ -359,6 +405,11 @@ export class TaskSummary_JsonCodec {
             obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] === undefined || obj["desc"] === null ? undefined : obj["desc"] as string,
             obj["needsInput"] as boolean,
             obj["next"] === undefined || obj["next"] === null ? undefined : obj["next"] === undefined || obj["next"] === null ? undefined : obj["next"] as string,
+            obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] === undefined || obj["reason"] === null ? undefined : obj["reason"] as string,
+            obj["recordedAt"] === undefined || obj["recordedAt"] === null ? undefined : obj["recordedAt"] === undefined || obj["recordedAt"] === null ? undefined : obj["recordedAt"] as string,
+            obj["root"] === undefined || obj["root"] === null ? undefined : obj["root"] === undefined || obj["root"] === null ? undefined : TaskRef_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["root"]),
+            obj["ancestors"] === undefined || obj["ancestors"] === null ? undefined : obj["ancestors"] === undefined || obj["ancestors"] === null ? undefined : (obj["ancestors"] as unknown[]).map(item => TaskRef_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            obj["ancestorsOmitted"] === undefined || obj["ancestorsOmitted"] === null ? undefined : obj["ancestorsOmitted"] === undefined || obj["ancestorsOmitted"] === null ? undefined : BaboonInt64.read(obj["ancestorsOmitted"], "i64/u64"),
             obj["findingKind"] === undefined || obj["findingKind"] === null ? undefined : obj["findingKind"] === undefined || obj["findingKind"] === null ? undefined : obj["findingKind"] as string,
             obj["blocking"] === undefined || obj["blocking"] === null ? undefined : obj["blocking"] === undefined || obj["blocking"] === null ? undefined : obj["blocking"] as boolean,
             obj["affected"] === undefined || obj["affected"] === null ? undefined : obj["affected"] === undefined || obj["affected"] === null ? undefined : obj["affected"] as string,
@@ -367,7 +418,7 @@ export class TaskSummary_JsonCodec {
             obj["blocks"] === undefined || obj["blocks"] === null ? undefined : obj["blocks"] === undefined || obj["blocks"] === null ? undefined : (obj["blocks"] as unknown[]).map(item => item as string),
             obj["blocksCount"] === undefined || obj["blocksCount"] === null ? undefined : obj["blocksCount"] === undefined || obj["blocksCount"] === null ? undefined : BaboonInt64.read(obj["blocksCount"], "i64/u64"),
             obj["disposition"] === undefined || obj["disposition"] === null ? undefined : obj["disposition"] === undefined || obj["disposition"] === null ? undefined : obj["disposition"] as string,
-            obj["context"] === undefined || obj["context"] === null ? undefined : obj["context"] === undefined || obj["context"] === null ? undefined : obj["context"] as boolean,
+            obj["context"] as boolean,
             obj["continuations"] === undefined || obj["continuations"] === null ? undefined : obj["continuations"] === undefined || obj["continuations"] === null ? undefined : (obj["continuations"] as unknown[]).map(item => Continuation_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             obj["flowState"] === undefined || obj["flowState"] === null ? undefined : obj["flowState"] === undefined || obj["flowState"] === null ? undefined : obj["flowState"] as string,
             obj["waitKey"] === undefined || obj["waitKey"] === null ? undefined : obj["waitKey"] === undefined || obj["waitKey"] === null ? undefined : obj["waitKey"] as string,
@@ -625,6 +676,89 @@ export class TaskSummary_UEBACodec {
                 const before = buffer.position();
                 if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
             BinTools.writeI32(writer, before);
+                if (value.reason === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.reason);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.recordedAt === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.recordedAt);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.root === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                TaskRef_UEBACodec.instance.encode(ctx, value.root, buffer);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.ancestors === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI32(buffer, Array.from(value.ancestors).length);
+                for (const item of value.ancestors) {
+                    TaskRef_UEBACodec.instance.encode(ctx, item, buffer);
+                }
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.ancestorsOmitted === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeI64(buffer, value.ancestorsOmitted);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!([9, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
                 if (value.findingKind === undefined) {
                 BinTools.writeByte(buffer, 0);
             } else {
@@ -754,19 +888,12 @@ export class TaskSummary_UEBACodec {
             }
             {
                 const before = buffer.position();
-                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
-            BinTools.writeI32(writer, before);
-                if (value.context === undefined) {
-                BinTools.writeByte(buffer, 0);
-            } else {
-                BinTools.writeByte(buffer, 1);
+                
                 BinTools.writeBool(buffer, value.context);
-            }
                 const after = buffer.position();
                 const length = after - before;
-                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                if (!([2, 1].includes(length))) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
-                BinTools.writeI32(writer, length);
+                if (!(length === 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                
             }
             {
                 const before = buffer.position();
@@ -873,6 +1000,39 @@ export class TaskSummary_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.next);
             }
+            if (value.reason === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.reason);
+            }
+            if (value.recordedAt === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.recordedAt);
+            }
+            if (value.root === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                TaskRef_UEBACodec.instance.encode(ctx, value.root, writer);
+            }
+            if (value.ancestors === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI32(writer, Array.from(value.ancestors).length);
+                for (const item of value.ancestors) {
+                    TaskRef_UEBACodec.instance.encode(ctx, item, writer);
+                }
+            }
+            if (value.ancestorsOmitted === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeI64(writer, value.ancestorsOmitted);
+            }
             if (value.findingKind === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -924,12 +1084,7 @@ export class TaskSummary_UEBACodec {
                 BinTools.writeByte(writer, 1);
                 BinTools.writeString(writer, value.disposition);
             }
-            if (value.context === undefined) {
-                BinTools.writeByte(writer, 0);
-            } else {
-                BinTools.writeByte(writer, 1);
-                BinTools.writeBool(writer, value.context);
-            }
+            BinTools.writeBool(writer, value.context);
             if (value.continuations === undefined) {
                 BinTools.writeByte(writer, 0);
             } else {
@@ -959,8 +1114,8 @@ export class TaskSummary_UEBACodec {
             return TaskSummary_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 24);
-        if (ctx.useIndices && indexCount !== 24) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 28);
+        if (ctx.useIndices && indexCount !== 28) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const lens = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const verdict = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const revisionReviewed = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -979,6 +1134,11 @@ export class TaskSummary_UEBACodec {
         const desc = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const needsInput = BinTools.readBool(reader);
         const next = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const reason = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const recordedAt = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
+        const root = (BinTools.readByte(reader) === 0 ? undefined : TaskRef_UEBACodec.instance.decode(ctx, reader));
+        const ancestors = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => TaskRef_UEBACodec.instance.decode(ctx, reader)));
+        const ancestorsOmitted = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const findingKind = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const blocking = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
         const affected = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -987,7 +1147,7 @@ export class TaskSummary_UEBACodec {
         const blocks = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => BinTools.readString(reader)));
         const blocksCount = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const disposition = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
-        const context = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readBool(reader));
+        const context = BinTools.readBool(reader);
         const continuations = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => Continuation_UEBACodec.instance.decode(ctx, reader)));
         const flowState = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const waitKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -1010,6 +1170,11 @@ export class TaskSummary_UEBACodec {
             desc,
             needsInput,
             next,
+            reason,
+            recordedAt,
+            root,
+            ancestors,
+            ancestorsOmitted,
             findingKind,
             blocking,
             affected,

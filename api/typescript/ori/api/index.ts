@@ -1,6 +1,7 @@
 
 
 export * from './Answer';
+export * from './ArchiveInfo';
 export * from './Artifact';
 export * from './ArtifactChange';
 export * from './ArtifactVersion';
@@ -22,10 +23,13 @@ export * from './FailureDetail';
 export * from './Flow';
 export * from './FlowSummary';
 export * from './Highlight';
+export * from './LinkPeer';
+export * from './ListedLink';
 export * from './MoreAttention';
 export * from './Move';
 export * from './NotePreview';
 export * from './OpenPass';
+export * from './OptionPreview';
 export * from './PassReference';
 export * from './PendingDecision';
 export * from './PreviousFlow';

@@ -2,16 +2,21 @@ import {type BaboonGeneratedLatest} from '../../BaboonSharedRuntime'
 import {BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BaboonDecoderFailure, BaboonEncoderFailure, BaboonInt64, BinTools, Lazy} from '../../BaboonSharedRuntime'
 
 export class BranchCounts implements BaboonGeneratedLatest {
+    private readonly _tasks: bigint;
     private readonly _openDecisions: bigint;
     private readonly _artifacts: bigint;
     private readonly _decisions: bigint;
 
-    constructor(openDecisions: bigint, artifacts: bigint, decisions: bigint) {
+    constructor(tasks: bigint, openDecisions: bigint, artifacts: bigint, decisions: bigint) {
+        this._tasks = tasks
         this._openDecisions = openDecisions
         this._artifacts = artifacts
         this._decisions = decisions
     }
 
+    public get tasks(): bigint {
+        return this._tasks;
+    }
     public get openDecisions(): bigint {
         return this._openDecisions;
     }
@@ -24,22 +29,25 @@ export class BranchCounts implements BaboonGeneratedLatest {
 
     public toJSON(): Record<string, unknown> {
         return {
+            tasks: this._tasks,
             openDecisions: this._openDecisions,
             artifacts: this._artifacts,
             decisions: this._decisions
         };
     }
 
-    public with(overrides: {openDecisions?: bigint; artifacts?: bigint; decisions?: bigint}): BranchCounts {
+    public with(overrides: {tasks?: bigint; openDecisions?: bigint; artifacts?: bigint; decisions?: bigint}): BranchCounts {
         return new BranchCounts(
+            'tasks' in overrides ? overrides.tasks! : this._tasks,
             'openDecisions' in overrides ? overrides.openDecisions! : this._openDecisions,
             'artifacts' in overrides ? overrides.artifacts! : this._artifacts,
             'decisions' in overrides ? overrides.decisions! : this._decisions
         );
     }
 
-    public static fromPlain(obj: {openDecisions: bigint; artifacts: bigint; decisions: bigint}): BranchCounts {
+    public static fromPlain(obj: {tasks: bigint; openDecisions: bigint; artifacts: bigint; decisions: bigint}): BranchCounts {
         return new BranchCounts(
+            obj.tasks,
             obj.openDecisions,
             obj.artifacts,
             obj.decisions
@@ -85,6 +93,7 @@ export class BranchCounts_JsonCodec {
         }
     
         return {
+            "tasks": value.tasks.toString(),
             "openDecisions": value.openDecisions.toString(),
             "artifacts": value.artifacts.toString(),
             "decisions": value.decisions.toString(),
@@ -97,6 +106,7 @@ export class BranchCounts_JsonCodec {
     
         const obj = json as Record<string, unknown>;
         return new BranchCounts (
+            BaboonInt64.read(obj["tasks"], "i64/u64"),
             BaboonInt64.read(obj["openDecisions"], "i64/u64"),
             BaboonInt64.read(obj["artifacts"], "i64/u64"),
             BaboonInt64.read(obj["decisions"], "i64/u64"),
@@ -134,6 +144,15 @@ export class BranchCounts_UEBACodec {
             {
                 const before = buffer.position();
                 
+                BinTools.writeI64(buffer, value.tasks);
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length === 8)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                
+            }
+            {
+                const before = buffer.position();
+                
                 BinTools.writeI64(buffer, value.openDecisions);
                 const after = buffer.position();
                 const length = after - before;
@@ -161,6 +180,7 @@ export class BranchCounts_UEBACodec {
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
+            BinTools.writeI64(writer, value.tasks);
             BinTools.writeI64(writer, value.openDecisions);
             BinTools.writeI64(writer, value.artifacts);
             BinTools.writeI64(writer, value.decisions);
@@ -174,10 +194,12 @@ export class BranchCounts_UEBACodec {
     
         const indexCount = BinTools.consumeIndex(reader, 0);
         if (ctx.useIndices && indexCount !== 0) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const tasks = BinTools.readI64(reader);
         const openDecisions = BinTools.readI64(reader);
         const artifacts = BinTools.readI64(reader);
         const decisions = BinTools.readI64(reader);
         return new BranchCounts(
+            tasks,
             openDecisions,
             artifacts,
             decisions,

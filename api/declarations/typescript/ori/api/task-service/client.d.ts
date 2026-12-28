@@ -17,6 +17,8 @@ import { In as taskmove_In } from './taskmove/in';
 import { Out as taskmove_Out } from './taskmove/out';
 import { In as tasknote_In } from './tasknote/in';
 import { Out as tasknote_Out } from './tasknote/out';
+import { In as taskprojects_In } from './taskprojects/in';
+import { Out as taskprojects_Out } from './taskprojects/out';
 import { In as taskread_In } from './taskread/in';
 import { Out as taskread_Out } from './taskread/out';
 import { In as taskreopen_In } from './taskreopen/in';
@@ -39,6 +41,8 @@ export declare class TaskServiceClient {
     taskShowJson(arg: taskshow_In): Promise<taskshow_Out>;
     taskList(arg: tasklist_In, ctx?: BaboonCodecContext): Promise<tasklist_Out>;
     taskListJson(arg: tasklist_In): Promise<tasklist_Out>;
+    taskProjects(arg: taskprojects_In, ctx?: BaboonCodecContext): Promise<taskprojects_Out>;
+    taskProjectsJson(arg: taskprojects_In): Promise<taskprojects_Out>;
     taskTags(arg: tasktags_In, ctx?: BaboonCodecContext): Promise<tasktags_Out>;
     taskTagsJson(arg: tasktags_In): Promise<tasktags_Out>;
     taskUpdate(arg: taskupdate_In, ctx?: BaboonCodecContext): Promise<taskupdate_Out>;
