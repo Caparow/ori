@@ -1,5 +1,5 @@
 export type Target =
-  | { kind: "tab" | "row" | "toggle" | "menu" | "choice" | "link" | "field" | "hint" | "scope" | "segment"; index: number }
+  | { kind: "inspector" | "entry" | "tab" | "row" | "toggle" | "menu" | "choice" | "link" | "field" | "hint" | "scope" | "segment"; index: number }
   | { kind: "maximize" | "list" | "reader" | "projects" | "keys" | "refresh" | "more" };
 
 export interface Hit {

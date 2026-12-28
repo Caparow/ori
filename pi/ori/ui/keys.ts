@@ -99,8 +99,8 @@ export const HINTS = {
   "register": { ...binding("register"), label: "register", tier: 2, group: "Views", help: "register a project (Projects, picker, or none registered)" },
   "fold": { ...together("", "left", "right"), label: "fold", tier: 2, group: "Lists", help: "fold or unfold; elsewhere back / open" },
   "parent": { ...binding("left"), label: "parent", tier: 2, group: "Lists" },
-  "next-link": { ...binding("nextLink"), label: "next link", tier: 2, group: "Lists", help: "next link" },
-  "prev-link": { ...binding("prevLink"), label: "prev link", tier: 1, group: "Lists", help: "previous link" },
+  "next-link": { ...binding("nextLink"), label: "next link", tier: 2, group: "Lists", help: "next reference, file, log entry or Load more" },
+  "prev-link": { ...binding("prevLink"), label: "prev link", tier: 1, group: "Lists", help: "previous reference, file, log entry or Load more" },
   "next-field": { ...binding("tab"), label: "next field", tier: 2, group: "Forms", help: "next field" },
   "change": { ...together("", "left", "right"), label: "change", tier: 2, group: "Forms", help: "move the caret or change a choice" },
   "toggle": { ...binding("toggle"), label: "toggle", tier: 2, group: "Forms", help: "toggle" },
@@ -172,10 +172,10 @@ export function parts(hint: Hint, compact: boolean) {
 }
 
 const extra: Record<Group, [readonly Binding[], string][]> = {
-  Views: [[viewKeys, "open a view"], [["tab", "prevTab"], "next / previous project"], [["commandsAlt"], "commands"], [["projectsAlt"], "all projects"]],
+  Views: [[viewKeys, "open a view"], [["tab", "prevTab"], "next / previous project outside task detail"], [["commandsAlt"], "commands"], [["projectsAlt"], "all projects"]],
   Lists: [[["downAlt", "upAlt"], "move"], [["first", "last"], "first / last row"], [["home", "end"], "first / last row"],
     [["pageUp", "pageDown"], "ten rows, or scroll an open record"], [["prevSegment"], "previous segment"]],
-  Tasks: [[["child"], "add a subtask"], [["link"], "add a link"], [["move"], "move"], [["archive"], "archive the branch"],
+  Tasks: [[["tab", "prevTab"], "next / previous task tab"], [["child"], "add a subtask"], [["link"], "add a link"], [["move"], "move"], [["archive"], "archive the branch"],
     [["unlink"], "remove a link"], [["log"], "append a root log"], [["actionsAlt"], "actions"]],
   Forms: [[["prevTab"], "previous field"], [["up", "down"], "line up or down (multiline) / previous or next field"],
     [["newlineAlt", "newlineShift"], "new line"], [["newlineCtrl"], "new line"], [["deleteLine"], "delete to line start"],

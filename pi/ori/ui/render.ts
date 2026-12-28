@@ -1,17 +1,17 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Input } from "@earendil-works/pi-tui";
-import { ALL_PROJECTS_KEY, projectName, readerLinks, UNAVAILABLE_PROJECTS_LABEL, UNREADABLE_TAB, focusedSection, type Detail, type List, type Row, type Page, type ReaderPlace } from "./page.js";
+import { activeTab, tabDetail, taskTabsOwnKey, type TaskTab, ALL_PROJECTS_KEY, projectName, readerLinks, UNAVAILABLE_PROJECTS_LABEL, UNREADABLE_TAB, focusedSection, type Detail, type List, type Row, type Page, type ReaderPlace } from "./page.js";
 import { filterLabels, searchLabels, routeSegments, viewLabel, viewTabs, type View } from "./route.js";
 import { formatPosition, position, type ListWindow, type PageKey } from "./paging.js";
 import { type Submission } from "./session.js";
 import type { FilterForm, Form } from "./form.js";
 import { fit, helpRows, keyLabel, parts, viewKeys, type Hint } from "./keys.js";
 import { listHits, stripHits, type Hit, type StripCell, type Target } from "./hits.js";
-import { cell, chipColour, framed, selectedLine } from "./paint.js";
+import { cell, chipColour, framed, paintRow, selectedLine } from "./paint.js";
 import { drawPreview, optionMark, previewHeading, previewOf, type Preview } from "./preview.js";
-import { contentHint, moreLine, listRows, NOTHING_NEEDS_YOU, PROJECT_LIST_ROWS, projectLabels, selectionMin } from "./rows.js";
+import { contentHint, fileLines, moreLine, listRows, NOTHING_NEEDS_YOU, PROJECT_LIST_ROWS, projectLabels, selectionMin } from "./rows.js";
 import { ROW_MARGIN, windowStart } from "./fit.js";
-import { oneLine, plain, chipText, cycle, displayStatus, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
+import { actorLabel, clockLabel, oneLine, plain, chipText, cycle, displayStatus, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
 
 export interface ActionHint {
   more?: boolean;
@@ -116,7 +116,8 @@ interface Browsing {
   hints: number[];
 }
 
-interface ReaderPlacement {
+export interface ReaderPlacement {
+  viewport: { room: number; total: number; start?: number; end?: number; entries: readonly { start: number; end: number }[] };
   scroll: number;
   // The section at the first visible line.
   top: ReaderPlace | undefined;
@@ -139,7 +140,8 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
   const { page, review, choice } = screen;
   const diagnosis = screen.menu?.diagnosis;
   const source = diagnosis?.detail ?? screen.detail;
-  const detail = source && presentDetail(source);
+  const detail = source && presentDetail(tabDetail(page, source));
+  const tab = !diagnosis && activeLayer(screen).kind === "reader" && activeTab(page, detail);
   const current = page.list.rows[page.index];
   const pinned: string[] = [];
   const targets: { target: Target; start: number; end: number }[] = [];
@@ -191,7 +193,8 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
   function showSections(sections: Detail["sections"]) {
     const labelWidth = Math.max(0, ...sections.filter(s => !s.markdown && !s.heading).map(s => visibleWidth(s.label)));
     const indices = new Map(readerLinks(detail).map((link, index) => [link, index]));
-    for (const section of sections) {
+    for (const [index, section] of sections.entries()) {
+      if (tab && section.log && lines.length) lines.push("");
       // Extra fields of a paged record use the line offset from its keyed section.
       if (section.open?.kind !== "more" && (!section.page || section.key !== undefined)) {
         const name = section.key ?? JSON.stringify([section.page, section.label, section.heading ? "" : section.body]);
@@ -205,6 +208,28 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
         const start = lines.length;
         lines.push(moreLine(theme, width, focused, screen.readerLoading === section.open.page, 0));
         targets.push({ target: { kind: "link", index: indices.get(section.open)! }, start, end: lines.length });
+        continue;
+      }
+      if (tab && (section.file || section.log)) {
+        const start = lines.length;
+        const state = { selected: focused, context: false };
+        if (section.file) {
+          const row = fileLines(section.file, width);
+          for (const spans of row.lines) lines.push(paintRow(theme, spans, width, state, screen.frame));
+        } else {
+          const log = section.log!;
+          const title = [log.recordedAt && clockLabel(log.recordedAt), oneLine(actorLabel(log.author))].filter(Boolean).join("  ");
+          const room = width - ROW_MARGIN;
+          const body = prose(plain(section.body), room, theme);
+          const entry = [...wrapTextWithAnsi(title, room).map(line => theme.bold(line)), ...body];
+          if (log.artifact) entry.push(...wrapTextWithAnsi("Pinned file  " + oneLine(log.artifact.name), room));
+          for (const line of entry) lines.push(focused ? selectedLine(theme, plain(line), width) : "  " + line);
+        }
+        if (focused) {
+          focusLine = start;
+          focusEnd = lines.length;
+        }
+        targets.push({ target: { kind: "entry", index }, start, end: lines.length });
         continue;
       }
       if (section.heading) {
@@ -271,7 +296,15 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
       below: browsing.below, open: open === undefined ? undefined : { ...parts(screen.footer[open], true), index: open } });
     if (preview) showPreview(preview, detail?.sections ?? []);
     else {
-      showIdentity(current);
+      if (!tab) showIdentity(current);
+      else if (tab.label === "Work") {
+        const title = detail!.record!.task.title;
+        if (!titleShown) {
+          lines.push(...wrapOne(title).map(s => theme.bold(s)));
+        }
+        lines.push(...wrapPath(current.project).map(s => theme.fg("muted", s)));
+        if (tab.sections.length && !tab.sections[0].markdown) lines.push("");
+      } else if (!tab.sections.length) lines.push(theme.fg("muted", EMPTY_TAB[tab.label]));
       showSections(detail?.sections ?? []);
       showOptions();
     }
@@ -302,15 +335,23 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
     const room = available - pinned.length;
     const held = reader.restoreTop && places.get(reader.restoreTop.section);
     let scroll = held === undefined ? reader.scroll : held + reader.restoreTop!.offset;
-    if (reader.revealFocus && focusLine !== undefined) {
-      const end = Math.min(focusEnd ?? focusLine + 1, focusLine + room);
-      scroll = Math.min(focusLine, Math.max(scroll, end - room));
+    const entries = tab && (tab.label === "Log" || tab.label === "Files");
+    const focusShown = () => focusLine !== undefined && focusLine < scroll + room &&
+      (entries && focusEnd !== undefined ? focusEnd > scroll : focusLine >= scroll);
+    if (reader.revealFocus && focusLine !== undefined && !(reader.revealFocus === "keep" && focusShown())) {
+      const end = focusEnd ?? focusLine + 1;
+      const fromBelow = reader.revealFocus === "end" || (reader.revealFocus === "keep" && end <= scroll);
+      if (fromBelow && reader.tab === "Log" && end - focusLine > room) scroll = end - room;
+      else scroll = Math.min(focusLine, Math.max(scroll, Math.min(end, focusLine + room) - room));
     }
     scroll = Math.max(0, Math.min(scroll, lines.length - room));
     const first = [...places].filter(([, start]) => start <= scroll).at(-1);
-    const placement: ReaderPlacement = { scroll, focusVisible: focusLine !== undefined && focusLine >= scroll && focusLine < scroll + room, top: first && { section: first[0], offset: scroll - first[1] } };
+    const placement: ReaderPlacement = {
+      viewport: { room, total: lines.length, start: focusLine, end: focusEnd, entries: entries ? targets : [] },
+      scroll, focusVisible: focusShown(), top: first && { section: first[0], offset: scroll - first[1] },
+    };
     const visible = lines.slice(scroll, scroll + room);
-    if (scroll + room < lines.length) {
+    if (!tab && scroll + room < lines.length) {
       visible[room - 1] = truncateToWidth(visible[room - 1], width - 2, "…") + theme.fg("dim", " ↓");
     }
     return { lines: [...pinned, ...visible], targets, offset: pinned.length - scroll, pinned: pinned.length, hinted, placement };
@@ -460,10 +501,10 @@ function noticeLine(screen: Screen, message: string, retry: boolean, activity: b
 type ListChrome = Pick<Screen, "message" | "page" | "pageFailure">;
 
 // The selected record and its heading come first. Notices share a line before taking space from them.
-function layoutListChrome(screen: ListChrome, columns: number, rows: number, browsing: boolean) {
+function layoutListChrome(screen: ListChrome, columns: number, rows: number, browsing: boolean, inspecting: boolean) {
   const { page } = screen;
   const body = rows - FRAME_ROWS - BAR_ROWS - (rows >= RULED_ROWS ? RULES : 0) - footerRows(rows);
-  const minimum = browsing ? selectionMin(page) : 0;
+  const minimum = browsing ? selectionMin(page) : inspecting ? 2 : 0;
   const message = screen.pageFailure || noticeText(screen);
   const notices = Math.min(Number(!!message) + Number(!!page.newActivity), Math.max(0, body - minimum));
   const height = body - notices;
@@ -477,7 +518,7 @@ function layoutListChrome(screen: ListChrome, columns: number, rows: number, bro
 }
 
 export function roomForDetails(screen: ListChrome, columns: number, rows: number): boolean {
-  return layoutListChrome(screen, columns, rows, true).details;
+  return layoutListChrome(screen, columns, rows, true, false).details;
 }
 
 // The scope bar's targets take the border above it too, the view bar's the rule below it and the last footer row's the border below it.
@@ -542,7 +583,7 @@ function scopeTabs(screen: Screen, width: number, columns: number, state: string
     return result;
   };
   const used = (entries: ScopeEntry[]) => visibleWidth(entries.map(entry => entry.text).join(TAB_GAP));
-  const fullHint = tabs.length > 1;
+  const fullHint = tabs.length > 1 && !taskTabsOwnKey(screen.page, screen.detail, screen.busy);
   const candidates: [string, string, string, boolean, boolean][] = [
     ["Ori   ", "All Projects", fullButton, fullHint, false],
     ["Ori   ", "All Projects", shortButton, fullHint, false],
@@ -720,6 +761,45 @@ function viewBar(screen: Screen, width: number, columns: number, height: number,
   return paint(collapsed, right, true);
 }
 
+const MIN_TASK_HEADER_ROWS = 12;
+const EMPTY_TAB = { Decisions: "No decisions.", Files: "No files.", Log: "No log entries yet.", Flow: "No flow events.", Timeline: "No events." };
+const SHORT_TAB: Record<TaskTab, string> = { Work: "Wk", Decisions: "Dec", Files: "Fil", Log: "Log", Flow: "Flw", Timeline: "Tml" };
+
+function taskBar(detail: Detail, active: TaskTab, columns: number, y: number, theme: Theme, hits: Hit[]) {
+  const tabs = detail.tabs!;
+  const index = tabs.findIndex(tab => tab.label === active);
+  const width = columns - 4;
+  const cells = tabs.map(({ label, count }, i) => ({ label, i, suffix: count === undefined ? "" : " (" + count + ")" }));
+  const size = (labels: string[]) => visibleWidth(labels.join(" ")) + 2;
+  let names = cells.map(cell => cell.label + cell.suffix);
+  if (size(names) > width) names = cells.map(cell => cell.label);
+  if (size(names) > width) names = cells.map(cell => SHORT_TAB[cell.label]);
+  let entries = names.map((text, i) => ({ text, i }));
+  if (size(names) > width) {
+    const first = Math.min(Math.max(index - 1, 0), tabs.length - 3);
+    entries = entries.slice(first, first + 3);
+    if (first) entries.unshift({ text: "‹", i: first - 1 });
+    if (first + 3 < tabs.length) entries.push({ text: "›", i: first + 3 });
+  }
+  const controls: StripCell[] = [];
+  let line = "";
+  for (const { text, i } of entries) {
+    if (line) line += " ";
+    const label = i === index ? "[" + text + "]" : text;
+    controls.push({ x: 2 + visibleWidth(line), width: visibleWidth(label), target: i === index ? undefined : { kind: "inspector", index: i } });
+    line += i === index ? theme.fg("accent", theme.bold(label)) : paintCount(theme, label, cells[i].suffix);
+  }
+  const key = keyLabel("tab");
+  const hint = key + " next tab";
+  const gap = width - visibleWidth(line + hint);
+  if (gap >= TAB_GAP.length) {
+    controls.push({ x: 2 + width - visibleWidth(hint), width: visibleWidth(hint), target: { kind: "inspector", index: cycle(index, 1, tabs.length) } });
+    line += " ".repeat(gap) + theme.fg("accent", theme.bold(key)) + theme.fg("muted", " next tab");
+  }
+  hits.push(...stripHits(controls, y, 1, columns));
+  return line;
+}
+
 function readerPosition(page: Page, detail: Detail | undefined) {
   if (!page.expanded || !detail) return;
   const selected = focusedSection(page.reader, detail);
@@ -755,7 +835,8 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
   const header = title + " ".repeat(Math.max(0, width - visibleWidth(title) - visibleWidth(state) - 2 - visibleWidth(button)))
     + theme.fg(screen.online ? "muted" : "warning", state) + "  " + theme.fg("accent", button);
   const lines = [header];
-  const chrome = layoutListChrome(screen, columns, rows, browsing);
+  const tab = layer.kind === "reader" && activeTab(page, screen.detail);
+  const chrome = layoutListChrome(screen, columns, rows, browsing, !!tab);
   const { message, notices: noticeRows } = chrome;
   let retry = false;
   let segmentShown = false;
@@ -768,7 +849,20 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
   const rule = muted("─".repeat(width));
   if (rows >= RULED_ROWS) lines.push(rule);
   const hints = shortcuts(screen.footer, width, footerRows(rows), theme, segmentShown);
-  const height = chrome.height + Number(!showBar) + footerRows(rows) - hints.lines.length;
+  let height = chrome.height + Number(!showBar) + footerRows(rows) - hints.lines.length;
+  let taskTitleShown = false;
+  if (tab) {
+    if (rows >= MIN_TASK_HEADER_ROWS && height >= 3) {
+      const task = screen.detail!.record!.task;
+      const status = chipText(statusChip(displayStatus({ type: task.type_, status: task.status, disposition: task.disposition })));
+      const title = cell(task.id + "  ·  " + task.title, width - visibleWidth(status) - 2);
+      taskTitleShown = title === oneLine(task.id + "  ·  " + task.title);
+      lines.push(theme.fg("accent", theme.bold(title)) + " ".repeat(width - visibleWidth(title + status)) + status);
+      height--;
+    }
+    lines.push(taskBar(screen.detail!, tab.label, columns, lines.length + 1, theme, hits));
+    height--;
+  }
   hints.controls.forEach((controls, i) => {
     const last = i === hints.lines.length - 1;
     hits.push(...stripHits(controls, rows - 1 - hints.lines.length + i, last ? BORDERED_BAR_HEIGHT : 1, columns));
@@ -849,7 +943,7 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
         }
       } else {
         const readerWidth = Math.min(READING_WIDTH, width - offset);
-        const reader = (stacked ?? content(screen, readerWidth, room, theme, project, items.titleShown,
+        const reader = (stacked ?? content(screen, readerWidth, room, theme, project, tab ? taskTitleShown : items.titleShown,
           browsing ? { rows, below: !split, diagnosis, hints: recordHints } : undefined)).window(room);
         panel = reader.lines;
         placement.reader = reader.placement;

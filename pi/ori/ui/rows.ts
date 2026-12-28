@@ -379,29 +379,26 @@ const FILE_LINES = 2;
 
 // A file takes two lines: its name, owner and facts, then who stored it and its hash or address. The facts go down when the name has no room beside them.
 function fileForm({ page: { list: { rows } }, width }: FormInput): ListForm {
+  return { height: FILE_LINES, heading: plainHeading(width), row: index => fileLines(rows[index], width) };
+}
+
+export function fileLines(row: Row, width: number): RowLines {
   const room = width - ROW_MARGIN;
-  return {
-    height: FILE_LINES,
-    heading: plainHeading(width),
-    row: index => {
-      const row = rows[index];
-      const { id, title, chip, source } = row;
-      if (source === undefined) throw new Error("Not a file: " + title);
-      const muted = (text: string): Span => ({ text, role: "muted" });
-      const facts = muted(id ? chipText(chip) : chip.detail ?? "");
-      const first = fitRow([
-        words("title", { text: oneLine(title), role: "text", title: true }),
-        atRight(words("owner", muted(id ? oneLine(id) : PROJECT_OWNER))),
-        atRight(whole("facts", [facts], muted(FIELD_GAP))),
-      ], FILE_ORDER, room);
-      const second = fitRow([
-        words("facts", first.widths.get("facts") ? muted("") : facts),
-        words("author", muted(oneLine(source.author)), PART_SEPARATOR),
-        words("address", muted(oneLine(source.address)), PART_SEPARATOR),
-      ], FILE_SOURCE_ORDER, room);
-      return { lines: [first.spans, second.spans], whole: rowLines(row, first, "title").whole };
-    },
-  };
+  const { id, title, chip, source } = row;
+  if (source === undefined) throw new Error("Not a file: " + title);
+  const muted = (text: string): Span => ({ text, role: "muted" });
+  const facts = muted(id ? chipText(chip) : chip.detail ?? "");
+  const first = fitRow([
+    words("title", { text: oneLine(title), role: "text", title: true }),
+    atRight(words("owner", muted(id ? oneLine(id) : PROJECT_OWNER))),
+    atRight(whole("facts", [facts], muted(FIELD_GAP))),
+  ], FILE_ORDER, room);
+  const second = fitRow([
+    words("facts", first.widths.get("facts") ? muted("") : facts),
+    words("author", muted(oneLine(source.author)), PART_SEPARATOR),
+    words("address", muted(oneLine(source.address)), PART_SEPARATOR),
+  ], FILE_SOURCE_ORDER, room);
+  return { lines: [first.spans, second.spans], whole: rowLines(row, first, "title").whole };
 }
 
 // The least cells of a path; with fewer it is left out.

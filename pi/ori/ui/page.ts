@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { type Artifact, type Event, type Flow, type FlowSummary, type SearchHit, type TaskDetail, type ListedLink, type TaskSummary } from "ori-api";
 import { type More, type PageKey, type Pages, type ListWindow } from "./paging.js";
-import { counted, displayStatus, statusChip, type Chip, type Role, type DecisionSegment, type FlowSegment } from "./vocabulary.js";
+import { actorLabel, ageLabel, counted, displayStatus, FIELD_GAP, hashLabel, revisionLabel, sizeLabel, statusChip, type Chip, type Role, type DecisionSegment, type FlowSegment } from "./vocabulary.js";
 import type { Route } from "./route.js";
 
 export const REGISTER_ROW_TITLE = "Register project…";
@@ -121,10 +121,13 @@ export interface RecordDetail {
   links: ListedLink[];
 }
 
+export type TaskTab = "Work" | "Decisions" | "Files" | "Log" | "Flow" | "Timeline";
+
 export interface Detail {
+  tabs?: { label: TaskTab; count?: bigint; sections: Detail["sections"] }[];
   pages?: Pages;
   // `key` identifies a section that can hold the selection across reads; `fact` names the fact of the preview that says the same.
-  sections: { label: string; body: string; retry?: "key" | "sentence"; markdown?: boolean; location?: boolean; chip?: Chip; heading?: boolean; open?: ReaderLink | More; key?: string; page?: PageKey; position?: number; fact?: FactKey }[];
+  sections: { label: string; body: string; retry?: "key" | "sentence"; markdown?: boolean; location?: boolean; chip?: Chip; heading?: boolean; open?: ReaderLink | More; key?: string; page?: PageKey; position?: number; fact?: FactKey; file?: Row; log?: Event }[];
   record?: RecordDetail;
   file?: Artifact;
   // The flow of a task that has one, or the flow of a row about a flow.
@@ -155,13 +158,43 @@ export function projectName(path: string) {
 
 export interface ReaderPlace { section: string; offset: number }
 
-export interface ReaderState {
+interface ReaderPosition {
+  index?: number;
   scroll: number;
   top?: ReaderPlace;
   restoreTop?: ReaderPlace;
   focusKey?: string;
   focusVisible?: boolean;
-  revealFocus?: boolean;
+  revealFocus?: boolean | "keep" | "end";
+}
+
+export interface ReaderState extends ReaderPosition {
+  tab?: TaskTab;
+  saved?: Partial<Record<TaskTab, ReaderPosition>>;
+}
+
+export function activeTab(page: Page, detail: Detail | undefined) {
+  if (page.expanded) return detail?.tabs?.find(tab => tab.label === (page.reader.tab ?? "Work"));
+}
+
+// The task reader owns Tab even while its first detail read is pending.
+export function taskTabsOwnKey(page: Page, detail: Detail | undefined, busy: boolean) {
+  const row = page.list.rows[page.index];
+  return activeTab(page, detail) !== undefined ||
+    (busy && !detail && page.expanded && row?.target.kind === "task" && row.type !== "decision");
+}
+
+export function tabDetail(page: Page, detail: Detail): Detail {
+  const tab = activeTab(page, detail);
+  return tab ? { ...detail, sections: tab.sections } : detail;
+}
+
+export function selectTab(reader: ReaderState, tab: TaskTab): ReaderState {
+  const { tab: current, saved, ...position } = reader;
+  const next = saved?.[tab];
+  return { ...next ?? { scroll: 0 }, tab, saved: { ...saved, [current ?? "Work"]: position },
+    restoreTop: next?.scroll ? next.top : undefined,
+    revealFocus: tab === "Files" || tab === "Log" ? "keep" : next?.focusVisible };
 }
 
 export function readerLinks(detail: Detail | undefined) {
@@ -206,6 +239,34 @@ export function taskRow(t: TaskSummary, section?: string) {
   result.section = section;
   if (section === IN_PROGRESS_SECTION) result.assignee = t.assignee ?? UNASSIGNED;
   return result;
+}
+
+// Each field of a file row is padded to the widest value of its column, so it starts at the same cell in every row.
+function fileChips(files: Pick<Artifact, "taskId" | "source" | "revision" | "recordedAt" | "size">[], now: Date) {
+  const cells = files.map(file => ({
+    owner: file.taskId ? undefined : PROJECT_OWNER,
+    source: file.source,
+    revision: revisionLabel(file.revision),
+    age: file.recordedAt ? ageLabel(file.recordedAt, now) : "",
+    size: sizeLabel(file.size),
+  }));
+  const widest = (field: "source" | "revision" | "age" | "size") => Math.max(0, ...cells.map(cell => cell[field].length));
+  const [source, revision, age, size] = [widest("source"), widest("revision"), widest("age"), widest("size")];
+  return cells.map((cell): Chip => {
+    const [word, ...rest] = [cell.owner, cell.source.padEnd(source), cell.revision.padEnd(revision), cell.age.padEnd(age), cell.size.padStart(size)]
+      .filter(field => field !== undefined);
+    return { word, detail: rest.join(FIELD_GAP), role: "muted" };
+  });
+}
+
+export function fileRows(project: string, files: Artifact[]) {
+  const chips = fileChips(files, new Date());
+  return files.map((file, i) => {
+    const item = row(project, file.taskId ?? "", revisionLabel(file.revision), file.name, { kind: "file", file });
+    item.chip = chips[i];
+    item.source = { author: actorLabel(file.author), address: file.sha256 ? hashLabel(file.sha256, false) : file.location };
+    return item;
+  });
 }
 
 export function foldRows(all: readonly Row[], folded: (row: Row) => boolean): Row[] {

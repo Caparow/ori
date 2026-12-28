@@ -13,7 +13,7 @@ import { inspect } from "../dist/ui/inspect.js";
 import { createNavigation, emptyPage } from "../dist/ui/navigation.js";
 import { taskRow } from "../dist/ui/page.js";
 import { helpRows, keyLabel } from "../dist/ui/keys.js";
-import { frame, projectStatus, searchHit, branchCounts, servedPage, recordSummary, back, clickCell, down, end, enter, f1, f2, fakeClock, home, isSelected, left, listPane, pageDown, pageUp, right, save, scrollPreview, shiftTab, tab, timelineEvent, ui, up } from "./ui-support.mjs";
+import { frame, projectStatus, searchHit, branchCounts, servedPage, recordSummary, back, clickCell, down, end, enter, f1, f2, f4, fakeClock, home, isSelected, left, listPane, pageDown, pageUp, right, save, scrollPreview, shiftTab, tab, timelineEvent, ui, up } from "./ui-support.mjs";
 
 const project = "/one";
 const task = (id, extra) => recordSummary({ project, id, title: "Task " + id, type_: "task", status: "planned", ...extra });
@@ -3716,7 +3716,7 @@ test("stepping after Load more reveals the next link with or without an interven
 
 for (const [name, key, first] of [
   ["Down", down, "Row-5"], ["Up", up, "Row-3"], ["PgDn", pageDown, "Row-8"], ["PgUp", pageUp, "Row-0"],
-  ["Home", home, "Row-0"], ["End", end, "Row-28"],
+  ["Home", home, "Row-0"], ["End", end, "Row-29"],
 ]) {
   test(name + " after a reader reply overrides pending restoration before paint", async t => {
     const v = await linkedTask(t, async r => numberedPage(r, link));
@@ -3842,19 +3842,278 @@ for (const [name, key] of [["Enter", enter], ["]", "]"]]) {
     const v = await pane(t, client);
     v.send("4");
     await settle();
-    v.send(enter, "{");
+    v.send(enter, tab, tab, "{");
     assert(isSelected(v.screen(), "Load more"));
     v.send(key);
     await settle();
     assert.match(v.screen(), /17\/17/);
-    assert(isSelected(v.screen(), "plan  r2"), v.screen());
+    assert(isSelected(v.screen(), /plan\s+B\s+stored\s+r2\b/), v.screen());
     items.reverse();
     v.pane.refresh();
     await settle();
     assert.match(v.screen(), /17\/17/);
-    assert(isSelected(v.screen(), "plan  r2"), v.screen());
+    assert(isSelected(v.screen(), /plan\s+B\s+stored\s+r2\b/), v.screen());
   });
 }
+
+test("Log retains the selected event on reorder, picks its neighbour on deletion and loses its tab after a move", async t => {
+  const client = services();
+  let parent;
+  const log = (text, extra) => timelineEvent("log", { payload: new EventData_Log(text), ...extra });
+  const entries = [log("First"), log("Second", { artifact: { ...file, name: "chart" } }), log("Third")];
+  client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+  client.tasks.taskShowJson = async () => ({ task: detail.with({ parent, counts: { ...detail.counts, logs: BigInt(entries.length) } }) });
+  client.activity.timelineJson = async r => r.event?.[0] === "log" ? servedPage(entries) : empty();
+  const v = await pane(t, client);
+  v.send("4");
+  await settle();
+  v.send(enter, tab, tab, tab, down);
+  assert(isSelected(v.screen(), "Second"));
+  assert(isSelected(v.screen(), "Pinned file  chart"));
+  const selected = v.screen();
+  v.send(enter, right);
+  clickText(v, "Pinned file");
+  assert.equal(v.screen(), selected);
+  entries.unshift(log("New"));
+  v.pane.refresh();
+  await settle();
+  assert(isSelected(v.screen(), "Second"));
+  assert.match(v.screen(), /3\/4/);
+  entries.splice(2, 1);
+  v.pane.refresh();
+  await settle();
+  assert(isSelected(v.screen(), "Third"));
+  parent = "B";
+  v.pane.refresh();
+  await settle();
+  assert.match(v.screen(), /\[Work\].*Files \(17\) Timeline/);
+  assert.match(v.screen(), /Parent +B/);
+});
+
+test("task tabs isolate continuations, failures and replies arriving after a switch", async t => {
+  const client = services();
+  client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+  const calls = [];
+  const second = Promise.withResolvers();
+  client.artifacts.artifactListJson = async r => {
+    assert.equal(r.direct, undefined);
+    if (!r.cursor) return first(file);
+    calls.push(r.cursor);
+    if (calls.length === 1) throw new Error("File page refused");
+    return second.promise;
+  };
+  const v = await pane(t, client);
+  v.send("4");
+  await settle();
+  v.send(enter, "]");
+  await settle();
+  assert.deepEqual(calls, []);
+  assert.doesNotMatch(v.screen(), /Load more|\] load more/);
+  v.send(tab, tab, end);
+  assert(isSelected(v.screen(), "Load more"));
+  v.send(enter);
+  await settle();
+  assert.match(v.screen(), /File page refused/);
+  v.tui.terminal.rows = 12;
+  const compact = v.pane.render(24);
+  assert.equal(compact.length, 8);
+  assert(compact.some(line => line.includes("[Fil]")));
+  assert(isSelected(compact.join("\n"), "Load more"));
+  v.tui.terminal.rows = 32;
+  v.send(tab);
+  assert.doesNotMatch(v.screen(), /File page refused|Load more|\] load more/);
+  v.send(shiftTab);
+  clickText(v, "Load more");
+  await settle();
+  assert.deepEqual(calls, ["next", "next"]);
+  v.send(tab);
+  second.resolve(servedPage([{ ...file, name: "second" }]));
+  await settle();
+  assert.match(v.screen(), /No log entries yet/);
+  assert.doesNotMatch(v.screen(), /second|\b2\/2/);
+  v.send(shiftTab);
+  assert.match(v.screen(), /second/);
+});
+
+test("a tall log keeps its visible text on resize, F4, tab return and a click on its pin", async t => {
+  const client = services();
+  const text = Array.from({ length: 64 }, (_, i) => "Pier " + String(i).padStart(2, "0")).join("\n\n");
+  const logs = [timelineEvent("log", { payload: new EventData_Log(text), artifact: file }),
+    timelineEvent("log", { payload: new EventData_Log("Last") })];
+  client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+  client.tasks.taskShowJson = async () => ({ task: detail.with({ counts: { ...detail.counts, logs: 2n } }) });
+  client.activity.timelineJson = async r => r.event?.[0] === "log" ? servedPage(logs) : empty();
+  const v = await pane(t, client);
+  v.tui.terminal.rows = 20;
+  const draw = width => v.pane.render(width).join("\n");
+  v.send("4");
+  await settle();
+  v.send(enter, tab, tab, tab, home);
+  assert(isSelected(draw(60), "Pier 00"));
+  v.send(pageDown);
+  const first = width => draw(width).match(/Pier \d+/)[0];
+  const marker = first(60);
+  assert.notEqual(marker, "Pier 00");
+  assert.equal(first(80), marker);
+  v.send(f4);
+  assert.equal(first(80), marker);
+  v.send(f4);
+  assert.equal(first(80), marker);
+  v.send(tab, shiftTab);
+  assert.equal(first(80), marker);
+  v.send(end);
+  assert(isSelected(draw(80), "Last"));
+  clickText(v, "Pinned file", 80);
+  assert(isSelected(draw(80), "Pinned file"));
+  v.send(down);
+  assert(isSelected(draw(80), "Last"));
+  v.send(up);
+  assert(isSelected(draw(80), "Pier 63"));
+  v.send(up);
+  assert.doesNotMatch(draw(80), /Pinned file/);
+  v.send(home);
+  assert(isSelected(draw(80), "Pier 00"));
+});
+
+for (const [action, key, wheelDelta, expected] of [
+  ["Enter", enter, 1, "alpha"], ["Right", right, 1, "alpha"], ["click", undefined, 1, "alpha"], ["Enter", enter, 3, "beta"],
+]) {
+  test(action + " opens " + expected + " from its only visible metadata line", async t => {
+    const client = services();
+    const files = ["alpha", "beta"].map(name => ({ ...file, name, taskId: "A", location: name + ".txt" }));
+    const opened = [];
+    client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+    client.artifacts.artifactListJson = async r => {
+      if (r.cursor) throw new Error("Page refused");
+      return servedPage(files, "next");
+    };
+    client.artifacts.artifactShowJson = async r => {
+      opened.push(r.name);
+      return { artifact: files.find(item => item.name === r.name) };
+    };
+    const v = await pane(t, client);
+    v.tui.terminal.rows = 12;
+    v.send("4");
+    await settle();
+    v.send(enter, tab, tab, "]");
+    await settle();
+    const lines = v.pane.render(80);
+    const y = lines.findIndex(line => line.includes("alpha"));
+    assert(y >= 0);
+    assert.match(lines.join("\n"), /Page refused/);
+    v.pane.handleMouse({ type: "wheel", x: 5, y, width: 80, height: lines.length, wheelDelta });
+    const clipped = v.pane.render(80).join("\n");
+    assert(isSelected(clipped, expected + ".txt"), clipped);
+    assert.match(clipped, /Enter open/);
+    if (key) v.send(key);
+    else clickText(v, "alpha.txt", 80);
+    await settle();
+    assert.deepEqual(opened, [expected]);
+  });
+}
+
+test("Files restores a visible selection after a hidden resize or refresh and follows manual scrolling", async t => {
+  const client = services();
+  const files = Array.from({ length: 16 }, (_, i) => ({ ...file, name: "F" + i + ".md", taskId: "A" }));
+  let reads = 0;
+  client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+  client.artifacts.artifactListJson = async () => {
+    reads++;
+    return servedPage(files.slice(), "next");
+  };
+  const v = await pane(t, client);
+  const draw = width => v.pane.render(width).join("\n");
+  v.tui.terminal.rows = 40;
+  v.send("4");
+  await settle();
+  v.send(enter, tab, tab, down, down, down, down);
+  assert(isSelected(draw(140), "F4.md"));
+  v.send(tab);
+  v.tui.terminal.rows = 12;
+  assert.match(draw(24), /\[Log\]/);
+  v.send(shiftTab);
+  assert(isSelected(draw(24), "F4.md"));
+  v.send(tab);
+  files.push(...files.splice(4, 1));
+  v.pane.refresh();
+  await settle();
+  v.send(shiftTab);
+  assert(isSelected(draw(24), "F4.md"));
+  assert.match(draw(24), /16\/16\+/);
+  v.tui.terminal.rows = 20;
+  v.send(home);
+  const lines = v.pane.render(80);
+  const y = lines.findIndex(line => line.includes("F0.md"));
+  assert(y >= 0);
+  v.pane.handleMouse({ type: "wheel", x: 5, y, width: 80, height: lines.length, wheelDelta: 2 });
+  assert(isSelected(draw(80), "F1.md"));
+  v.send(pageDown);
+  const after = draw(80);
+  assert(isSelected(after, after.match(/F\d+\.md/)[0]));
+  v.send(end);
+  assert(isSelected(draw(80), "Load more"));
+  v.send(pageUp);
+  const before = draw(80);
+  assert(isSelected(before, before.match(/F\d+\.md/g).at(-1)));
+  assert.equal(reads, 2);
+});
+
+for (const key of [tab, shiftTab]) test("a pending task detail keeps its project on " + keyLabel(key === tab ? "tab" : "prevTab"), async t => {
+  const client = services();
+  const pending = Promise.withResolvers();
+  client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+  client.tasks.taskShowJson = () => pending.promise;
+  const v = await pane(t, client);
+  v.send("4");
+  await settle();
+  v.send(enter);
+  assert.match(v.screen(), /Loading…/);
+  assert.doesNotMatch(v.screen(), /Tab project/);
+  v.send("a");
+  assert.doesNotMatch(v.pane.render(180).join("\n"), /Next project|Previous project/);
+  v.send(back, key);
+  await settle();
+  assert.match(v.screen(), /\[one/);
+  pending.resolve({ task: detail });
+  await settle();
+  assert.match(v.screen(), /\[Work\]/);
+  v.send(key);
+  assert.match(v.screen(), key === tab ? /\[Decisions/ : /\[Timeline/);
+});
+
+for (const stale of [false, true]) test("losing Log ignores the selection of a pending page" + (stale ? " during replay" : ""), async t => {
+  const client = services();
+  const pending = Promise.withResolvers();
+  let parent;
+  client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+  client.tasks.taskLinksJson = async () => servedPage([link("Blue"), link("Red")]);
+  client.tasks.taskShowJson = async () => {
+    if (!stale && parent) await pending.promise;
+    return { task: detail.with({ parent, counts: { ...detail.counts, logs: parent ? 0n : 2n } }) };
+  };
+  client.activity.timelineJson = async r => {
+    if (r.event?.[0] !== "log") return empty();
+    if (!r.cursor) return first(timelineEvent("log", { payload: new EventData_Log("Log entry") }));
+    await pending.promise;
+    throw new Refusal({ code: "cursor_stale", message: "changed" }, 409);
+  };
+  const v = await pane(t, client);
+  v.send("4");
+  await settle();
+  v.send(enter);
+  assert.doesNotMatch(v.screen(), /▌/);
+  v.send(tab, tab, tab, end);
+  assert(isSelected(v.screen(), "Load more"));
+  if (!stale) parent = "Pier";
+  v.send(enter);
+  await settle();
+  assert.match(v.screen(), /Loading…/);
+  parent = "Pier";
+  pending.resolve();
+  await settle();
+  assert.match(v.screen(), /\[Work\].*Parent +Pier/s);
+  assert.doesNotMatch(v.screen(), /▌/);
+});
 
 async function projectFiles(t) {
   const client = services();
@@ -4481,7 +4740,7 @@ for (const [name, key] of [["Enter", enter], ["]", "]"]]) {
       return r.cursor ? servedPage(numberedPage({ cursor: "16", limit: 16n }, link).items)
         : numberedPage({ cursor: "2", limit: 14n }, link);
     });
-    v.tui.terminal.rows = 21;
+    v.tui.terminal.rows = 22;
     v.send(enter, "{");
     assert(isSelected(v.screen(), "Load more"));
     const first = firstVisible(v);
@@ -5520,6 +5779,8 @@ test("Enter opens the task of a file after its revisions are loaded from their r
   assert.match(v.screen(), /Enter open A/);
   v.send(enter);
   await settle();
+  assert.match(v.screen(), /\[Work\]/);
+  v.send(tab, tab);
   assert.match(v.screen(), /Files 17/);
 });
 

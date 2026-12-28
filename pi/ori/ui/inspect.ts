@@ -2,7 +2,7 @@ import { complete, input, ActivityService, ArtifactService, DecisionService, Flo
 import { READER_LIMIT, REVISION_LIMIT, scopedPage, hasMore, readPages, type PageKey, type PageReader, type Paging } from "./paging.js";
 import { entryText, readTask } from "./ledger.js";
 import { NO_FLOW, chipText, type Chip, STATUS_LABELS, actorLabel, budgetDetail, clockLabel, FIELD_GAP, displayStatus, dateTimeLabel, flowChip, formatTagList, hashLabel, revisionLabel, capitalised, sizeLabel, statusChip, waitDetail, waitLabel, linkIdentity, linkLabel, yesNoLabel } from "./vocabulary.js";
-import { fileVersions, taskRow, type FactKey, type UnreadableSource, type Row, type Detail } from "./page.js";
+import { fileRows, fileVersions, taskRow, type TaskTab, type FactKey, type UnreadableSource, type Row, type Detail } from "./page.js";
 import { eventLabel, eventSentence, eventName } from "./events.js";
 
 const FLOW_TEXTS = ["checkpoint", "next", "outcome"] as const;
@@ -84,6 +84,22 @@ async function readDetail(client: Clients, item: Row, expanded: boolean, reader:
     case "task": {
       const record = await readTask(client, project, task, reader);
       const t = record.task;
+      const tabs: NonNullable<Detail["tabs"]> = [];
+      let from = 0;
+      function tab(label: TaskTab, count?: bigint) {
+        const entries = sections.slice(from);
+        if (label === "Files" && reader.pages.files) {
+          const files = fileRows(project, reader.pages.files.items);
+          entries.forEach((section, i) => {
+            if (section.position) entries[i] = { ...section, file: files[section.position - 1] };
+          });
+        }
+        if (label === "Log") entries.forEach((section, i) => {
+          if (section.position) entries[i] = { ...section, log: reader.pages.logs!.items[section.position - 1] };
+        });
+        tabs.push({ label, count, sections: entries });
+        from = sections.length;
+      }
       if (t.archived || t.ancestorHistorical) addFact("read only", "Read only", "Historical branch");
       if (t.archive) {
         const { disposition, author, previousStatus } = t.archive;
@@ -128,6 +144,7 @@ async function readDetail(client: Clients, item: Row, expanded: boolean, reader:
       const notesStart = sections.length;
       for (const note of record.notes) add("Note", note, true);
       finish("notes", notesStart, record.notes.map((_, i) => reader.pages.notes!.items[i].eventId));
+      tab("Work");
       if (t.type_ !== "decision" && (t.branchCounts.decisions !== 0n || reader.pages.decisions)) {
         const decisions = await reader.read("decisions", cursor => client.decisions.taskDecisionsJson(input(DecisionService.methods.taskdecisions.In,
           { ...scope, cursor, limit })));
@@ -143,6 +160,7 @@ async function readDetail(client: Clients, item: Row, expanded: boolean, reader:
         }
         finish("decisions", decisionsStart, decisions.map(child => child.id));
       }
+      tab("Decisions", t.branchCounts.decisions);
       if (t.branchCounts.artifacts !== 0n || reader.pages.files) {
         const files = await reader.read("files", cursor => client.artifacts.artifactListJson(input(ArtifactService.methods.artifactlist.In,
           { project, task, cursor, limit })).then(scopedPage));
@@ -151,6 +169,7 @@ async function readDetail(client: Clients, item: Row, expanded: boolean, reader:
         for (const file of files) add("File", file.name + "  " + revisionLabel(file.revision) + "  " + file.source);
         finish("files", filesStart, files.map(file => JSON.stringify([file.taskId, file.name])));
       }
+      tab("Files", t.branchCounts.artifacts);
       if (!t.parent && t.type_ !== "decision" && t.counts.logs > 0n) {
         const entries = await reader.read("logs", cursor => client.activity.timelineJson(input(ActivityService.methods.timeline.In,
           { ...scope, event: ["log"], cursor, limit })));
@@ -159,6 +178,7 @@ async function readDetail(client: Clients, item: Row, expanded: boolean, reader:
         for (const entry of entries) add("Log", await entryText(client, project, task, entry), true);
         finish("logs", logsStart, entries.map(entry => entry.eventId));
       }
+      if (!t.parent) tab("Log", t.counts.logs);
       // A row from a list carries the served flow state; a row opened from an event does not, and the status then says "absent".
       let shownFlow: Detail["flow"];
       if (item.flow !== NO_FLOW) {
@@ -169,8 +189,10 @@ async function readDetail(client: Clients, item: Row, expanded: boolean, reader:
           await timeline("flowEvents");
         }
       }
+      if (shownFlow) tab("Flow");
       await timeline("timeline");
-      return { record, sections, flow: shownFlow };
+      tab("Timeline");
+      return { record, sections, flow: shownFlow, tabs: t.type_ === "decision" ? undefined : tabs };
     }
     case "flow": {
       const { flow } = await client.flows.flowStatusJson(input(FlowService.methods.flowstatus.In, scope));

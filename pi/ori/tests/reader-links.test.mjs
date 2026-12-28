@@ -3,7 +3,7 @@ import test from "node:test";
 import { ArtifactService, input, TaskService } from "ori-api";
 import { inspect } from "../dist/ui/inspect.js";
 import { fixture } from "../../tests/fixture.mjs";
-import { add, browse, clickCell, back, enter, isSelected, left, listing, owner, right, startFlow, ui } from "./ui-support.mjs";
+import { add, browse, clickCell, back, enter, isSelected, left, listing, owner, right, startFlow, tab, shiftTab, ui } from "./ui-support.mjs";
 
 async function link(client, project, task, target) {
   await client.tasks.taskLinkJson(input(TaskService.methods.tasklink.In, { project, task, relation: "block", targets: [target], author: owner }));
@@ -54,6 +54,7 @@ test("braces wrap, prose scrolls independently and chained hops restore reader f
   const child = await add(client, project, "Landing", { parent: root.id });
   const { task: peer } = await startFlow(client, project, "Ferry", "crew");
   await link(client, project, child.id, peer.id);
+  await client.tasks.taskNoteJson(input(TaskService.methods.tasknote.In, { project, task: root.id, text: "Survey complete", author: owner }));
   const view = ui(t, fx, { rows: 24 });
   await view.ready("Harbour");
   view.send("4");
@@ -81,6 +82,8 @@ test("braces wrap, prose scrolls independently and chained hops restore reader f
   view.send("}");
   assert(isSelected(view.screen(), "Parent"));
   view.send("{", right);
+  await view.ready("[Work]");
+  view.send(shiftTab, shiftTab);
   await view.ready("await: crew");
   view.send(left, right);
   await view.ready("Landing");
@@ -97,7 +100,7 @@ test("animation preserves manual scroll away from a focused reference; a resize 
   const { client, project } = fx;
   const { task } = await startFlow(client, project, "Survey");
   await add(client, project, "Landing", { parent: task.id });
-  await client.tasks.taskNoteJson(input(TaskService.methods.tasknote.In, { project, task: task.id, text: "Survey notes\n\n".repeat(40), author: owner }));
+  await client.tasks.taskNoteJson(input(TaskService.methods.tasknote.In, { project, task: task.id, text: "Survey notes\n\n".repeat(40) + "End of note", author: owner }));
   let tick;
   const clock = { every(callback, ms) {
     assert.equal(ms, 250);
@@ -109,10 +112,10 @@ test("animation preserves manual scroll away from a focused reference; a resize 
   view.send(enter, "}");
   assert(isSelected(view.screen(), "Landing"));
   view.send("G");
-  assert(view.screen().includes("Timeline  "));
+  assert(view.screen().includes("End of note"));
   tick();
   const after = view.screen();
-  assert(!isSelected(after, "Landing") && after.includes("Timeline  "), after);
+  assert(!isSelected(after, "Landing") && after.includes("End of note"), after);
   assert(isSelected(view.pane.render(80).join("\n"), "Landing"));
 });
 
@@ -134,6 +137,8 @@ test("decision staging overrides link focus and leaves no active link after canc
     assert(!view.screen().includes("→/Enter open"));
   }
   view.send("o");
+  await view.ready("[Work]");
+  view.send(tab);
   await view.ready("Open decisions");
 });
 

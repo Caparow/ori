@@ -188,7 +188,7 @@ test("tab names follow the scope", async t => {
   assert(all.screen().includes("[1 Needs you]  2 Decisions  3 Timeline  4 All tasks  5 All flows  6 All projects"), all.screen());
 });
 
-test("Tab cycles scope in Projects and the reader; g and G jump through lists, actions and detail", async t => {
+test("Tab cycles scope in Projects and task tabs in the reader; g and G jump through lists, actions and detail", async t => {
   const fx = await fixture(t);
   const desc = Array.from({ length: 45 }, (_, i) => `Paragraph ${i}`).join("\n\n");
   for (const title of ["Alpha", "Beta"]) await add(fx.client, fx.project, title, { status: "in-progress", desc });
@@ -217,6 +217,10 @@ test("Tab cycles scope in Projects and the reader; g and G jump through lists, a
   send("g");
   await ready("Paragraph 0");
   send(shiftTab);
+  await ready("[Timeline]");
+  send(tab);
+  await ready("Paragraph 0");
+  send(back, shiftTab);
   await ready("[All Projects]");
   send(tab);
   await ready("[project");

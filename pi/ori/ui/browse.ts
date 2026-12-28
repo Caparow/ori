@@ -1,8 +1,8 @@
-import { input, ActivityService, ArtifactService, DecisionService, FlowService, SearchService, StatusService, TaskService, type DecisionSummary, type Artifact, type Coverage, type Failure, type FlowSummary, type Clients, type SearchHit, type TaskSummary } from "ori-api";
+import { input, ActivityService, ArtifactService, DecisionService, FlowService, SearchService, StatusService, TaskService, type DecisionSummary, type Coverage, type Failure, type FlowSummary, type Clients, type SearchHit, type TaskSummary } from "ori-api";
 import { ACTIVITY_LIMIT, ATTENTION_LIMIT, LIST_LIMIT, scopedPage, hasMore, readPages, type PageKey, type PageReader, type Paging } from "./paging.js";
-import { ARCHIVED_STATUS, EMPTY_CHIP, NO_FLOW, type Chip, type Role, FLOW_ROLES, STATUS_ROLES, SEARCH_FIELD_GROUPS, SEMANTIC_MODE, actorLabel, ageLabel, FIELD_GAP, displayStatus, budgetList, dayHeading, flowChip, hashLabel, revisionLabel, shortestSuffixes, sizeLabel, statusChip, waitLabel, FLOW_SEGMENTS } from "./vocabulary.js";
+import { ARCHIVED_STATUS, EMPTY_CHIP, NO_FLOW, type Chip, type Role, FLOW_ROLES, STATUS_ROLES, SEARCH_FIELD_GROUPS, SEMANTIC_MODE, ageLabel, displayStatus, budgetList, dayHeading, flowChip, shortestSuffixes, statusChip, waitLabel, FLOW_SEGMENTS } from "./vocabulary.js";
 import { views, type View, type Route, matchesOnly } from "./route.js";
-import { REGISTER_ROW_TITLE, type Row, type List, foldRows, isFileHit, row, taskRow, IN_PROGRESS_SECTION, PROJECT_OWNER, COLLAPSED_UNREADABLE, unavailableSummary } from "./page.js";
+import { REGISTER_ROW_TITLE, type Row, type List, foldRows, isFileHit, row, taskRow, fileRows, IN_PROGRESS_SECTION, COLLAPSED_UNREADABLE, unavailableSummary } from "./page.js";
 import { workspaceAttention, sourceOf, isUnreadable } from "./attention.js";
 import { eventSentence } from "./events.js";
 
@@ -14,24 +14,6 @@ export function hitStatus(hit: Pick<SearchHit, "taskId" | "taskArchived" | "task
   if (hit.taskArchived) return ARCHIVED_STATUS;
   if (hit.taskStatus === undefined) throw new Error("Search hit " + hit.taskId + " has no task status");
   return displayStatus({ type: hit.taskType, status: hit.taskStatus, disposition: hit.taskDisposition });
-}
-
-// Each field of a file row is padded to the widest value of its column, so it starts at the same cell in every row.
-function fileChips(files: Pick<Artifact, "taskId" | "source" | "revision" | "recordedAt" | "size">[], now: Date) {
-  const cells = files.map(file => ({
-    owner: file.taskId ? undefined : PROJECT_OWNER,
-    source: file.source,
-    revision: revisionLabel(file.revision),
-    age: file.recordedAt ? ageLabel(file.recordedAt, now) : "",
-    size: sizeLabel(file.size),
-  }));
-  const widest = (field: "source" | "revision" | "age" | "size") => Math.max(0, ...cells.map(cell => cell[field].length));
-  const [source, revision, age, size] = [widest("source"), widest("revision"), widest("age"), widest("size")];
-  return cells.map((cell): Chip => {
-    const [word, ...rest] = [cell.owner, cell.source.padEnd(source), cell.revision.padEnd(revision), cell.age.padEnd(age), cell.size.padStart(size)]
-      .filter(field => field !== undefined);
-    return { word, detail: rest.join(FIELD_GAP), role: "muted" };
-  });
 }
 
 // A served task item carries its flow's state; none served means the task has no flow.
@@ -385,15 +367,7 @@ async function filesView(reading: Reading): Promise<ViewList> {
   if (!project) throw new Error("Files requires a project");
   const files = await reading.reader.read("files", cursor => client.artifacts.artifactListJson(input(ArtifactService.methods.artifactlist.In,
     { project, task, direct: task ? true : undefined, cursor, limit: LIST_LIMIT })).then(scopedPage));
-  const chips = fileChips(files, new Date());
-  return {
-    rows: continued(reading.reader, "files", files.map((file, i) => {
-      const item = row(project, file.taskId ?? "", revisionLabel(file.revision), file.name, { kind: "file", file });
-      item.chip = chips[i];
-      item.source = { author: actorLabel(file.author), address: file.sha256 ? hashLabel(file.sha256, false) : file.location };
-      return item;
-    })),
-  };
+  return { rows: continued(reading.reader, "files", fileRows(project, files)) };
 }
 
 const VIEW_READERS: Readonly<Record<View, (reading: Reading) => Promise<ViewList>>> = {

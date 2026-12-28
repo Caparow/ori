@@ -4,7 +4,7 @@ import { input, ProjectService, type Clients } from "ori-api";
 import { browseView } from "./browse.js";
 import { inspect } from "./inspect.js";
 import { matchesOnly, routeSegments, viewLabel, initialRoute, viewTabs, type View } from "./route.js";
-import { REGISTER_ROW_TITLE, isFileHit, UNAVAILABLE_ROW_KEY, row, parentIndex, visibleIndex, focusedSection, readerLinks, type Detail, type ReaderLink, type Row, type List, type Page } from "./page.js";
+import { REGISTER_ROW_TITLE, isFileHit, UNAVAILABLE_ROW_KEY, row, parentIndex, visibleIndex, activeTab, tabDetail, taskTabsOwnKey, selectTab, focusedSection, readerLinks, type Detail, type ReaderLink, type Row, type List, type Page } from "./page.js";
 import { accepts, adoptRevision, canEdit, moveDraft, registerDraft, saveCopyDraft, review, stageChoice, startDraft } from "./edit.js";
 import { draftKey, previousDraft, type Action, type Draft, type Submission, type WorkbenchSession } from "./session.js";
 import { FilterForm, Form, inputCursor, SingleLineInput } from "./form.js";
@@ -17,7 +17,7 @@ import { describe } from "./ledger.js";
 import { registrationDefault } from "./register.js";
 import { clampIndex, cycle, EMPTY_CHIP, FLOW_MOTIONS, editable, shortestSuffixes } from "./vocabulary.js";
 import { hitIndex, type Hit, type Target } from "./hits.js";
-import { activeLayer, fits, render, roomForDetails, type ActionHint, type Presentation } from "./render.js";
+import { activeLayer, fits, render, roomForDetails, type ActionHint, type ReaderPlacement, type Presentation } from "./render.js";
 import { createNavigation, emptyPage, firstRecord, placeKey, onUnlisted, unlisted, type Place } from "./navigation.js";
 import { createAttention } from "./counts.js";
 import { workspaceAttention } from "./attention.js";
@@ -121,7 +121,34 @@ export function createWorkbench(host: WorkbenchOptions) {
 
   const current = () => page.list.rows[page.index];
   const task = () => detail?.record?.task;
-  const focusedLink = () => focusedSection(page.reader, detail)?.open;
+  const visibleDetail = () => detail && tabDetail(page, detail);
+  const focused = () => entries() && page.reader.focusVisible === false && !page.reader.revealFocus
+    ? undefined : focusedSection(page.reader, visibleDetail());
+  const focusedLink = () => focused()?.open;
+  const entries = () => page.expanded && (page.reader.tab === "Log" || page.reader.tab === "Files");
+  let viewport: ReaderPlacement["viewport"] | undefined;
+
+  function switchTab(index: number) {
+    const tab = detail!.tabs![index];
+    readerRead.selectionMoved();
+    page.reader = selectTab(page.reader, tab.label);
+    viewport = undefined;
+    restoreFocus(tab.sections, page.reader.focusKey);
+  }
+
+  function restoreFocus(sections: Detail["sections"], key: string | undefined) {
+    const reader = page.reader;
+    let section = key === undefined ? undefined : sections.find(s => s.key === key);
+    if (entries()) {
+      const items = sections.filter(s => s.key !== undefined);
+      section ??= items[clampIndex(reader.index ?? 0, items.length)];
+      reader.index = section && items.indexOf(section);
+    }
+    if (reader.focusKey !== section?.key) {
+      reader.focusKey = section?.key;
+      reader.revealFocus = !!section;
+    }
+  }
   let hits: Hit[] = [];
   let hints: Hint[] = [];
   let settled: { view: View; kind: Row["target"]["kind"]; details: boolean; writes: Pick<Command, "binding" | "display">[] } | undefined;
@@ -140,28 +167,60 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (form?.draft.dirty) session.drafts.set(draftKey(form.draft), form.draft);
   };
 
-  function navigateReader(target: number | { focusKey: string | undefined }) {
+  function navigateReader(target: number | { focusKey: string | undefined; reveal?: "keep" | "end" }) {
     const reader = page.reader;
     reader.restoreTop = reader.top = undefined;
     reader.focusVisible = false;
-    reader.revealFocus = typeof target !== "number";
-    if (typeof target === "number") reader.scroll = Math.max(0, target);
-    else if (reader.focusKey !== target.focusKey) {
+    if (typeof target === "number") {
+      reader.revealFocus = false;
+      reader.scroll = Math.max(0, target);
+      if (entries() && reader.index !== undefined && viewport && viewport.entries.length) {
+        const { room, total, entries: rows } = viewport;
+        reader.scroll = Math.min(reader.scroll, Math.max(0, total - room));
+        const nameVisible = reader.tab === "Files" && rows.some(({ start, end }) =>
+          end - start > 1 && start >= reader.scroll && start < reader.scroll + room);
+        const visible = ({ start, end }: typeof rows[number]) => start < reader.scroll + room &&
+          (nameVisible ? start >= reader.scroll : end > reader.scroll);
+        const row = rows[reader.index];
+        const index = visible(row) ? reader.index : row.start < reader.scroll ? rows.findIndex(visible) : rows.findLastIndex(visible);
+        if (index >= 0) {
+          reader.focusVisible = true;
+          if (reader.index !== index) {
+            readerRead.selectionMoved();
+            reader.index = index;
+            reader.focusKey = visibleDetail()!.sections.filter(s => s.key !== undefined)[index].key;
+          }
+          viewport = { ...viewport, start: rows[index].start, end: rows[index].end };
+        }
+      }
+      return;
+    }
+    reader.revealFocus = target.reveal ?? true;
+    if (reader.focusKey !== target.focusKey) {
       readerRead.selectionMoved();
       reader.focusKey = target.focusKey;
+      viewport = undefined;
+      if (entries()) restoreFocus(visibleDetail()!.sections, target.focusKey);
     }
   }
 
   function restoreReaderWindow(reason: "reply" | "return" | "resize") {
     const reader = page.reader;
     reader.restoreTop = reader.scroll > 0 ? reader.top : undefined;
-    if (reader.focusVisible || reason === "resize") reader.revealFocus = true;
+    if (entries()) reader.revealFocus ||= "keep";
+    else if (reader.focusVisible || reason === "resize") reader.revealFocus = true;
   }
 
-  function restoreReader(next: Detail, pending: PageRequest | undefined) {
+  function restoreReader(result: Detail, pending: PageRequest | undefined) {
+    if (entries()) viewport = undefined;
+    if (page.reader.tab && !activeTab(page, result)) {
+      page.reader = selectTab(page.reader, "Work");
+      pending = undefined;
+    }
+    const next = tabDetail(page, result);
     const reader = page.reader;
     const key = selectionAfter(reader.focusKey, !!pending?.selectAdded, () => ({
-      previousKeys: new Set(detail?.sections.flatMap(section => section.key === undefined ? [] : [section.key])),
+      previousKeys: new Set(visibleDetail()?.sections.flatMap(section => section.key === undefined ? [] : [section.key])),
       nextRows: next.sections.flatMap(section => section.key === undefined || section.page !== pending?.key ? []
         : [{ key: section.key, more: section.open?.kind === "more" }]),
     }));
@@ -171,11 +230,8 @@ export function createWorkbench(host: WorkbenchOptions) {
         ?? next.sections.findLast(section => section.key !== undefined);
     }
     restoreReaderWindow("reply");
-    if (reader.focusKey !== focused?.key) {
-      reader.focusKey = focused?.key;
-      reader.revealFocus = !!focused;
-    }
-    reconcile(next);
+    restoreFocus(next.sections, focused?.key);
+    reconcile(result);
   }
 
   function reconcile(next: Detail | undefined) {
@@ -487,6 +543,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     stopCounting();
     settled = undefined;
     page = next;
+    viewport = undefined;
     restoring = next.selectedKey ? { selectedKey: next.selectedKey, firstKey: next.firstKey } : undefined;
     listRead.open(next.listPages);
     readerRead.open(next.readerPages);
@@ -586,8 +643,8 @@ export function createWorkbench(host: WorkbenchOptions) {
   function nextPage(retry: PageKey | undefined): PageKey | undefined {
     if (pickers.current) return pickers.current.picker.kind === "links" && moreChoices(pickers.current) ? choiceKey(pickers.current) : undefined;
     if (page.expanded) {
-      const sections = detail?.sections ?? [];
-      const focused = focusedSection(page.reader, detail);
+      const sections = visibleDetail()?.sections ?? [];
+      const focused = focusedSection(page.reader, visibleDetail());
       return continuation(sections.map(s => s.open?.kind === "more" ? s.page : undefined),
         focused ? sections.indexOf(focused) : -1, focused?.page, retry);
     }
@@ -649,7 +706,12 @@ export function createWorkbench(host: WorkbenchOptions) {
     || (choices.hasFailure ? readMessage(choices.readFailure ?? choices.pageFailure) || OFFLINE_PAGE : "")
     || pickers.current?.warning
     || (!page.list.unreadable?.length || page.list.rows.length ? readMessage(listRead.readFailure ?? listRead.pageFailure) : "")
-    || readMessage(readerRead.readFailure ?? readerRead.pageFailure) || resumeNotice || counts.failure || (session.uncertain ? "Delivery uncertain · " + keyLabel("review") + " review" : "");
+    || readMessage(readerRead.readFailure ?? readerFailure()) || resumeNotice || counts.failure || (session.uncertain ? "Delivery uncertain · " + keyLabel("review") + " review" : "");
+
+  function readerFailure() {
+    const failure = readerRead.pageFailure;
+    if (!activeTab(page, detail) || (failure?.key && visibleDetail()?.sections.some(s => s.page === failure.key))) return failure;
+  }
 
   const activeRead = () => pickers.current ? choices : page.expanded ? readerRead : listRead;
 
@@ -658,7 +720,7 @@ export function createWorkbench(host: WorkbenchOptions) {
   function pageAction() {
     const active = layer();
     if (submission.write || loadingPage() || (active.kind !== "list" && active.kind !== "reader" && active.kind !== "menu")) return;
-    const failure = activeRead().pageFailure;
+    const failure = activeRead() === readerRead ? readerFailure() : activeRead().pageFailure;
     const key = nextPage(failure?.key);
     if (!key) return;
     if (failure?.key !== key) return { key };
@@ -925,6 +987,7 @@ export function createWorkbench(host: WorkbenchOptions) {
 
   function activate(item: Row) {
     const link = focusedLink();
+    const file = focused()?.file;
     if (item.target.kind === "more") loadMore(item.target.page, true, false);
     else if (item.target.kind === "register") startRegister();
     else if (item.target.kind === "hit" && isFileHit(item.target.hit)) {
@@ -941,6 +1004,7 @@ export function createWorkbench(host: WorkbenchOptions) {
       page.reader = { scroll: 0 };
       if (item.target.kind === "event") readDetail();
     } else if (link) activateLink(link);
+    else if (file) openPinned("Files", file);
     else if (opensTask(item)) inspectTask(item);
     // A loaded section that is no link has nothing to open.
     else if (page.reader.focusKey === undefined) back();
@@ -1036,6 +1100,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const picker = route.view === "Projects";
     if (listedProjects && offersWrites() && (picker || !registered.length)) add("Project", "register", "Register project…", startRegister);
     const link = focusedLink();
+    const file = page.expanded && focused()?.file;
     const eventOrFile = item?.target.kind === "event" || item?.target.kind === "file";
     function addOwner() {
       const owner = item && ownerId(item);
@@ -1045,11 +1110,11 @@ export function createWorkbench(host: WorkbenchOptions) {
     const detailFirst = !page.expanded && eventOrFile;
     if (!detailFirst) addOwner();
     const more = item?.target.kind === "more" || link?.kind === "more";
-    if (item && !(more && loadingPage()) && !(item.target.kind === "register" && !offersWrites()) && (!page.expanded || page.reader.focusKey === undefined || link || opensTask(item))) {
+    if (item && !(more && loadingPage()) && !(item.target.kind === "register" && !offersWrites()) && (!page.expanded || page.reader.focusKey === undefined || file || link || opensTask(item))) {
       const label = item.target.kind === "more" ? "Load more" : picker ? (item.target.kind === "register" ? REGISTER_ROW_TITLE : "Use project") : !page.expanded ? "Open detail"
-        : link ? "Open link" : opensTask(item) ? "Open task" : "Back to list";
-      const action = more ? HINTS.more.label : page.expanded && !link ? "open " + item.id : undefined;
-      const display = !page.expanded || link || opensTask(item)
+        : file ? "Open file" : link ? "Open link" : opensTask(item) ? "Open task" : "Back to list";
+      const action = more ? HINTS.more.label : page.expanded && !link && !file ? "open " + item.id : undefined;
+      const display = !page.expanded || file || link || opensTask(item)
         ? hint(!page.expanded && isTree() && item.hasChildren ? "enter" : "open", action) : false;
       add("Open", "enter", label, () => activate(item), display);
     }
@@ -1133,7 +1198,13 @@ export function createWorkbench(host: WorkbenchOptions) {
         () => loadMore(next.key, target?.kind === "more", page.expanded));
     }
     const tabs = projectTabs();
-    if (tabs.length > 1) {
+    const tab = activeTab(page, detail);
+    if (tab) {
+      const available = detail!.tabs!;
+      const active = available.indexOf(tab);
+      add("Reader", "tab", "Next task tab", () => switchTab(cycle(active, 1, available.length)));
+      add("Reader", "prevTab", "Previous task tab", () => switchTab(cycle(active, -1, available.length)));
+    } else if (tabs.length > 1 && !taskTabsOwnKey(page, detail, reading())) {
       const active = tabs.indexOf(route.project);
       add("View", "tab", "Next project", () => switchProject(tabs[cycle(active, 1, tabs.length)]));
       add("View", "prevTab", "Previous project", () => switchProject(tabs[cycle(active, -1, tabs.length)]));
@@ -1157,13 +1228,13 @@ export function createWorkbench(host: WorkbenchOptions) {
       if (key === KEYS.right) key = KEYS.enter;
     } else if (page.expanded) {
       if (key === KEYS.prevLink || key === KEYS.nextLink) {
-        const sections = detail?.sections ?? [];
-        const focused = focusedSection(page.reader, detail);
+        const sections = visibleDetail()?.sections ?? [];
+        const focused = focusedSection(page.reader, visibleDetail());
         const step = key === KEYS.nextLink ? 1 : -1;
         let index = focused ? sections.indexOf(focused) : step === 1 ? -1 : 0;
         for (let i = 0; i < sections.length; i++) {
           index = cycle(index, step, sections.length);
-          if (sections[index].open) {
+          if (sections[index].open || (entries() && sections[index].key)) {
             navigateReader({ focusKey: sections[index].key });
             break;
           }
@@ -1172,7 +1243,7 @@ export function createWorkbench(host: WorkbenchOptions) {
       }
       if (key === KEYS.left) key = KEYS.back;
       if (key === KEYS.right) {
-        if (!selection || (!focusedLink() && !opensTask(selection))) return;
+        if (!selection || (!focusedLink() && !focused()?.file && !opensTask(selection))) return;
         key = KEYS.enter;
       }
     } else if (key === KEYS.left || key === KEYS.right) {
@@ -1216,7 +1287,17 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (delta || key === KEYS.home || key === KEYS.end) {
       const index = (position: number, count: number) => key === KEYS.home ? 0 : key === KEYS.end ? count - 1 : position + delta;
       if (menu) selectAction(index(menu.index, menu.items.length));
-      else if (page.expanded || (!current() && page.list.unreadable?.length)) navigateReader(index(page.reader.scroll, Number.MAX_SAFE_INTEGER));
+      else if (entries()) {
+        const items = visibleDetail()?.sections.filter(s => s.key !== undefined) ?? [];
+        const { scroll } = page.reader;
+        if (delta && viewport && viewport.start !== undefined && viewport.end !== undefined &&
+          (delta > 0 ? viewport.end > scroll + viewport.room : viewport.start < scroll)) {
+          navigateReader(scroll + delta);
+        } else if (items.length) {
+          const next = clampIndex(index(page.reader.index ?? 0, items.length), items.length);
+          navigateReader({ focusKey: items[next].key, reveal: delta < 0 || key === KEYS.end ? "end" : undefined });
+        }
+      } else if (page.expanded || (!current() && page.list.unreadable?.length)) navigateReader(index(page.reader.scroll, Number.MAX_SAFE_INTEGER));
       else move(index(page.index, page.list.rows.length) - page.index);
       return;
     }
@@ -1316,7 +1397,8 @@ export function createWorkbench(host: WorkbenchOptions) {
     add("review");
     if (branch && !matchesOnly(page.route.filters)) result.push(item.folded ? hint("fold") : { id: "fold", input: inputFor("left") });
     else if (parent) result.push(hint("parent"));
-    if (page.expanded && readerLinks(detail).length) {
+    if (entries()) result.push(move);
+    if (page.expanded && readerLinks(visibleDetail()).length) {
       result.push(hint("next-link"), hint("prev-link"));
     }
     add("status");
@@ -1409,7 +1491,7 @@ export function createWorkbench(host: WorkbenchOptions) {
         else if (active.kind === "list") move(direction * PAGE_STEP);
         else {
           const lines = Math.max(1, Math.floor(lastHeight / PAGE_SCROLL_DIVISOR));
-          navigateReader(page.reader.scroll + direction * lines);
+          navigateReader(page.reader.scroll + direction * Math.min(lines, viewport?.room ?? lines));
         }
       } else if (active.kind === "review" || active.kind === "form" || active.kind === "choice") editInput(data);
       else navigate(data);
@@ -1444,7 +1526,13 @@ export function createWorkbench(host: WorkbenchOptions) {
       if (!page.expanded && choice === undefined) return handleInput(inputFor("enter"));
       if (choice !== undefined || canChoose()) choose(target.index);
     }
-    if (target.kind === "link") activateLink(readerLinks(detail)[target.index]);
+    if (target.kind === "inspector") switchTab(target.index);
+    if (target.kind === "entry") {
+      const entry = visibleDetail()!.sections[target.index];
+      if (entry.file && entry.key === page.reader.focusKey) openPinned("Files", entry.file);
+      else if (entry.key !== page.reader.focusKey) navigateReader({ focusKey: entry.key, reveal: "keep" });
+    }
+    if (target.kind === "link") activateLink(readerLinks(visibleDetail())[target.index]);
     if (target.kind === "tab") openView(viewTabs(page.route.project)[target.index]);
     if (target.kind === "field" && filters) filters.activateField(target.index);
     if (target.kind === "toggle") {
@@ -1474,7 +1562,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (active.kind === "menu" || active.kind === "choice") return handleInput(delta > 0 ? inputFor("down") : inputFor("up"));
     if (active.kind === "filters" && target.kind === "field") return handleInput(delta > 0 ? inputFor("down") : inputFor("up"));
     if (active.kind === "list" && (target.kind === "row" || target.kind === "toggle" || target.kind === "list")) move(Math.sign(delta));
-    else if (target.kind === "reader" || target.kind === "choice" || target.kind === "link") navigateReader(page.reader.scroll + delta);
+    else if (target.kind === "reader" || target.kind === "entry" || target.kind === "choice" || target.kind === "link") navigateReader(page.reader.scroll + delta);
     redraw();
   }
 
@@ -1536,7 +1624,9 @@ export function createWorkbench(host: WorkbenchOptions) {
       // A failed or interrupted first read leaves the saved window for the next detail reply.
       if (reader && pickers.current?.diagnosis) pickers.current.diagnosis.reader.scroll = reader.scroll;
       else if (reader && (detail || staged || page.list.unreadable?.length)) {
-        Object.assign(page.reader, reader, { restoreTop: undefined, revealFocus: false });
+        const { viewport: window, ...position } = reader;
+        viewport = window;
+        Object.assign(page.reader, position, { restoreTop: undefined, revealFocus: false });
       }
       pickers.place(menuTop);
       if (keysHelp && keysScroll !== undefined) keysHelp.scroll = keysScroll;

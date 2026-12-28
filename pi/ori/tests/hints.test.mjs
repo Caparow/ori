@@ -49,7 +49,7 @@ test("every Pi binding appears once in its help group", () => {
   const groups = {
     Views: "1 2 3 4 5 6 p P Tab Shift+Tab W / : Ctrl+K R",
     Lists: "↑ ↓ j k g G Home End PgUp PgDn Enter ← → ] f X v V d L } {",
-    Tasks: "a F1 s e c N n l u m x L R o 1–9 w",
+    Tasks: "Tab Shift+Tab a F1 s e c N n l u m x L R o 1–9 w",
     Forms: "Ctrl+S Ctrl+R Enter Alt+Enter Shift+Enter Ctrl+J Tab Shift+Tab ↑ ↓ ← → Space Ctrl+U x Del F2 Ctrl+G ! d e",
     Global: "? Bksp r Esc F4",
   };
@@ -63,10 +63,10 @@ test("every Pi binding appears once in its help group", () => {
 
 // Help rows for keys that no footer shows; the footer fixture does not list them.
 const extraHelp = {
-  Views: ["1 2 3 4 5 6 open a view", "Tab Shift+Tab next / previous project", "Ctrl+K commands", "P all projects"],
+  Views: ["1 2 3 4 5 6 open a view", "Tab Shift+Tab next / previous project outside task detail", "Ctrl+K commands", "P all projects"],
   Lists: ["j k move", "g G first / last row", "Home End first / last row",
     "PgUp PgDn ten rows, or scroll an open record", "V previous segment"],
-  Tasks: ["n add a subtask", "l add a link", "m move", "x archive the branch",
+  Tasks: ["Tab Shift+Tab next / previous task tab", "n add a subtask", "l add a link", "m move", "x archive the branch",
     "u remove a link", "L append a root log", "F1 actions"],
   Forms: ["Shift+Tab previous field", "↑↓ line up or down (multiline) / previous or next field",
     "Alt+Enter Shift+Enter new line", "Ctrl+J new line", "Ctrl+U delete to line start",

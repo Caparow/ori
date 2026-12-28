@@ -41,7 +41,7 @@ test("task opened from Timeline refreshes status and title from the current reco
   pane.refresh();
   await ready("Updated");
   assert(screen().includes("Updated"));
-  assert.match(screen(), /Updated\s*│/);
+  assert.match(screen(), /Updated\s+In progress\s*│/);
   assert(!screen().includes("Initial"));
   send("N");
   assert(screen().includes("Select a project"));
