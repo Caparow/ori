@@ -14,12 +14,14 @@ function loadMock() {
   };
   const document = {
     documentElement: { dataset: {} },
+    querySelector: () => null,
     getElementById: () => pane,
     addEventListener(type, fn) { handlers[type] = fn; },
   };
   const mock = runInNewContext(script.replace("// Boot!\nrender();",
-    "render = renderTUI; toast = () => {}; return { store, renderTUI, renderInspector, renderWebTimeline, fmtSize, tagList, getFilteredTasks, mutateCreateTask };"), {
-    document, window: { addEventListener() {} }, setInterval() {}, matchMedia: () => ({ matches: true, addEventListener() {} }),
+    "render = renderTUI; toast = () => {}; return { store, renderTUI, renderInspector, renderWebTimeline, renderWebTaskTree, fmtSize, tagList, getFilteredTasks, mutateCreateTask };"), {
+    document, window: { addEventListener() {} }, getComputedStyle: el => el.style,
+    setInterval() {}, matchMedia: () => ({ matches: true, addEventListener() {} }),
   });
   return { ...mock, handlers, pane };
 }
@@ -219,6 +221,85 @@ test("Task tags normalize, reject invalid input and filter on every selected tag
   assert.deepEqual(Array.from(getFilteredTasks(project), row => row.task.id), ["T-2"]);
 });
 
+test("Table and Kanban keep filtered children and parent actions across both Tasks scopes", () => {
+  const { store, renderWebTaskTree } = loadMock();
+  const project = store.data.projects[0].path;
+  const initial = renderWebTaskTree(project);
+  assert.deepEqual(Array.from(initial.matchAll(/data-task-view="([^"]+)"/g), m => m[1]), ["tree", "table", "kanban", "swimlanes"]);
+  assert.match(initial, /aria-pressed="true" data-task-view="tree"/);
+  store.taskQuery = "502 burst";
+  for (const scope of [null, project]) {
+    for (const view of ["table", "kanban"]) {
+      store.taskView = view;
+      const html = renderWebTaskTree(scope);
+      assert.deepEqual(Array.from(html.matchAll(/class="[^"]*task-open"[^>]*data-tree-key="([^"]+)"/g), m => m[1]),
+        [project + "::BCN-D-3"]);
+      assert.match(html, /class="swim-parent-btn"[^>]*data-open-task="[^"]+::BCN-T-1"/);
+      assert.equal(html.includes('data-retry-proj='), !scope);
+      assert.doesNotMatch(html, /data-toggle-(group|lane)|class="swim-lane"/);
+      if (view === "table") {
+        assert.equal(html.includes('data-sort-task="project"'), !scope);
+        assert.match(html, /<table .*aria-label="Loaded tasks"/);
+        assert.doesNotMatch(html, /aria-sort=/);
+      } else {
+        assert.equal(html.includes('class="swim-project-name"'), !scope);
+        assert.equal(html.includes('aria-label="beacon · BCN-D-3:'), !scope);
+      }
+    }
+  }
+});
+
+test("Returning to Tree chooses one selected tab stop after a parent link or a folded child", () => {
+  const { store, handlers, renderWebTaskTree } = loadMock();
+  const project = store.data.projects[0].path;
+  const parent = project + "::BCN-T-1";
+  const child = project + "::BCN-D-3";
+  const tree = { hasAttribute: name => name === "data-task-view", dataset: { taskView: "tree" } };
+  for (const scope of [null, project]) {
+    store.project = scope;
+    store.view = scope ? "project" : "tasks";
+    for (const view of ["table", "kanban", "swimlanes"]) {
+      for (const folded of [false, true]) {
+        if (folded) store.expanded.delete(parent);
+        else store.expanded.add(parent);
+        store.taskView = view;
+        store.treeFocus = child;
+        store.treeSelection = folded ? child : parent;
+        handlers.click({ target: { closest: selector => selector.startsWith("button,") ? tree : null } });
+        const treeHTML = renderWebTaskTree(scope);
+        const stops = Array.from(treeHTML.matchAll(/role="treeitem"[^>]*tabindex="0" data-tree-key="([^"]+)"/g), m => m[1]);
+        assert.deepEqual(stops, [parent]);
+        assert.equal(store.treeSelection, parent);
+        assert.equal(store.expanded.has(parent), !folded);
+      }
+    }
+  }
+});
+
+test("Task table sorts loaded matches by vocabulary or name with stable ties and missing values last", () => {
+  const { store, renderWebTaskTree } = loadMock();
+  const project = store.data.projects[0].path;
+  store.taskView = "table";
+  store.data.tasks = [
+    { id: "T1", title: "item 12", status: "blocked", severity: "critical" },
+    { id: "T2", title: "Item 2", status: "planned" },
+    { id: "T3", title: "item 2", status: "planned", severity: "high" },
+  ].map(task => ({ ...task, project, type: "task" }));
+  for (const [sort, ids] of [
+    ["title ascending", ["T2", "T3", "T1"]],
+    ["title descending", ["T1", "T2", "T3"]],
+    ["status ascending", ["T2", "T3", "T1"]],
+    ["severity descending", ["T1", "T3", "T2"]],
+    ["severity ascending", ["T3", "T1", "T2"]],
+    ["", ["T1", "T2", "T3"]],
+  ]) {
+    store.taskSorts.set(project, sort);
+    const html = renderWebTaskTree(project);
+    assert.deepEqual(Array.from(html.matchAll(/aria-sort="([^"]+)"/g), m => m[1]), sort.split(" ").slice(1));
+    assert.deepEqual(Array.from(html.matchAll(/data-open-task="[^"]+::([^"]+)"/g), m => m[1]), ids);
+  }
+});
+
 test("Task Timeline includes descendant events in web and terminal views", () => {
   const { store, renderTUI, renderWebTimeline, pane } = loadMock();
   const project = store.data.projects[0].path;
@@ -252,6 +333,123 @@ function taskInspector() {
   const tab = shiftKey => handlers.keydown({ key: "Tab", shiftKey, target: {}, preventDefault() {} });
   return { store, root, pane, renderTUI, renderInspector, labels, tab };
 }
+
+test("Files and Log select complete entries and only files open", () => {
+  const { store, pane, handlers, renderTUI } = loadMock();
+  store.mode = "tui";
+  const project = store.data.projects[0].path;
+  store.tuiScopeProject = project;
+  store.view = "files";
+  const key = key => handlers.keydown({ key, target: {}, preventDefault() {} });
+  const click = i => {
+    const row = { hasAttribute: name => name === "data-tui-row", dataset: { tuiRow: String(i) } };
+    handlers.click({ target: { closest: selector => selector.includes("[data-tui-row]") ? row : null } });
+  };
+  const selected = () => pane.innerHTML.match(/class="tui-row cursor" data-tui-row="\d+"[^>]*>([^]*?)<\/div>/)?.[1];
+  for (const inspector of [null, { project, id: "BCN-T-1", tab: "files" }]) {
+    store.inspector = inspector;
+    renderTUI();
+    assert.match(selected(), /reviews\/report\.md[^]*reviewer · sha256:8f94c2e1/);
+    assert.equal(selected().split("▌").length - 1, 2);
+  }
+  click(1);
+  assert.equal(store.modal, null);
+  assert.match(selected(), /envoy-502-trace/);
+  click(1);
+  assert.equal(store.modal.name, "envoy-502-trace");
+  store.modal = null;
+  const logs = store.data.tasks.find(t => t.id === "BCN-T-1").logs;
+  logs[0].file = "report.md";
+  logs[0].text = "First\nSecond";
+  key("Tab");
+  assert.equal(store._tuiRows.length, 2);
+  assert.match(selected(), /runner[^]*First\nSecond[^]*Pinned file  report.md/);
+  key("ArrowDown");
+  assert.match(selected(), /Verified SHA-256/);
+  click(0);
+  click(0);
+  key("Enter");
+  key("ArrowRight");
+  assert.equal(store.modal, null);
+  assert.equal(store.inspector.tab, "log");
+  assert.equal(store.tuiCursor, 0);
+});
+
+test("Home and End select the first and last files in the project", () => {
+  const { store, handlers, renderTUI } = loadMock();
+  store.mode = "tui";
+  store.tuiScopeProject = store.data.projects[0].path;
+  store.view = "files";
+  renderTUI();
+  const key = key => handlers.keydown({ key, target: {}, preventDefault() {} });
+  key("End");
+  assert.equal(store.tuiCursor, 2);
+  key("Home");
+  assert.equal(store.tuiCursor, 0);
+});
+
+test("The last Log entry reveals Load more only when both fit the pane", () => {
+  const { store, pane, renderTUI } = loadMock();
+  const task = store.data.tasks.find(t => t.id === "BCN-T-1");
+  task.logs = Array(17).fill(task.logs[0]);
+  store.mode = "tui";
+  store.inspector = { project: task.project, id: task.id, tab: "log" };
+  store.tuiCursor = 15;
+  const revealed = [];
+  const body = { clientHeight: 300 };
+  const entry = {
+    hasAttribute: name => name === "data-entry", closest: () => body,
+    getBoundingClientRect: () => ({ top: 50 }), scrollIntoView: () => revealed.push("entry"),
+    nextElementSibling: { getBoundingClientRect: () => ({ bottom: 350 }), scrollIntoView: () => revealed.push("more") },
+  };
+  pane.querySelector = selector => selector === ".tui-row.cursor" ? entry : null;
+  renderTUI();
+  assert.deepEqual(revealed, ["more", "entry"]);
+  body.clientHeight--;
+  revealed.length = 0;
+  renderTUI();
+  assert.deepEqual(revealed, ["entry"]);
+});
+
+test("Page keys scroll loaded task Files and Log by ten lines without changing record", () => {
+  const { store, pane, handlers } = loadMock();
+  store.mode = "tui";
+  const body = { scrollTop: 0, style: { lineHeight: "17.5px" } };
+  pane.querySelector = selector => selector === ".tui-body" ? body : null;
+  const key = key => handlers.keydown({ key, target: {}, preventDefault() {} });
+  for (const tab of ["files", "log"]) {
+    store.inspector = { project: store.data.projects[0].path, id: "BCN-T-1", tab };
+    key("PageDown");
+    assert.equal(body.scrollTop, 175);
+    key("PageUp");
+    assert.equal(body.scrollTop, 0);
+    assert.equal(store.tuiCursor, 0);
+  }
+});
+
+test("Files and Log page independently and count loaded records once", () => {
+  const { store, pane, handlers, renderTUI } = loadMock();
+  store.mode = "tui";
+  const task = store.data.tasks.find(t => t.id === "BCN-T-1");
+  const file = store.data.artifacts.find(f => f.taskId === task.id);
+  task.logs = Array.from({ length: 18 }, (_, i) => ({ ...task.logs[0], text: "Entry " + i }));
+  store.data.artifacts = task.logs.map(log => ({ ...file, name: log.text + ".md" }));
+  store.inspector = { project: task.project, id: task.id, tab: "files" };
+  const key = key => handlers.keydown({ key, target: {}, preventDefault() {} });
+  renderTUI();
+  assert.match(pane.innerHTML, /role="status">1\/16\+<\/div>/);
+  key("ArrowDown");
+  key("]");
+  assert.equal(store._tuiRows[store.tuiCursor].file.name, "Entry 1.md");
+  assert.match(pane.innerHTML, /role="status">2\/18<\/div>/);
+  key("Tab");
+  key("End");
+  assert.equal(store._tuiRows[store.tuiCursor].kind, "more");
+  assert.match(pane.innerHTML, /role="status">16\/16\+<\/div>/);
+  key("Enter");
+  assert.equal(store._tuiRows[store.tuiCursor].log.text, "Entry 16");
+  assert.match(pane.innerHTML, /role="status">17\/18<\/div>/);
+});
 
 test("At 60 columns the task identity and all six inspector tabs share one row", () => {
   const bar = html.match(/\.tui-subbar\s*\{([^}]+)\}/)[1];

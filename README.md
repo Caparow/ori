@@ -155,6 +155,14 @@ Pass the hit and owning project to MCP `search_read` with `{"project":"/absolute
 
 ## Interactive clients
 
+In each new web portal document, **All tasks** and a project's **Tasks** tab default to **Tree**. Switching views preserves filters, loaded pages and tree expansion. A `+` after a count means more rows are available.
+
+- **Table** compares tasks by title, status, severity, assignee and, in All tasks, project. Select a column heading to sort the loaded tasks in ascending order, again for descending order and once more for Tree order. Narrow panels offer the same choices in a menu.
+- **Kanban** groups tasks by status on one board. In All tasks each card names its project.
+- **Swimlanes** adds collapsible lanes by project or, within a project, by root task.
+
+Use `↑` and `↓` to move through rows or along a board column. On a board use `←` and `→` to move across columns. On narrow screens, choose a status above the board to focus on it without changing your filters. Press `Space` to see a task's flow and `Enter` to open the task.
+
 The portal opens on **Needs you**. Open decisions come first, followed by blocked work, flows waiting on a reply and top-level tasks in progress. The rail previews recent changes and flow budgets. Select a project to browse its tasks, decisions, timeline and files, or open a task to read its history, edit its fields, add a child or answer a decision. Task rows show up to two tags; select a tag, or use the Tag filter in Tasks and Search, to keep the tasks that carry every selected tag. Task forms add and remove tags.
 
 Each dot between a task ID and title shows the current flow. Gray means inactive, green means running, a purple ring means waiting, amber means paused and blue means closed. Hover over the dot, focus the row with the keyboard or tap the dot for the state and full wait key. Use Page Up and Page Down to scroll a long key and Esc to dismiss it.
@@ -173,7 +181,7 @@ The TUI needs at least 28 columns and 9 rows. Started inside a registered projec
 
 Use `↑` and `↓` or `k` and `j` to move. `g` and `G` or `Home` and `End` jump to the first and last loaded rows. `PgUp` and `PgDn` move ten rows in a list or scroll an open record. `↑ N new` counts new rows above the visible list. Return to the top to clear it. When more rows are available, press `Enter` on **Load more** or click it once to load a page and select the first added row. Press `]` on a record to load a page and keep that record selected. On **Load more**, `]` acts like `Enter`. In a text field, `]` types a bracket.
 
-Press `Enter` to inspect a row and `Tab` or `Shift+Tab` to cycle inspector tabs. Use `←` and `→` to fold or unfold branches and move through the tree. Elsewhere they go back or open a row when available. Press `d` to toggle the preview, `i` for technical details and `o` to open the owning task or the root of a shared budget, including from a Flows row. `Esc` or `Bksp` goes back one layer. Press `?` for keys, `r` to retry a failed read and `q` or `Ctrl+C` to quit.
+Press `Enter` to inspect a row and `Tab` or `Shift+Tab` to cycle inspector tabs. In Files and Log the highlight follows the whole entry. `Enter` opens a file. Use `↑` and `↓` to read a long log entry before moving to the next one. Use `←` and `→` to fold or unfold branches and move through the tree. Elsewhere they go back or open a row when available. Press `d` to toggle the preview, `i` for technical details and `o` to open the owning task or the root of a shared budget, including from a Flows row. `Esc` or `Bksp` goes back one layer. Press `?` for keys, `r` to retry a failed read and `q` or `Ctrl+C` to quit.
 
 Press `f` for filters and `X` to clear them. In Tasks, Tags takes comma-separated tags that must all match. Task forms have the same Tags field. In the All Projects Timeline filter, choose a project before entering a task ID. In Timeline, `L` toggles logs and `i` shows event details including local and UTC timestamps.
 
@@ -187,7 +195,11 @@ Run `ori tui PATH` or `ori --project PATH tui` to open the Tasks view of PATH or
 
 ### Pi
 
-Open [the Ori extension](pi/README.md) with `/ori` in Pi 1.10.0 or click 🧙 on supported editor borders. Ori opens the registered project containing your working directory, or All Projects if none matches. Press `p` to open another project and `Tab` to switch projects. Press `Enter` to expand a decision, then choose an answer by number or write one with `w`. Press `Ctrl+S` to review and again to record it. When Pi creates a decision through Ori MCP, a verified owner answer can wake the originating session. Use `/ori wake off` to stop new notifications for that session.
+Open [the Ori extension](pi/README.md) with `/ori` in Pi 1.10.0 or click 🧙 on supported editor borders. Ori opens the registered project containing your working directory, or All Projects if none matches. While browsing, `Tab` and `Shift+Tab` switch projects.
+
+Press `Enter` on a task to open Work. `Tab` and `Shift+Tab` now cycle Work, Decisions, Files, Log (top-level tasks), Flow (when present) and Timeline. Click a project tab or press `p` or `P` to switch projects. `←` or `Bksp` returns to the previous reader or list.
+
+Press `Enter` to expand a decision, then choose an answer by number or write one with `w`. Press `Ctrl+S` to review and again to record it. When Pi creates a decision through Ori MCP, a verified owner answer can wake the originating session. Use `/ori wake off` to stop new notifications for that session.
 
 The flake exports `ori` (also `default`), `ori-pi` and `ori-api` on Linux and macOS for x86_64 and aarch64. [Use one flake input](pi/README.md#nix) for the daemon and extension.
 

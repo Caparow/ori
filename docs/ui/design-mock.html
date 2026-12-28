@@ -1074,32 +1074,46 @@ code.inline-code {
 @position-try --above { position-area: top; }
 .tag-picker:popover-open { position-area: bottom; position-try-fallbacks: --above; margin: 6px; }
 .task-toolbar {
+  container: task-tools / inline-size;
   display: flex;
   align-items: center;
   gap: 6px;
   margin-bottom: 14px;
   flex-wrap: wrap;
 }
-.task-toolbar .inline-input {
-  height: 32px;
-  padding: 0 10px;
+.task-toolbar .task-query {
+  position: relative;
+  display: flex;
+  align-items: center;
   flex: 1 1 150px;
-  min-width: 140px;
+  min-width: 112px;
+}
+.task-query svg { position: absolute; left: 10px; color: var(--ink-faint); pointer-events: none; }
+.task-query .inline-input {
+  height: 32px;
+  padding: 0 10px 0 30px;
+  min-width: 0;
+  background: var(--bg-surface);
   font-size: 12.5px;
 }
 .task-toolbar .seg-btn {
   padding: 0 9px;
+  font-size: 12.5px;
 }
 .task-toolbar .ctrl-select {
   height: 32px;
-  padding: 0 6px;
+  max-width: 116px;
+  padding: 0 23px 0 8px;
+  appearance: none;
+  background: linear-gradient(45deg, transparent 42%, var(--ink-muted) 42% 58%, transparent 58%) right 14px center / 5px 5px no-repeat,
+              linear-gradient(135deg, transparent 42%, var(--ink-muted) 42% 58%, transparent 58%) right 9px center / 5px 5px no-repeat, var(--bg-surface);
   font-size: 12.5px;
 }
 .task-toolbar .filter-toggle-btn {
   height: 32px;
-  padding: 0 9px;
+  padding: 0 11px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-line);
   background: var(--bg-surface);
   color: var(--ink-muted);
   font-size: 12.5px;
@@ -1423,6 +1437,428 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   .tree-group-head { min-height: 40px; }
   .tree-group-head .tree-disc { margin-right: 4px; }
   .tree-group-head .link-sm { min-height: 40px; display: inline-flex; align-items: center; }
+}
+
+/* Web Tasks table (W19b) */
+.task-table-panel {
+  overflow: clip;
+  --tree-marker: 24px;
+  --tree-line: 24px;
+}
+.task-table-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.task-table-tools select { display: none; max-width: 100%; margin-left: auto; }
+.task-table { width: 100%; table-layout: fixed; border-spacing: 0; text-align: left; font-size: 12px; }
+.task-table thead { position: sticky; top: 0; z-index: 2; background: var(--bg-raised); }
+.task-table :is(th, td) { border-top: 1px solid var(--border); padding: 7px 9px; overflow-wrap: anywhere; }
+.task-table th { width: 14%; color: var(--ink-muted); }
+.task-table th:has([data-sort-task="status"]) { width: 128px; }
+.task-table th:has([data-sort-task="severity"]) { width: 98px; }
+.task-table th:first-child { width: auto; }
+.task-table th:last-child { width: 16%; }
+.task-table th button { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 24px; font-weight: 600; }
+.task-table [aria-sort], .task-table button:hover { color: var(--accent); }
+.task-table tbody tr { cursor: pointer; }
+.task-table tbody tr:hover { background: var(--bg-hover); }
+.task-table [data-selected="true"] { background: var(--bg-active); }
+.task-table .task-open { text-align: left; width: 100%; font-size: 13px; font-weight: 600; }
+.task-table :is(.task-open, .swim-parent-btn) { scroll-margin-block: 48px 12px; }
+.task-table .task-tags > * { max-width: 100%; text-overflow: ellipsis; }
+.task-table .chip { padding-inline: 6px; }
+.task-table .cell-label { display: none; }
+.task-table-panel.compact select { display: block; }
+.compact .task-table thead { display: none; }
+.compact .task-table :is(tbody, td) { display: block; min-width: 0; border: 0; padding: 0; }
+.compact .task-table tr {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+  align-items: start;
+  border-top: 1px solid var(--border);
+  gap: 6px 12px;
+  padding: 10px 12px;
+}
+.compact .task-table td:first-child { grid-column: 1 / -1; }
+.compact .task-table .cell-label { display: block; color: var(--ink-muted); font-size: 11px; margin-bottom: 2px; }
+
+/* Web Tasks boards (W19a): container-responsive, read-only status board */
+.task-toolbar .task-view-seg { margin-left: auto; max-width: 100%; flex-wrap: wrap; height: auto; }
+@container task-tools (max-width: 340px) {
+  .task-toolbar .task-view-seg .seg-btn { padding-inline: 6px; min-width: 40px; justify-content: center; }
+}
+.swim-project-name { max-width: 100%; overflow-wrap: anywhere; color: var(--ink-muted); font-size: 11.5px; }
+.swim-panel {
+  container-type: inline-size;
+  container-name: swim;
+  overflow: clip;
+  max-width: 100%;
+  --swim-col-min: 200px;
+  --swim-head-h: 38px;
+  --swim-narrow-h: 48px;
+  --tree-step: 16px;
+  --tree-lead: 12px;
+  --tree-line: 22px;
+  --tree-disc-col: calc(var(--tree-step) + 4px);
+  --tree-marker: 24px;
+  --tree-sep: color-mix(in srgb, var(--border) 55%, var(--bg-surface));
+  --tree-head-bg: color-mix(in srgb, var(--bg-app) 60%, var(--bg-surface));
+}
+.swim-scroll {
+  overflow: auto;
+  max-width: 100%;
+  max-height: max(320px, calc(100vh - 180px));
+  container-type: inline-size;
+}
+.swim-board {
+  min-width: max(100%, calc(var(--swim-cols, 4) * var(--swim-col-min)));
+}
+.swim-col-heads {
+  display: grid;
+  grid-template-columns: repeat(var(--swim-cols, 4), minmax(var(--swim-col-min), 1fr));
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  height: var(--swim-head-h);
+  box-sizing: border-box;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+.swim-col-heads.swim-loading-heads {
+  grid-template-columns: repeat(var(--swim-cols, 4), minmax(0, 1fr));
+  position: static;
+}
+.swim-col-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 7px;
+  border-right: 1px solid var(--tree-sep);
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+}
+.swim-col-head:last-child { border-right: none; }
+.swim-col-head::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--col-tone, var(--border));
+}
+.swim-col-head[data-status="planned"] { --col-tone: var(--st-planned); }
+.swim-col-head[data-status="in-progress"] { --col-tone: var(--st-progress); }
+.swim-col-head[data-status="blocked"] { --col-tone: var(--st-blocked); }
+.swim-col-head[data-status="paused"] { --col-tone: var(--st-paused); }
+.swim-col-head[data-status="closed"] { --col-tone: var(--st-closed); }
+.swim-col-head[data-zero]::before { background: var(--border); }
+.swim-col-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--col-tone, var(--ink-muted));
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swim-col-head[data-zero] .swim-col-label { color: var(--ink-muted); }
+.swim-col-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.swim-col-head[data-zero] .swim-col-count { color: var(--ink-faint); }
+
+.swim-narrow-bar {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0;
+  background: var(--bg-surface);
+  box-sizing: border-box;
+}
+.swim-narrow-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.swim-narrow-btn:hover { border-color: var(--border-strong); color: var(--ink); }
+.swim-narrow-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.swim-narrow-btn .seg-count { color: inherit; opacity: 0.85; }
+
+.swim-lane + .swim-lane { border-top: 1px solid var(--border); }
+.swim-lane-head {
+  position: sticky;
+  top: var(--swim-head-h);
+  left: 0;
+  z-index: 2;
+  box-sizing: border-box;
+}
+.swim-scroll .swim-lane-head,
+.swim-scroll .tree-group-error {
+  width: 100cqw;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.swim-scroll .tree-group-error {
+  position: sticky;
+  left: 0;
+  flex-wrap: wrap;
+}
+.swim-root-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  color: var(--ink);
+  font-weight: 600;
+}
+.swim-root-link:hover .swim-root-title { color: var(--accent); text-decoration: underline; }
+.swim-root-link.context,
+.swim-root-link.context .task-id { color: var(--ink-faint); font-weight: 500; }
+.swim-root-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swim-context-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: var(--ink-faint);
+  flex-shrink: 0;
+}
+.swim-lane-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.swim-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--swim-cols, 4), minmax(var(--swim-col-min), 1fr));
+  align-items: stretch;
+}
+.swim-cell {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  border-right: 1px solid var(--tree-sep);
+}
+.swim-cell:last-child { border-right: none; }
+.swim-cell-subhead {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 2px 2px 0;
+}
+.swim-cell-subhead[data-status="planned"] { color: var(--st-planned); }
+.swim-cell-subhead[data-status="in-progress"] { color: var(--st-progress); }
+.swim-cell-subhead[data-status="blocked"] { color: var(--st-blocked); }
+.swim-cell-subhead[data-status="paused"] { color: var(--st-paused); }
+.swim-cell-subhead[data-status="closed"] { color: var(--st-closed); }
+
+.swim-card {
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.12s, border-color 0.12s;
+}
+.swim-card:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.swim-card[data-selected="true"] { background: var(--bg-active); border-color: var(--accent); }
+
+.swim-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.swim-card-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.swim-card-top .swim-top-end {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.swim-card-top .chip { min-width: 0; padding: 0 7px; }
+.swim-card-open {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border-radius: 4px;
+  min-width: 0;
+}
+.swim-card-open:hover .swim-card-title { color: var(--accent); }
+.swim-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.swim-parent-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  border-radius: 4px;
+  padding: 1px 0;
+}
+.swim-parent-btn:hover { color: var(--accent); text-decoration: underline; }
+.swim-parent-btn .mono { font-weight: 600; flex-shrink: 0; }
+.swim-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.swim-card-open,
+.swim-parent-btn,
+.swim-scroll .tree-group-error button {
+  scroll-margin-top: calc(var(--swim-head-h) + 48px);
+  scroll-margin-bottom: 12px;
+  scroll-margin-inline: 12px;
+}
+.swim-lane-head button {
+  scroll-margin-top: calc(var(--swim-head-h) + 4px);
+  scroll-margin-bottom: 12px;
+}
+.swim-narrow-empty { display: none; }
+
+@container swim (min-width: 800px) {
+  .swim-scroll[data-cols="4"] {
+    overflow: visible;
+    max-height: none;
+    container-type: normal;
+  }
+  .swim-scroll[data-cols="4"] .swim-lane-head,
+  .swim-scroll[data-cols="4"] .tree-group-error {
+    width: auto;
+  }
+}
+@container swim (min-width: 1000px) {
+  .swim-scroll[data-cols="5"] {
+    overflow: visible;
+    max-height: none;
+    container-type: normal;
+  }
+  .swim-scroll[data-cols="5"] .swim-lane-head,
+  .swim-scroll[data-cols="5"] .tree-group-error {
+    width: auto;
+  }
+}
+@container swim (max-width: 540px) {
+  .swim-scroll {
+    overflow: visible;
+    max-height: none;
+    container-type: normal;
+  }
+  .swim-board { min-width: 0; }
+  .swim-col-heads { display: none; }
+  .swim-narrow-bar {
+    display: flex;
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    height: var(--swim-narrow-h);
+  }
+  .swim-lane-head {
+    position: sticky;
+    top: var(--swim-narrow-h);
+    left: auto;
+    width: auto;
+    flex-wrap: wrap;
+    padding-block: 4px;
+    gap: 4px 8px;
+  }
+  .swim-root-link { flex: 1 1 140px; }
+  .swim-scroll .tree-group-error {
+    position: static;
+    width: auto;
+  }
+  .swim-grid { display: flex; flex-direction: column; }
+  .swim-cell {
+    border-right: none;
+    border-top: 1px solid var(--tree-sep);
+    min-height: 0;
+    padding: 8px 10px;
+  }
+  .swim-cell:first-child { border-top: none; }
+  .swim-cell.swim-narrow-hide,
+  .swim-lane.swim-narrow-hide { display: none; }
+  .swim-cell-subhead.is-shown { display: flex; }
+  .swim-narrow-empty.is-shown { display: block; }
+  .swim-card-open,
+  .swim-parent-btn,
+  .swim-scroll .tree-group-error button {
+    scroll-margin-top: calc(var(--swim-narrow-h) + 60px);
+  }
+  .swim-lane-head button {
+    scroll-margin-top: calc(var(--swim-narrow-h) + 4px);
+  }
 }
 
 /* Right Rail */
@@ -2620,6 +3056,18 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   color: var(--tui-sel-fg);
 }
 .tui-cursor-bar { color: var(--tui-edge); }
+.tui-row[data-entry] { display: block; padding: 0; border: 0; white-space: normal; }
+.tui-row[data-entry].cursor {
+  /* Continue the half-cell cursor through wrapped lines. */
+  background: linear-gradient(to right, var(--tui-edge) .5ch, var(--tui-bg) .5ch, var(--tui-bg) 1ch, var(--tui-sel-bg) 1ch);
+}
+.tui-entry-line { display: block; position: relative; padding-left: 2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tui-entry-line .tui-cursor-bar { position: absolute; left: 0; }
+.tui-file-name { display: flex; gap: 1ch; }
+.tui-file-name .truncate { flex: 1; }
+.tui-file-name .tui-dim { white-space: pre; }
+.tui-entry-line.truncate .tui-file-meta { margin-right: 2ch; }
+.tui-row[data-entry="log"] + .tui-row { margin-top: 1lh; }
 
 .tui-row.cursor .tui-dim,
 .tui-row.cursor .tui-accent,
@@ -3002,7 +3450,18 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   .flow-seg .seg-btn { flex: 1 1 auto; min-width: 32px; min-height: 40px; padding: 3px 2px; font-size: 11.5px; }
   .tl-meta-toggle { min-height: 40px; }
   .task-toolbar .seg-group { height: auto; }
-  .task-toolbar > *:not(.seg-group), .task-toolbar .seg-btn { height: auto; min-height: 40px; }
+  .task-toolbar > *:not(.seg-group), .task-toolbar .seg-btn, .task-query .inline-input { height: auto; min-height: 40px; }
+  .task-table-panel .tree-flow { height: 40px; width: 40px; }
+  .task-table-panel .tree-flow::after { inset: 0; }
+  .swim-panel { --swim-narrow-h: 58px; }
+  .swim-lane-head { min-height: 40px; }
+  .swim-lane-head .tree-disc { height: 40px; margin-right: 4px; }
+  .swim-lane-head button.tree-disc::after { content: ""; position: absolute; inset: 0 -12px; }
+  .swim-lane-head .link-sm, .swim-root-link, .swim-parent-btn { min-height: 40px; display: inline-flex; align-items: center; }
+  .swim-card-open { display: flex; align-items: center; min-height: 40px; }
+  .swim-narrow-btn { height: auto; min-height: 40px; padding: 0 11px; }
+  .swim-card .tree-flow { height: 40px; }
+  .swim-card .tree-flow::after { content: ""; position: absolute; inset: 0 -8px; }
   .search-filter-panel .link-sm, .search-results .empty-state .link-sm { min-height: 40px; display: inline-flex; align-items: center; }
   .search-facets .chip-toggle, .search-facets .ctrl-select, .search-facets .search-filter-clear, .search-filter-panel .chip-toggle { min-height: 40px; }
   .task-toolbar > .sr-only { min-height: 0; }
@@ -3491,6 +3950,9 @@ const store = {
   taskFlow: "",
   taskTags: [],
   taskRootsOnly: false,
+  taskView: "tree",
+  taskSorts: new Map(),
+  swimNarrowStatus: "",
   flowSegment: "active",
   projSegment: "open",
   tlCategories: new Set(DEFAULT_CATEGORIES),
@@ -3501,10 +3963,13 @@ const store = {
   tlUntil: "",
   expanded: new Set(["/Users/alex/work/beacon::BCN-T-1", "/Users/alex/work/ori-core::ORI-T-1"]),
   collapsedGroups: new Set(),
+  collapsedRootLanes: new Set(),
   queryOverrides: new Map(),
   treeSelection: null,
   treeFocus: null,
   treeReturn: null,
+  swimRootReturn: null,
+  swimParentReturn: null,
   keptDecisions: new Set(),
   readErrorsOpen: false,
   simRetried: new Set(),
@@ -4167,6 +4632,9 @@ function navigate(view, project = null, projectTab = "tasks") {
     if (store.mode === "tui") store.projSegment = "all";
   }
   store.tuiCursor = 0;
+  store.treeReturn = null;
+  store.swimRootReturn = null;
+  store.swimParentReturn = null;
   setMobileMenu(false);
   render();
 }
@@ -5066,12 +5534,7 @@ function renderWebTaskGroups() {
         </section>
       `;
     }).join("")}
-    ${matched ? "" : `
-      <div class="empty-state">
-        <h3>${filtered ? "No task in any readable project matches these filters" : "No tasks in this segment"}</h3>
-        <p class="muted">${filtered ? "Adjust or clear the filters." : "Switch the archive segment or create a new task."}</p>
-      </div>
-    `}
+    ${matched ? "" : taskEmptyHTML(null)}
   `;
 }
 
@@ -5095,8 +5558,372 @@ function taskTagPicker(project) {
     </div>`;
 }
 
+function flatTaskRows(projectPath) {
+  const projects = projectPath ? [projectPath] : getEffectiveProjects().filter(p => !p.error).map(p => p.path);
+  return projects.flatMap(path => getFilteredTasks(path, true).filter(row => !row.context));
+}
+
+function taskProjectName(path) {
+  const name = projName(path);
+  return store.data.projects.some(p => p.path !== path && p.name === name) ? path : name;
+}
+
+function taskFlowButton(t) {
+  const fl = flowForTask(t.project, t.id);
+  const text = esc(treeFlowText(fl));
+  return `<button type="button" class="tree-flow" tabindex="-1" aria-label="Flow state: ${text}" data-flow-text="${text}"><span class="tree-dot" data-state="${esc(fl ? fl.state : "inactive")}"></span></button>`;
+}
+
+function taskParentButton(t, focused) {
+  const parent = t.parent && findTask(t.project, t.parent);
+  return parent ? `<button type="button" class="swim-parent-btn" tabindex="${focused ? 0 : -1}" data-open-task="${esc(refKey(parent.project, parent.id))}" title="Open parent ${esc(parent.id)}: ${esc(parent.title)}"><span aria-hidden="true">↳</span><span class="mono">${esc(parent.id)}</span><span class="truncate">${esc(parent.title)}</span></button>` : "";
+}
+
+const TABLE_FIELDS = { title: "Task", project: "Project", status: "Status", severity: "Severity", assignee: "Assignee" };
+
+function sortedTaskRows(rows, field, direction) {
+  if (!field) return rows;
+  const rank = field === "status" ? TASK_STATUSES : field === "severity" ? VOCAB.severities : null;
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  const value = t => field === "project" ? taskProjectName(t.project) : t[field];
+  return rows.toSorted(({ task: a }, { task: b }) => {
+    const x = value(a), y = value(b);
+    if (!x || !y) return Number(!x) - Number(!y);
+    const order = rank ? rank.indexOf(x) - rank.indexOf(y) : collator.compare(x, y);
+    return direction === "descending" ? -order : order;
+  });
+}
+
+function renderTaskTable(projectPath) {
+  if (store.simState === "loading") return renderLoadingHTML();
+  const fields = Object.keys(TABLE_FIELDS).filter(key => !projectPath || key !== "project");
+  const [field, direction] = (store.taskSorts.get(projectPath) || "").split(" ");
+  const rows = sortedTaskRows(flatTaskRows(projectPath), field, direction);
+  const focusKey = treeFocusKey(rows);
+  const cell = (label, html) => `<td><span class="cell-label">${label}</span>${html || "—"}</td>`;
+  return `
+    <div class="panel task-table-panel">
+      <div class="task-table-tools">
+        <span>${rows.length} loaded · Sort loaded tasks only</span>
+        <select class="ctrl-select" aria-label="Sort loaded tasks" id="task-sort">
+          <option value="">Tree order</option>
+          ${fields.map(key => ["ascending", "descending"].map(dir => `<option value="${key} ${dir}" ${key === field && dir === direction ? "selected" : ""}>${TABLE_FIELDS[key]} ${dir}</option>`).join("")).join("")}
+        </select>
+      </div>
+      <table class="task-table" aria-label="Loaded tasks">
+        <thead><tr>${fields.map(key => `
+          <th scope="col" ${key === field ? `aria-sort="${direction}"` : ""}>
+            <button type="button" data-sort-task="${key}">${TABLE_FIELDS[key]}<span aria-hidden="true">${key !== field ? "↕" : direction === "ascending" ? "↑" : "↓"}</span></button>
+          </th>`).join("")}<th scope="col">Tags</th></tr></thead>
+        <tbody>${rows.map(({ task: t }) => {
+          const k = refKey(t.project, t.id);
+          const name = projectPath ? "" : taskProjectName(t.project);
+          const selected = store.treeSelection === k;
+          return `<tr class="task-item" data-tree-key="${esc(k)}" data-selected="${selected}">
+            <td>
+              <div class="swim-card-top"><span class="task-id">${esc(t.id)}</span>${taskFlowButton(t)}<span class="muted">${esc(VOCAB.kinds[t.type])}</span></div>
+              <button type="button" class="task-open" tabindex="${focusKey === k ? 0 : -1}" data-tree-key="${esc(k)}" data-open-task="${esc(k)}" ${selected ? 'aria-current="true"' : ""} aria-label="${esc(taskOpenLabel(t, name))}">${esc(t.title)}</button>
+              ${taskParentButton(t, focusKey === k)}
+            </td>
+            ${projectPath ? "" : cell("Project", esc(name))}
+            ${cell("Status", statusChipHTML(t))}
+            ${cell("Severity", t.severity && `<span class="sev-tag sev-${esc(t.severity)}">${esc(severityLabel(t.severity))}</span>`)}
+            ${cell("Assignee", t.assignee && esc(t.assignee))}
+            ${cell("Tags", taskTagsHTML(t, "tree"))}
+          </tr>`;
+        }).join("")}</tbody>
+      </table>
+      ${!rows.length ? taskEmptyHTML(projectPath) : ""}
+    </div>`;
+}
+
+function taskOpenLabel(t, name) {
+  return `${name ? name + " · " : ""}${t.id}: ${t.title}`;
+}
+
+function taskEmptyHTML(projectPath) {
+  const filtered = tuiTaskFilters().length > 0;
+  return `<div class="empty-state">
+    <h3>${filtered ? (!projectPath ? "No task in any readable project matches these filters" : "No tasks match these filters") : "No tasks in this segment"}</h3>
+    <p class="muted">${filtered ? "Adjust or clear the filters." : "Switch the archive segment or create a new task."}</p>
+  </div>`;
+}
+
+const SWIM_OPEN_STATUSES = TASK_STATUSES.filter(key => key !== "closed");
+const swimPhoneMedia = matchMedia("(max-width: 520px)");
+
+function swimStatuses() {
+  return store.taskSegment === "open" ? SWIM_OPEN_STATUSES : TASK_STATUSES;
+}
+
+function swimPanelWidth(projectPath) {
+  const inner = document.querySelector("#web-main .web-inner");
+  const main = $("web-main");
+  let avail = inner?.clientWidth || (main ? Math.min(1260, main.clientWidth - (window.innerWidth <= 760 ? 28 : 56)) : window.innerWidth);
+  if (projectPath && window.innerWidth > 960) {
+    avail -= window.innerWidth <= 1160 ? 284 : 332;
+  }
+  return avail;
+}
+
+function isSwimNarrow(projectPath) {
+  return Math.max(0, swimPanelWidth(projectPath) - 2) <= 540;
+}
+
+function nearestVisibleTreeKey(rows, key) {
+  if (!key || !rows.length) return null;
+  const visible = new Set(rows.map((r) => refKey(r.task.project, r.task.id)));
+  if (visible.has(key)) return key;
+  const [proj, id] = key.split("::");
+  let cur = findTask(proj, id);
+  const seen = new Set();
+  while (cur && cur.parent && !seen.has(cur.parent)) {
+    seen.add(cur.parent);
+    const pk = refKey(cur.project, cur.parent);
+    if (visible.has(pk)) return pk;
+    cur = findTask(cur.project, cur.parent);
+  }
+  return null;
+}
+
+function swimCountLabel(count, filtered) {
+  if (store.taskQuery.trim()) return `${count} shown`;
+  if (filtered) return `${count} matching`;
+  return `${count} ${count === 1 ? "task" : "tasks"}`;
+}
+
+function swimCardHTML(t, laneIdx, focusKey, showProject) {
+  const k = refKey(t.project, t.id);
+  const name = showProject ? taskProjectName(t.project) : "";
+  const rejected = t.status === "closed" && t.disposition === "rejected";
+  const sev = t.severity ? `<span class="sev-tag sev-${esc(t.severity)}"><span class="sr-only">Severity: </span>${esc(severityLabel(t.severity))}</span>` : "";
+  const prog = childProgressHTML(t.project, t.id);
+  const tags = taskTagsHTML(t, "tree");
+  const hasFoot = Boolean(prog || sev || tags);
+  const isFocused = focusKey === k;
+  return `
+    <article class="swim-card task-item" data-selected="${store.treeSelection === k}" data-tree-key="${esc(k)}" data-swim-lane="${laneIdx}" data-swim-col="${esc(t.status)}">
+      <div class="swim-card-top">
+        <span class="swim-card-id">
+          <span class="task-id">${esc(t.id)}</span>
+          ${taskFlowButton(t)}
+        </span>
+        ${name ? `<span class="swim-project-name">${esc(name)}</span>` : ""}
+        ${rejected ? `<span class="swim-top-end">${statusChipHTML(t)}</span>` : ""}
+      </div>
+      <button type="button" class="swim-card-open task-open" tabindex="${isFocused ? 0 : -1}" data-tree-key="${esc(k)}" data-open-task="${esc(t.project)}::${esc(t.id)}" data-swim-lane="${laneIdx}" data-swim-col="${esc(t.status)}" ${store.treeSelection === k ? 'aria-current="true"' : ""} aria-label="${esc(taskOpenLabel(t, name))}">
+        <span class="swim-card-title">${esc(t.title)}</span>
+      </button>
+      ${taskParentButton(t, isFocused)}
+      ${hasFoot ? `<div class="swim-card-foot">${prog}${sev}${tags}</div>` : ""}
+    </article>
+  `;
+}
+
+function swimLaneGridHTML(tasks, statuses, laneIdx, focusKey, narrowStatus, showProject) {
+  return `
+    <div class="swim-grid">
+      ${statuses.map((st) => {
+        const cards = tasks.filter((t) => t.status === st);
+        const meta = VOCAB.status[st];
+        const hideNarrow = narrowStatus ? st !== narrowStatus : cards.length === 0;
+        const showSubhead = !narrowStatus && cards.length > 0;
+        return `
+          <div class="swim-cell ${hideNarrow ? "swim-narrow-hide" : ""}" data-status="${esc(st)}" role="group" aria-label="${esc(meta.label)}, ${cards.length} ${cards.length === 1 ? "task" : "tasks"}">
+            <div class="swim-cell-subhead ${showSubhead ? "is-shown" : ""}" data-status="${esc(st)}">
+              <span><span aria-hidden="true">${meta.glyph}</span> ${esc(meta.label)}</span>
+              <span class="mono">${cards.length}</span>
+            </div>
+            ${cards.map((t) => swimCardHTML(t, laneIdx, focusKey, showProject)).join("")}
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderTaskBoard(projectPath = null) {
+  const kanban = store.taskView === "kanban";
+  const statuses = swimStatuses();
+  const narrowMode = isSwimNarrow(projectPath);
+  if (!narrowMode && store.swimNarrowStatus) store.swimNarrowStatus = "";
+  if (store.swimNarrowStatus && !statuses.includes(store.swimNarrowStatus)) store.swimNarrowStatus = "";
+  const narrowStatus = narrowMode ? store.swimNarrowStatus : "";
+  const filtered = tuiTaskFilters().length > 0;
+
+  if (store.simState === "loading") {
+    return `
+      <div class="panel swim-panel" style="--swim-cols:${statuses.length}">
+        <div class="swim-col-heads swim-loading-heads" role="list" aria-label="Status columns">
+          ${statuses.map((st) => `<div class="swim-col-head" role="listitem" data-status="${esc(st)}" data-zero><span class="swim-col-label"><span aria-hidden="true">${VOCAB.status[st].glyph}</span><span>${esc(VOCAB.status[st].label)}</span></span><span class="skeleton" style="height:16px;width:24px"></span></div>`).join("")}
+        </div>
+        <div style="padding:14px;display:flex;flex-direction:column;gap:12px">
+          <div class="skeleton" style="height:28px;width:220px"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+            ${[1,2,3,4].map(() => `<div class="skeleton" style="height:76px;width:100%"></div>`).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  let lanes = [];
+  if (kanban) {
+    const tasks = flatTaskRows(projectPath).map(row => row.task);
+    lanes.push({ kind: "kanban", tasks, open: true });
+  } else if (!projectPath) {
+    const collapsed = store.simState !== "empty" && unreadableProjects().length >= UNAVAILABLE_LINE_FROM;
+    const projects = store.simState === "empty" ? [] : getEffectiveProjects();
+    lanes = projects.map((p) => {
+      const tasks = p.error ? [] : getFilteredTasks(p.path, true).filter((r) => !r.context).map((r) => r.task);
+      return { kind: "project", key: p.path, project: p, tasks, open: !store.collapsedGroups.has(p.path) };
+    }).filter((lane) => (lane.project.error && !collapsed) || lane.tasks.length);
+  } else {
+    const ordered = getFilteredTasks(projectPath, true);
+    const groups = [];
+    for (const row of ordered) {
+      if (row.depth === 0) groups.push({ rootRow: row, rows: [row] });
+      else if (groups.length) groups[groups.length - 1].rows.push(row);
+    }
+    const standalone = [];
+    for (const g of groups) {
+      const matched = g.rows.filter((r) => !r.context).map((r) => r.task);
+      if (!matched.length) continue;
+      const hasDesc = g.rows.some((r) => r.depth > 0 && !r.context);
+      if (hasDesc) {
+        const rk = refKey(g.rootRow.task.project, g.rootRow.task.id);
+        lanes.push({
+          kind: "root",
+          key: rk,
+          root: g.rootRow.task,
+          contextOnly: g.rootRow.context,
+          tasks: matched,
+          open: !store.collapsedRootLanes.has(rk),
+        });
+      } else {
+        standalone.push(...matched);
+      }
+    }
+    if (standalone.length) {
+      const sk = `standalone::${projectPath}`;
+      lanes.push({
+        kind: "standalone",
+        key: sk,
+        title: store.taskRootsOnly ? "Top-level tasks" : "Standalone tasks",
+        tasks: standalone,
+        open: !store.collapsedRootLanes.has(sk),
+      });
+    }
+  }
+
+  const allMatched = lanes.flatMap((l) => l.tasks);
+  const statusTotals = Object.fromEntries(statuses.map((st) => [st, allMatched.filter((t) => t.status === st).length]));
+  const visibleRows = lanes.filter((l) => l.open && (!l.project || !l.project.error)).flatMap((l) => l.tasks.map((task) => ({ task })));
+  const focusPool = narrowStatus ? visibleRows.filter((r) => r.task.status === narrowStatus) : visibleRows;
+  const focusKey = treeFocusKey(focusPool.length ? focusPool : visibleRows);
+  const hasTasks = allMatched.length > 0;
+  const narrowHasTasks = !narrowStatus || statusTotals[narrowStatus] > 0;
+
+  return `
+    <div class="panel swim-panel" style="--swim-cols:${statuses.length}">
+      ${hasTasks ? `
+        <div class="swim-narrow-bar tab-bar" role="group" aria-label="Status column">
+          <button type="button" class="swim-narrow-btn ${!narrowStatus ? "active" : ""}" aria-pressed="${!narrowStatus}" data-swim-status="">All <span class="seg-count">${allMatched.length}<span class="sr-only"> ${allMatched.length === 1 ? "task" : "tasks"}</span></span></button>
+          ${statuses.map((st) => {
+            const meta = VOCAB.status[st];
+            const cnt = statusTotals[st];
+            return `<button type="button" class="swim-narrow-btn ${narrowStatus === st ? "active" : ""}" aria-pressed="${narrowStatus === st}" data-swim-status="${esc(st)}"><span aria-hidden="true">${meta.glyph}</span><span>${esc(meta.label)}</span><span class="seg-count">${cnt}<span class="sr-only"> ${cnt === 1 ? "task" : "tasks"}</span></span></button>`;
+          }).join("")}
+        </div>
+        <div class="swim-scroll" data-cols="${statuses.length}">
+          <div class="swim-board" role="region" aria-label="${projectPath ? "Project tasks" : "All tasks"} ${store.taskView}">
+            <div class="swim-col-heads" role="list" aria-label="Status column totals">
+              ${statuses.map((st) => {
+                const meta = VOCAB.status[st];
+                const cnt = statusTotals[st];
+                return `<div class="swim-col-head" role="listitem" data-status="${esc(st)}" ${cnt ? "" : "data-zero"}><span class="swim-col-label"><span aria-hidden="true">${meta.glyph}</span><span>${esc(meta.label)}</span></span><span class="swim-col-count">${cnt}<span class="sr-only"> ${cnt === 1 ? "task" : "tasks"}</span></span></div>`;
+              }).join("")}
+            </div>
+            ${lanes.map((lane, laneIdx) => {
+              if (kanban) return swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, !projectPath);
+              const hideNarrowLane = Boolean(narrowStatus && (!lane.project || !lane.project.error) && !lane.tasks.some((t) => t.status === narrowStatus));
+              if (lane.kind === "project") {
+                const p = lane.project;
+                return `
+                  <section class="swim-lane ${hideNarrowLane ? "swim-narrow-hide" : ""}" aria-label="${esc(p.name)}">
+                    <div class="tree-group-head swim-lane-head">
+                      ${p.error ? `<span class="tree-disc leaf" aria-hidden="true">!</span>` : `<button type="button" class="tree-disc" data-toggle-group="${esc(p.path)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(p.name)}">${lane.open ? "▾" : "▸"}</button>`}
+                      <span class="proj-mark">${esc(projMark(p))}</span>
+                      <span class="tree-group-name">${esc(p.name)}</span>
+                      ${p.error ? `<span class="tree-group-count err">unreadable</span>` : `<span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>`}
+                      <button type="button" class="link-sm" data-open-proj="${esc(p.path)}">Open project</button>
+                    </div>
+                    ${p.error ? `<div class="tree-group-error"><span>${esc(p.error)}</span><button type="button" class="ctrl-btn" data-retry-proj="${esc(p.path)}">Retry</button></div>` : lane.open ? swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, false) : ""}
+                  </section>
+                `;
+              }
+              if (lane.kind === "root") {
+                const r = lane.root;
+                return `
+                  <section class="swim-lane ${hideNarrowLane ? "swim-narrow-hide" : ""}" aria-label="${esc(r.id)} ${esc(r.title)}">
+                    <div class="tree-group-head swim-lane-head">
+                      <button type="button" class="tree-disc" data-toggle-lane="${esc(lane.key)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(r.id)}">${lane.open ? "▾" : "▸"}</button>
+                      <button type="button" class="swim-root-link ${lane.contextOnly ? "context" : ""}" data-swim-root="${esc(lane.key)}" data-open-task="${esc(r.project)}::${esc(r.id)}" title="Open ${esc(r.id)}: ${esc(r.title)}">
+                        <span class="task-id">${esc(r.id)}</span>
+                        <span class="swim-root-title">${esc(r.title)}</span>
+                      </button>
+                      ${lane.contextOnly ? `<span class="swim-context-pill">context</span>` : ""}
+                      <span class="swim-lane-meta">
+                        ${childProgressHTML(r.project, r.id)}
+                        <span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>
+                      </span>
+                    </div>
+                    ${lane.open ? swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, false) : ""}
+                  </section>
+                `;
+              }
+              return `
+                <section class="swim-lane ${hideNarrowLane ? "swim-narrow-hide" : ""}" aria-label="${esc(lane.title)}">
+                  <div class="tree-group-head swim-lane-head">
+                    <button type="button" class="tree-disc" data-toggle-lane="${esc(lane.key)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(lane.title)}">${lane.open ? "▾" : "▸"}</button>
+                    <span class="tree-group-name">${esc(lane.title)}</span>
+                    <span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>
+                  </div>
+                  ${lane.open ? swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, false) : ""}
+                </section>
+              `;
+            }).join("")}
+            <div class="empty-state swim-narrow-empty ${!narrowHasTasks ? "is-shown" : ""}">
+              <h3>No ${esc(narrowStatus ? VOCAB.status[narrowStatus].label.toLowerCase() : "")} tasks in loaded rows</h3>
+              <p class="muted">Choose another status above or switch to All.</p>
+            </div>
+          </div>
+        </div>
+      ` : `
+        ${lanes.filter((lane) => lane.kind === "project" && lane.project.error).map((lane) => {
+          const p = lane.project;
+          return `
+            <section class="swim-lane" aria-label="${esc(p.name)}">
+              <div class="tree-group-head swim-lane-head">
+                <span class="tree-disc leaf" aria-hidden="true">!</span>
+                <span class="proj-mark">${esc(projMark(p))}</span>
+                <span class="tree-group-name">${esc(p.name)}</span>
+                <span class="tree-group-count err">unreadable</span>
+                <button type="button" class="link-sm" data-open-proj="${esc(p.path)}">Open project</button>
+              </div>
+              <div class="tree-group-error"><span>${esc(p.error)}</span><button type="button" class="ctrl-btn" data-retry-proj="${esc(p.path)}">Retry</button></div>
+            </section>
+          `;
+        }).join("")}
+        ${taskEmptyHTML(projectPath)}
+      `}
+    </div>
+  `;
+}
+
 function renderWebTaskTree(projectPath = null) {
-  const rows = projectPath ? getFilteredTasks(projectPath) : [];
+  const rows = projectPath && store.taskView === "tree" ? getFilteredTasks(projectPath) : [];
+  const flat = store.taskView === "kanban" || store.taskView === "table";
   const treeFiltered = tuiTaskFilters().length > 0;
   return `
     ${!projectPath ? `
@@ -5109,7 +5936,10 @@ function renderWebTaskTree(projectPath = null) {
       </div>
     ` : ""}
     <div class="task-toolbar">
-      <input type="search" class="inline-input" placeholder="Filter ID, title, notes…" value="${esc(store.taskQuery)}" id="inp-task-q">
+      <div class="task-query">
+        <svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6.2" cy="6.2" r="4.3"/><path d="M9.6 9.6l2.8 2.8"/></svg>
+        <input type="search" class="inline-input" placeholder="Filter tasks…" aria-label="${projectPath ? "Filter tasks" : "Filter tasks in all projects"}" value="${esc(store.taskQuery)}" id="inp-task-q">
+      </div>
       <div class="seg-group" role="group" aria-label="Task archive segment">
         ${TASK_SEGMENTS.map(([k, lbl]) => `
           <button type="button" class="seg-btn ${store.taskSegment === k ? "active" : ""}" aria-pressed="${store.taskSegment === k}" data-task-seg="${k}">${lbl}</button>
@@ -5133,16 +5963,18 @@ function renderWebTaskTree(projectPath = null) {
       ${taskTagPicker(projectPath)}
       <button type="button" class="filter-toggle-btn ${store.taskRootsOnly ? "active" : ""}" aria-pressed="${store.taskRootsOnly}" id="btn-task-roots">Top-level only</button>
       ${treeFiltered ? `<button type="button" class="filter-toggle-btn" id="btn-task-clear">Clear</button>` : ""}
+      <div class="seg-group task-view-seg" role="group" aria-label="Task view">
+        ${[["tree","Tree"],["table","Table"],["kanban","Kanban"],["swimlanes","Swimlanes"]].map(([k, lbl]) => `
+          <button type="button" class="seg-btn ${store.taskView === k ? "active" : ""}" aria-pressed="${store.taskView === k}" data-task-view="${k}">${lbl}</button>
+        `).join("")}
+      </div>
     </div>
-    ${!projectPath && store.simState !== "empty" && unreadableProjects().length >= UNAVAILABLE_LINE_FROM ? `<div class="tree-read-errors">${readErrorBannersHTML(getEffectiveProjects())}</div>` : ""}
+    ${!projectPath && store.simState !== "empty" && (flat ? unreadableProjects().length : unreadableProjects().length >= UNAVAILABLE_LINE_FROM) ? `<div class="tree-read-errors">${readErrorBannersHTML(getEffectiveProjects())}</div>` : ""}
+    ${store.taskView === "table" ? renderTaskTable(projectPath) : store.taskView !== "tree" ? renderTaskBoard(projectPath) : `
     <div class="panel tree-panel">
-      ${!projectPath ? renderWebTaskGroups() : rows.length ? treeRowsHTML(rows, "Project tasks", treeFocusKey(rows)) : `
-        <div class="empty-state">
-          <h3>${treeFiltered ? "No tasks match these filters" : "No tasks in this segment"}</h3>
-          <p class="muted">${treeFiltered ? "Adjust or clear the filters." : "Switch the archive segment or create a new task."}</p>
-        </div>
-      `}
+      ${!projectPath ? renderWebTaskGroups() : rows.length ? treeRowsHTML(rows, "Project tasks", treeFocusKey(rows)) : taskEmptyHTML(projectPath)}
     </div>
+    `}
   `;
 }
 
@@ -5358,6 +6190,8 @@ function renderWebMain() {
   else if (store.view === "projects") html = renderWebProjects();
   else if (store.view === "project") html = renderWebProjectPage();
   $("web-main").innerHTML = `<div class="web-inner">${html}</div>`;
+  syncTableSize();
+  syncTabBars();
 }
 
 /* =========================================================
@@ -6519,6 +7353,7 @@ function renderModal() {
               ["Move the selection", "↑ ↓ · k j"],
               ["Open the selected row", "Enter"],
               ["Tree: collapse or go to the parent / expand or enter", "← / →"],
+              ["Kanban and Swimlanes: move across status columns", "← / →"],
               ["Tab bar: previous / next tab", "← / →"],
               ["Browser history back", "Alt+←"],
               ["Search", "/"],
@@ -6716,6 +7551,7 @@ const TUI_NO_FLOW_MARK = "◌";
 const TUI_PROGRESS_WIDTH = 7;
 const TUI_ROUND_WIDTH = 4;
 const TUI_SECTION_PAGE = 16;
+const TUI_PAGE_LINES = 10;
 const TUI_TASK_ADVANCE_PAGES = 15;
 const TUI_REGISTER_ROW = "Register project…";
 // the folder the terminal was started in while the "unregistered" state is simulated (T3)
@@ -6839,6 +7675,10 @@ function fitTuiRows() {
     const fixed = 2 + 2 + row.id.length + 1 + 2 + 8; // cursor, disclosure, ID, space, flow, minimum title
     cell.innerHTML = row.guides(Math.max(0, Math.floor(widths[i] / TUI_COLUMN_PX) - fixed));
   });
+
+  const files = $("tui-window").querySelectorAll(".tui-file-name");
+  const narrow = Array.from(files).filter(line => line.querySelector(".truncate").clientWidth < 12 * TUI_COLUMN_PX);
+  for (const line of narrow) line.nextElementSibling.prepend(line.querySelector(".tui-file-meta"));
 
   const options = $("tui-window").querySelector(".tui-preview-options");
   if (!options) return;
@@ -7003,6 +7843,7 @@ function clearTaskFilters() {
   store.taskTags = [];
   store.queryOverrides.clear();
   store.taskQuery = ""; store.taskStatus = ""; store.taskType = ""; store.taskFlow = ""; store.taskRootsOnly = false;
+  store.swimNarrowStatus = "";
   store.tuiCursor = 0;
   render();
 }
@@ -7155,11 +7996,24 @@ function getTuiRows() {
   }
   return rows;
 }
+function tuiEntryHTML(row, index) {
+  const selected = index === store.tuiCursor;
+  const mark = selected ? '<span class="tui-cursor-bar">▌</span>' : "";
+  const line = (html, cls) => `<span class="tui-entry-line ${cls}">${mark}${html}</span>`;
+  const log = row.log;
+  const content = log
+    ? line(`<strong>${clockTime(log.recordedAt)}</strong>  ${tuiActor(log.author, 0)}`, "")
+      + line(esc(log.text), "")
+      + (log.file ? line(`Pinned file  ${esc(log.file)}`, "tui-dim") : "")
+    : line(`<span class="truncate">${esc(row.label)}</span><span class="tui-dim">${esc(row.file.taskId || "Project")}</span><span class="tui-file-meta tui-dim">${esc(row.metadata)}</span>`, "tui-file-name")
+      + line(esc(row.sub), "tui-dim truncate");
+  return `<div class="tui-row ${selected ? "cursor" : ""}" data-tui-row="${index}" data-entry="${row.kind}">${content}</div>`;
+}
 function tuiFileRow(f) {
   return {
     kind: "file", file: f,
     label: f.name,
-    right: `${f.taskId || "Project"}  ${f.source}  r${f.revision}  ${relTime(f.recordedAt)}  ${fmtSize(f.size)}`,
+    metadata: `${f.source}  r${f.revision}  ${relTime(f.recordedAt)}  ${fmtSize(f.size)}`,
     sub: `${tuiAuthorLabel(f.author)} · ${f.sha256 ? `sha256:${f.sha256.slice(0, FILE_HASH_DIGITS)}` : f.location || f.url || ""}`,
     onEnter: () => openModal({ kind: "artifact", project: f.project, name: f.name, taskId: f.taskId || "" }),
   };
@@ -7316,8 +8170,14 @@ function tuiViewRows(view, scopeProj) {
       return branchDecisions(t)
         .map((d) => ({ kind: "task", project: d.project, id: d.id, html: `${tuiId(d.id, TUI_ID_WIDTH)} ${esc(d.title)}`, rightHtml: tuiStatusWord(d, 0), onEnter: () => openInspector(d.project, d.id, "work") }));
     }
-    if (store.inspector.tab === "files") {
-      return branchFiles(t).map((f) => ({ ...tuiFileRow(f), right: `${f.taskId}  ${f.source}  r${f.revision}  ${relTime(f.recordedAt)}  ${fmtSize(f.size)}` }));
+    if (store.inspector.tab === "files" || store.inspector.tab === "log") {
+      const files = store.inspector.tab === "files";
+      const records = files ? branchFiles(t) : t.logs;
+      const key = refKey(t.project, t.id) + ":" + store.inspector.tab;
+      const limit = store.tuiLimits.get(key) || TUI_SECTION_PAGE;
+      const rows = records.slice(0, limit).map(record => files ? tuiFileRow(record) : { kind: "log", log: record });
+      if (records.length > limit) rows.push(tuiLoadMore(key, limit + TUI_SECTION_PAGE));
+      return rows;
     }
     return [];
   }
@@ -7486,6 +8346,9 @@ function renderTUI(selectedBeforePaging) {
   document.documentElement.dataset.tuiMotion = tuiAnimated() ? "on" : "off";
   const rows = getTuiRows();
   let anchor;
+  if (selectedBeforePaging && ["files", "log"].includes(store.inspector?.tab)) {
+    anchor = $("tui-window").querySelector(".tui-row.cursor")?.getBoundingClientRect().top;
+  }
   if (store.inspector?.tab === "flow" && selectedBeforePaging) {
     // Flow pages prepend. Keep the selected occurrence at its previous screen position.
     if (selectedBeforePaging.kind === "more") store.tuiCursor = 0;
@@ -7538,7 +8401,8 @@ function renderTUI(selectedBeforePaging) {
     const t = findTask(store.inspector.project, store.inspector.id);
     const fl = flowForTask(t.project, t.id);
     const isRoot = !t.parent;
-    const counts = { decisions: branchDecisions(t).length, files: branchFiles(t).length, log: t.logs.length };
+    const files = branchFiles(t);
+    const counts = { decisions: branchDecisions(t).length, files: files.length, log: t.logs.length };
     const identity = `┌ TASK ${t.id}`;
     const inspTabs = tuiInspectorTabs(inspectorTabs(t, fl), store.inspector.tab, counts, columns, identity);
     inspectorHTML = `
@@ -7550,7 +8414,7 @@ function renderTUI(selectedBeforePaging) {
         ${inspTabs.map(([key, label]) => `<button type="button" class="tui-seg ${store.inspector.tab === key ? "active" : ""}" data-insp-tab="${key}">${label}</button>`).join("")}
       </div>
     `;
-    const rowHTML = (r, i) => `
+    const rowHTML = (r, i) => r.file || r.log ? tuiEntryHTML(r, i) : `
       <div class="tui-row ${i === store.tuiCursor ? "cursor" : ""}" data-tui-row="${i}">
         <span class="truncate">${tuiRowLabel(r, i)}</span>
         ${tuiRowRight(r)}
@@ -7568,6 +8432,9 @@ function renderTUI(selectedBeforePaging) {
     let detailHTML = decisionView ? tuiDecisionCard(t) : tuiInspectorHead(t);
     const more = tuiNextMore(rows);
     const loaded = rows.length - (more ? 1 : 0);
+    if (loaded && (store.inspector.tab === "log" || store.inspector.tab === "files")) {
+      position = `${Math.min(store.tuiCursor + 1, loaded)}/${loaded}${more ? "+" : ""}`;
+    }
     if (store.inspector.flowDetail) {
       detailHTML += tuiFlowDetails(store.inspector.flowDetail);
     } else if (store.inspector.tab === "history") {
@@ -7607,9 +8474,7 @@ function renderTUI(selectedBeforePaging) {
       }
       detailHTML += note("Read-only here. Agents run flows over MCP or the CLI.");
     } else if (store.inspector.tab === "log") {
-      detailHTML += t.logs.length
-        ? note(zone) + t.logs.map((lg) => `<div class="tui-box"><div><span class="tui-dim">${clockTime(lg.recordedAt)}</span> ${tuiActor(lg.author, 0)}</div><div>${esc(lg.text)}</div>${lg.file ? `<div class="tui-dim">Pinned file  ${esc(lg.file)}</div>` : ""}</div>`).join("")
-        : note("No log entries yet.");
+      detailHTML += rows.length ? note(zone) + rows.map(rowHTML).join("") : note("No log entries yet.");
     } else if (store.inspector.tab === "timeline") {
       detailHTML += note(`Branch activity · logs hidden · ${zone}`);
       let day = "";
@@ -7662,8 +8527,8 @@ function renderTUI(selectedBeforePaging) {
     } else if (store.inspector.tab === "decisions") {
       detailHTML += rows.length ? rows.map(rowHTML).join("") : note("No decisions yet.");
     } else {
-      const direct = rows.filter((r) => r.file.taskId === t.id).length;
-      if (direct !== rows.length) detailHTML += note(`${rows.length} in this branch · ${direct} on this task`);
+      const direct = files.filter(f => f.taskId === t.id).length;
+      if (direct !== files.length) detailHTML += note(`${files.length} in this branch · ${direct} on this task`);
       detailHTML += rows.length ? rows.map(rowHTML).join("") : note("No files yet.");
       detailHTML += note("Read-only here. Agents store and link files over MCP or the CLI.");
     }
@@ -7699,7 +8564,11 @@ function renderTUI(selectedBeforePaging) {
         tab, back, keys,
       ];
     } else if (store.inspector.tab === "files") {
-      footerKeys = [...(rows.length ? [["→/Enter", "open", activateTuiCursor]] : []), tab, actions(t), back, keys];
+      footerKeys = [
+        ...(rows.length ? [["→/Enter", rows[store.tuiCursor].kind === "more" ? "load more" : "open", activateTuiCursor]] : []),
+        ...(more ? [["]", "load more", more.onEnter]] : []),
+        tab, actions(t), back, keys,
+      ];
     } else {
       const log = isRoot;
       const root = store.inspector.tab === "flow" && fl && tuiBudgetRoot(fl);
@@ -7750,6 +8619,7 @@ function renderTUI(selectedBeforePaging) {
       : unregistered ? `<div class="tui-box" role="status">${esc(TUI_UNREGISTERED_MESSAGE)}<br>${esc(TUI_UNREGISTERED.path)}</div>`
       : (activeProjObj?.error ? `<div class="tui-box tui-err"><div>ERROR: ${esc(activeProjObj.error)}</div><div style="margin-top:8px"><button type="button" class="ctrl-btn" data-retry-proj="${esc(activeProjObj.path)}">Retry project</button></div></div>`
       : banner + (rows.length ? calm + rows.map((r, i) => {
+          if (r.file) return tuiEntryHTML(r, i);
           let hdr = "";
           if (r.group && r.group !== lastGroup) {
             lastGroup = r.group;
@@ -7761,7 +8631,6 @@ function renderTUI(selectedBeforePaging) {
           return `${hdr}<div class="tui-row ${r.context ? "tui-context " : ""}${i === store.tuiCursor ? "cursor" : ""}" data-tui-row="${i}"${overview}>
             <span class="truncate ${r.flowTitle != null ? "tui-flow-main" : r.cls || ""}">${tuiRowLabel(r, i)}</span>
             ${tuiRowRight(r)}
-            ${r.sub ? `<span class="tui-dim tui-row-sub truncate">${esc(r.sub)}</span>` : ""}
           </div>${(store.tuiShowDetails && i === store.tuiCursor && r.detail) ? `<div class="tui-dim" style="white-space:pre-wrap;padding:2px 24px 4px;font-size:11px">${esc(r.detail)}</div>` : ""}`;
         }).join("") : single ? ""
           : `<div class="tui-box tui-dim">Nothing needs you right now${scopeProj ? ` in ${esc(projName(scopeProj))}` : ""}. No matching rows in this view.</div>`));
@@ -8055,8 +8924,10 @@ function renderTUI(selectedBeforePaging) {
   const activeRow = $("tui-window").querySelector(".tui-row.cursor");
   if (activeRow) {
     if (anchor != null) activeRow.closest(".tui-body").scrollTop += activeRow.getBoundingClientRect().top - anchor;
-    if (rows[store.tuiCursor]?.step && rows[store.tuiCursor + 1]?.kind === "more") {
-      activeRow.nextElementSibling.scrollIntoView({ block: "nearest" });
+    if (rows[store.tuiCursor + 1]?.kind === "more" && (rows[store.tuiCursor].step || activeRow.hasAttribute("data-entry"))) {
+      const more = activeRow.nextElementSibling;
+      const height = more.getBoundingClientRect().bottom - activeRow.getBoundingClientRect().top;
+      if (height <= activeRow.closest(".tui-body").clientHeight) more.scrollIntoView({ block: "nearest" });
     }
     activeRow.scrollIntoView({ block: "nearest" });
   }
@@ -8100,8 +8971,26 @@ function toggleTuiLogs() {
 function moveTuiCursor(delta) {
   const rows = store._tuiRows || [];
   if (!rows.length) return;
+  if (rows[store.tuiCursor]?.log) {
+    const active = $("tui-window").querySelector(".tui-row.cursor");
+    if (active) {
+      const pane = active.closest(".tui-body");
+      const box = active.getBoundingClientRect();
+      const view = pane.getBoundingClientRect();
+      const hidden = delta > 0 ? box.bottom - view.bottom : view.top - box.top;
+      if (box.height > pane.clientHeight && hidden > 0.5) {
+        const line = Math.round(parseFloat(getComputedStyle(active).lineHeight));
+        pane.scrollTop += delta * Math.min(hidden, line);
+        return;
+      }
+    }
+  }
   store.tuiCursor = (store.tuiCursor + delta + rows.length) % rows.length;
   renderTUI();
+  if (delta < 0 && rows[store.tuiCursor].log) {
+    const active = $("tui-window").querySelector(".tui-row.cursor");
+    if (active && active.offsetHeight > active.closest(".tui-body").clientHeight) active.scrollIntoView({ block: "end" });
+  }
 }
 
 function tuiRightOpens(row) {
@@ -8172,7 +9061,17 @@ function cycleTuiTab(delta) {
 function render() {
   const active = document.activeElement;
   const keepRow = active?.dataset?.treeKey || null;
+  const keepSwimParent = active?.classList?.contains("swim-parent-btn") ? active.closest(".task-item")?.dataset?.treeKey || null : null;
+  const restoreKey = store.treeReturn || store.swimParentReturn?.cardKey || keepRow || keepSwimParent;
+  const previous = restoreKey && (store.taskView === "table" || store.taskView === "kanban")
+    ? [...document.querySelectorAll(".task-open")].filter(el => el.offsetParent !== null) : [];
+  const index = previous.findIndex(el => el.dataset.treeKey === restoreKey);
+  const rowTop = previous[index]?.getBoundingClientRect().top;
+  const keepSwimRoot = active?.dataset?.swimRoot || null;
   const keepGroup = active?.dataset?.toggleGroup || null;
+  const keepLane = active?.dataset?.toggleLane || null;
+  const keepTaskView = active?.dataset?.taskView || null;
+  const keepSwimStatus = active?.hasAttribute?.("data-swim-status") ? active.dataset.swimStatus : null;
   hideTreeHint();
   renderWebSidebar();
   renderWebMain();
@@ -8180,10 +9079,71 @@ function render() {
   renderModal();
   renderTUI();
   syncTabBars();
+  if (index >= 0) {
+    const visible = new Set([...document.querySelectorAll(".task-open")].filter(el => el.offsetParent !== null).map(el => el.dataset.treeKey));
+    if (!visible.has(restoreKey)) {
+      const nearby = [...previous.slice(index + 1), ...previous.slice(0, index).reverse()].find(el => visible.has(el.dataset.treeKey));
+      if (nearby) {
+        store.treeFocus = nearby.dataset.treeKey;
+        if (store.treeReturn || store.swimParentReturn) {
+          store.treeReturn = store.treeFocus;
+          store.swimParentReturn = null;
+        }
+      }
+    }
+  }
   if (store.inspector || store.modal) return;
-  if (store.treeReturn) { focusTreeRow(store.treeReturn); store.treeReturn = null; }
-  else if (keepRow) focusTreeRow(keepRow);
-  else if (keepGroup) [...document.querySelectorAll("[data-toggle-group]")].find((b) => b.dataset.toggleGroup === keepGroup)?.focus();
+  if (store.treeReturn) {
+    const ret = store.treeReturn;
+    store.treeReturn = null;
+    if (!focusTreeRow(ret)) focusSwimFallback();
+  } else if (store.swimParentReturn) {
+    const { cardKey, openTask } = store.swimParentReturn;
+    store.swimParentReturn = null;
+    const cardOpen = [...document.querySelectorAll(".task-open")].find((b) => b.dataset.treeKey === cardKey && b.offsetParent !== null);
+    const parentBtn = cardOpen?.closest(".task-item")?.querySelector(".swim-parent-btn");
+    if (cardOpen && parentBtn && parentBtn.dataset.openTask === openTask && parentBtn.offsetParent !== null) {
+      syncTaskRoving(cardOpen);
+      parentBtn.focus();
+    } else if (!focusTreeRow(cardKey)) focusSwimFallback();
+  } else if (store.swimRootReturn) {
+    const rootKey = store.swimRootReturn;
+    store.swimRootReturn = null;
+    const rootBtn = [...document.querySelectorAll("[data-swim-root]")].find((b) => b.dataset.swimRoot === rootKey && b.offsetParent !== null);
+    if (rootBtn) rootBtn.focus();
+    else if (!focusTreeRow(rootKey)) focusSwimFallback();
+  } else if (keepRow) {
+    if (!focusTreeRow(keepRow)) focusSwimFallback();
+  } else if (keepSwimParent) {
+    const cardOpen = [...document.querySelectorAll(".task-open")].find((b) => b.dataset.treeKey === keepSwimParent && b.offsetParent !== null);
+    const parentBtn = cardOpen?.closest(".task-item")?.querySelector(".swim-parent-btn");
+    if (cardOpen && parentBtn && parentBtn.offsetParent !== null) { syncTaskRoving(cardOpen); parentBtn.focus(); }
+    else if (!focusTreeRow(keepSwimParent)) focusSwimFallback();
+  } else if (keepSwimRoot) {
+    const rootBtn = [...document.querySelectorAll("[data-swim-root]")].find((b) => b.dataset.swimRoot === keepSwimRoot && b.offsetParent !== null);
+    if (rootBtn) rootBtn.focus();
+    else if (!focusTreeRow(keepSwimRoot)) focusSwimFallback();
+  } else if (keepGroup) {
+    const gBtn = [...document.querySelectorAll("[data-toggle-group]")].find((b) => b.dataset.toggleGroup === keepGroup && b.offsetParent !== null);
+    if (gBtn) gBtn.focus();
+    else focusSwimFallback();
+  } else if (keepLane) {
+    const lBtn = [...document.querySelectorAll("[data-toggle-lane]")].find((b) => b.dataset.toggleLane === keepLane && b.offsetParent !== null);
+    if (lBtn) lBtn.focus();
+    else focusSwimFallback();
+  } else if (keepTaskView) {
+    document.querySelector(`[data-task-view="${CSS.escape(keepTaskView)}"]`)?.focus();
+  } else if (keepSwimStatus !== null) {
+    const pill = document.querySelector(`[data-swim-status="${CSS.escape(keepSwimStatus)}"]`);
+    if (pill && pill.offsetParent !== null) pill.focus();
+    else focusSwimFallback();
+  }
+  if (rowTop !== undefined && document.activeElement.closest(".task-item")) {
+    const opener = document.activeElement.closest(".task-item").querySelector(".task-open");
+    const main = $("web-main");
+    const rect = main.getBoundingClientRect();
+    if (rowTop >= rect.top && rowTop < rect.bottom) main.scrollTop += opener.getBoundingClientRect().top - rowTop;
+  }
 }
 
 /* =========================================================
@@ -8195,6 +9155,7 @@ document.addEventListener("click", (e) => {
     if (treeHint.pinned === flowInfo) hideTreeHint(); else showTreeHint(flowInfo, true);
     return;
   }
+  if (e.target.closest(".tree-flow-hint[data-swim-hint]")) return;
   hideTreeHint();
   const btn = e.target.closest("button, [data-open-task], [data-tui-row]");
   if (btn?.hasAttribute("data-clear-tags")) {
@@ -8217,6 +9178,8 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (!btn) {
+    const cardOpen = e.target.closest(".task-item")?.querySelector(".task-open");
+    if (cardOpen) { cardOpen.click(); return; }
     if (e.target === $("drawer-scrim")) closeInspector();
     if (e.target === $("modal-scrim")) closeModal();
     if (e.target === $("sidebar-scrim")) setMobileMenu(false);
@@ -8288,9 +9251,74 @@ document.addEventListener("click", (e) => {
     render();
     return;
   }
+  if (btn.hasAttribute("data-toggle-lane")) {
+    const lane = btn.dataset.toggleLane;
+    if (store.collapsedRootLanes.has(lane)) store.collapsedRootLanes.delete(lane); else store.collapsedRootLanes.add(lane);
+    render();
+    return;
+  }
+  if (btn.hasAttribute("data-sort-task")) {
+    const key = btn.dataset.sortTask;
+    const state = btn.closest("th").getAttribute("aria-sort");
+    sortTaskTable(state === "descending" ? "" : key + (state ? " descending" : " ascending"), key);
+    return;
+  }
+  if (btn.hasAttribute("data-task-view")) {
+    const prevView = store.taskView;
+    const nextView = btn.dataset.taskView;
+    store.taskView = nextView;
+    const scopeProj = store.view === "project" ? store.project : null;
+    if (prevView !== "tree" && nextView === "tree") {
+      const treeRows = scopeProj
+        ? getFilteredTasks(scopeProj)
+        : getEffectiveProjects()
+            .filter((p) => !p.error && !store.collapsedGroups.has(p.path))
+            .flatMap((p) => getFilteredTasks(p.path));
+      const selected = nearestVisibleTreeKey(treeRows, store.treeSelection);
+      if (selected) {
+        store.treeSelection = selected;
+        store.treeFocus = selected;
+        store.treeReturn = selected;
+      } else if (store.treeFocus) {
+        const foc = nearestVisibleTreeKey(treeRows, store.treeFocus);
+        if (foc) store.treeFocus = foc;
+      }
+    }
+    render();
+    return;
+  }
+  if (btn.hasAttribute("data-swim-status")) {
+    store.swimNarrowStatus = btn.dataset.swimStatus;
+    render();
+    return;
+  }
   if (btn.hasAttribute("data-open-task")) {
     const [p, id, tab] = btn.dataset.openTask.split("::");
-    if (btn.dataset.treeKey) { store.treeSelection = btn.dataset.treeKey; store.treeFocus = btn.dataset.treeKey; store.treeReturn = btn.dataset.treeKey; }
+    const card = btn.closest?.(".task-item");
+    if (btn.dataset.treeKey) {
+      store.treeSelection = btn.dataset.treeKey;
+      store.treeFocus = btn.dataset.treeKey;
+      store.treeReturn = btn.dataset.treeKey;
+      store.swimRootReturn = null;
+      store.swimParentReturn = null;
+    } else if (btn.dataset.swimRoot) {
+      store.treeSelection = refKey(p, id);
+      store.swimRootReturn = btn.dataset.swimRoot;
+      store.treeReturn = null;
+      store.swimParentReturn = null;
+    } else if (btn.classList.contains("swim-parent-btn") && card?.dataset?.treeKey) {
+      store.treeSelection = refKey(p, id);
+      store.treeFocus = card.dataset.treeKey;
+      store.swimParentReturn = { cardKey: card.dataset.treeKey, openTask: btn.dataset.openTask };
+      store.treeReturn = null;
+      store.swimRootReturn = null;
+    } else if (card?.dataset?.treeKey) {
+      store.treeSelection = refKey(p, id);
+      store.treeFocus = card.dataset.treeKey;
+      store.treeReturn = card.dataset.treeKey;
+      store.swimRootReturn = null;
+      store.swimParentReturn = null;
+    }
     openInspector(p, id, tab || "work");
     return;
   }
@@ -8604,8 +9632,9 @@ document.addEventListener("change", (e) => {
     render();
     return;
   }
+  if (el.id === "task-sort") { sortTaskTable(el.value, "title"); return; }
   if (el.id === "sel-task-type") { store.taskType = el.value; render(); return; }
-  if (el.id === "sel-task-status") { store.taskStatus = el.value; render(); return; }
+  if (el.id === "sel-task-status") { store.taskStatus = el.value; store.swimNarrowStatus = ""; render(); return; }
   if (el.id === "sel-task-flow") { store.taskFlow = el.value; render(); return; }
   if (el.id === "sel-tl-period") { store.tlPeriod = el.value; store.tlSince = ""; store.tlUntil = ""; render(); return; }
   if (el.id === "inp-tl-since") { store.tlSince = el.value; render(); return; }
@@ -8746,15 +9775,72 @@ function showTreeHint(anchor, pinned) {
   }
   const el = treeHint.el;
   el.textContent = anchor.dataset.flowText;
+  el.style.maxHeight = "";
+  el.style.maxWidth = "";
+  el.style.overflowY = "";
+  delete el.dataset.swimHint;
+  el.scrollTop = 0;
   el.hidden = false;
   treeHint.pinned = pinned ? anchor : null;
-  const a = anchor.getBoundingClientRect();
-  const h = el.getBoundingClientRect();
   const HINT_GAP = 6, EDGE = 12;
-  const left = Math.max(EDGE, Math.min(a.left + a.width / 2 - 14, window.innerWidth - h.width - EDGE));
-  const below = a.bottom + HINT_GAP;
+  const swimCard = anchor.closest?.(".task-item");
+  if (!swimCard) {
+    const a = anchor.getBoundingClientRect();
+    const h = el.getBoundingClientRect();
+    const left = Math.max(EDGE, Math.min(a.left + a.width / 2 - 14, window.innerWidth - h.width - EDGE));
+    const below = a.bottom + HINT_GAP;
+    el.style.left = `${left}px`;
+    el.style.top = `${below + h.height > window.innerHeight - EDGE ? a.top - HINT_GAP - h.height : below}px`;
+    return;
+  }
+
+  el.dataset.swimHint = "1";
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const c = swimCard.getBoundingClientRect();
+  const titleEl = swimCard.querySelector(".task-open");
+  const t = titleEl ? titleEl.getBoundingClientRect() : c;
+  const h0 = el.getBoundingClientRect();
+  const belowAvail = Math.max(0, vh - EDGE - (c.bottom + HINT_GAP));
+  const aboveAvail = Math.max(0, (c.top - HINT_GAP) - EDGE);
+  const rightAvail = Math.max(0, vw - EDGE - (c.right + HINT_GAP));
+  const leftAvail = Math.max(0, (c.left - HINT_GAP) - EDGE);
+  const latAvailH = Math.max(0, vh - 2 * EDGE);
+  const MIN_LAT_W = 140;
+  const clampLeft = (w) => Math.max(EDGE, Math.min(c.left, vw - w - EDGE));
+
+  let left = 0, top = 0;
+  if (belowAvail >= h0.height) {
+    left = clampLeft(h0.width);
+    top = c.bottom + HINT_GAP;
+  } else if (aboveAvail >= h0.height) {
+    left = clampLeft(h0.width);
+    top = c.top - HINT_GAP - h0.height;
+  } else if (Math.max(rightAvail, leftAvail) >= Math.min(h0.width, MIN_LAT_W) && latAvailH > 0) {
+    const placeRight = rightAvail >= h0.width || (leftAvail < h0.width && rightAvail >= leftAvail);
+    const sideW = placeRight ? rightAvail : leftAvail;
+    el.style.maxWidth = `${Math.min(320, Math.floor(sideW))}px`;
+    el.style.maxHeight = `${Math.floor(latAvailH)}px`;
+    el.style.overflowY = "auto";
+    const h = el.getBoundingClientRect();
+    left = placeRight ? c.right + HINT_GAP : Math.max(EDGE, c.left - HINT_GAP - h.width);
+    top = Math.max(EDGE, Math.min(c.top, vh - EDGE - h.height));
+  } else {
+    const useCardVert = Math.max(belowAvail, aboveAvail) >= 32;
+    const ref = useCardVert ? c : t;
+    const rBelow = useCardVert ? belowAvail : Math.max(0, vh - EDGE - (t.bottom + HINT_GAP));
+    const rAbove = useCardVert ? aboveAvail : Math.max(0, (t.top - HINT_GAP) - EDGE);
+    const putBelow = rBelow >= rAbove;
+    const availH = Math.max(16, Math.floor(putBelow ? rBelow : rAbove));
+    el.style.maxHeight = `${availH}px`;
+    el.style.overflowY = "auto";
+    const h = el.getBoundingClientRect();
+    left = clampLeft(h.width);
+    top = putBelow
+      ? Math.min(vh - EDGE - h.height, ref.bottom + HINT_GAP)
+      : Math.max(EDGE, ref.top - HINT_GAP - h.height);
+  }
   el.style.left = `${left}px`;
-  el.style.top = `${below + h.height > window.innerHeight - EDGE ? a.top - HINT_GAP - h.height : below}px`;
+  el.style.top = `${top}px`;
 }
 
 function hideTreeHint() {
@@ -8774,25 +9860,101 @@ function scrollTabIntoView(bar, el) {
 }
 function syncTabBars() {
   for (const bar of document.querySelectorAll(".tab-bar")) {
-    const active = bar.querySelector(".tab-btn.active");
+    const active = bar.querySelector(".tab-btn.active, .swim-narrow-btn.active");
     if (active) scrollTabIntoView(bar, active);
     else markTabBarEdges(bar);
   }
 }
 document.addEventListener("focusin", (e) => {
-  const el = e.target.closest(".tab-bar .tab-btn");
+  const el = e.target.closest(".tab-bar .tab-btn, .tab-bar .swim-narrow-btn");
   if (el) scrollTabIntoView(el.closest(".tab-bar"), el);
 }, true);
-window.addEventListener("resize", syncTabBars);
+function focusTaskSort(panel, field) {
+  const target = panel.classList.contains("compact") ? "#task-sort" : `[data-sort-task="${field}"]`;
+  panel.querySelector(target).focus();
+}
+
+function syncTableSize() {
+  if (store.taskView !== "table") return;
+  const panel = document.querySelector(".task-table-panel");
+  if (!panel) return;
+  const compact = panel.getBoundingClientRect().width < (store.view === "project" ? 768 : 900);
+  if (panel.classList.contains("compact") === compact) return;
+  const sorting = document.activeElement.matches("#task-sort, [data-sort-task]");
+  panel.classList.toggle("compact", compact);
+  if (sorting) focusTaskSort(panel, panel.querySelector("[aria-sort] button")?.dataset.sortTask || "title");
+}
+
+function sortTaskTable(sort, field) {
+  const path = store.view === "project" ? store.project : null;
+  store.taskSorts.set(path, sort);
+  renderWebMain();
+  const panel = document.querySelector(".task-table-panel");
+  focusTaskSort(panel, field);
+  toast("Loaded tasks · " + $("task-sort").selectedOptions[0].textContent);
+}
+
+function syncSwimViewport() {
+  syncTabBars();
+  syncTableSize();
+  if (store.mode !== "web" || store.taskView === "tree") return;
+  const isTasksView = store.view === "tasks" || (store.view === "project" && store.projectTab === "tasks");
+  if (!isTasksView) return;
+  hideTreeHint();
+  const scopeProj = store.view === "project" ? store.project : null;
+  const board = document.querySelector(".swim-panel");
+  if (board && store.swimNarrowStatus && !isSwimNarrow(scopeProj)) {
+    store.swimNarrowStatus = "";
+    if (board.contains(document.activeElement)) render();
+    else board.outerHTML = renderTaskBoard(scopeProj);
+  }
+  const active = document.activeElement;
+  if (active.closest(".task-item")) revealSwimFocus(active);
+}
+window.addEventListener("resize", syncSwimViewport);
+swimPhoneMedia.addEventListener("change", () => {
+  // Only inline tags change between buttons and labels at phone widths.
+  for (const tags of document.querySelectorAll(".task-item .task-tags")) {
+    const [project, id] = tags.closest(".task-item").dataset.treeKey.split("::");
+    tags.outerHTML = taskTagsHTML(findTask(project, id), "tree");
+  }
+});
 function markTabBarEdges(bar) {
   bar.classList.toggle("more-left", bar.scrollLeft > 1);
   bar.classList.toggle("more-right", bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1);
 }
 document.addEventListener("scroll", (e) => { if (e.target.classList?.contains("tab-bar")) markTabBarEdges(e.target); }, true);
 
+function syncTaskRoving(activeBtn) {
+  const board = activeBtn?.closest?.(".swim-board, .task-table");
+  if (!board) return;
+  for (const c of board.querySelectorAll(".task-open")) c.tabIndex = c === activeBtn ? 0 : -1;
+  for (const p of board.querySelectorAll(".swim-parent-btn")) p.tabIndex = -1;
+  const ownParent = activeBtn.closest(".task-item")?.querySelector(".swim-parent-btn");
+  if (ownParent) ownParent.tabIndex = 0;
+  if (activeBtn.dataset.treeKey) store.treeFocus = activeBtn.dataset.treeKey;
+}
+
+function focusSwimFallback() {
+  if (store.taskView === "table" || store.taskView === "kanban") {
+    document.querySelector("[data-task-view].active")?.focus();
+    return;
+  }
+  const target = [
+    ...document.querySelectorAll("#web-main [data-swim-root], #web-main [data-toggle-lane], #web-main [data-toggle-group], #web-main .swim-narrow-btn.active, #web-main [data-task-view].active, #inp-task-q"),
+  ].find((el) => el.offsetParent !== null);
+  if (target) target.focus();
+}
+
 function focusTreeRow(key) {
-  const row = [...document.querySelectorAll(".tree-row")].find((r) => r.dataset.treeKey === key);
-  if (row) row.focus();
+  const items = [...document.querySelectorAll(".tree-row, .task-open")].filter((el) => el.offsetParent !== null);
+  const row = items.find((r) => r.dataset.treeKey === key) || items.find((r) => r.dataset.treeKey === store.treeFocus) || items.find((r) => r.tabIndex === 0) || items[0];
+  if (row) {
+    if (row.classList.contains("task-open")) syncTaskRoving(row);
+    row.focus();
+    return true;
+  }
+  return false;
 }
 
 // A text query opens every matching branch; a toggle made under the query overrides that until the query changes.
@@ -8813,16 +9975,174 @@ document.addEventListener("mouseover", (e) => {
 document.addEventListener("mouseout", (e) => {
   if (e.target.closest?.(".tree-flow") && !treeHint.pinned) hideTreeHint();
 });
+let pointerDown = false;
+window.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+window.addEventListener("pointerup", () => { pointerDown = false; }, true);
+window.addEventListener("pointercancel", () => { pointerDown = false; }, true);
+window.addEventListener("blur", () => { pointerDown = false; });
+window.addEventListener("keydown", () => { pointerDown = false; }, true);
+
+function revealSwimFocus(el) {
+  if (pointerDown || store.mode !== "web" || store.inspector || store.modal) return;
+  if (!el || el.nodeType !== 1) return;
+  const panel = el.closest(".swim-panel, .task-table-panel");
+  if (!panel || el.closest(".swim-narrow-bar, .swim-col-heads")) return;
+  const scroll = panel.querySelector(".swim-scroll");
+  const main = $("web-main");
+  const narrowBar = panel.querySelector(".swim-narrow-bar");
+  const colHeads = panel.querySelector(".swim-col-heads, .task-table thead");
+  const topBar = [narrowBar, colHeads].find((b) => b && getComputedStyle(b).display !== "none" && getComputedStyle(b).position === "sticky");
+  const topBarH = topBar ? topBar.getBoundingClientRect().height : 0;
+  const inLaneHead = Boolean(el.closest(".swim-lane-head"));
+  const laneHead = inLaneHead ? null : el.closest(".swim-lane")?.querySelector(".swim-lane-head");
+  const laneHeadH = laneHead && getComputedStyle(laneHead).position === "sticky" ? laneHead.getBoundingClientRect().height : 0;
+  const topPad = inLaneHead ? 4 : 8;
+  const PAD = 8;
+  const card = el.closest(".task-item");
+
+  const axisDelta = (rawStart, rawEnd, padStart, padEnd, cardStart, cardEnd, elStart, elEnd) => {
+    const avail = Math.max(0, rawEnd - rawStart);
+    const useCard = cardStart != null && (cardEnd - cardStart) <= avail + 0.5;
+    const start = useCard ? cardStart : elStart;
+    const end = useCard ? cardEnd : elEnd;
+    const spare = Math.max(0, avail - (end - start));
+    const totalPad = padStart + padEnd;
+    const scale = totalPad > 0 && spare < totalPad ? spare / totalPad : 1;
+    const safeStart = rawStart + padStart * scale;
+    const safeEnd = rawEnd - padEnd * scale;
+    if (start < safeStart) return -(safeStart - start);
+    if (end > safeEnd) return Math.max(0, Math.min(end - safeEnd, start - safeStart));
+    return 0;
+  };
+
+  const adjustVert = (port, stickyTop) => {
+    if (!port) return;
+    const pr = port.getBoundingClientRect();
+    const innerTop = pr.top + port.clientTop;
+    const innerBottom = innerTop + port.clientHeight;
+    const portPadTop = stickyTop > 0 ? (parseFloat(getComputedStyle(port).paddingTop) || 0) : 0;
+    const cr = card ? card.getBoundingClientRect() : null;
+    const er = el.getBoundingClientRect();
+    const dy = axisDelta(
+      innerTop + portPadTop + stickyTop,
+      innerBottom,
+      topPad,
+      PAD,
+      cr?.top,
+      cr?.bottom,
+      er.top,
+      er.bottom
+    );
+    if (dy) port.scrollTop += dy;
+  };
+
+  const scrollStyle = scroll ? getComputedStyle(scroll) : null;
+  const scrollIsPort = Boolean(scrollStyle && scrollStyle.overflowY !== "visible" && scrollStyle.overflowY !== "clip");
+  if (scrollIsPort) {
+    adjustVert(scroll, topBarH + laneHeadH);
+    if (!el.closest(".swim-lane-head, .tree-group-error") && scroll.scrollWidth > scroll.clientWidth + 1) {
+      const sr = scroll.getBoundingClientRect();
+      const innerLeft = sr.left + scroll.clientLeft;
+      const innerRight = innerLeft + scroll.clientWidth;
+      const cr = card ? card.getBoundingClientRect() : null;
+      const er = el.getBoundingClientRect();
+      const dx = axisDelta(innerLeft, innerRight, PAD, PAD, cr?.left, cr?.right, er.left, er.right);
+      if (dx) scroll.scrollLeft += dx;
+    }
+    adjustVert(main, 0);
+    if (topBar && main && main.scrollTop > 0) {
+      const mr = main.getBoundingClientRect();
+      const mainTop = mr.top + main.clientTop;
+      const mainBot = mainTop + main.clientHeight;
+      const clip = mainTop - topBar.getBoundingClientRect().top;
+      if (clip > 0.5) {
+        const cr = card ? card.getBoundingClientRect() : null;
+        const er = el.getBoundingClientRect();
+        const avail = Math.max(0, mainBot - mainTop);
+        const useCard = cr != null && (cr.bottom - cr.top) <= avail + 0.5;
+        const start = useCard ? cr.top : er.top;
+        const end = useCard ? cr.bottom : er.bottom;
+        const spare = Math.max(0, avail - (end - start));
+        const totalPad = topPad + PAD;
+        const scale = totalPad > 0 && spare < totalPad ? spare / totalPad : 1;
+        const safeEnd = mainBot - PAD * scale;
+        const shift = Math.ceil(clip);
+        if (end + shift <= safeEnd + 0.5) main.scrollTop -= shift;
+      }
+    }
+  } else {
+    adjustVert(main, topBarH + laneHeadH);
+  }
+}
+
 document.addEventListener("focusin", (e) => {
-  const row = e.target.closest?.(".tree-row");
+  if (e.target.closest?.(".swim-panel")) revealSwimFocus(e.target);
+  const parentBtn = e.target.closest?.(".swim-parent-btn");
+  if (parentBtn && parentBtn === e.target) {
+    const ownOpen = parentBtn.closest(".task-item")?.querySelector(".task-open");
+    if (ownOpen) syncTaskRoving(ownOpen);
+    return;
+  }
+  const row = e.target.closest?.(".tree-row, .task-open");
   if (!row || row !== e.target) return;
   store.treeFocus = row.dataset.treeKey;
-  if (row.matches(":focus-visible")) showTreeHint(row.querySelector(".tree-flow"), false);
+  if (row.classList.contains("task-open")) syncTaskRoving(row);
+  if (row.matches(":focus-visible")) {
+    const flowEl = (row.closest(".task-item") || row).querySelector(".tree-flow");
+    if (flowEl) showTreeHint(flowEl, false);
+  }
 });
 document.addEventListener("focusout", (e) => {
-  if (e.target.classList?.contains("tree-row") && !treeHint.pinned) hideTreeHint();
+  if ((e.target.classList?.contains("tree-row") || e.target.classList?.contains("task-open")) && !treeHint.pinned) hideTreeHint();
 });
-document.addEventListener("scroll", hideTreeHint, true);
+document.addEventListener("scroll", (e) => { if (e.target !== treeHint.el) hideTreeHint(); }, true);
+
+function handleTaskOpenKey(e) {
+  const card = e.target;
+  const board = card.closest(".swim-board, .task-table");
+  if (!board) return false;
+  const cards = [...board.querySelectorAll(".task-open")].filter((c) => c.offsetParent !== null);
+  const idx = cards.indexOf(card);
+  if (idx < 0) return false;
+  const key = card.dataset.treeKey;
+  const move = (to) => {
+    if (!to) return;
+    syncTaskRoving(to);
+    to.focus();
+  };
+  const table = board.matches("table");
+  const stacked = table || board.closest(".swim-panel").clientWidth <= 540;
+  if (e.key === "Home") move(cards[0]);
+  else if (e.key === "End") move(cards[cards.length - 1]);
+  else if (e.key === "ArrowDown" || e.key === "j" || e.key === "ArrowUp" || e.key === "k") {
+    const dir = (e.key === "ArrowDown" || e.key === "j") ? 1 : -1;
+    const pool = stacked ? cards : cards.filter((c) => c.dataset.swimCol === card.dataset.swimCol);
+    const pos = pool.indexOf(card);
+    move(pool[pos + dir]);
+  } else if (!table && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+    const dir = e.key === "ArrowRight" ? 1 : -1;
+    const statuses = swimStatuses();
+    const curCol = statuses.indexOf(card.dataset.swimCol);
+    const laneCards = cards.filter((c) => c.dataset.swimLane === card.dataset.swimLane);
+    let target = null;
+    for (let c = curCol + dir; c >= 0 && c < statuses.length; c += dir) {
+      target = laneCards.find((el) => el.dataset.swimCol === statuses[c]);
+      if (target) break;
+    }
+    move(target);
+  } else if (e.key === "Enter") card.click();
+  else if (e.key === " ") {
+    store.treeSelection = key;
+    store.treeFocus = key;
+    render();
+    const cur = document.querySelector(`.task-open[data-tree-key="${CSS.escape(key)}"]`);
+    const flowEl = cur?.closest(".task-item")?.querySelector(".tree-flow");
+    if (flowEl) showTreeHint(flowEl, false);
+  }
+  else return false;
+  e.preventDefault();
+  return true;
+}
 
 function handleTreeRowKey(e) {
   const row = e.target;
@@ -8851,6 +10171,7 @@ function handleTreeRowKey(e) {
 document.addEventListener("keyup", (e) => {
   // Space toggles the value of the focused terminal filter; it must not also press the filter cell
   if (e.key === " " && store.mode === "tui" && store.modal?.kind === "search" && store.modal.facet && e.target.hasAttribute?.("data-search-filter")) e.preventDefault();
+  if (e.key === " " && e.target.classList?.contains("task-open")) e.preventDefault();
 });
 
 document.addEventListener("keydown", (e) => {
@@ -8878,7 +10199,13 @@ document.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Escape" && treeHint.el && !treeHint.el.hidden) { e.preventDefault(); hideTreeHint(); return; }
+  if ((e.key === "PageDown" || e.key === "PageUp") && treeHint.el?.dataset.swimHint && !treeHint.el.hidden && treeHint.el.scrollHeight > treeHint.el.clientHeight) {
+    e.preventDefault();
+    treeHint.el.scrollTop += (e.key === "PageDown" ? 1 : -1) * Math.max(24, treeHint.el.clientHeight - 16);
+    return;
+  }
   if (e.target.classList?.contains("tree-row") && !e.metaKey && !e.ctrlKey && !e.altKey && handleTreeRowKey(e)) return;
+  if (e.target.classList?.contains("task-open") && !e.metaKey && !e.ctrlKey && !e.altKey && handleTaskOpenKey(e)) return;
 
   // Enter submits inline note / log composers
   if (e.key === "Enter" && !e.shiftKey && e.target.id === "inp-note-text" && store.inspector) {
@@ -9064,9 +10391,16 @@ document.addEventListener("keydown", (e) => {
   if (store.mode === "tui" && !store.modal) {
     if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); moveTuiCursor(1); return; }
     if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); moveTuiCursor(-1); return; }
-    const flowTab = store.inspector?.tab === "flow";
-    if (e.key === "g" || (flowTab && e.key === "Home")) { e.preventDefault(); store.tuiCursor = 0; renderTUI(); return; }
-    if (e.key === "G" || (flowTab && e.key === "End")) { e.preventDefault(); const rows = store._tuiRows || []; store.tuiCursor = Math.max(0, rows.length - 1); renderTUI(); return; }
+    const entries = store.inspector?.tab === "files" || store.inspector?.tab === "log";
+    const listTab = entries || store.inspector?.tab === "flow" || (!store.inspector && tuiView() === "files");
+    if (entries && (e.key === "PageDown" || e.key === "PageUp")) {
+      e.preventDefault();
+      const pane = $("tui-window").querySelector(".tui-body");
+      pane.scrollTop += (e.key === "PageDown" ? 1 : -1) * TUI_PAGE_LINES * parseFloat(getComputedStyle(pane).lineHeight);
+      return;
+    }
+    if (e.key === "g" || (listTab && e.key === "Home")) { e.preventDefault(); store.tuiCursor = 0; renderTUI(); return; }
+    if (e.key === "G" || (listTab && e.key === "End")) { e.preventDefault(); const rows = store._tuiRows || []; store.tuiCursor = Math.max(0, rows.length - 1); renderTUI(); return; }
     if (!store.inspector) {
       const row = (store._tuiRows || [])[store.tuiCursor];
       if (row && (row.kind === "task" || row.kind === "flow")) {
