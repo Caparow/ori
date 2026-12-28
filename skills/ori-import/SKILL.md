@@ -12,10 +12,11 @@ description: Import text ledgers into Ori or restore native backups.
 
 ```jsonl
 {"version":1}
-{"record":"entry","id":"a","type":"task","title":"T7: Bound retries","status":"planned","author":{"kind":"owner"}}
+{"record":"entry","id":"a","type":"task","title":"Feature: Bound retries","status":"planned","author":{"kind":"owner"}}
+{"record":"note","owner":"a","text":"Imported from T7","recorded_at":"2026-12-16T10:00:00Z","author":{"kind":"agent","agent":"sam","session":"s3"}}
 ```
 
-3. Preserve order, hierarchy, descriptions, requirements and tags. Assign unique local IDs, parents first. Roots omit `parent`. Ori renumbers entries. Prefix titles with old IDs. Note “Imported from T7”.
+3. Preserve order, hierarchy, descriptions, requirements and tags. Assign unique local IDs, parents first. Roots omit `parent`. Ori renumbers entries. Prefix root and child titles once with the kind of work. Preserve attribution. Record legacy IDs only in separate notes.
 4. Map `task`, `milestone`, `pull_request`, `sub_task`, `decision`, `defect` or `backlog_item` to `planned`, `in-progress`, `blocked`, `paused` or `closed`. Preserve ordered `decision.options` (`[]` for written replies). Closed decisions require `decision.answer` with text or one-based `value`, author, recorded_at and optional reason. Set `finding.kind` to defect or, for backlog items, `proposal` or `improvement`. Group orphan findings under one task.
 5. Preserve authors (`{"kind":"owner"}` or `{"kind":"agent","agent":"sam","session":"s3"}`) and RFC3339 timestamps. Note and count inferred authors (owner) or dates (nearest evidence). Supplied history needs nonempty chronological transitions, distinct adjacent statuses, current last. Match answer timestamp, author and any supplied reason. Logs require top-level tasks.
 6. Preserve budgets, flows and passes. Archives require closed task roots, finished passes, closed flows and disposition cancelled, superseded or completed (all descendants closed).

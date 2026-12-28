@@ -12,9 +12,11 @@ description: Track and resume project work with Ori MCP.
 3. **Restore.** On start, resume or compaction read `recap {"task":"APP-T-1","descendants":true}` first, or project alone. Preserve supplied instructions, evidence and approvals at intake and before handoff. Recap omits imports and most agent events. Read `task_show` including ordered requirements, `task_history`, `task_decisions`, `task_links`, `flow_status`, `artifact_list` and root `timeline {"event":["note","log"]}`. Check files against checkpoint.
 4. **Find.** Check `project_status`, `task_list {"view":"all","words":"retries","tag":["client"],"tree_context":true}` and `search_query {"text":"timeout"}`. `words` matches all ID/title words, `text` includes notes. Returned `context:true` marks ancestors only. `parent` selects direct children, `task` the subtree. Check `partial`, `unavailable_count` and `unavailable`. Follow non-null `next_cursor` as `cursor` with unchanged filters even after empty pages. Restart stale queries. Join truncated `task_read` continuations through `eof` before parsing. Follow `search_read` with project and hit through null `next_offset`.
 5. **Select.** Reuse matches. One bounded result needs one item unless children need separate assignment or verification. Example via `parent` under `task` APP-T-1
-   - Release `milestone` APP-M-2 contains `sub_task` APP-S-3 (timeout tests) and `pull_request` APP-P-4 (patch with `pr_url`).
+   - Release `milestone` APP-M-2 contains `sub_task` APP-S-3 (`Research: Timeout retries`) and `pull_request` APP-P-4 (patch with `pr_url`).
    - Under affected work add `defect` (failure), `backlog_item` (proposal) or `decision` (owner choice).
-   - `task_add {"type":"task","title":"Bound retries","tags":["client"],"acceptance":"Three attempts on timeout"}`. Keep returned IDs. Reuse `task_tags` across branches. Filter `{"tag":["client","retry"]}` requiring both. Replace `tags` (`[]` clears) or use disjoint `add_tags` and `remove_tags`.
+   - Title every new task, including each child, `<what>: <description>` or `<what>: <qualifier> - <description>`. Name the work first. Omit ` - ` without a qualifier such as type or component. Set `type` and each child's `parent` separately. Keep task IDs, hierarchy numbering and status labels out of titles.
+   - Examples include `Bug: Sync - Duplicate rows`, `Feature: CSV export`, `Defect: Cache - Stale entry`, `Plan: Storage migration`, `Design: API - Pagination`, `Refactor: Parser - Split lexer`, `Review: Retry limits`, `Research: Timeout retries`.
+   - `task_add {"type":"task","title":"Feature: Client - Bound retries","tags":["client"],"acceptance":"Three attempts on timeout"}`. Keep returned IDs. Reuse `task_tags` across branches. Filter `{"tag":["client","retry"]}` requiring both. Replace `tags` (`[]` clears) or use disjoint `add_tags` and `remove_tags`.
 6. **Claim.** Check assignment and activity. Resolve uncertainty. Yield to other active assignees. Supply current `if_revision` where supported. `task_update {"task":"APP-T-1","assignee":"sam","status":"in-progress","if_revision":7}`. Verify via `task_show`. Reuse `request_key` only for identical retries. On conflict/interruption refresh assignment, state and revision. Reconcile changes before retrying with fresh keys.
 7. **Work.** Execute simple work directly. Otherwise choose only requested cases. Record results via `task_note`. Use `task_log` only on top-level tasks, citing child IDs and pinned evidence. Route unresolved owner choices through `ori-decisions`. Mark dependent work `blocked` with reason and decision ID. Continue independent work.
 8. **Handoff.** Checkpoint interruptions, preserving pending waits and pass keys. Set suspended tasks `paused` with reason and `next`. Pause a running flow only when suspending it. Hand off project, IDs, assignment, state, revision, evidence, blockers and next step.
@@ -22,9 +24,18 @@ description: Track and resume project work with Ori MCP.
 
 ## Research
 
-1. Nest hypotheses under research via `task_add {"type":"sub_task","parent":"APP-S-3","title":"Does reconnect reset retries?"}`.
-2. Add sibling “Does delay reset retries?”. Record tests. If interrupted, `task_update {"status":"paused","reason":"Fixture offline","next":"Disable reconnect and repeat"}`. Resume from saved evidence.
-3. Resume tests. Four attempts with reconnect versus three without support reconnect. Three attempts at 1s and 5s without reconnect refute delay alone. Complete both tests. Report limits. No production edits.
+1. Under `Research: Timeout retries` use `task_add {"type":"sub_task","parent":"APP-S-3","title":"Research: Hypothesis - Reconnect changes retry count"}`. Set `parent` on both `sub_task` children to the returned ID (`APP-S-8` here).
+2. Record tests. If interrupted, `task_update {"status":"paused","reason":"Fixture offline","next":"Disable reconnect and repeat"}`. Resume from evidence. Resolve children first, then test the parent claim independently.
+3. Use `task_update` with `status:"closed"` and an evidence-based `reason`. Set `disposition:"completed"` for verified hypotheses and `disposition:"rejected"` for refuted ones. Keep uncertain hypotheses open. Report limits. No production edits.
+4. Check `parent`, `status` and `disposition` via `task_list {"task":"APP-S-8","view":"all"}`. Conceptual tree with display labels
+
+```text
+[Closed] Research: Hypothesis - Reconnect changes retry count
+├─ [Rejected] Research: Hypothesis - Delay alone adds an attempt
+└─ [Closed] Research: Hypothesis - Immediate reconnect adds an attempt
+```
+
+Delay alone yielded three attempts at both 1 s and 5 s. Immediate reconnect yielded four versus three without reconnect. A separate trial at 1 s verified the parent claim with four attempts after reconnect versus three without.
 
 ## Design
 
@@ -47,7 +58,7 @@ description: Track and resume project work with Ori MCP.
 ## Review
 
 1. Pin revision and scope. Test requirements and inspect diff without editing code.
-2. File `task_add {"type":"defect","parent":"APP-P-4","title":"Fourth attempt","severity":"high","blocking":true,"finding_status":"Open","evidence":"Expected 3, observed 4","artifact":"trace","artifact_owner":"APP-S-3","artifact_revision":2}`. Set `affected` for another target. Separate nonblocking proposals.
+2. File `task_add {"type":"defect","parent":"APP-P-4","title":"Defect: Client - Fourth attempt on timeout","severity":"high","blocking":true,"finding_status":"Open","evidence":"Expected 3, observed 4","artifact":"trace","artifact_owner":"APP-S-3","artifact_revision":2}`. Set `affected` for another target. Separate nonblocking proposals.
 3. Record `task_update {"lens":"correctness","revision_reviewed":"a31bc74","verdict":"fail"}` on non-decision work. Use `fail` for violated requirements, `changes_requested` for required revisions, `blocked` for unavailable checks, `pass` for verified acceptance.
 4. Return findings. Recheck corrections at new revision before `task_update {"status":"closed","finding_status":"Closed","disposition":"completed"}`. Update reviewed task’s `revision_reviewed` and `verdict`. Root logs leave both unchanged. Report blockers.
 
