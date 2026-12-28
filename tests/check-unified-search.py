@@ -2,34 +2,30 @@
 from contextlib import ExitStack, closing
 from pathlib import Path
 import json
-import os
+from hashlib import sha256
 import shutil
 import sqlite3
 import sys
 import tempfile
-import time
 
+from support.registration import pause_rename, wait_until
+from support.paging import Pages
+from support.search import until
 from support.daemon import start_daemon as start
-from support.harness import Mcp, invoke
-
-
-def until(probe, accepts):
-    deadline = time.monotonic() + 30
-    while True:
-        result = probe()
-        if accepts(result):
-            return result
-        if time.monotonic() >= deadline:
-            raise AssertionError(result)
-        time.sleep(.075)
+from support.harness import Mcp, mcp_content, invoke
 
 
 def check(binary, root):
     first, second = root / "first", root / "second"
     first.mkdir()
     second.mkdir()
+    line_marker = "LineCounterMarker"
+    report_text = "Heading\n続き\n" + (line_marker + " " + line_marker + "\n") * 4
+    spool = sha256(report_text.encode()).hexdigest() + ".txt"
+    arm, entered, release, env = pause_rename(root, spool, source=Path(__file__).parent / "support/pause-search.c")
     with ExitStack() as stack:
-        cli = start(stack, binary, root / "home", os.environ, "--search-vectors", "usearch")
+        cli = start(stack, binary, root / "home", env, "--search-vectors", "usearch")
+        stack.callback(release.touch)
         mcp = Mcp(cli)
         for project in (first, second):
             invoke(cli, project, "project","add", "--key", "SYNC")
@@ -86,6 +82,7 @@ def check(binary, root):
         for scope in ({"all":True},{"project":str(first),"task":task_id}):
             hits = until(lambda:notes(scope),lambda rows:any(h["source_kind"]=="entry" for h in rows))
             hit, = [h for h in hits if h["source_kind"]=="entry"]
+            assert hit["ancestors"] == [] and hit["ancestors_omitted"] == 0
             assert hit["source_label"] == "Note" and hit["snippet"] == phrase, hit
             assert hit["project"] == str(first) and hit["task_id"] == task_id
         read_args = {"hit":hit["hit"]}
@@ -94,7 +91,7 @@ def check(binary, root):
         assert slice_["text"].startswith("Grüße δ")
         mcp.call("task_note",first,task=task_id,author={"kind":"owner"},text="Next gate")
         stale = mcp.send("tools/call", {"name":"search_read", "arguments":{"project":str(first), **read_args}})
-        assert stale.get("isError") and "conflict" in stale["content"][0]["text"], stale
+        assert stale.get("isError") and mcp_content(stale)["code"] == "conflict", stale
         assert not notes({"project":str(second)})
 
         def workspace():
@@ -106,6 +103,9 @@ def check(binary, root):
         assert {r["source_kind"] for r in result["items"]} == {"decision", "log", "file"}
         assert {r["source_label"] for r in result["items"]} == {"Answer","Log","File"}, result["items"]
         file = next(r for r in result["items"] if r["source_kind"] == "file")
+        decision_hit = next(r for r in result["items"] if r["source_kind"] == "decision")
+        assert decision_hit["ancestors"] == [{"id":task_id, "title":"Transfers"}]
+        assert "ancestors" not in file and "ancestors_omitted" not in file
         assert file["line"] == 83 and file["task_id"] == task_id and file["project"] == str(second)
         assert file["task_title"] == "Transfers" and file["task_status"] == "planned", file
         assert file["flow_state"] is None and file["wait_key"] is None, file
@@ -116,9 +116,11 @@ def check(binary, root):
                    and hit["task_title"] is None and hit["task_status"] is None for hit in project_hits), project_hits
         assert report.read_bytes()[file["start_byte"]:file["end_byte"]] == b"ECONNRESET"
         assert json.loads(invoke(cli, first, "search", "query","ECONNRESET","--json", "--verbose", "--mode", "exact"))["items"][0]["source_kind"] == "decision"
-        curs = search(text="ECONNRESET", mode="exact", all=True, limit=1)
+        curs = until(lambda: search(text="ECONNRESET", mode="exact", all=True, limit=1), lambda r: not r["partial"])
         seen = []
+        pages_seen = Pages(len(result["items"]))
         while True:
+            pages_seen.accept(curs["items"], curs["next_cursor"])
             seen.extend(r["source_id"] for r in curs["items"])
             if not curs["next_cursor"]:
                 break
@@ -130,18 +132,20 @@ def check(binary, root):
         report.write_bytes(stem + b" mixedMARK\nNEXT end")
         def page(text, mode):
             return search(text=text,mode=mode,project=str(second),task=task_id)
-        literal = until(lambda:page("edMARK\nNEXT","exact"),lambda r:len(r["items"])==1)
-        regex = page(r"edMARK\s+NEXT","regex")
+        literal = until(lambda:page("edMARK\nNEXT","exact"),lambda r:len(r["items"])==1 and not r["partial"])
+        regex = until(lambda: page(r"edMARK\s+NEXT", "regex"), lambda r: r["items"] and not r["partial"])
         assert regex["items"][0]["start_byte"] == literal["items"][0]["start_byte"] > 1_000_000
         assert literal["items"][0]["source_id"] == file["source_id"]
-        line_marker = "LineCounterMarker"
-        report.write_text("Heading\n続き\n" + (line_marker + " " + line_marker + "\n") * 4)
+        report.write_text(report_text)
         def line_page(mode, **args):
             return search(text=line_marker, mode=mode, project=str(second), limit=3, **args)
         for mode in ("exact", "regex"):
-            batch = until(lambda: line_page(mode), lambda r: len(r["items"]) == 3)
+            # Indexing still in progress would make the cursors of this walk stale.
+            batch = until(lambda: line_page(mode), lambda r: len(r["items"]) == 3 and not r["partial"])
+            pages_seen = Pages(8)
             lines = []
             while True:
+                pages_seen.accept(batch["items"], batch["next_cursor"])
                 for hit in batch["items"]:
                     highlight, = hit["highlights"]
                     snippet = hit["snippet"].encode()
@@ -185,8 +189,11 @@ def check(binary, root):
         ready = until(lambda: line_page("semantic"), lambda r: not r["partial"])
         pages["semantic"] = ready["next_cursor"]
         before = clocks()
-        mcp.call("task_note",first,task=task_id,author={"kind":"owner"},text="Unrelated project edit")
-        time.sleep(10)
+        edit = "Unrelated project edit"
+        mcp.call("task_note", first, task=task_id, author={"kind":"owner"}, text=edit)
+        until(lambda: search(text=edit, mode="exact", project=str(first)),
+              lambda r: r["items"] and not r["partial"])
+        until(lambda: search(text=edit, mode="semantic", project=str(first)), lambda r: not r["partial"])
         assert before == clocks(), (before,clocks())
         for mode, cursor in pages.items():
             assert cursor and line_page(mode, cursor=cursor)["items"]
@@ -194,20 +201,17 @@ def check(binary, root):
         def stale(mode):
             response=mcp.send("tools/call",{"name":"search_query","arguments":{
                 "project":str(second),"text":line_marker,"mode":mode,"limit":3,"cursor":pages[mode],"verbose":True}})
-            assert response.get("isError") and "cursor" in response["content"][0]["text"],response
+            assert response.get("isError") and mcp_content(response)["code"] == "cursor_stale",response
         # Rebuild a single passage from unchanged text using the live embedding worker.
         with closing(sqlite3.connect(root/"home/search/corpus.db")) as db:
             source_id = file["source_id"]
-            for _ in range(5):
-                with db:
-                    db.execute("DELETE FROM embeddings WHERE source_id=?", (source_id,))
-                    db.execute("INSERT OR IGNORE INTO semantic_jobs(source_id) VALUES(?)", (source_id,))
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT 1 FROM semantic_jobs WHERE source_id=?", (source_id,)).fetchone():
-                    break
-                db.rollback()
-            else:
-                raise AssertionError("Could not pause the embedding worker on its queued passage")
+            arm.touch()
+            with db:
+                db.execute("DELETE FROM embeddings WHERE source_id=?", (source_id,))
+                db.execute("INSERT INTO semantic_jobs(source_id) VALUES(?)", (source_id,))
+            wait_until(entered.exists, "embedding worker did not read the queued passage")
+            assert db.execute("SELECT 1 FROM semantic_jobs WHERE source_id=?", (source_id,)).fetchone()
+            assert not db.execute("SELECT 1 FROM embeddings WHERE source_id=?", (source_id,)).fetchone()
             partial = line_page("semantic")
             assert partial["partial"], partial
             pages["semantic"] = partial["next_cursor"]
@@ -215,14 +219,17 @@ def check(binary, root):
             for mode in lexical:
                 continued = line_page(mode, cursor=pages[mode])
                 assert continued["items"] and not continued["partial"], continued
-            db.commit()
-        until(clocks,lambda version:version[1] > before[1])
+            release.touch()
+            until(clocks,lambda version:version[1] > before[1])
+            assert not db.execute("SELECT 1 FROM semantic_jobs WHERE source_id=?", (source_id,)).fetchone()
+            assert db.execute("SELECT 1 FROM embeddings WHERE source_id=?", (source_id,)).fetchone()
         assert clocks()[0] == before[0]
         stale("semantic")
         for mode in lexical:
             assert line_page(mode, cursor=pages[mode])["items"]
         report.write_text("Changed source\n")
-        until(lambda: page("Changed source","exact"),lambda r:len(r["items"])==1)
+        until(lambda: page("Changed source","exact"),lambda r:len(r["items"])==1 and not r["partial"])
+        until(lambda: line_page("words"), lambda r: r["lexical_matches"] == 4 and not r["partial"])
         assert line_page("words")["lexical_matches"] == 4
         for mode in lexical:
             stale(mode)

@@ -1,3 +1,4 @@
+pub use crate::records::TaskRef;
 use anyhow::Result;
 use std::fs::File;
 
@@ -13,8 +14,11 @@ impl std::fmt::Display for StaleSource {
 impl std::error::Error for StaleSource {}
 
 pub struct TaskSummary {
+    pub ancestors: Vec<TaskRef>,
+    pub ancestors_omitted: usize,
     pub flow_state: Option<String>,
     pub wait_key: Option<String>,
+    pub disposition: Option<String>,
     pub id: String,
     pub title: String,
     pub revision: String,
@@ -117,6 +121,7 @@ pub struct Entry {
     pub tags: Vec<String>,
     pub title: String,
     pub status: String,
+    pub disposition: Option<String>,
     pub parent: i64,
     pub kind: String,
     pub label: String,
@@ -149,6 +154,12 @@ pub struct Source {
     pub artifact: Option<String>,
     pub storage: Option<&'static str>,
     pub recorded_at: Option<i64>,
+}
+
+impl Source {
+    pub(crate) fn is_task_source(&self) -> bool {
+        self.owner != 0 && self.storage.is_none()
+    }
 }
 
 pub struct Change {

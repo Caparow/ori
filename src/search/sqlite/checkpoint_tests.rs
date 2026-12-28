@@ -1,7 +1,11 @@
 use super::*;
 use crate::{ledger::Ledger, store::Store};
 use serde_json::json;
-use std::sync::mpsc;
+use std::{
+    fs,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 #[derive(PartialEq)]
 pub(super) enum Step {
@@ -46,17 +50,6 @@ async fn graph_publication_holds_daemon_lock_through_shutdown_and_start_failure(
             weak = Arc::downgrade(&engine);
             engine
         });
-        for (operation, args) in [
-            ("project_add", json!({"project":project})),
-            (
-                "task_add",
-                json!({"project":project,"type":"task","title":"Graph test","author":{"kind":"owner"}}),
-            ),
-        ] {
-            store
-                .call(operation, args.as_object().unwrap().clone())
-                .await?;
-        }
         store.start_search()?;
         let (reached, paused) = mpsc::channel();
         let (resume, receive) = mpsc::channel();
@@ -68,6 +61,17 @@ async fn graph_publication_holds_daemon_lock_through_shutdown_and_start_failure(
             resume: receive,
         });
         drop(engine);
+        for (operation, args) in [
+            ("project_add", json!({"project":project})),
+            (
+                "task_add",
+                json!({"project":project,"type":"task","title":"Graph test","author":{"kind":"owner"}}),
+            ),
+        ] {
+            store
+                .call(operation, args.as_object().unwrap().clone())
+                .await?;
+        }
         paused.recv_timeout(Duration::from_secs(20))?;
         let marker = fs::read(home.join("search.meta"))?;
         let shutdown = thread::spawn(move || -> Result<()> {

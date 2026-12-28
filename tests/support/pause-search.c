@@ -1,26 +1,5 @@
 /* Hold the first read of a selected stored artifact before indexing its bytes. */
-#define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <stdatomic.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <unistd.h>
-
-#ifdef __APPLE__
-#define WRAP(fn) ori_test_##fn
-#define ORIGINAL(fn) fn
-#define INSTALL(fn) static const struct { const void *replacement, *original; } hook_##fn \
-    __attribute__((used, section("__DATA,__interpose"))) = {(const void *)&WRAP(fn), (const void *)&fn};
-#else
-#include <dlfcn.h>
-#define WRAP(fn) fn
-#define ORIGINAL(fn) ((__typeof__(&fn))dlsym(RTLD_NEXT, #fn))
-#define INSTALL(fn)
-#endif
+#include "pause.h"
 
 static void pause_indexing(int fd) {
     static atomic_int used = 0;
@@ -43,16 +22,7 @@ static void pause_indexing(int fd) {
     const char *base = strrchr(path, '/');
     if (strcmp(base ? base + 1 : path, name) || atomic_exchange(&used, 1)) return;
 
-    const char *entered = getenv("ORI_TEST_RENAME_ENTERED");
-    const char *release = getenv("ORI_TEST_RENAME_RELEASE");
-    if (!entered || !release) abort();
-    int marker = open(entered, O_CREAT | O_EXCL | O_WRONLY, 0600);
-    if (marker == -1 || close(marker)) abort();
-    const struct timespec interval = {.tv_sec = 0, .tv_nsec = 10000000};
-    while (access(release, F_OK)) {
-        if (errno != ENOENT) abort();
-        nanosleep(&interval, NULL);
-    }
+    await_release();
 }
 
 ssize_t WRAP(read)(int fd, void *buffer, size_t size) {

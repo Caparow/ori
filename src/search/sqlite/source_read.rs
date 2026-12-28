@@ -1,11 +1,9 @@
-use super::{
-    SourcePage, SourceRequest,
-    reader::{Indexed, Reader},
-};
-use crate::operations::READ_LIMIT_MAX;
+use super::reader::{Indexed, Reader};
+use crate::limits::READ_LIMIT_MAX;
+use crate::search::{SourcePage, SourceRequest};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::params;
 
 use sha2::{Digest, Sha256};
 use std::ops::Range;
@@ -97,7 +95,7 @@ impl Pin {
     }
 }
 
-impl super::Engine {
+impl super::engine::Engine {
     pub(super) fn source_read(&self, request: SourceRequest) -> Result<SourcePage> {
         let SourceRequest {
             project,
@@ -118,11 +116,7 @@ impl super::Engine {
             "invalid_argument: invalid byte limit (1–{READ_LIMIT_MAX})"
         );
         let folder = &self.directory;
-        let mut db = Connection::open_with_flags(
-            folder.join("corpus.db"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        super::cache::configure(&db)?;
+        let mut db = super::connection::reader(folder)?;
         let db = db.transaction()?;
         let present: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sources s JOIN projects p USING(project) WHERE s.id=? AND s.project=? AND p.state<>'unavailable' AND s.state IN ('ready','indexing_text'))",
             params![pin.source,project],|r|r.get(0))?;

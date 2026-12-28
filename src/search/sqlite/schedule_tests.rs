@@ -1,6 +1,9 @@
+use super::super::{cache, create, updates::MAX_NOTICES};
 use super::*;
+use crate::search::{Checkpoint, Position, SearchOptions};
 use crate::{ledger::Ledger, search::ChangeListener};
 use serde_json::json;
+use std::sync::{Mutex, Weak};
 
 #[test]
 fn commits_wake_the_indexer_and_notices_are_bounded() -> Result<()> {
@@ -57,24 +60,39 @@ fn pending_links_and_managed_objects_progress_independently() -> Result<()> {
     let mut state = Project::new();
     state.available = true;
     let before = db.total_changes();
-    let mut deadline = Instant::now() + RECONCILE;
+    let observed = Instant::now();
+    let mut deadline = observed + RECONCILE;
     let mut busy = HashSet::new();
-    assert_eq!(state.next_file(&db, "p", &busy, &mut deadline)?, Some(1));
+    assert_eq!(
+        state.next_file(&db, "p", &busy, &mut deadline, observed)?,
+        Some(1)
+    );
     busy.insert(1);
-    assert_eq!(state.next_file(&db, "p", &busy, &mut deadline)?, Some(2));
+    assert_eq!(
+        state.next_file(&db, "p", &busy, &mut deadline, observed)?,
+        Some(2)
+    );
     for id in 3..3 + MANAGED_CHECKS {
         assert_eq!(
-            state.next_file(&db, "p", &busy, &mut deadline)?,
+            state.next_file(&db, "p", &busy, &mut deadline, observed)?,
             Some(id as i64)
         );
     }
-    assert_eq!(state.next_file(&db, "p", &busy, &mut deadline)?, None);
-    assert!(deadline > Instant::now());
-    state.links.at = Instant::now();
-    assert_eq!(state.next_file(&db, "p", &busy, &mut deadline)?, Some(2));
-    state.objects.at = Instant::now();
     assert_eq!(
-        state.next_file(&db, "p", &busy, &mut deadline)?,
+        state.next_file(&db, "p", &busy, &mut deadline, observed)?,
+        None
+    );
+    assert!(deadline > observed);
+    assert_eq!(deadline, observed + LINK_CHECK);
+    assert_eq!(state.objects.at, observed + RECONCILE);
+    let observed = deadline;
+    assert_eq!(
+        state.next_file(&db, "p", &busy, &mut deadline, observed)?,
+        Some(2)
+    );
+    let observed = state.objects.at;
+    assert_eq!(
+        state.next_file(&db, "p", &busy, &mut deadline, observed)?,
         Some((3 + MANAGED_CHECKS) as i64)
     );
     assert_eq!(db.total_changes(), before);
@@ -88,12 +106,31 @@ fn retirement_drains_more_than_one_batch_before_reconciliation() -> Result<()> {
     let source: Arc<dyn SearchSource> = Arc::new(Ledger::open(home.clone())?);
     let options = SearchOptions::default();
     let (db, _) = cache::prepare(&home.join("search"), options)?;
-    for id in 0..=BATCH {
-        db.execute(
-            "INSERT INTO retired_spools VALUES(?)",
-            [format!("{id:064x}.txt")],
-        )?;
-    }
+    let seed = || -> Result<()> {
+        for id in 0..=BATCH {
+            db.execute(
+                "INSERT INTO retired_spools VALUES(?)",
+                [format!("{id:064x}.txt")],
+            )?;
+        }
+        Ok(())
+    };
+    seed()?;
+    let observed = Instant::now();
+    let text = home.join("search/text");
+    assert_eq!(retire_batch(&db, &text, observed)?, observed);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM retired_spools", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(retire_batch(&db, &text, observed)?, observed + RECONCILE);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM retired_spools", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    seed()?;
     let engine = create(Arc::downgrade(&source), home, options);
     engine.start_workers()?;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -162,7 +199,7 @@ fn recheck_during_managed_inspection_runs_after_the_worker_finishes() -> Result<
     let home = tmp.path().canonicalize()?;
     let path = home.join("object.txt");
     fs::write(&path, "ready")?;
-    let stamp = files::stamp(&path.metadata()?);
+    let stamp = reader::stamp(&path.metadata()?);
     let options = SearchOptions::default();
     let (db, _) = cache::prepare(&home.join("search"), options)?;
     let object = Source {
@@ -192,6 +229,8 @@ fn recheck_during_managed_inspection_runs_after_the_worker_finishes() -> Result<
     let timeout = Duration::from_secs(2);
     events.recv_timeout(timeout)?;
     checks.recv_timeout(timeout)?;
+    let version = || db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
+    let before = version()?;
     updates.recheck(1);
     for _ in 0..2 {
         updates.changed("p");
@@ -202,6 +241,7 @@ fn recheck_during_managed_inspection_runs_after_the_worker_finishes() -> Result<
         .recv_timeout(timeout)
         .context("recheck dropped while the first inspection was busy")?;
     resume.send(())?;
+    assert_eq!(version()?, before);
     Ok(())
 }
 

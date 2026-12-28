@@ -69,11 +69,11 @@ impl<'a> Terms<'a> {
             tier.push_str("CASE WHEN s.id IN whole_fields THEN 0 ");
             if self.sequence.len() > 1 {
                 tier.push_str(
-                    "WHEN p.id IN (SELECT rowid FROM words WHERE words MATCH ?3) THEN 1 ",
+                    "WHEN p.id IN (SELECT rowid FROM words WHERE words MATCH ?2) THEN 1 ",
                 );
                 if self.words.len() > 1 {
                     tier.push_str(
-                        "WHEN p.id IN (SELECT rowid FROM words WHERE words MATCH ?4) THEN 2 ",
+                        "WHEN p.id IN (SELECT rowid FROM words WHERE words MATCH ?3) THEN 2 ",
                     );
                 }
             }
@@ -81,15 +81,13 @@ impl<'a> Terms<'a> {
         }
         let sql=format!("SELECT p.id,p.source_id,s.project,s.family,s.source_key,s.part,p.start_byte,bm25(words)
             FROM words CROSS JOIN passages p ON p.id=words.rowid JOIN eligible s ON s.id=p.source_id
-            {metadata} WHERE words MATCH ?1
-            ORDER BY {tier} bm25(words),s.project,s.family,s.source_key,s.part,p.start_byte LIMIT ?5",
-            metadata=if tier.is_empty(){""}else{"JOIN search_parts m ON m.source_id=s.id"});
+            WHERE words MATCH ?1
+            ORDER BY {tier} bm25(words),s.project,s.family,s.source_key,s.part,p.start_byte LIMIT ?4");
         let mut statement = db.prepare(&sql)?;
         Ok(statement
             .query_map(
                 params![
                     self.fts,
-                    q.text,
                     format!("\"{}\"", self.sequence.join(" ")),
                     self.fts.replace(" OR ", " AND "),
                     limit
@@ -133,8 +131,10 @@ fn vector_candidates(
     text: &str,
 ) -> Result<Vec<Candidate>> {
     let small = db
-        .prepare("SELECT e.id FROM eligible s JOIN embeddings e ON e.source_id=s.id LIMIT 4097")?
-        .query_map([], |r| r.get::<_, u64>(0))?
+        .prepare("SELECT e.id FROM eligible s JOIN embeddings e ON e.source_id=s.id LIMIT ?")?
+        .query_map([super::super::semantic::EXACT_LIMIT + 1], |r| {
+            r.get::<_, u64>(0)
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let scope=RefCell::new(db.prepare("SELECT EXISTS(SELECT 1 FROM embeddings e JOIN eligible s ON s.id=e.source_id WHERE e.id=?)")?);
     let failure = RefCell::new(None);
@@ -235,11 +235,10 @@ fn hits(
         let indexed = Indexed::load(db, group[0].1.source)?;
         let (source, bytes) = match Source::read(db, reader, &indexed) {
             Ok(pair) => pair,
-            Err(e) if e.is::<crate::search::StaleSource>() => {
-                reader.stale.insert(indexed.project);
+            Err(e) => {
+                record_stale(reader, indexed.project, e)?;
                 continue;
             }
-            Err(e) => return Err(e),
         };
         let text = bytes.as_ref();
         {
@@ -300,11 +299,10 @@ pub(super) fn ranked(
             let row = Indexed::load(db, r.get(0)?)?;
             let text = match reader.text(&row) {
                 Ok(text) => text,
-                Err(e) if e.is::<crate::search::StaleSource>() => {
-                    reader.stale.insert(row.project);
+                Err(e) => {
+                    record_stale(reader, row.project, e)?;
                     continue;
                 }
-                Err(e) => return Err(e),
             };
             if text == q.text {
                 db.execute("INSERT INTO whole_fields VALUES(?)", [row.id])?;

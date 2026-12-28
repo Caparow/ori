@@ -5,13 +5,14 @@ mod dependency_tests;
 mod factory;
 #[cfg(test)]
 pub(crate) mod memory_tests;
+mod options;
 mod source;
 mod sqlite;
-pub(crate) use factory::SearchOptions;
+pub(crate) use options::SearchOptions;
 pub use source::*;
 
 use crate::error::OriError;
-use crate::operations::{CONTEXT_MAX, DASH_LIMIT_MAX};
+use crate::limits::{CONTEXT_MAX, DASH_LIMIT_MAX};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -21,7 +22,7 @@ pub trait SearchEngine: Send + Sync {
     fn read(&self, request: SourceRequest) -> Result<SourcePage, OriError>;
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, clap::ValueEnum, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchMode {
     Exact,
@@ -156,6 +157,8 @@ pub struct Unavailable {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Hit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
     pub flow_state: Option<String>,
     pub wait_key: Option<String>,
     pub r#type: String,
@@ -181,9 +184,14 @@ pub struct Hit {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct HitDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestors: Option<Vec<TaskRef>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestors_omitted: Option<usize>,
     pub task_id: Option<String>,
     pub task_title: Option<String>,
     pub task_status: Option<String>,
+    pub task_disposition: Option<String>,
     pub task_archived: Option<bool>,
     pub task_type: Option<String>,
     pub source_id: i64,

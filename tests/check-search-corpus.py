@@ -1,50 +1,21 @@
 """Verify the search corpus maintained by a real Ori HTTP daemon."""
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 from hashlib import sha256
 import os
 from pathlib import Path
-from support.static_snapshot import entry, write
+from support.static_snapshot import write
 import sqlite3
 import sys
 import tempfile
-import time
+from functools import partial
+from support.search import pdf, until
 
 from support.daemon import start_daemon as start
 from support.harness import Mcp, invoke
 
 
-def eventually(read, predicate, description, timeout=20):
-    deadline = time.monotonic() + timeout
-    while True:
-        value = read()
-        if predicate(value):
-            return value
-        if time.monotonic() >= deadline:
-            raise AssertionError((description, value))
-        time.sleep(0.05)
-
-
-def pdf(pages, padding=0):
-    """Generate a PDF fixture with independent page content streams."""
-    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
-               f"<< /Type /Pages /Count {len(pages)} /Kids [{' '.join(f'{4+2*i} 0 R' for i in range(len(pages)))}] >>".encode(),
-               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
-    for i, line in enumerate(pages):
-        stream = line if isinstance(line, bytes) else (f"BT /F1 12 Tf 40 700 Td ({line}) Tj ET".encode() if line else b"")
-        objects.extend([f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5+2*i} 0 R /Resources << /Font << /F1 3 0 R >> >> >>".encode(),
-                        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"])
-    data = bytearray(b"%PDF-1.4\n")
-    offsets = [0]
-    for i, obj in enumerate(objects, 1):
-        offsets.append(len(data))
-        data.extend(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
-    data.extend(b' ' * padding)
-    xref = len(data)
-    data.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
-    for offset in offsets[1:]:
-        data.extend(f"{offset:010} 00000 n \n".encode())
-    return data + f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+eventually = partial(until, timeout=20, interval=.05)
 
 
 if __name__ == "__main__":
@@ -98,7 +69,7 @@ if __name__ == "__main__":
         crossing = "x" * 37 + "Ω" + "y" * 31
         large.write_bytes(b"prefix\n" * 150_000 + crossing.encode() + b"\n" + b"later data\n" * 400_000 + b"UniqueLastToken")
         call(alpha, "artifact", "link", "--task", "SYNC-T-1", "--name", "large", str(large))
-        db = sqlite3.connect(home / "search/corpus.db")
+        db = stack.enter_context(closing(sqlite3.connect(home / "search/corpus.db")))
         def rows(sql, *args):
             return db.execute(sql, args).fetchall()
         mcp = Mcp(cli)
@@ -129,6 +100,7 @@ if __name__ == "__main__":
                    lambda v:v==[(sha256(b"Restored usable narrative").hexdigest(),)],"previously empty file receives a real semantic vector")
         def word(token):
             return rows("SELECT s.kind FROM words JOIN passages m ON m.id=words.rowid JOIN sources s ON s.id=m.source_id WHERE words MATCH ?",token)
+        eventually(lambda: word("ECONNRESET"), lambda rows: len(rows)==3, "three word hits")
         assert len(word("ECONNRESET"))==3
         eventually(lambda:word("UniqueLastToken"),bool,"last token in large file")
         spool, state = rows("select spool,state from files where label='large' and part='file'")[0]
@@ -141,6 +113,7 @@ if __name__ == "__main__":
         assert digest==sha256((alpha/"memo.pdf").read_bytes()).hexdigest()
         text=snapshot("memo")
         starts = json.loads(pages)
+        assert text == "First\fPDFPageMarker" and starts == [0, len(b"First\f")], (text, starts)
         assert len(starts)==2 and b"PDFPageMarker" in text.encode()[starts[1]:]
         assert rows("select owner from files where digest=?",sha256(b"older unbound artifact").hexdigest())==[(0,)]
         assert rows("select disk_path from sources join search_parts on source_id=id where artifact='manual'")==[("",),("",)]
@@ -150,6 +123,7 @@ if __name__ == "__main__":
         fingerprint=rows("select fingerprint from files where label='large' and part='file'")[0][0]
         backup.replace(large)
         eventually(lambda:rows("select fingerprint,state from files where label='large' and part='file'"),lambda r:r[0][0]!=fingerprint and r[0][1]=="ready","identical large replacement")
+        eventually(lambda: word("UniqueLastToken"), bool, "replacement indexed")
         assert word("UniqueLastToken")
         before = rows("select generation from projects where project=?",str(alpha))
         linked.write_text("late ECONNRESET")
@@ -157,11 +131,16 @@ if __name__ == "__main__":
         assert rows("select generation from projects where project=?",str(alpha))==before
         linked.unlink()
         eventually(lambda:rows("select state from files where label='handoff' and part='file'"),lambda r:r==[("missing",)],"missing link")
+        eventually(hits, lambda r: len(r)==3, "missing link removed")
         assert len(hits())==3
         call(alpha,"task","update","SYNC-T-1","--status","closed","--disposition","rejected","--desc","CancellationReason")
         eventually(lambda:rows("SELECT closed FROM entries WHERE project=? AND parent=0 AND kind='task'", str(alpha)),
                    lambda result: result == [(1,)], "indexed closed root")
-        active = json.loads(call(alpha, "search", "query", "ECONNRESET", "--mode", "exact", "--active-only", "--json"))
+        survivor = mcp.add_task(alpha, "Active", "ECONNRESET")
+        active = eventually(lambda: json.loads(call(alpha, "search", "query", "ECONNRESET", "--mode", "exact", "--active-only", "--json")),
+                            lambda result: result["items"] and not result["partial"], "active entry indexed")
         assert not any(hit.get("task") == "SYNC-Q-3" for hit in active["items"]), active
+        assert [hit["task"] for hit in active["items"]] == [survivor], active
+        eventually(lambda: word("CancellationReason"), bool, "updated description indexed")
         assert word("CancellationReason")
         print("Verified source identity, FTS, external file replacement/deletion, retained log, PDF pages, sparse binary and full large UTF-8.")

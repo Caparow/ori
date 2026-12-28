@@ -1,27 +1,13 @@
 use super::*;
 
-fn bound(value: &Option<String>) -> Result<Option<chrono::DateTime<chrono::FixedOffset>>> {
-    value
-        .as_ref()
-        .map(|text| {
-            chrono::DateTime::parse_from_rfc3339(text)
-                .context("invalid_argument: expected RFC3339 date and time")
-        })
-        .transpose()
-}
-
 impl SearchQuery {
     pub(super) fn scope(&mut self, db: &Connection) -> Result<()> {
-        ensure!(
-            !self.owner_only || self.task.is_some(),
-            "invalid_argument: owner_only requires task"
-        );
-        let since = bound(&self.since)?;
-        let until = bound(&self.until)?;
-        ensure!(
-            since.zip(until).is_none_or(|(s, u)| s < u),
-            "invalid_argument: since must precede until"
-        );
+        let [since, until] = crate::vocabulary::search_scope(
+            self.owner_only,
+            self.task.is_some(),
+            self.since.as_deref(),
+            self.until.as_deref(),
+        )?;
         db.execute_batch(
             "CREATE TEMP TABLE selected(project TEXT PRIMARY KEY) WITHOUT ROWID;
             CREATE TEMP TABLE filters(name TEXT,value TEXT,PRIMARY KEY(name,value)) WITHOUT ROWID;",

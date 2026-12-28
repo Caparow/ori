@@ -1,5 +1,8 @@
-use super::{SearchOptions, Vectors, semantic};
-use crate::search::factory::Backend;
+use super::{
+    connection::{self, DATABASE},
+    semantic,
+};
+use crate::search::options::{Backend, SearchOptions, Vectors};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -21,7 +24,6 @@ const APPLICATION: u32 = 0x4f525331;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MARKER: &str = "search.meta";
 const INACTIVE: &str = ".ori-search-";
-const DATABASE: &str = "corpus.db";
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,11 +38,6 @@ struct Metadata {
 
 fn token(name: &str) -> bool {
     name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-pub(super) fn spool(name: &str) -> bool {
-    name.strip_suffix(".txt")
-        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn regular(path: &Path) -> Result<bool> {
@@ -132,13 +129,14 @@ fn validate_files(dir: &Path) -> Result<()> {
             .and_then(|n| n.to_str())
             .context("invalid search filename")?;
         if name == "text" {
-            crate::directory(&path, false)?;
+            crate::filesystem::directory(&path, false)?;
             for file in fs::read_dir(&path)? {
                 let file = file?;
                 let name = file.file_name();
                 let name = name.to_str().context("invalid spool filename")?;
                 ensure!(
-                    (spool(name) || temporary(name, ".extract-")) && regular(&file.path())?,
+                    (connection::spool(name) || temporary(name, ".extract-"))
+                        && regular(&file.path())?,
                     "unexpected search spool: {}",
                     file.path().display()
                 );
@@ -272,7 +270,7 @@ fn cleanup(home: &Path) -> Result<()> {
             continue;
         };
         let path = entry.path();
-        crate::directory(&path, false)?;
+        crate::filesystem::directory(&path, false)?;
         if inspect(&path, false)?.is_some_and(|meta| meta.generation == id) {
             fs::remove_dir_all(path)?;
         }
@@ -289,7 +287,7 @@ fn move_directory(from: &Path, to: &Path) -> Result<()> {
 pub(super) fn prepare(dir: &Path, options: SearchOptions) -> Result<(Connection, String)> {
     let home = dir.parent().context("missing daemon home")?;
     let previous = Metadata::read(&home.join(MARKER))?;
-    crate::directory(dir, true)?;
+    crate::filesystem::directory(dir, true)?;
     let existing = if dir.try_exists()? {
         inspect(dir, true)?
     } else {
@@ -302,7 +300,7 @@ pub(super) fn prepare(dir: &Path, options: SearchOptions) -> Result<(Connection,
             && meta.vectors == options.vectors
     });
     let generation = if let Some(meta) = reuse {
-        crate::directory(&dir.join("text"), false)?;
+        crate::filesystem::directory(&dir.join("text"), false)?;
         meta.generation.clone()
     } else {
         let generation = crate::records::random_token();
@@ -322,18 +320,7 @@ pub(super) fn prepare(dir: &Path, options: SearchOptions) -> Result<(Connection,
         generation
     };
     cleanup(home)?;
-    let db = Connection::open_with_flags(
-        dir.join(DATABASE),
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
-    configure(&db)?;
+    let db = connection::writer(dir)?;
+    db.execute_batch("PRAGMA synchronous=FULL;")?;
     Ok((db, generation))
-}
-
-pub(super) fn configure(db: &Connection) -> Result<()> {
-    const STATEMENTS: usize = 16;
-    db.set_prepared_statement_cache_capacity(STATEMENTS);
-    db.execute_batch("PRAGMA cache_size=-1024; PRAGMA temp.cache_size=-256; PRAGMA mmap_size=0;")?;
-    Ok(())
 }

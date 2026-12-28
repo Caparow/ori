@@ -3,7 +3,6 @@ from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import subprocess
 import sys
@@ -15,7 +14,7 @@ from support.rpc import client, post
 
 from support.daemon import start_daemon as start
 from support.harness import Mcp, invoke
-until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
+from support.search import until
 
 
 def settings(cli):
@@ -96,6 +95,7 @@ def check(binary, root):
         assert mcp.call("search_read", project, hit=hit)["text"] == "phrase phrase"
         assert mcp.call("search_query", project, cursor=cursor, **args)["items"]
 
+    previous = first["generation"]
     for mode in ("usearch", "off"):
         with ExitStack() as stack:
             cli = start(stack, binary, home, dict(os.environ, ORI_MODEL_DIR=str(root / "missing")),
@@ -105,7 +105,9 @@ def check(binary, root):
             current = settings(cli)
             assert current.semanticSearch == (mode == "usearch")
             assert current.semanticFix == (None if mode == "usearch" else error["fix"])
-            assert metadata()["generation"] != first["generation"]
+            generation = metadata()["generation"]
+            assert generation != previous and generation != first["generation"]
+            previous = generation
             query(mcp)
             mcp.call("search_read", project, hit=hit, error="cursor_invalid")
             mcp.call("search_query", project, cursor=cursor, error="cursor_stale", **args)
@@ -114,10 +116,11 @@ def check(binary, root):
                              lambda value: value["coverage"][0]["semantic_error"])
                 assert page["partial"]
     old = metadata()
-    marker.write_text(json.dumps({**old, "generation":"a"*32}))
+    injected = "a"*32
+    marker.write_text(json.dumps({**old, "generation":injected}))
     with ExitStack() as stack:
         query(Mcp(start(stack, binary, home, os.environ)))
-        assert metadata()["generation"] != old["generation"]
+        assert metadata()["generation"] not in (old["generation"], injected)
     for path in (marker, cache):
         old = metadata()
         path.unlink()

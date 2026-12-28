@@ -1,11 +1,45 @@
 use super::*;
 use std::os::unix::fs::symlink;
 
-#[test]
-fn interrupted_initialization_does_not_block_reuse_or_delete_unknown_files() -> Result<()> {
+fn cache_paths() -> Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)> {
     let root = tempfile::tempdir()?;
     let home = root.path().canonicalize()?;
     let dir = home.join("search");
+    Ok((root, home, dir))
+}
+
+#[test]
+fn existing_search_meta_is_reused_in_both_vector_modes() -> Result<()> {
+    for (mode, vectors) in [("off", Vectors::Off), ("usearch", Vectors::Usearch)] {
+        let (_root, home, dir) = cache_paths()?;
+        let marker = home.join("search.meta");
+        let bytes = format!(
+            r#"{{"meta_version":1,"ori_version":"0.0.9","engine":"sqlite","vectors":"{mode}","format":3,"generation":"0123456789abcdef0123456789abcdef"}}
+"#
+        );
+        fs::write(&marker, &bytes)?;
+        let options = SearchOptions {
+            engine: Backend::Sqlite,
+            vectors,
+        };
+        assert_eq!(options.semantic(), mode == "usearch");
+        let metadata = Metadata::read(&marker)?.unwrap();
+        initialize(&dir, &metadata)?;
+        let (db, generation) = prepare(&dir, options)?;
+        assert_eq!(generation, metadata.generation);
+        assert_eq!(fs::read_to_string(&marker)?, bytes);
+        assert_eq!(
+            db.query_row("SELECT metadata FROM cache_identity", [], |row| row
+                .get::<_, String>(0))?,
+            bytes.trim_end()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_initialization_does_not_block_reuse_or_delete_unknown_files() -> Result<()> {
+    let (_root, home, dir) = cache_paths()?;
     let options = SearchOptions::default();
     let (db, generation) = prepare(&dir, options)?;
     drop(db);
@@ -23,9 +57,7 @@ fn interrupted_initialization_does_not_block_reuse_or_delete_unknown_files() -> 
 
 #[test]
 fn index_written_by_another_package_version_is_reused() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let home = root.path().canonicalize()?;
-    let dir = home.join("search");
+    let (_root, home, dir) = cache_paths()?;
     let options = SearchOptions::default();
     let written = Metadata {
         ori_version: "0.0.9".into(),
@@ -48,9 +80,7 @@ fn index_written_by_another_package_version_is_reused() -> Result<()> {
 #[test]
 fn interrupted_publication_restarts_only_from_matching_identities() -> Result<()> {
     for stage in 0..=3 {
-        let root = tempfile::tempdir()?;
-        let home = root.path().canonicalize()?;
-        let dir = home.join("search");
+        let (_root, home, dir) = cache_paths()?;
         let options = SearchOptions::default();
         let (db, original) = prepare(&dir, options)?;
         db.execute("INSERT INTO projects(project,seq) VALUES('resume',42)", [])?;
@@ -88,9 +118,7 @@ fn interrupted_publication_restarts_only_from_matching_identities() -> Result<()
 
 #[test]
 fn foreign_databases_and_unsafe_paths_are_preserved() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let home = tmp.path().canonicalize()?;
-    let dir = home.join("search");
+    let (_root, home, dir) = cache_paths()?;
     let options = SearchOptions::default();
     fs::create_dir(&dir)?;
     let db = dir.join(DATABASE);
@@ -135,9 +163,7 @@ fn incompatible_active_schemas_are_preserved() -> Result<()> {
         (Vectors::Usearch, "DROP TRIGGER embedding_removed"),
         (Vectors::Usearch, "DROP TABLE graph_checkpoint"),
     ] {
-        let tmp = tempfile::tempdir()?;
-        let home = tmp.path().canonicalize()?;
-        let dir = home.join("search");
+        let (_root, home, dir) = cache_paths()?;
         let options = SearchOptions {
             vectors,
             ..SearchOptions::default()
@@ -164,9 +190,7 @@ fn tags_retire_only_matching_format_two_caches() -> Result<()> {
         (3, 2, false),
         (4, 4, false),
     ] {
-        let tmp = tempfile::tempdir()?;
-        let home = tmp.path().canonicalize()?;
-        let dir = home.join("search");
+        let (_root, home, dir) = cache_paths()?;
         let options = SearchOptions::default();
         let (db, old) = prepare(&dir, options)?;
         let previous = Metadata::read(&home.join(MARKER))?;
@@ -201,5 +225,22 @@ fn tags_retire_only_matching_format_two_caches() -> Result<()> {
             assert_eq!(fs::read(dir.join(DATABASE))?, before);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn existing_connections_reject_missing_or_redirected_files() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let folder = tmp.path();
+    let db = folder.join(DATABASE);
+    let other = folder.join("other.db");
+    assert!(connection::writer(folder).is_err());
+    assert!(!db.exists());
+    Connection::open(&other)?.execute_batch("CREATE TABLE untouched(data)")?;
+    let before = fs::read(&other)?;
+    symlink(&other, &db)?;
+    assert!(connection::writer(folder).is_err());
+    assert!(connection::reader(folder).is_err());
+    assert_eq!(fs::read(&other)?, before);
     Ok(())
 }

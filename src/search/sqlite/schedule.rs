@@ -1,72 +1,29 @@
-use super::*;
+use super::{
+    connection, files, reader, substrings,
+    updates::Updates,
+    worker::{BATCH, FILE_WORKERS, RECONCILE, RETRY, WorkerSource, now},
+    writer::{Progress, batch, retire, write_file},
+};
+use crate::search::SearchSource;
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 #[cfg(test)]
 #[path = "schedule_tests.rs"]
 mod tests;
-use std::{collections::VecDeque, sync::Mutex};
 
 const LINK_CHECK: Duration = Duration::from_secs(3);
 const MANAGED_CHECKS: usize = 128;
-const MAX_NOTICES: usize = 256;
 const MANAGED: &str = "SELECT id FROM sources WHERE project=? AND disk_path<>'' AND expected_hash<>'' AND state NOT IN ('pending','missing','unreadable','integrity_error') AND id>? AND id<=? ORDER BY id LIMIT 1";
 const LINKED: &str = "SELECT id FROM sources WHERE project=? AND disk_path<>'' AND state<>'pending' AND (expected_hash='' OR state IN ('missing','unreadable','integrity_error')) AND id>? AND id<=? ORDER BY id LIMIT 1";
 const PENDING: &str = "SELECT id,next_check FROM sources WHERE project=? AND disk_path<>'' AND state='pending' ORDER BY next_check,id LIMIT ?";
-
-#[derive(Default)]
-struct Notices {
-    registry: bool,
-    projects: HashSet<String>,
-    files: VecDeque<i64>,
-}
-
-pub(super) struct Updates {
-    notices: Mutex<Notices>,
-    index: mpsc::SyncSender<()>,
-    pub(super) vectors: Option<mpsc::SyncSender<()>>,
-}
-
-impl crate::search::ChangeListener for Updates {
-    fn registry_changed(&self) {
-        self.notices.lock().unwrap().registry = true;
-        let _ = self.index.try_send(());
-    }
-    fn changed(&self, project: &str) {
-        let mut notices = self.notices.lock().unwrap();
-        if notices.projects.len() < MAX_NOTICES {
-            notices.projects.insert(project.to_owned());
-        }
-        let _ = self.index.try_send(());
-    }
-}
-
-impl Updates {
-    pub(super) fn new() -> (Self, mpsc::Receiver<()>) {
-        let (index, wake) = mpsc::sync_channel(1);
-        (
-            Self {
-                index,
-                notices: Mutex::default(),
-                vectors: None,
-            },
-            wake,
-        )
-    }
-    pub(super) fn recheck(&self, id: i64) {
-        let mut notices = self.notices.lock().unwrap();
-        if notices.files.len() < MAX_NOTICES && !notices.files.contains(&id) {
-            notices.files.push_back(id);
-            let _ = self.index.try_send(());
-        }
-    }
-    fn vectors(&self) {
-        if let Some(signal) = &self.vectors {
-            let _ = signal.try_send(());
-        }
-    }
-    pub(super) fn stop(&self) {
-        let _ = self.index.try_send(());
-        self.vectors();
-    }
-}
 
 struct Sweep {
     at: Instant,
@@ -85,8 +42,14 @@ impl Sweep {
         }
     }
 
-    fn next(&mut self, db: &Connection, name: &str, managed: bool) -> Result<Option<i64>> {
-        if self.at > Instant::now() {
+    fn next(
+        &mut self,
+        db: &Connection,
+        name: &str,
+        managed: bool,
+        observed: Instant,
+    ) -> Result<Option<i64>> {
+        if self.at > observed {
             return Ok(None);
         }
         if self.after == 0 {
@@ -102,13 +65,13 @@ impl Sweep {
             self.after = id;
             self.checked += 1;
             if managed && self.checked == MANAGED_CHECKS {
-                self.at = Instant::now() + RECONCILE;
+                self.at = observed + RECONCILE;
                 self.checked = 0;
             }
         } else {
             self.after = 0;
             self.checked = 0;
-            self.at = Instant::now() + if managed { RECONCILE } else { LINK_CHECK };
+            self.at = observed + if managed { RECONCILE } else { LINK_CHECK };
         }
         Ok(id)
     }
@@ -145,6 +108,7 @@ impl Project {
         name: &str,
         busy: &HashSet<i64>,
         deadline: &mut Instant,
+        observed: Instant,
     ) -> Result<Option<i64>> {
         if !self.available {
             return Ok(None);
@@ -165,8 +129,7 @@ impl Project {
                     if delay <= 0 {
                         return Ok(Some(id));
                     }
-                    *deadline =
-                        (*deadline).min(Instant::now() + Duration::from_millis(delay as u64));
+                    *deadline = (*deadline).min(observed + Duration::from_millis(delay as u64));
                     break;
                 }
             } else {
@@ -176,7 +139,7 @@ impl Project {
                 } else {
                     &mut self.links
                 };
-                if let Some(id) = sweep.next(db, name, managed)?
+                if let Some(id) = sweep.next(db, name, managed, observed)?
                     && !busy.contains(&id)
                 {
                     return Ok(Some(id));
@@ -247,6 +210,14 @@ fn dispatch(db: &Connection, worker: &mut Worker, id: i64) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("file extractor stopped"))?;
     worker.active = Some(id);
     Ok(())
+}
+
+fn retire_batch(db: &Connection, text: &std::path::Path, observed: Instant) -> Result<Instant> {
+    Ok(if retire(db, text)? {
+        observed
+    } else {
+        observed + RECONCILE
+    })
 }
 
 pub(super) fn run(
@@ -357,7 +328,7 @@ pub(super) fn run(
                     };
                     let path = item?.path();
                     if let Some(name) = path.file_name().and_then(|s| s.to_str())
-                        && cache::spool(name)
+                        && connection::spool(name)
                     {
                         db.execute("INSERT OR IGNORE INTO retired_spools SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM sources WHERE spool=?1 AND spool<>'')",[name])?;
                     }
@@ -365,11 +336,7 @@ pub(super) fn run(
                 more |= cleanup.is_some();
             }
             if Instant::now() >= retire_at {
-                retire_at = if retire(&db, &text)? {
-                    Instant::now()
-                } else {
-                    Instant::now() + RECONCILE
-                };
+                retire_at = retire_batch(&db, &text, Instant::now())?;
             }
             let mut deadline = states
                 .values()
@@ -395,6 +362,7 @@ pub(super) fn run(
                             name,
                             &busy,
                             &mut deadline,
+                            Instant::now(),
                         )?;
                         if selected.is_some() {
                             break;

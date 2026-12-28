@@ -1,11 +1,18 @@
 #[path = "pdf.rs"]
 mod pdf;
-use super::*;
-use crate::search::StaleSource;
+use super::{
+    publication::{invalidate, passage},
+    reader::{self, stamp},
+    tokenizer::Tokenizer,
+    worker::WorkerSource,
+};
+use crate::search::{Position, StaleSource};
+use anyhow::{Context, Result};
+use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -37,6 +44,13 @@ impl From<reader::Indexed> for Job {
 
 pub(super) struct Output {
     pub job: Job,
+    pub result: Extracted,
+}
+pub(super) const INLINE: usize = 1024 * 1024;
+const BLOCK: usize = 64 * 1024;
+
+#[derive(Default)]
+pub(super) struct Extracted {
     pub fingerprint: String,
     pub state: &'static str,
     pub length: usize,
@@ -44,57 +58,6 @@ pub(super) struct Output {
     pub digest: String,
     pub spool: String,
     pub staged: Option<File>,
-}
-pub(super) fn stamp(m: &Metadata) -> String {
-    format!(
-        "{}:{}:{}:{}:{}:{}:{}",
-        m.dev(),
-        m.ino(),
-        m.size(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec()
-    )
-}
-pub(super) fn verify_snapshot(
-    source: &dyn crate::search::SourceReader,
-    project: &str,
-    path: &str,
-    hash: &str,
-    expected: &str,
-) -> Result<File> {
-    let file = source.open(project, path, hash).map_err(|error| {
-        let message = "conflict: source file removed or replaced";
-        if error.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT)
-            || error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
-            error.context(StaleSource(message))
-        } else {
-            error.context(message)
-        }
-    })?;
-    anyhow::ensure!(
-        stamp(&file.metadata()?) == expected,
-        StaleSource("conflict: source file changed since indexing")
-    );
-    Ok(file)
-}
-
-pub(super) const INLINE: usize = 1024 * 1024;
-const BLOCK: usize = 64 * 1024;
-
-#[derive(Default)]
-struct Extracted {
-    fingerprint: String,
-    state: &'static str,
-    length: usize,
-    pages: Vec<usize>,
-    digest: String,
-    spool: String,
-    staged: Option<File>,
 }
 fn utf8(input: &[u8]) -> Option<(&str, &[u8])> {
     if input.contains(&0) {
@@ -291,7 +254,10 @@ pub(super) fn extract(source: &WorkerSource, job: Job, folder: &Path) -> Output 
         let state = match fs::metadata(&job.identity.file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing",
             Ok(md) if !md.is_file() => "unsupported",
-            _ if error
+            _ if matches!(
+                error.downcast_ref::<rustix::io::Errno>().copied(),
+                Some(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM)
+            ) || error
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) =>
             {
@@ -308,16 +274,7 @@ pub(super) fn extract(source: &WorkerSource, job: Job, folder: &Path) -> Output 
             ..Default::default()
         }
     });
-    Output {
-        job,
-        fingerprint: r.fingerprint,
-        state: r.state,
-        length: r.length,
-        pages: r.pages,
-        digest: r.digest,
-        spool: r.spool,
-        staged: r.staged,
-    }
+    Output { job, result: r }
 }
 
 pub(super) fn index_passage(db: &mut Connection, reader: &mut reader::Reader<'_>) -> Result<bool> {
@@ -336,46 +293,79 @@ pub(super) fn index_passage(db: &mut Connection, reader: &mut reader::Reader<'_>
     };
     let row = reader::Indexed::load(db, id)?;
     let start = row.indexed;
-    let bytes = match reader.range(db, &row, start, INLINE) {
-        Ok(bytes) => bytes,
+    let (end, bytes) = match next_passage(db, reader, &row) {
+        Ok(part) => part,
         Err(error) if error.is::<StaleSource>() => return invalidate(db, &row),
         Err(error) => return Err(error),
     };
-    let text = match std::str::from_utf8(&bytes) {
-        Ok(text) => text,
-        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()])?,
-        Err(e) => return Err(e.into()),
-    };
-    let done = start + text.len() == row.length;
-    let end = passage_end(text, done);
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if !row.current(&tx)? || tx.execute(
         "UPDATE sources SET indexed_bytes=?,state=? WHERE id=? AND indexed_bytes=? AND state='indexing_text'",
-        params![start+end,if done{"ready"}else{"indexing_text"},id,start])? == 0 {
+        params![end,if end == row.length {"ready"}else{"indexing_text"},id,start])? == 0 {
         return Ok(false);
     }
-    passage(&tx, id, start, &text[..end])?;
+    if let Some(bytes) = bytes {
+        passage(&tx, id, start, std::str::from_utf8(&bytes)?)?;
+    } else {
+        // Bound the preceding lookup without indexing a fragment of an oversized word.
+        tx.execute(
+            "INSERT INTO passages(source_id,start_byte) VALUES(?,?)",
+            params![id, start],
+        )?;
+    }
     tx.commit()?;
     Ok(true)
 }
 
-pub(super) fn passage(db: &Connection, id: i64, start: usize, text: &str) -> Result<()> {
-    db.prepare_cached("INSERT INTO passages(source_id,start_byte) VALUES(?,?)")?
-        .execute(params![id, start])?;
-    db.prepare_cached("INSERT INTO words(rowid,text) VALUES(last_insert_rowid(),?)")?
-        .execute([text])?;
-    Ok(())
+fn next_passage(
+    db: &Connection,
+    reader: &mut reader::Reader<'_>,
+    row: &reader::Indexed,
+) -> Result<(usize, Option<Vec<u8>>)> {
+    let start = row.indexed;
+    let mut bytes = reader
+        .range(db, row, start, INLINE + char::MAX.len_utf8())?
+        .into_owned();
+    if bytes.len() <= INLINE {
+        return Ok((start + bytes.len(), Some(bytes)));
+    }
+    let tokenizer = Tokenizer::new(db)?;
+    let text = prefix(&bytes)?;
+    let limit = text.floor_char_boundary(INLINE);
+    let mut cut = limit;
+    tokenizer.scan(text, |_, begin, end| {
+        if begin < limit && end > limit {
+            cut = begin;
+        }
+    })?;
+    if cut != 0 {
+        bytes.truncate(cut);
+        return Ok((start + cut, Some(bytes)));
+    }
+    let mut consumed = start;
+    loop {
+        // A preceding letter preserves unicode61's treatment of leading combining marks.
+        let text = prefix(&bytes)?;
+        let mut end = 0;
+        tokenizer.scan(text, |_, begin, stop| {
+            if begin == 0 {
+                end = stop;
+            }
+        })?;
+        consumed += end - usize::from(consumed != start);
+        if end < text.len() || consumed == row.length {
+            return Ok((consumed, None));
+        }
+        bytes.clear();
+        bytes.push(b'a');
+        bytes.extend_from_slice(&reader.range(db, row, consumed, INLINE)?);
+    }
 }
 
-pub(super) fn passage_end(text: &str, done: bool) -> usize {
-    if done {
-        text.len()
-    } else {
-        text.char_indices()
-            .rev()
-            .take(4096)
-            .find_map(|(i, c)| c.is_whitespace().then_some(i + c.len_utf8()))
-            .filter(|i| *i > 0)
-            .unwrap_or(text.len())
-    }
+fn prefix(bytes: &[u8]) -> Result<&str> {
+    Ok(match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()])?,
+        Err(e) => return Err(e.into()),
+    })
 }

@@ -5,13 +5,13 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
-import runpy
 import sys
 import tempfile
 
+from support.paging import Pages
 from support.daemon import start_daemon as start
 from support.harness import Mcp, invoke
-until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
+from support.search import until
 
 
 def check(binary, directory):
@@ -159,6 +159,20 @@ def check(binary, directory):
         assert not exact("ArchivedProbe", **visible)
         assert [h["task"] for h in exact("ArchivedProbe", active_only=False, archived=True)] == [archived]
         project_owned, = exact("LocationProbe", **visible)
+        assert project_owned["source"] == "linked"
+        location = "storage/" + "a" * 64 + "/PathProbe.txt"
+        path = project / location
+        path.parent.mkdir(parents=True)
+        path.write_text("External file")
+        link = call("artifact_link", author=owner, name="Path example", location=location)
+        ready("PathProbe")
+        linked, = exact("PathProbe", field=["location"], storage=["linked"])
+        assert linked["source"] == "linked"
+        call("artifact_link", author=owner, name="Path example", location="https://example.org/ReplacementProbe",
+             if_revision=link["revision"])
+        ready("ReplacementProbe")
+        old, = exact("PathProbe", history=True, field=["location"], storage=["linked"])
+        assert old["source"] == "linked"
         assert project_owned["field"] == "location" and "task" not in project_owned, project_owned
         assert not exact("LocationProbe", active_only=False, archived=True)
         flagged = exact("ArchivedProbe", active_only=False, archived=True, verbose=True)
@@ -238,9 +252,11 @@ def check(binary, directory):
                 filters = dict(text="FilterProbe", limit=1, **args)
                 if tool == "search_query":
                     filters.update(mode="exact", field=["title"], archived=False, history=False)
+                pages_seen = Pages(len(expected))
                 found = []
                 while True:
                     page = call(tool, **filters)
+                    pages_seen.accept(page["items"], page["next_cursor"])
                     found.extend(row[key] for row in page["items"])
                     if not page["next_cursor"]:
                         break

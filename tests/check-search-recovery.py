@@ -1,14 +1,13 @@
 """Ranked and literal searches against isolated restored and adopted project ledgers."""
 import argparse
-from contextlib import ExitStack, closing
-from hashlib import sha256
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-from support.static_snapshot import entry, write
-import sqlite3
+from support.search import until
+from support.backup import backup
+from support.static_snapshot import write
 import tempfile
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 
@@ -24,11 +23,6 @@ from support.daemon import start_daemon as start
 from support.harness import Mcp, invoke as call
 
 
-def copy_database(source, dest):
-    with closing(sqlite3.connect(source)) as reader, closing(sqlite3.connect(dest)) as writer:
-        reader.backup(writer)
-
-
 def write_note(cli,project,old,new):
     m=Mcp(cli)
     if old is None:
@@ -38,15 +32,12 @@ def write_note(cli,project,old,new):
         m.call("task_update",project,author={"kind":"owner"}, task=task["id"],desc=new)
 
 def ranked(cli,project,query,mode="words"):
-    deadline=time.monotonic()+30
-    while True:
-        result=json.loads(call(cli,project,"search","query",query,"--mode",mode,"--verbose","--json"))
-        coverage=result["coverage"][0]
-        if coverage["state"]=="ready" and not result["partial"]:
-            checked=Mcp(cli).call("search_query",project,text=query,mode=mode,verbose=True)
-            if checked==result: return result
-        assert time.monotonic()<deadline,result
-        time.sleep(.1)
+    def ready(result):
+        return (result["coverage"][0]["state"] == "ready" and not result["partial"] and
+                Mcp(cli).call("search_query", project, text=query, mode=mode, verbose=True) == result)
+    return until(lambda: json.loads(call(cli, project, "search", "query", query, "--mode", mode, "--verbose", "--json")),
+                 ready, interval=.1)
+
 
 def restore(binary, tmp, greater):
     home, project = tmp / "home", tmp / "project"
@@ -57,12 +48,12 @@ def restore(binary, tmp, greater):
         call(cli, project, "project","add")
         import_files(cli,project)
         write_note(cli, project, None, "originalterm")
-        copy_database(db, tmp / "backup")
+        backup(db, tmp / "backup")
         write_note(cli, project, "originalterm", "abandonedterm")
         abandoned = ranked(cli, project, "abandonedterm")
         assert abandoned["items"][0]["source_kind"] == "entry"
         previous_generation = abandoned["coverage"][0]["generation"]
-    copy_database(tmp / "backup", db)
+    backup(tmp / "backup", db)
     with ExitStack() as stack:
         cli = start(stack, binary, home, os.environ)
         call(cli, project, "project","add")
@@ -134,8 +125,11 @@ def hybrid(binary,tmp):
     # A network-backed model configuration left by an earlier version must never receive requests.
     calls=[]
     class Canary(BaseHTTPRequestHandler):
+        def parse_request(self):
+            calls.append(self.raw_requestline)
+            return super().parse_request()
         def do_POST(self):
-            calls.append(self.path);self.send_response(500);self.end_headers()
+            self.send_response(500);self.end_headers()
         def log_message(self,*args): pass
     with ExitStack() as stack:
         server=stack.enter_context(ThreadingHTTPServer(("127.0.0.1",0),Canary))
@@ -155,15 +149,10 @@ def hybrid(binary,tmp):
         call(cli,other,"project","add")
         import_files(cli,other)
         mcp=Mcp(cli)
-        deadline=time.monotonic()+15
         def query(text,verbose=True):
             return mcp.call("search_query",other,text=text,mode="semantic",verbose=verbose)
-        while True:
-            positive=query("Restart downloads after notebook sleep")
-            if not positive["partial"]:
-                break
-            assert time.monotonic()<deadline,positive
-            time.sleep(.1)
+        positive = until(lambda: query("Restart downloads after notebook sleep"),
+                         lambda result: not result["partial"], timeout=15, interval=.1)
         assert positive["lexical_matches"]==0 and positive["items"][0]["label"]=="attachments/chosen.md",positive
         assert positive["items"][0]["semantic_only"]
         assert not mcp.call("search_query",other,text="Restart downloads after notebook sleep")["items"]
@@ -172,7 +161,7 @@ def hybrid(binary,tmp):
             assert negative["items"]==[] and negative["lexical_matches"]==0,negative
             compact=query(noise,verbose=False)
             assert not compact["items"] and len(json.dumps(compact).encode())<1024,compact
-        assert not calls,calls
+    assert not calls,calls
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

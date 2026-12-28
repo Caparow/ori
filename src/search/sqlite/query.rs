@@ -1,22 +1,22 @@
 mod rank;
+mod result;
+use result::{Cursor, Source, decode, encode, record_stale};
 mod scope;
 #[cfg(test)]
 mod tests;
-use super::{
-    reader::{Indexed, Reader},
-    source_read::Pin,
-};
+use super::reader::{Indexed, Reader};
 use crate::search::{
-    Coverage, CoverageDetails, Highlight, Hit, HitDetails, Page, Position, SearchMode, SearchQuery,
-    SemanticCoverage, Unavailable,
+    Coverage, CoverageDetails, Hit, Page, Position, SearchMode, SearchQuery, SemanticCoverage,
+    Unavailable,
 };
 use anyhow::{Context, Result, ensure};
 use rank::ranked;
 use regex::Regex;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
@@ -31,208 +31,7 @@ fn unavailable_file_filter() -> String {
     )
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Cursor {
-    fingerprint: String,
-    source: i64,
-    byte: usize,
-    offset: usize,
-    prefix: String,
-}
-impl Cursor {
-    fn fingerprint(&self, q: &SearchQuery, clocks: &[Value]) -> String {
-        crate::records::digest(
-            &json!([q, clocks, self.source, self.byte, self.offset, self.prefix]).to_string(),
-        )
-    }
-}
-fn encode(c: &Cursor) -> Result<String> {
-    crate::records::opaque_encode(c)
-}
-fn decode(cursor: &str) -> Result<Cursor> {
-    crate::records::opaque_decode(cursor).context("invalid_argument: invalid search cursor")
-}
-
-struct Source {
-    flow_state: Option<String>,
-    wait_key: Option<String>,
-    id: i64,
-    project: String,
-    task_id: Option<String>,
-    task_title: Option<String>,
-    task_status: Option<String>,
-    task_archived: Option<bool>,
-    task_type: Option<String>,
-    key: String,
-    family: String,
-    kind: String,
-    label: String,
-    location: String,
-    revision: String,
-    digest: String,
-    fingerprint: String,
-
-    pages: Vec<usize>,
-    field: String,
-    artifact: Option<String>,
-    epoch: String,
-    part: String,
-}
-impl Source {
-    fn load(db: &Connection, reader: &mut Reader<'_>, row: &Indexed) -> Result<Self> {
-        let resolved = reader.resolve(row)?;
-        let part = resolved.part;
-        let identity = &row.identity;
-        let (status,kind,pages,revision,history,archived) = db.prepare_cached(
-            "SELECT d.status,e.kind,s.pages,o.revision,m.history,a.archived FROM sources s LEFT JOIN entries e USING(project,owner)
-             LEFT JOIN search_owners a ON a.project=s.project AND a.owner=s.owner
-             JOIN search_parts m ON m.source_id=s.id
-             LEFT JOIN sources o ON o.project=s.project AND o.family='entry' AND o.source_key=CAST(s.owner AS TEXT) AND o.part='id'
-             LEFT JOIN entry_details d ON d.project=s.project AND d.owner=s.owner WHERE s.id=?")?
-            .query_row([row.id],|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<bool>>(5)?)))?;
-        ensure!(
-            resolved.task.map(|task| &task.revision) == revision.as_ref()
-                && history == part.history,
-            crate::search::StaleSource("conflict: task or source history changed")
-        );
-        Ok(Self {
-            id: row.id,
-            flow_state: resolved.task.and_then(|t| t.flow_state.clone()),
-            wait_key: resolved.task.and_then(|t| t.wait_key.clone()),
-            project: row.project.clone(),
-            task_id: resolved.task.map(|task| task.id.clone()),
-            task_title: resolved.task.map(|task| task.title.clone()),
-            task_status: status,
-            task_archived: archived,
-            task_type: kind,
-            field: part.field.into(),
-            artifact: part.artifact.clone(),
-            epoch: row.position.epoch.clone(),
-            part: identity.part.clone(),
-            key: serde_json::to_string(&[&identity.family, &identity.key, &identity.part])?,
-            family: identity.family.clone(),
-            kind: part.kind.into(),
-            label: part.label.clone(),
-            location: part.location.clone(),
-            revision: identity.revision.clone(),
-            digest: identity.digest.clone(),
-            fingerprint: row.fingerprint.clone(),
-            pages: serde_json::from_str(&pages)?,
-        })
-    }
-    fn read<'a>(
-        db: &Connection,
-        reader: &'a mut Reader<'_>,
-        row: &Indexed,
-    ) -> Result<(Self, std::borrow::Cow<'a, str>)> {
-        Ok((Self::load(db, reader, row)?, reader.text(row)?))
-    }
-    fn hit(
-        &self,
-        q: &SearchQuery,
-        t: &str,
-        span: Range<usize>,
-        line: usize,
-        score: f32,
-        via: &[&str],
-    ) -> Hit {
-        const MAX_MATCH: usize = 256;
-        let Range { start, end } = span;
-        let context = q.context.unwrap();
-        let left = t[..start]
-            .char_indices()
-            .rev()
-            .nth(context.saturating_sub(1))
-            .map_or(0, |(i, _)| i);
-        let left = if context == 0 { start } else { left };
-        let stop = t[start..end]
-            .char_indices()
-            .nth(MAX_MATCH)
-            .map_or(end, |(i, _)| start + i);
-        let right = if stop < end {
-            stop
-        } else {
-            t[end..]
-                .char_indices()
-                .nth(context)
-                .map_or(t.len(), |(i, _)| end + i)
-        };
-        let snippet = &t[left..right];
-        let hit = Pin {
-            source: self.id,
-            span,
-        }
-        .encode(
-            &self.project,
-            &self.epoch,
-            &self.part,
-            &self.revision,
-            &self.digest,
-            &self.fingerprint,
-        );
-        let page = (!self.pages.is_empty()).then(|| self.pages.partition_point(|p| *p <= start));
-        let semantic_only = via == ["semantic"];
-        let details = q.verbose.then(|| {
-            let mut label = if self.field == "tag" {
-                "Tags".to_owned()
-            } else {
-                self.field.replace('_', " ")
-            };
-            label[..1].make_ascii_uppercase();
-            let highlights = if start < end && !semantic_only {
-                vec![Highlight {
-                    start_byte: start - left,
-                    end_byte: stop - left,
-                }]
-            } else {
-                Vec::new()
-            };
-            HitDetails {
-                task_id: self.task_id.clone(),
-                task_title: self.task_title.clone(),
-                task_status: self.task_status.clone(),
-                task_archived: self.task_archived,
-                task_type: self.task_type.clone(),
-                source_id: self.id,
-                source_key: self.key.clone(),
-                source_family: self.family.clone(),
-                source_kind: self.kind.clone(),
-                source_label: label,
-                snippet_truncated_start: left > 0,
-                snippet_truncated_end: right < t.len(),
-                label: self.label.clone(),
-                location: self.location.clone(),
-                revision: self.revision.clone(),
-                digest: self.digest.clone(),
-                snippet: snippet.to_owned(),
-                snippet_start_byte: left,
-                start_byte: start,
-                end_byte: end,
-                score,
-                matched_by: via.iter().map(|s| s.to_string()).collect(),
-                highlights,
-            }
-        });
-        Hit {
-            flow_state: self.flow_state.clone(),
-            wait_key: self.wait_key.clone(),
-            r#type: self.task_type.as_deref().unwrap_or("artifact").into(),
-            field: self.field.clone(),
-            text: snippet.to_owned(),
-            hit,
-            line,
-            project: (q.all || q.verbose).then(|| self.project.clone()),
-            task: self.task_id.clone(),
-            artifact: self.artifact.clone(),
-            truncated: left > 0 || right < t.len(),
-            semantic_only,
-            page: (page.is_some() || q.verbose).then_some(page),
-            details,
-        }
-    }
-}
-
-impl super::Engine {
+impl super::engine::Engine {
     pub(super) fn search(&self, mut q: SearchQuery) -> Result<Page> {
         let limit = q.validate_and_take_limit()?;
         let running = self.running()?;
@@ -265,11 +64,7 @@ impl super::Engine {
             None => source.projects()?,
         };
         let directory = &self.directory;
-        let mut db = Connection::open_with_flags(
-            directory.join("corpus.db"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        super::cache::configure(&db)?;
+        let mut db = super::connection::reader(directory)?;
         q.scope(&db)?;
         let db = db.transaction()?;
         let mut unavailable_count = 0;
@@ -342,7 +137,7 @@ impl super::Engine {
                 ),
                 [&project],
                 |r| r.get::<_, i64>(0),
-            )? + i64::from(live_error.is_some());
+            )? + i64::from(state == "unavailable");
             unavailable_count += unavailable_files;
             let semantic_pending = if semantic {
                 db.query_row("SELECT count(*) FROM semantic_jobs j JOIN eligible s ON s.id=j.source_id WHERE project=?",[&project],|r|r.get::<_,i64>(0))?
@@ -384,7 +179,7 @@ impl super::Engine {
             });
             let details = if q.verbose {
                 let mut unavailable = Vec::new();
-                if unavailable_files > 0 {
+                if unavailable_files > 0 && state != "unavailable" {
                     let mut stmt = db.prepare(&format!("SELECT f.id,f.state FROM sources f INDEXED BY source_file_check WHERE {} ORDER BY f.id LIMIT 32", unavailable_file_filter()))?;
                     let mut rows = stmt.query([&project])?;
                     while let Some(r) = rows.next()? {
@@ -396,10 +191,7 @@ impl super::Engine {
                                 label: resolved.part.label.clone(),
                                 location: resolved.part.location.clone(),
                             }),
-                            Err(error) if error.is::<crate::search::StaleSource>() => {
-                                reader.stale.insert(project.clone());
-                            }
-                            Err(error) => return Err(error),
+                            Err(error) => record_stale(&mut reader, project.clone(), error)?,
                         }
                     }
                 }
@@ -523,11 +315,10 @@ fn exact(
         let indexed = Indexed::load(db, id)?;
         let (source, bytes) = match Source::read(db, reader, &indexed) {
             Ok(pair) => pair,
-            Err(e) if e.is::<crate::search::StaleSource>() => {
-                reader.stale.insert(indexed.project);
+            Err(e) => {
+                record_stale(reader, indexed.project, e)?;
                 continue;
             }
-            Err(e) => return Err(e),
         };
         let text = bytes.as_ref();
         let next = (|| -> Result<Option<Cursor>> {

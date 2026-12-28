@@ -1,14 +1,25 @@
-use super::{cache, files};
+use super::{connection, updates::Updates};
 use crate::search::{Identity, Position, Record, Source, SourceReader, StaleSource, TaskSummary};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     borrow::Cow,
-    fs::File,
+    fs::{File, Metadata},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
+
+fn source_error(error: anyhow::Error) -> anyhow::Error {
+    if error
+        .downcast_ref::<crate::error::OriError>()
+        .is_some_and(|e| e.code == crate::error::ErrorCode::ProjectUnavailable)
+    {
+        error.context(StaleSource("conflict: search project became unavailable"))
+    } else {
+        error
+    }
+}
 
 pub(super) const LOG_BLOCK: usize = 16 * 1024;
 pub(super) struct Indexed {
@@ -60,7 +71,7 @@ pub(super) struct Reader<'a> {
     folder: &'a Path,
     last: Option<Projection>,
     resume: Option<Projection>,
-    updates: Option<&'a super::schedule::Updates>,
+    updates: Option<&'a Updates>,
     pub stale: std::collections::HashSet<String>,
 }
 
@@ -81,7 +92,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub fn with_updates(mut self, updates: &'a super::schedule::Updates) -> Self {
+    pub fn with_updates(mut self, updates: &'a Updates) -> Self {
         self.updates = Some(updates);
         self
     }
@@ -121,9 +132,10 @@ impl<'a> Reader<'a> {
                 && last.key == identity.key
         }) {
             self.last = None;
-            let record =
-                self.source
-                    .record(&row.project, &row.position, &identity.family, &identity.key)?;
+            let record = self
+                .source
+                .record(&row.project, &row.position, &identity.family, &identity.key)
+                .map_err(source_error)?;
             self.last = Some(Projection {
                 source_id: row.id,
                 project: row.project.clone(),
@@ -163,13 +175,16 @@ impl<'a> Reader<'a> {
         let base = start / LOG_BLOCK * LOG_BLOCK;
         let end = start.saturating_add(count).min(row.length);
         let stop = end.next_multiple_of(LOG_BLOCK).min(row.length);
-        let Some(mut window) = self.source.log_window(
-            &row.project,
-            &row.position,
-            &row.identity,
-            row.length,
-            base..stop,
-        )?
+        let Some(mut window) = self
+            .source
+            .log_window(
+                &row.project,
+                &row.position,
+                &row.identity,
+                row.length,
+                base..stop,
+            )
+            .map_err(source_error)?
         else {
             return Ok(None);
         };
@@ -225,18 +240,19 @@ impl<'a> Reader<'a> {
             return Ok(Cow::Borrowed(&part.text.as_bytes()[start..end]));
         }
         let result = (|| -> Result<Vec<u8>> {
-            let input = files::verify_snapshot(
+            let input = verify_snapshot(
                 source,
                 &row.project,
                 &part.disk,
                 &part.expected_hash,
                 &row.fingerprint,
-            )?;
+            )
+            .context(StaleSource("conflict: indexed file is no longer readable"))?;
             ensure!(
                 part.expected_hash.is_empty() || row.identity.digest == part.expected_hash,
                 StaleSource("conflict: managed digest changed")
             );
-            let (mut file, stamp, digest) = if row.spool.is_empty() {
+            let (mut file, expected_stamp, digest) = if row.spool.is_empty() {
                 ensure!(
                     !part.expected_hash.is_empty(),
                     StaleSource("conflict: linked snapshot missing")
@@ -253,7 +269,7 @@ impl<'a> Reader<'a> {
             };
             let before = file.metadata()?;
             ensure!(
-                before.len() == row.length as u64 && files::stamp(&before) == *stamp,
+                before.len() == row.length as u64 && stamp(&before) == *expected_stamp,
                 StaleSource("conflict: source file changed since indexing")
             );
             file.seek(SeekFrom::Start(start as u64))?;
@@ -261,7 +277,7 @@ impl<'a> Reader<'a> {
             file.read_exact(&mut bytes)
                 .context(StaleSource("conflict: source truncated"))?;
             ensure!(
-                files::stamp(&file.metadata()?) == *stamp
+                stamp(&file.metadata()?) == *expected_stamp
                     && (start != 0
                         || end != row.length
                         || crate::records::digest(&bytes) == digest),
@@ -285,8 +301,46 @@ impl<'a> Reader<'a> {
     }
 }
 
+pub(super) fn stamp(m: &Metadata) -> String {
+    format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    )
+}
+pub(super) fn verify_snapshot(
+    source: &dyn crate::search::SourceReader,
+    project: &str,
+    path: &str,
+    hash: &str,
+    expected: &str,
+) -> Result<File> {
+    let file = source.open(project, path, hash).map_err(|error| {
+        let message = "conflict: source file removed or replaced";
+        if error.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT)
+            || error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            error.context(StaleSource(message))
+        } else {
+            error.context(message)
+        }
+    })?;
+    anyhow::ensure!(
+        stamp(&file.metadata()?) == expected,
+        StaleSource("conflict: source file changed since indexing")
+    );
+    Ok(file)
+}
+
 pub(super) fn open_snapshot(folder: &Path, name: &str) -> Result<File> {
-    ensure!(cache::spool(name), "invalid snapshot name");
+    ensure!(connection::spool(name), "invalid snapshot name");
     let dir = File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)

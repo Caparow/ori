@@ -1,5 +1,35 @@
+use crate::dependency_tests::{rust_source, rust_sources};
 use regex::Regex;
-use std::{fs, path::Path};
+use std::path::Path;
+
+fn forbid(module: &str, dependency: &str) {
+    crate::dependency_tests::forbid(&format!("search/{module}"), dependency);
+}
+
+#[test]
+fn sqlite_does_not_depend_on_factory() {
+    forbid("sqlite", "search/factory");
+}
+
+#[test]
+fn reader_does_not_depend_on_cache() {
+    forbid("sqlite/reader", "search/sqlite/cache");
+}
+
+#[test]
+fn semantic_does_not_depend_on_cache() {
+    forbid("sqlite/semantic", "search/sqlite/cache");
+}
+
+#[test]
+fn query_does_not_depend_on_cache() {
+    forbid("sqlite/query", "search/sqlite/cache");
+}
+
+#[test]
+fn source_read_does_not_depend_on_cache() {
+    forbid("sqlite/source_read", "search/sqlite/cache");
+}
 
 #[test]
 fn contracts_are_independent_of_storage_and_dispatch() {
@@ -7,28 +37,28 @@ fn contracts_are_independent_of_storage_and_dispatch() {
     for dependency in [
         "use crate::ledger::Ledger;",
         "use super::sqlite::Engine;",
+        "pub(crate) use sqlite::production;",
         "use rusqlite::Connection;",
         "SELECT * FROM sources",
     ] {
         assert!(forbidden.is_match(dependency));
     }
+    let sql = Regex::new(r"(?i)\b(select|insert\s+into|delete\s+from|update)\b").unwrap();
     for contract in [
         include_str!("../search.rs"),
         include_str!("source.rs"),
         include_str!("memory_tests.rs"),
     ] {
-        for line in contract.lines() {
-            if matches!(line, "mod sqlite;" | "pub(crate) use sqlite::production;") {
-                continue;
-            }
-            assert!(
-                !forbidden.is_match(line),
-                "storage or dispatch dependency: {line}"
-            );
-        }
+        let (code, literals) = rust_source(contract);
+        let code = code.replace("mod sqlite ;", "");
+        assert!(!forbidden.is_match(&code), "storage or dispatch dependency");
+        assert!(
+            !sql.is_match(&literals),
+            "storage dependency in contract literal"
+        );
     }
     for contract in [include_str!("../search.rs"), include_str!("source.rs")] {
-        assert!(!contract.contains("serde_json"));
+        assert!(!rust_source(contract).0.contains("serde_json"));
     }
 }
 
@@ -36,37 +66,25 @@ fn contracts_are_independent_of_storage_and_dispatch() {
 fn clients_only_access_search_through_contracts() {
     let client = Regex::new(r"\b(sqlite|usearch|model2vec_rs|production)\b|corpus\.db").unwrap();
     let adapter = Regex::new(r"\b(ledger|Ledger|mcp|Store)\b").unwrap();
-    fn check(dir: &Path, client: &Regex, adapter: &Regex) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                check(&path, client, adapter);
-                continue;
-            }
-            let name = path.file_name().unwrap().to_str().unwrap();
-            if !name.ends_with(".rs")
-                || name.ends_with("tests.rs")
-                || path == Path::new("src/search.rs")
-            {
-                continue;
-            }
-            let code = fs::read_to_string(&path).unwrap();
-            let code = if path == Path::new("src/store.rs") {
-                code.replace("crate::search::production", "")
-            } else {
-                code
-            };
-            let forbidden = if path.starts_with("src/search") {
-                adapter
-            } else {
-                client
-            };
-            for line in code.lines().filter(|s| !s.trim_start().starts_with("//")) {
-                if let Some(found) = forbidden.find(line) {
-                    panic!("{} depends on {}", path.display(), found.as_str());
-                }
-            }
+    assert!(client.is_match("crate::search::production()"));
+    assert!(adapter.is_match("use crate::store::Store;"));
+    assert!(!adapter.is_match("use crate::search::StoredDocument;"));
+    rust_sources(Path::new("src"), &|path, code, literals| {
+        if path == Path::new("src/search.rs") {
+            return;
         }
-    }
-    check(Path::new("src"), &client, &adapter);
+        let forbidden = if path.starts_with("src/search") {
+            &adapter
+        } else {
+            assert!(
+                !literals.contains("corpus.db"),
+                "{} depends on corpus.db",
+                path.display()
+            );
+            &client
+        };
+        if let Some(found) = forbidden.find(code) {
+            panic!("{} depends on {}", path.display(), found.as_str());
+        }
+    });
 }

@@ -17,8 +17,11 @@ impl SourceReader for Connection {
             let owner: i64 = r.get(2)?;
             if owner != 0 {
                 task = Some(TaskSummary {
+                    ancestors: Vec::new(),
+                    ancestors_omitted: 0,
                     flow_state: None,
                     wait_key: None,
+                    disposition: None,
                     id: if owner == 1 { "A".into() } else { "B".into() },
                     title: "fixture".into(),
                     revision: "r".into(),
@@ -32,6 +35,12 @@ impl SourceReader for Connection {
                         .copied()
                         .find(|s| *s == field)
                         .unwrap(),
+                    storage: match key {
+                        "managed" => Some("managed"),
+                        "linked" => Some("linked"),
+                        "url" => Some("url"),
+                        _ => None,
+                    },
                     part: field,
                     kind: "entry",
                     owner,
@@ -93,7 +102,39 @@ fn insert(
       VALUES(?1,'entry',?3,?4,?2,'entry','r',?5,?6,'ready')",params![project,owner,key,field,text.len(),crate::records::digest(text)])?;
     let id = db.last_insert_rowid();
     db.execute("INSERT INTO search_parts(source_id,field,history,agent,recorded_at) VALUES(?,?,0,'user',1000000)",params![id,field])?;
-    super::super::publish(db, id, false, "ready", text)?;
+    super::super::publication::publish(db, id, false, "ready", text)?;
+    Ok(())
+}
+
+#[test]
+fn artifact_hits_classify_resolved_storage() -> Result<()> {
+    for (key, expected) in [
+        ("managed", "stored"),
+        ("linked", "linked"),
+        ("url", "linked"),
+    ] {
+        let (db, mut q, c) = scope(json!({"text":"red"}))?;
+        insert(&db, "a", 0, key, "location", "red")?;
+        for verbose in [false, true] {
+            q.verbose = verbose;
+            let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
+            assert_eq!(json!(hits[0])["source"], expected);
+        }
+    }
+    Ok(())
+}
+
+fn seed_titles(db: &Connection, q: &SearchQuery, last: &str) -> Result<()> {
+    db.execute_batch(
+        "INSERT INTO sources(project,family,source_key,part,owner,kind,revision,state)
+           SELECT project,'entry',CAST(owner AS TEXT),'id',owner,'entry','r','pending'
+           FROM entries WHERE project='b';",
+    )?;
+    q.select(db, "b", None)?;
+    insert(db, "b", 0, "project", "name", "red")?;
+    for (owner, key) in [(1, "open"), (2, "closed"), (3, last)] {
+        insert(db, "b", owner, key, "title", "red")?;
+    }
     Ok(())
 }
 
@@ -101,16 +142,9 @@ fn insert(
 fn active_only_keeps_project_owned_sources() -> Result<()> {
     let (db, q, c) = scope(json!({"text":"red","active_only":true}))?;
     db.execute_batch(
-        "INSERT INTO entries VALUES('b',1,0,'task',0),('b',2,0,'task',1),('b',3,2,'task',0);
-         INSERT INTO sources(project,family,source_key,part,owner,kind,revision,state)
-           SELECT project,'entry',CAST(owner AS TEXT),'id',owner,'entry','r','pending'
-           FROM entries WHERE project='b';",
+        "INSERT INTO entries VALUES('b',1,0,'task',0),('b',2,0,'task',1),('b',3,2,'task',0);",
     )?;
-    q.select(&db, "b", None)?;
-    insert(&db, "b", 0, "project", "name", "red")?;
-    for (owner, key) in [(1, "open"), (2, "closed"), (3, "child")] {
-        insert(&db, "b", owner, key, "title", "red")?;
-    }
+    seed_titles(&db, &q, "child")?;
     let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
     let mut owners: Vec<_> = hits.iter().map(|hit| hit.task.as_deref()).collect();
     owners.sort_unstable();
@@ -129,21 +163,44 @@ fn archived_filter_treats_project_owned_sources_as_not_archived() -> Result<()> 
             "INSERT INTO entries VALUES('b',1,0,'task',0),('b',2,0,'task',1),('b',3,0,'task',1);
              INSERT INTO entry_details VALUES('b',1,'planned'),('b',2,'closed'),('b',3,'closed');
              INSERT INTO search_owners(project,owner,archived,flow_state)
-               VALUES('b',1,0,'none'),('b',2,0,'none'),('b',3,1,'none');
-             INSERT INTO sources(project,family,source_key,part,owner,kind,revision,state)
-               SELECT project,'entry',CAST(owner AS TEXT),'id',owner,'entry','r','pending'
-               FROM entries WHERE project='b';",
+               VALUES('b',1,0,'none'),('b',2,0,'none'),('b',3,1,'none');",
         )?;
-        q.select(&db, "b", None)?;
-        insert(&db, "b", 0, "project", "name", "red")?;
-        for (owner, key) in [(1, "open"), (2, "closed"), (3, "archived")] {
-            insert(&db, "b", owner, key, "title", "red")?;
-        }
+        seed_titles(&db, &q, "archived")?;
         let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
         let mut owners: Vec<_> = hits.iter().map(|hit| hit.task.as_deref()).collect();
         owners.sort_unstable();
         assert_eq!(owners, expected, "archived={archived}");
+        let mut keys: Vec<_> = hits
+            .iter()
+            .map(|hit| hit.details.as_ref().unwrap().source_key.as_str())
+            .collect();
+        keys.sort_unstable();
+        if archived {
+            assert_eq!(keys, [r#"["entry","archived","title"]"#]);
+        } else {
+            assert_eq!(
+                keys,
+                [
+                    r#"["entry","closed","title"]"#,
+                    r#"["entry","open","title"]"#,
+                    r#"["entry","project","name"]"#,
+                ]
+            );
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn verbose_task_hits_alone_include_ancestry() -> Result<()> {
+    let (db, mut q, c) = scope(json!({"text":"red"}))?;
+    insert(&db, "a", 1, "task", "title", "red")?;
+    let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
+    assert_eq!(json!(hits[0])["ancestors"], json!([]));
+    assert_eq!(json!(hits[0])["ancestors_omitted"], 0);
+    q.verbose = false;
+    let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
+    assert!(json!(hits[0]).get("ancestors").is_none());
     Ok(())
 }
 
@@ -154,16 +211,9 @@ fn verbose_hits_report_task_archived() -> Result<()> {
         "INSERT INTO entries VALUES('b',1,0,'task',0),('b',2,0,'task',1),('b',3,0,'task',1);
          INSERT INTO entry_details VALUES('b',1,'planned'),('b',2,'closed'),('b',3,'closed');
          INSERT INTO search_owners(project,owner,archived,flow_state)
-           VALUES('b',1,0,'none'),('b',2,0,'none'),('b',3,1,'none');
-         INSERT INTO sources(project,family,source_key,part,owner,kind,revision,state)
-           SELECT project,'entry',CAST(owner AS TEXT),'id',owner,'entry','r','pending'
-           FROM entries WHERE project='b';",
+           VALUES('b',1,0,'none'),('b',2,0,'none'),('b',3,1,'none');",
     )?;
-    q.select(&db, "b", None)?;
-    insert(&db, "b", 0, "project", "name", "red")?;
-    for (owner, key) in [(1, "open"), (2, "closed"), (3, "archived")] {
-        insert(&db, "b", owner, key, "title", "red")?;
-    }
+    seed_titles(&db, &q, "archived")?;
     let (hits, _, _) = ranked(&db, &mut reader(&db), &q, &c, 10, None)?;
     let mut flags: Vec<_> = hits
         .iter()
@@ -290,7 +340,13 @@ fn tiers_precede_limits_and_keep_phrase_repetitions() -> Result<()> {
     let mut cursor = Some(c);
     while let Some(current) = cursor {
         let (page, next, _) = ranked(&db, &mut reader(&db), &q, &current, 9, None)?;
+        assert!(
+            !page.is_empty() && actual.len() + page.len() <= expected.len(),
+            "ranked page {}",
+            actual.len()
+        );
         actual.extend(page);
+        assert_eq!(actual, expected[..actual.len()]);
         cursor = next;
     }
     assert_eq!(actual, expected);
@@ -307,6 +363,10 @@ fn raw_pages_match_direct_scan() -> Result<()> {
         let mut spans = Vec::new();
         while let Some(current) = cursor {
             let (page, next) = exact(&db, &mut reader(&db), &q, &current, 1)?;
+            assert!(
+                !page.is_empty() && spans.len() < text.len() + 1,
+                "{mode} {query}: {spans:?}"
+            );
             for item in page {
                 spans.push(
                     item.details.as_ref().unwrap().start_byte
@@ -427,6 +487,7 @@ fn interleaved_passages_read_each_source_once_in_line_order() -> Result<()> {
         .map(|item| (item.task.as_deref().unwrap(), item.line))
         .collect::<Vec<_>>();
     assert_eq!(locations, [("A", 3), ("B", 2), ("A", 1)]);
+    assert!(items.iter().all(|hit| json!(hit)["ancestors"] == json!([])));
     assert_eq!(reads.load(Ordering::Relaxed), 2);
     Ok(())
 }

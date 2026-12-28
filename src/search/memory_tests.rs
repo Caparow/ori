@@ -131,6 +131,7 @@ impl SearchEngine for Memory {
             .by_ref()
             .take(limit)
             .map(|row| Hit {
+                source: None,
                 flow_state: index.entries[&row.owner].flow_state.clone(),
                 wait_key: index.entries[&row.owner].wait_key.clone(),
                 r#type: "task".into(),

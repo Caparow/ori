@@ -11,7 +11,7 @@ use std::{
 };
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
-const MODEL: &str = "minishlab/potion-base-8M@bf8b056651a2c21b8d2565580b8569da283cab23:1536-v2";
+pub(super) const EXACT_LIMIT: usize = 4096;
 const WIDTH: usize = 256;
 const SEGMENT: usize = 1536;
 const BATCH: usize = 32;
@@ -97,7 +97,7 @@ impl Engine {
         }
         // A sparse filter can disconnect an HNSW traversal from every eligible neighbor.
         // For small scopes score all eligible vectors from the same graph exactly.
-        if allowed.len() <= 4096 {
+        if allowed.len() <= EXACT_LIMIT {
             let mut scores = Vec::with_capacity(allowed.len());
             let mut stored = vec![0.0f32; WIDTH];
             for &id in allowed {
@@ -161,22 +161,10 @@ pub(super) fn install(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn publish(db: &Connection, id: i64) -> Result<()> {
-    db.prepare_cached("DELETE FROM embeddings WHERE source_id=?")?
-        .execute([id])?;
-    db.prepare_cached("DELETE FROM semantic_jobs WHERE source_id=?")?
-        .execute([id])?;
-    db.prepare_cached(
-        "INSERT INTO semantic_jobs(source_id) SELECT id FROM semantic_sources WHERE id=?",
-    )?
-    .execute([id])?;
-    Ok(())
-}
-
 pub(super) fn start(
     engine: &Arc<Engine>,
     path: PathBuf,
-    source: super::WorkerSource,
+    source: super::worker::WorkerSource,
     wake: std::sync::mpsc::Receiver<()>,
 ) -> Result<thread::JoinHandle<()>> {
     let weak = Arc::downgrade(engine);
@@ -263,36 +251,54 @@ fn replay(
     Ok(())
 }
 
-fn load_model() -> Result<StaticModel> {
+fn load_model() -> Result<(StaticModel, String)> {
     let model_dir = std::env::var_os("ORI_MODEL_DIR")
         .map(PathBuf::from)
         .or_else(|| option_env!("ORI_MODEL_DIR").map(PathBuf::from))
         .context("offline embedding model is unavailable")?;
-    StaticModel::from_pretrained(&model_dir, None, None, None)
+    let tokenizer =
+        std::fs::read(model_dir.join("tokenizer.json")).context("failed to read tokenizer.json")?;
+    let weights = std::fs::read(model_dir.join("model.safetensors"))
+        .context("failed to read model.safetensors")?;
+    let config =
+        std::fs::read(model_dir.join("config.json")).context("failed to read config.json")?;
+    let identity = format!(
+        "{}:{}:{}:{SEGMENT}-v2",
+        crate::records::digest(&tokenizer),
+        crate::records::digest(&weights),
+        crate::records::digest(&config)
+    );
+    Ok((
+        StaticModel::from_bytes(tokenizer, weights, config, None)?,
+        identity,
+    ))
 }
 fn run(
     weak: &Weak<Engine>,
     folder: &Path,
-    source: &super::WorkerSource,
+    source: &super::worker::WorkerSource,
     wake: &std::sync::mpsc::Receiver<()>,
 ) -> Result<()> {
-    let model = load_model()?;
-    let mut db = Connection::open(folder.join("corpus.db"))?;
-    super::cache::configure(&db)?;
+    let (model, identity) = load_model()?;
+    let mut db = super::connection::writer(folder)?;
     db.busy_timeout(Duration::from_secs(3))?;
-    db.execute_batch("PRAGMA foreign_keys=ON")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let installed = tx
         .query_row("SELECT id FROM embedding_model", [], |r| {
             r.get::<_, String>(0)
         })
         .optional()?;
-    if installed.as_deref() != Some(MODEL) {
+    if installed.as_ref() != Some(&identity) {
+        tx.execute(
+            "UPDATE query_versions SET vectors=vectors+1 WHERE project IN
+            (SELECT s.project FROM embeddings e JOIN sources s ON s.id=e.source_id)",
+            [],
+        )?;
         tx.execute("DELETE FROM embeddings", [])?;
         tx.execute("DELETE FROM semantic_jobs", [])?;
         tx.execute("DELETE FROM embedding_model", [])?;
         tx.execute("DELETE FROM graph_checkpoint", [])?;
-        tx.execute("INSERT INTO embedding_model VALUES(?)", [MODEL])?;
+        tx.execute("INSERT INTO embedding_model VALUES(?)", [identity])?;
         tx.execute(
             "INSERT INTO semantic_jobs(source_id) SELECT id FROM semantic_sources",
             [],
@@ -311,7 +317,7 @@ fn run(
         let Some(engine) = weak.upgrade() else {
             return Ok(());
         };
-        let mut delay = super::RECONCILE;
+        let mut delay = super::worker::RECONCILE;
         let outcome = (|| -> Result<bool> {
             let work = {
                 let Some(source) = source.upgrade() else {
@@ -333,7 +339,7 @@ fn run(
         if pause {
             projection = None;
             let _ = wake.recv_timeout(if outcome.is_err() {
-                super::RETRY
+                super::worker::RETRY
             } else {
                 delay
             });
@@ -379,7 +385,7 @@ impl CheckpointSchedule {
         {
             return Ok(IDLE_DELAY.saturating_sub(clock().duration_since(self.last_work)));
         }
-        Ok(super::RECONCILE)
+        Ok(super::worker::RECONCILE)
     }
 }
 
@@ -583,7 +589,7 @@ fn batch(
         let data = match reader.range(db, &row, start, SEGMENT + 4) {
             Ok(bytes) => bytes,
             Err(error) if error.is::<crate::search::StaleSource>() => {
-                super::invalidate(db, &row)?;
+                super::publication::invalidate(db, &row)?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -668,6 +674,7 @@ fn batch(
 
 #[cfg(test)]
 mod tests {
+    use super::super::publication::publish_vectors as publish;
     use super::*;
 
     #[test]
@@ -740,7 +747,7 @@ mod tests {
         db.execute("INSERT INTO projects(project) VALUES('test')", [])?;
         insert(&db, "1", "piano music")?;
         let engine = Engine::new()?;
-        assert!(engine.model.set(load_model()?).is_ok());
+        assert!(engine.model.set(load_model()?.0).is_ok());
         Ok((db, engine))
     }
 
@@ -810,9 +817,14 @@ mod tests {
             [notes.body.len() - 4 * SEGMENT],
         )?;
         let mut projection = None;
+        let mut batches = 0;
+
         while Reader::process(&notes, dir.path(), &mut projection, |reader| {
             batch(&mut db, reader, &engine)
-        })? {}
+        })? {
+            batches += 1;
+            assert!(batches <= 2 * 4, "note indexing after {batches} batches");
+        }
         assert_eq!(notes.projections.get(), 2);
         assert!(projection.is_none());
         assert_eq!(
@@ -821,7 +833,7 @@ mod tests {
             8
         );
         std::fs::write(&notes.path, &notes.body)?;
-        let stamp = super::super::files::stamp(&notes.path.metadata()?);
+        let stamp = super::super::reader::stamp(&notes.path.metadata()?);
         db.execute("INSERT INTO sources(id,project,family,source_key,part,owner,kind,revision,byte_len,digest,state,disk_path,expected_hash,fingerprint)
             VALUES(1,'test','artifact','1','file',0,'file','1',?1,?2,'ready',?3,?2,?4)",params![notes.body.len(),hash,notes.path.to_str(),stamp])?;
         for id in 1..=3 {
@@ -832,26 +844,53 @@ mod tests {
             params![notes.body.len(), SEGMENT],
         )?;
         notes.projections.set(0);
+        let mut batches = 0;
+
         while Reader::process(&notes, dir.path(), &mut projection, |reader| {
             batch(&mut db, reader, &engine)
-        })? {}
+        })? {
+            batches += 1;
+            assert!(
+                batches <= 8 + 2 * 4,
+                "mixed indexing after {batches} batches"
+            );
+        }
         let semantic = notes.projections.replace(0);
         db.execute("UPDATE sources SET state='indexing_text'", [])?;
+        let mut batches = 0;
+
         while Reader::process(&notes, dir.path(), &mut projection, |reader| {
             super::super::files::index_passage(&mut db, reader)
-        })? {}
+        })? {
+            batches += 1;
+            assert!(
+                batches <= 3 * notes.body.len().div_ceil(super::super::files::INLINE),
+                "passage indexing after {batches} batches"
+            );
+        }
         let passages = notes.projections.replace(0);
         assert_eq!((semantic, passages), (2, 2));
         Ok(())
+    }
+
+    fn published(folder: &Path) -> Result<(Connection, Engine)> {
+        let (mut db, engine) = fixture(folder)?;
+        assert!(process(&mut db, folder, &engine)?);
+        save_checkpoint(&engine, folder, &db, 1)?;
+        assert!(folder.join("semantic.usearch").is_file());
+        assert_eq!(
+            db.query_row("SELECT last_id FROM graph_checkpoint", [], |r| r
+                .get::<_, i64>(0))?,
+            1
+        );
+        Ok((db, engine))
     }
 
     #[test]
     fn unreadable_checkpoint_at_startup_restores_committed_vectors() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let folder = dir.path();
-        let (mut db, engine) = fixture(folder)?;
-        assert!(process(&mut db, folder, &engine)?);
-        save_checkpoint(&engine, folder, &db, 1)?;
+        let (db, _engine) = published(folder)?;
         let path = folder.join("semantic.usearch");
         std::fs::rename(&path, folder.join("original"))?;
         std::fs::create_dir(&path)?;
@@ -1012,10 +1051,12 @@ mod tests {
         restore_graph(&weak, folder, &db)?;
         save_checkpoint(&engine, folder, &db, 4097)?;
         let search = |n| engine.matches("music", &ids[..n], 20, |id| id % 3 == 0);
+        let below = search(4095)?;
         let exact = search(4096)?;
         let filtered = search(4097)?;
         assert!(!exact.is_empty() && !filtered.is_empty());
         assert_eq!(restore_graph(&weak, folder, &db)?, 4097);
+        assert_eq!(search(4095)?, below);
         assert_eq!(search(4096)?, exact);
         assert_eq!(search(4097)?, filtered);
         let heap = engine.graph.read().unwrap().index.memory_usage();
@@ -1031,9 +1072,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let folder = dir.path();
         {
-            let (mut db, engine) = fixture(folder)?;
-            assert!(process(&mut db, folder, &engine)?);
-            save_checkpoint(&engine, folder, &db, 1)?;
+            let (mut db, engine) = published(folder)?;
             insert(&db, "2", "volcanic eruption")?;
             assert!(process(&mut db, folder, &engine)?);
         }
@@ -1053,9 +1092,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let folder = dir.path();
         {
-            let (mut db, engine) = fixture(folder)?;
-            assert!(process(&mut db, folder, &engine)?);
-            save_checkpoint(&engine, folder, &db, 1)?;
+            let (mut db, engine) = published(folder)?;
             replace(&db)?;
             assert!(process(&mut db, folder, &engine)?);
             assert!(!process(&mut db, folder, &engine)?);

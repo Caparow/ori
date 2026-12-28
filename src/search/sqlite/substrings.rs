@@ -62,7 +62,7 @@ pub(super) fn batch(db: &mut Connection, reader: &mut Reader<'_>) -> Result<bool
         match reader.range(db, &job.row, job.base(), cost) {
             Ok(bytes) => job.bytes = bytes.into_owned(),
             Err(error) if error.is::<StaleSource>() => {
-                super::invalidate(db, &job.row)?;
+                super::publication::invalidate(db, &job.row)?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -157,7 +157,7 @@ mod tests {
         let name = format!("{digest}.txt");
         let file = temp.path().join(&name);
         std::fs::write(&file, &text)?;
-        let stamp = super::super::files::stamp(&file.metadata()?);
+        let stamp = super::super::reader::stamp(&file.metadata()?);
         let fixture = Fixture {
             disk: file.to_str().unwrap().into(),
         };
@@ -210,6 +210,10 @@ mod tests {
             let mut batches = 0;
             while batch(&mut conn, &mut Reader::new(&fixture, temp.path()))? {
                 batches += 1;
+                assert!(
+                    batches <= ROWS,
+                    "still indexing {ROWS} rows after {batches} batches"
+                );
             }
             let elapsed = start.elapsed();
             let matches: i64 = conn.query_row(

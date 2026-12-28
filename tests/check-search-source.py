@@ -7,15 +7,13 @@ import os
 import sqlite3
 import time
 from pathlib import Path
-from support.static_snapshot import entry, write
-import runpy
+from support.static_snapshot import write
 import sys
 import tempfile
 
 from support.daemon import start_daemon as start
-from support.harness import Mcp, invoke as call
-until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
-pdf = runpy.run_path(str(Path(__file__).with_name("check-search-corpus.py")))["pdf"]
+from support.harness import Mcp, mcp_content, invoke as call
+from support.search import pdf, until
 
 
 def check(binary, root):
@@ -49,7 +47,7 @@ def check(binary, root):
         def reject(p,values):
             reply=mcp.send("tools/call",{"name":"search_read","arguments":{"project":str(p),**values}})
             assert reply.get("isError"), reply
-            return str(reply)
+            return mcp_content(reply)["code"]
         markers=["LegacyReadMarker","EntryReadMarker","DecisionReadMarker","EventReadMarker","PageTwoReadMarker","FileReadMarker","URLReadMarker"]
         hits={}
         for marker in markers:
@@ -61,6 +59,9 @@ def check(binary, root):
             assert page["text"].startswith(marker) and page["task_id"]==h["task_id"] and page["location"]==h["location"],(h,page)
             assert page["digest"]==h["digest"] and page["revision"]==h["revision"] and page["offset"]==h["start_byte"]
         assert hits["LegacyReadMarker"]["task_id"] is None and hits["LegacyReadMarker"]["line"]==2
+        assert hits["PageTwoReadMarker"]["source"] == "stored"
+        assert hits["FileReadMarker"]["source"] == hits["URLReadMarker"]["source"] == "linked"
+        assert "source" not in hits["EntryReadMarker"]
         assert hits["PageTwoReadMarker"]["page"]==2 and hits["URLReadMarker"]["source_kind"]=="artifact"
         h=hits["FileReadMarker"]
         offset=h["start_byte"]-len("β😀".encode())
@@ -70,9 +71,9 @@ def check(binary, root):
         assert two["text"]=="😀" and two["next_offset"]==h["start_byte"]
         eof=mcp.call("search_read",alpha,**args(h,one["total_bytes"]))
         assert eof["text"]=="" and eof["next_offset"] is None
-        assert "invalid_argument" in reject(alpha,args(h,offset+1))
-        assert "not_found" in reject(beta,args(h))
-        assert "cursor_invalid" in reject(alpha,{**args(h),"hit":"discarded"})
+        assert "invalid_argument" == reject(alpha,args(h,offset+1))
+        assert "not_found" == reject(beta,args(h))
+        assert "cursor_invalid" == reject(alpha,{**args(h),"hit":"discarded"})
         content = b"ManagedMarker " + b"w" * (1024 * 1024)
         incoming = root / "large.txt"
         incoming.write_bytes(content)
@@ -98,18 +99,18 @@ def check(binary, root):
             replacement.write_bytes(content)
             replacement.replace(path)
             until(state, lambda row: row[0]=="ready" and row[1]!=before[1])
-            assert "conflict" in reject(alpha,args(pinned,0,13))
+            assert "conflict" == reject(alpha,args(pinned,0,13))
             current = hit("ManagedMarker")
             assert current["hit"] != pinned["hit"]
             replacement.write_bytes(b"ModifiedBytes " + content[14:])
             index.execute("BEGIN IMMEDIATE")
             try:
                 replacement.replace(path)
-                assert "conflict" in reject(alpha,args(current,0,13))
+                assert "conflict" == reject(alpha,args(current,0,13))
             finally:
                 index.rollback()
             until(state, lambda row: row[0]=="integrity_error")
-            assert "not_found" in reject(alpha,args(current,0,13))
+            assert "not_found" == reject(alpha,args(current,0,13))
             replacement.write_bytes(content)
             replacement.replace(path)
             hit("ManagedMarker")
@@ -153,7 +154,7 @@ def check(binary, root):
             index.commit()
             deadline=time.monotonic()+30
             while time.monotonic()<deadline:
-                assert "conflict" in reject(alpha,args(old))
+                assert "conflict" == reject(alpha,args(old))
                 status,seq,target,rev=index.execute("SELECT p.state,p.seq,p.target,s.revision FROM projects p JOIN sources s USING(project) WHERE s.id=?",[old["source_id"]]).fetchone()
                 if status=="ready" and seq==target and rev!=old["revision"]:
                     break
@@ -162,17 +163,17 @@ def check(binary, root):
                 raise AssertionError("updated source did not converge")
         Path(report["path"]).unlink()
         unavailable=reject(alpha,args(hits["PageTwoReadMarker"]))
-        assert "conflict" in unavailable or "not_found" in unavailable,unavailable
+        assert unavailable in ("conflict","not_found"),unavailable
         result=until(
             lambda: mcp.call("search_query",alpha,text="PageTwoReadMarker",mode="exact",verbose=True),
             lambda r: not r["partial"] and r["coverage"][0]["states"].get("missing")==1)
         assert result["items"]==[] and result["coverage"][0]["unavailable_count"]==1,result
         linked.write_text("Other version")
-        assert "conflict" in reject(alpha,args(h))
+        assert "conflict" == reject(alpha,args(h))
         now=hit("Other version")
         linked.unlink()
         missing=reject(alpha,args(now))
-        assert "conflict" in missing or "not_found" in missing,missing
+        assert missing in ("conflict","not_found"),missing
     with closing(sqlite3.connect(root/"home/search/corpus.db")) as index:
         index.execute("UPDATE sources SET state='indexing_text',indexed_bytes=0 WHERE id=?", (pinned["source_id"],))
         index.execute("DELETE FROM passages WHERE source_id=?", (pinned["source_id"],))
