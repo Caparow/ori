@@ -183,7 +183,7 @@ impl Writers {
         let mut reader = match existing.or(opened) {
             Some(reader) => reader,
             None => {
-                let db = database::open(base, Role::Project, false, false)?;
+                let db = database::open(base, Role::Project, false)?;
                 ensure!(id == identity()?, "database replaced while opening");
                 Reader::new(base, id, db)
             }
@@ -245,7 +245,7 @@ impl Writers {
             }
             pool.retain(|e| e.base != base || e.role != role || e.write != write);
         }
-        let connection = Arc::new(Mutex::new(database::open(base, role, write, false)?));
+        let connection = Arc::new(Mutex::new(database::open(base, role, write)?));
         ensure!(id == identity()?, "database replaced while opening");
         let mut pool = self
             .entries

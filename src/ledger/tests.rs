@@ -641,6 +641,23 @@ fn registration_preserves_the_registry_and_never_reimports_a_missing_database() 
 }
 
 #[test]
+fn current_registry_reopens_without_a_migration_writer() -> Result<()> {
+    let f = Fixture::new()?;
+    let store = f.start()?;
+    let registry = Connection::open(f.cache.join(database::NAME))?;
+    let version = || registry.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0));
+    assert_eq!(version()?, 1);
+    f.add(&store)?;
+    drop(store);
+    registry.execute_batch("BEGIN IMMEDIATE")?;
+    let store = f.start()?;
+    assert_eq!(store.projects()?, [f.project.as_str()]);
+    registry.execute_batch("ROLLBACK")?;
+    assert_eq!(version()?, 1);
+    Ok(())
+}
+
+#[test]
 fn project_listing_validates_the_live_registry_format() -> Result<()> {
     let f = Fixture::new()?;
     let store = f.start()?;
@@ -684,7 +701,7 @@ fn current_backup_rebinds_only_after_objects_verify() -> Result<()> {
     let dest = f.cache.parent().unwrap().join("restored");
     let dest_base = project_data(&dest);
     fs::create_dir_all(&dest_base)?;
-    database::open(&f.base, Role::Project, true, false)?.execute(
+    database::open(&f.base, Role::Project, true)?.execute(
         "VACUUM INTO ?",
         [dest_base.join(database::NAME).to_str().unwrap()],
     )?;
@@ -730,7 +747,7 @@ fn sqlite_readers_see_only_committed_project_and_registry_rows() -> Result<()> {
     home.execute_batch("BEGIN IMMEDIATE; UPDATE projects SET generation=0")?;
     assert_eq!(store.projects()?, std::slice::from_ref(&f.project));
     home.execute_batch("ROLLBACK")?;
-    let db = database::open(&f.base, Role::Project, true, false)?;
+    let db = database::open(&f.base, Role::Project, true)?;
     db.execute_batch("BEGIN IMMEDIATE; UPDATE project_state SET generation=99")?;
     assert_eq!(
         store.read_native(&f.project, |r| database::state(r, &f.project))?,
@@ -5129,6 +5146,69 @@ fn stored_log_receipt_survives_a_later_write() -> Result<()> {
         db.query_row("SELECT count(*) FROM task_log_messages", [], |r| r
             .get::<_, i64>(0))?,
         1
+    );
+    Ok(())
+}
+
+#[test]
+fn project_migrations_roll_back_both_steps_and_retry() -> Result<()> {
+    let (f, store) = fixture_with_dirs(&[])?;
+    let task = added(&store, &f.project, "Keep")?;
+    let registration = |store: &Ledger| -> Result<(i64, String)> {
+        Ok(store.home(false)?.query_row(
+            "SELECT generation,identity FROM projects JOIN project_files USING(project) WHERE project=?",
+            [&f.project],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    let registered = registration(&store)?;
+    drop(store);
+    let path = f.base.join(database::NAME);
+    let meta = f.base.join("ledger.meta");
+    let mut previous: serde_json::Value = serde_json::from_slice(&fs::read(&meta)?)?;
+    previous["database_format"] = 1.into();
+    let previous = serde_json::to_vec(&previous)?;
+    fs::write(&meta, &previous)?;
+    let db = Connection::open(&path)?;
+    let generation = database::project_generation(&db)?;
+    db.execute_batch(
+        "DROP TABLE artifact_reclamation; DROP TABLE task_tags; PRAGMA user_version=1",
+    )?;
+    drop(db);
+
+    let store = f.start()?;
+    let error = f.add(&store).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("index artifact_versions_stored already exists"),
+        "{error:#}"
+    );
+    let db = Connection::open(&path)?;
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('task_tags','task_tags_tag','artifact_reclamation')
+         OR name GLOB 'corpus_tag_*'", [], |r| r.get::<_, i64>(0)
+    )?, 0);
+    assert_eq!(database::project_generation(&db)?, generation);
+    assert_eq!(fs::read(&meta)?, previous);
+    assert_eq!(registration(&store)?, registered);
+
+    db.execute_batch("DROP INDEX artifact_versions_stored")?;
+    drop(db);
+    f.add(&store)?;
+    let db = Connection::open(&path)?;
+    database::validate(&db, Role::Project)?;
+    assert_eq!(database::project_generation(&db)?, generation);
+    assert_eq!(registration(&store)?, (generation, registered.1));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&meta)?)?["database_format"],
+        3
+    );
+    assert_eq!(
+        store.native_call(&f.project, "task_show", &json!({"task":task["id"]}))?["title"],
+        "Keep"
     );
     Ok(())
 }

@@ -82,7 +82,7 @@ impl Ledger {
         let project = Self::canonical_project(project)?;
         self.known(&project)?;
         let base = self.base(&project)?;
-        let monitor = database::open(&base, database::Role::Project, false, false)?;
+        let monitor = database::open(&base, database::Role::Project, false)?;
         let data_version =
             || monitor.pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0));
         let initial = data_version()?;

@@ -26,6 +26,10 @@ Ori recognizes project databases at version 3 with the application ID `0x4F52503
 
 Registration checks the committed header, including changes in an active WAL. It leaves unsupported database files and their sidecars intact. A WAL containing only its header has no committed pages. If SQLite needs to recover a rollback journal or rebuild missing shared memory for a WAL containing frames, Ori checks a private copy. A concurrent change to those files interrupts that check. Retry registration after the writer finishes.
 
+Ori checks the registry at daemon startup and each project at registration or first access. Each database role has an ordered chain of migrations. The registry chain is empty at version 1. For an older supported project, Ori runs the remaining steps in one immediate transaction. Each step advances SQLite’s `user_version` by one. If a step or final schema validation fails, SQLite rolls back the entire upgrade.
+
+To add a migration, append the schema function to the role’s chain in `src/ledger/database/migrations.rs`, increment the corresponding format constant and update admission checks and the schema for newly created databases. The runner writes `user_version`.
+
 ## Register a project
 
 Run `ori project add . --key ORI` in the project. Ori opens an existing native ledger or creates an empty one. Registration leaves `agents/` and other source directories untouched. It creates `.ori/.gitignore` with a single `*` line to keep all project data, including the ignore file, out of Git. If an existing ignore file conflicts, registration preserves it and reports the conflict.
@@ -169,7 +173,7 @@ Ori rebuilds `$ORI_HOME/search/` from registered projects. The contentless word 
 
 ### Restart and recovery
 
-While holding `daemon.lock`, Ori compares `$ORI_HOME/search.meta` with `cache_identity` in `search/corpus.db`. The marker records metadata version 1, the Ori package version, engine, vector setting, cache format (currently 3) and a random generation. The package version is recorded for diagnosis only. An index written by another package version with the same cache format is reused. An index in cache format 2 is discarded and rebuilt. The registry uses format 1 and project databases format 2. The project `ledger.meta` stays with its ledger.
+While holding `daemon.lock`, Ori compares `$ORI_HOME/search.meta` with `cache_identity` in `search/corpus.db`. The marker records metadata version 1, the Ori package version, engine, vector setting, cache format (currently 3) and a random generation. The package version is recorded for diagnosis only. An index written by another package version with the same cache format is reused. An index in cache format 2 is discarded and rebuilt. The registry uses format 1 and project databases format 3. The project `ledger.meta` stays with its ledger.
 
 - Matching settings and identities resume checkpoints. Cursors and hits remain usable while their query and source revisions remain valid.
 - First use, a missing marker or database, changed search settings or a generation mismatch starts a fresh index. Ori syncs the new database and atomically publishes the marker before starting workers. Restart normally after an interruption. Ori rechecks both identities. Expect `partial` during indexing and repeat old queries after `cursor_stale` or `cursor_invalid`.

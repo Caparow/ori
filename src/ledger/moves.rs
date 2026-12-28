@@ -157,8 +157,7 @@ impl Ledger {
                 "conflict: request key reused with different arguments"
             );
             if done != 0 {
-                let db =
-                    database::open(&project_data(Path::new(dst)), Role::Project, false, false)?;
+                let db = database::open(&project_data(Path::new(dst)), Role::Project, false)?;
                 let receipt = saved(&db, &id)?;
                 if done == UNCLAIMED_RECEIPT {
                     home.execute("UPDATE subtree_moves SET done=1 WHERE id=?", [&id])?;
@@ -193,10 +192,10 @@ impl Ledger {
     ) -> Result<Value> {
         let source = project_data(Path::new(src));
         let target = project_data(Path::new(dst));
-        let mut a = database::open(&source, Role::Project, true, false).map_err(|error| {
+        let mut a = database::open(&source, Role::Project, true).map_err(|error| {
             crate::error::OriError::project_storage(error, src, crate::storage_error::Access::Write)
         })?;
-        let mut b = database::open(&target, Role::Project, true, false).map_err(|error| {
+        let mut b = database::open(&target, Role::Project, true).map_err(|error| {
             crate::error::OriError::project_storage(error, dst, crate::storage_error::Access::Write)
         })?;
         let committed: bool = home.query_row(

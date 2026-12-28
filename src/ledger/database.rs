@@ -1,3 +1,4 @@
+mod migrations;
 pub(super) mod schema;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -75,13 +76,6 @@ pub(super) fn check_paths(base: &Path) -> Result<()> {
     Ok(())
 }
 
-fn format(role: Role) -> i64 {
-    match role {
-        Role::Home => HOME_FORMAT,
-        Role::Project => PROJECT_FORMAT,
-    }
-}
-
 fn application(role: Role) -> i64 {
     match role {
         Role::Home => HOME_ID,
@@ -100,13 +94,10 @@ fn validate_header(db: &Connection, role: Role, path: &str, migratable: bool) ->
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let expected = application(role);
-    let expected_version = format(role);
-    let minimum = if migratable && role == Role::Project {
-        MIN_PROJECT_FORMAT
-    } else {
-        expected_version
-    };
-    if id != expected || !(minimum..=expected_version).contains(&version) {
+    let chain = role.migrations();
+    let expected_version = chain.current;
+    let supported = version == expected_version || (migratable && chain.supports(version));
+    if id != expected || !supported {
         let mut error = crate::error::OriError::invalid_input(
             format!(
                 "unsupported {role:?} database at {path}: found application {id:#010x} version {version}, expected application {expected:#010x} version {expected_version}"
@@ -507,7 +498,7 @@ impl Template {
             tx.execute_batch(schema::JOURNAL)?;
         }
         tx.pragma_update(None, "application_id", application(role))?;
-        tx.pragma_update(None, "user_version", format(role))?;
+        tx.pragma_update(None, "user_version", role.migrations().current)?;
         tx.commit()?;
         Ok(Self { db, scratch })
     }
@@ -556,19 +547,17 @@ pub(super) fn require_wal(db: &Connection, write: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn open(base: &Path, role: Role, write: bool, create: bool) -> Result<Connection> {
-    open_database(base, role, write, create, false)
+pub(super) fn open(base: &Path, role: Role, write: bool) -> Result<Connection> {
+    Ok(open_database(base, role, write, false)?.0)
 }
 
-pub(super) fn open_for_migration(base: &Path) -> Result<Connection> {
-    open_database(base, Role::Project, true, false, true)
+pub(super) fn open_for_migration(base: &Path, role: Role) -> Result<(Connection, i64)> {
+    open_database(base, role, true, true)
 }
 
 pub(super) fn migrate_v1_to_v2(tx: &Connection) -> Result<()> {
     schema::init_tags(tx)?;
-    schema::install_tag_triggers(tx)?;
-    tx.pragma_update(None, "user_version", 2)?;
-    Ok(())
+    schema::install_tag_triggers(tx)
 }
 
 pub(super) fn init_reclamation(tx: &Connection) -> Result<()> {
@@ -581,20 +570,20 @@ fn open_database(
     base: &Path,
     role: Role,
     write: bool,
-    create: bool,
     migratable: bool,
-) -> Result<Connection> {
+) -> Result<(Connection, i64)> {
     // The Unix VFS shares a SHM mapping across connections to the same inode.
     // Finish read-only admission before another connection can inherit its mapping.
     let directory = fs::File::open(base)?;
     directory.lock()?;
     check_paths(base)?;
     let path = base.join(NAME);
-    let fresh = create && !path.try_exists()?;
-    if fresh {
-        Template::new(role)?.publish(base)?;
-    } else if create {
-        validate_guarded_path(&path, role, false)?;
+    if role == Role::Home && migratable {
+        if path.try_exists()? {
+            validate_guarded_path(&path, role, true)?;
+        } else {
+            Template::new(role)?.publish(base)?;
+        }
     }
     let flags = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -607,7 +596,7 @@ fn open_database(
         project_functions(&db)?;
     }
     db.busy_timeout(Duration::from_secs(5))?;
-    validate_admission(&db, role, db.path().unwrap_or(""), migratable)?;
+    let version = validate_admission(&db, role, db.path().unwrap_or(""), migratable)?;
     require_wal(&db, write)?;
     if write {
         // A fresh database may have entered WAL mode in require_wal above.
@@ -623,7 +612,7 @@ fn open_database(
     }
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)?;
-    Ok(db)
+    Ok((db, version))
 }
 
 pub(super) fn recorded_instant(value: &str) -> Result<String> {

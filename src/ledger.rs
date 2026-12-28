@@ -154,7 +154,8 @@ impl Ledger {
         ensure!(stat.is_file() && stat.nlink() == 1, "unsafe daemon.lock");
         lock.try_lock()
             .context("another Ori daemon uses this home")?;
-        let home = database::open(&cache, Role::Home, true, true)?;
+        let (mut home, version) = database::open_for_migration(&cache, Role::Home)?;
+        Role::Home.migrate(&mut home, version, |_, _| Ok(()))?;
         drop(home);
         let ledger = Self {
             cache,
@@ -181,7 +182,7 @@ impl Ledger {
         Ok(ledger)
     }
     fn home(&self, write: bool) -> Result<Connection> {
-        database::open(&self.cache, Role::Home, write, false)
+        database::open(&self.cache, Role::Home, write)
     }
     fn read_registry<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         database::check_paths(&self.cache)?;
@@ -479,7 +480,7 @@ impl Ledger {
             {
                 return Ok(None);
             }
-            let db = database::open(base, Role::Project, false, false)?;
+            let db = database::open(base, Role::Project, false)?;
             let state = database::state(&db, id)?
                 .context("registered project database unexpectedly empty")?;
             ensure!(
@@ -678,10 +679,13 @@ impl Ledger {
             check_root()?;
             metadata::install_ignore(&base)?;
         }
-        let mut db = if migrate {
-            database::open_for_migration(&base)?
+        let (mut db, version) = if migrate {
+            database::open_for_migration(&base, Role::Project)?
         } else {
-            database::open(&base, Role::Project, true, false)?
+            (
+                database::open(&base, Role::Project, true)?,
+                database::PROJECT_FORMAT,
+            )
         };
         let (owner, generation): (String, i64) = db
             .query_row("SELECT project,generation FROM project_state", [], |r| {
@@ -702,19 +706,10 @@ impl Ledger {
             // Keep them and ledger.meta consistent for concurrent first reads.
             let directory = physical_directory(&base)?;
             directory.lock()?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-            if version < database::PROJECT_FORMAT {
+            Role::Project.migrate(&mut db, version, |tx, version| {
                 check_root()?;
-                meta.reconcile_previous(&tx, version)?;
-                if version == 1 {
-                    database::migrate_v1_to_v2(&tx)?;
-                }
-                database::init_reclamation(&tx)?;
-                tx.pragma_update(None, "user_version", database::PROJECT_FORMAT)?;
-            }
-            database::validate(&tx, Role::Project)?;
-            tx.commit()?;
+                meta.reconcile_previous(tx, version)
+            })?;
             Some(directory)
         } else {
             None
