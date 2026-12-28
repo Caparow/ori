@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::{artifacts, project_data};
+use crate::ledger::artifacts;
 use std::path::Path;
 
 #[derive(PartialEq)]
@@ -17,19 +17,25 @@ pub(in crate::ledger) fn pass_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 pub(in crate::ledger) fn source(db: &Connection, args: &Value) -> Result<Branch> {
-    let root = tasks::resolve(db, req(args, "task")?)?;
+    let root = owners::resolve(db, req(args, "task")?)?;
+    active(db, root)?;
     let addr = owner_address(db, root)?;
     let revision: i64 =
         db.query_row("SELECT revision FROM work_nodes WHERE id=?", [root], |r| {
             r.get(0)
         })?;
     check_rev(args, revision)?;
-    let ids = subtree(db, root)?;
-    db.execute_batch("DROP TABLE IF EXISTS temp.moving_nodes; CREATE TEMP TABLE moving_nodes(id INTEGER PRIMARY KEY)")?;
-    for id in &ids {
-        db.execute("INSERT INTO moving_nodes VALUES(?)", [id])?;
+    let ids = select_subtree(db, root)?;
+    if !args["parent"].is_null() {
+        ensure!(
+            !flow::subtree_has_open_passes(db, root)?,
+            "conflict: unfinished pass tied to source budget"
+        );
     }
-    ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM artifact_uploads WHERE owner IN moving_nodes AND finished IS NULL)",[],|r|r.get::<_,bool>(0))?,"conflict: unfinished artifact upload in source subtree");
+    ensure!(
+        !artifacts::uploads::pending_in_subtree(db)?,
+        "conflict: unfinished artifact upload in source subtree"
+    );
     ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM work_passes WHERE (budget IN moving_nodes)<>(owner IN moving_nodes) AND active=1)",[],|r|r.get::<_,bool>(0))?,"conflict: active pass crosses subtree boundary");
     links::guard_move(db)?;
     evidence::guard_move(db)?;
@@ -57,6 +63,20 @@ pub(in crate::ledger) fn source(db: &Connection, args: &Value) -> Result<Branch>
     })
 }
 
+fn select_subtree(db: &Connection, root: i64) -> Result<Vec<i64>> {
+    let ids = subtree(db, root)?;
+    db.execute_batch("DROP TABLE IF EXISTS temp.moving_nodes; CREATE TEMP TABLE moving_nodes(id INTEGER PRIMARY KEY)")?;
+    for id in &ids {
+        db.execute("INSERT INTO moving_nodes VALUES(?)", [id])?;
+    }
+    Ok(ids)
+}
+
+pub(in crate::ledger) fn remove_installed(db: &Connection, src: &str, args: &Value) -> Result<()> {
+    select_subtree(db, owners::resolve(db, req(args, "task")?)?)?;
+    remove(db, src)
+}
+
 pub(in crate::ledger) fn validate_destination(db: &Connection, args: &Value) -> Result<()> {
     active(db, tasks::parent(db, args)?)
 }
@@ -82,28 +102,21 @@ fn move_pin(
     let Some(version) = version else {
         return Ok(None);
     };
-    let (owner,source_id,dest_id,dest_version):(i64,Option<String>,Option<String>,Option<i64>)=db.query_row("SELECT a.owner,s.public_id,t.public_id,v.new
+    let (source_id,dest_id,dest_version):(Option<String>,Option<String>,Option<i64>)=db.query_row("SELECT s.public_id,t.public_id,v.new
         FROM prior.artifact_versions a LEFT JOIN prior.task_ids s ON s.owner=a.owner
         LEFT JOIN nodes n ON n.old=a.owner LEFT JOIN task_ids t ON t.owner=n.new LEFT JOIN versions v ON v.old=a.revision WHERE a.revision=?",
-        [version],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    let (project, id) = if dest_version.is_some() {
-        (dst, dest_id)
+        [version],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    if let Some(rev) = dest_version {
+        let task = Value::from(dest_id.context("missing moved artifact owner")?);
+        *pin = artifacts::pin_value(db, dst, &task, req(pin, "name")?, rev)?;
     } else {
-        (src, source_id)
-    };
-    if let Some(id) = id {
-        pin.as_object_mut()
-            .context("invalid artifact pin")?
-            .remove("address");
-        pin["task_id"] = id.into();
-    } else if owner == 0 {
-        pin.as_object_mut()
-            .context("invalid artifact pin")?
-            .remove("task_id");
-    }
-    pin["project"] = project.into();
-    if pin["source"] == "stored" {
-        pin["path"] = json!(project_data(Path::new(project)).join(req(pin, "location")?));
+        pin["project"] = src.into();
+        if let Some(id) = source_id {
+            pin.as_object_mut()
+                .context("invalid artifact pin")?
+                .remove("address");
+            pin["task_id"] = id.into();
+        }
     }
     Ok(dest_version)
 }
@@ -142,15 +155,16 @@ pub(in crate::ledger) fn install(
     db.execute("UPDATE native_clock SET counter=max(counter,(SELECT counter FROM prior.native_clock),(SELECT coalesce(max(new),0) FROM versions))",[])?;
     db.execute("INSERT INTO work_nodes(id,parent,kind,label,ordinal,origin,revision,archived,data)
        SELECT n.new,CASE WHEN a.id=?1 THEN ?2 ELSE p.new END,a.kind,CASE WHEN a.id=?1 THEN ?3 WHEN substr(a.label,1,1)='@' THEN '@'||n.new ELSE a.label END,CASE WHEN a.id=?1 THEN (SELECT coalesce(max(ordinal),-1)+1 FROM work_nodes WHERE parent=?2) ELSE a.ordinal END,
-       a.origin,a.revision,a.archived,a.data FROM prior.work_nodes a JOIN nodes n ON n.old=a.id LEFT JOIN nodes p ON p.old=a.parent ORDER BY n.old",params![b.root,parent,label])?;
+       a.origin,a.revision,a.archived,
+       CASE WHEN json_type(a.data,'$.finding.affected')='array' THEN a.data ELSE json_remove(a.data,'$.finding.affected') END
+       FROM prior.work_nodes a JOIN nodes n ON n.old=a.id LEFT JOIN nodes p ON p.old=a.parent ORDER BY n.old",params![b.root,parent,label])?;
     links::transfer(db)?;
     db.execute_batch("INSERT INTO task_affected SELECT n.new,t.new FROM prior.task_affected f JOIN nodes n ON n.old=f.owner JOIN nodes t ON t.old=f.target;
-        UPDATE work_nodes SET data=json_set(data,'$.finding.affected',(SELECT ti.public_id FROM task_affected f JOIN task_ids ti ON ti.owner=f.target WHERE f.owner=work_nodes.id)) WHERE id IN (SELECT new FROM nodes) AND id IN (SELECT owner FROM task_affected);
         DELETE FROM entry_status_history WHERE entry_id IN (SELECT new FROM nodes);
        INSERT INTO task_tags(owner,tag) SELECT n.new,t.tag FROM nodes n JOIN prior.task_tags t ON t.owner=n.old;
        INSERT INTO task_questions(owner,options,answer)
           SELECT n.new,q.options,q.answer FROM nodes n JOIN prior.task_questions q ON q.owner=n.old;
-       INSERT INTO work_flows SELECT i.new,n.new,d.current,d.state,d.rev,d.data FROM prior.work_flows d JOIN flows i ON i.old=d.id JOIN nodes n ON n.old=d.owner;
+       INSERT INTO work_flows SELECT i.new,n.new,d.current,d.state,d.rev,json_remove(d.data,'$.state','$.revision','$.address') FROM prior.work_flows d JOIN flows i ON i.old=d.id JOIN nodes n ON n.old=d.owner;
        INSERT OR REPLACE INTO work_flow_periods SELECT n.new,d.revision FROM prior.work_flow_periods d JOIN nodes n ON n.old=d.owner;
        INSERT INTO work_wait_keys SELECT d.key,f.new FROM prior.work_wait_keys d JOIN flows f ON f.old=d.flow;
        INSERT INTO work_budgets SELECT n.new,d.initial,d.used,d.cap,d.deadline,d.rev FROM prior.work_budgets d JOIN nodes n ON n.old=d.owner;
@@ -163,7 +177,9 @@ pub(in crate::ledger) fn install(
          SELECT DISTINCT 'artifact',json_array(v.owner,v.name) FROM artifact_versions v
          WHERE v.owner IN (SELECT new FROM nodes) AND NOT EXISTS(SELECT 1 FROM artifact_names n WHERE n.owner=v.owner AND n.name=v.name);
        INSERT OR IGNORE INTO artifact_hashes SELECT * FROM prior.artifact_hashes WHERE digest IN (SELECT sha256 FROM artifact_versions WHERE revision IN (SELECT new FROM versions));")?;
-    db.execute_batch("INSERT INTO moved_pass_keys SELECT n.new,k.key FROM prior.moved_pass_keys k JOIN nodes n ON n.old=k.budget;")?;
+    db.execute_batch("INSERT INTO moved_pass_keys SELECT n.new,k.key FROM prior.moved_pass_keys k JOIN nodes n ON n.old=k.budget;
+       INSERT INTO moved_pass_keys SELECT n.new,p.key FROM prior.work_passes p JOIN nodes n ON n.old=p.budget
+         WHERE p.active=0 AND p.owner NOT IN selected;")?;
     // A completed pass follows its issuer. The original budget retains its spent round and key.
     let mut detached=db.prepare("SELECT p.rowid,p.budget,n.new,f.new,p.key,p.round,p.assignment,p.outcome,origin.project,origin.address
        FROM prior.work_passes p JOIN nodes n ON n.old=p.owner LEFT JOIN flows f ON f.old=p.flow
@@ -202,6 +218,7 @@ pub(in crate::ledger) fn install(
             params![db.last_insert_rowid(), origin_project, origin_address],
         )?;
     }
+    db.execute_batch("INSERT INTO artifact_move_ids(revision,number) SELECT r.new,coalesce(a.number,r.old) FROM versions r LEFT JOIN prior.artifact_move_ids a ON a.revision=r.old;")?;
     let mut links=db.prepare("SELECT revision,location FROM artifact_versions WHERE revision IN (SELECT new FROM versions) AND source='linked'")?;
     for pair in links.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (id, location) = pair?;
@@ -282,11 +299,10 @@ pub(in crate::ledger) fn install(
         }
     }
     db.execute_batch("INSERT OR IGNORE INTO artifact_bindings SELECT v.new,b.address FROM prior.artifact_bindings b JOIN versions v ON v.old=b.revision;")?;
-    db.execute_batch("INSERT INTO artifact_move_ids(revision,number) SELECT r.new,coalesce(a.number,r.old) FROM versions r LEFT JOIN prior.artifact_move_ids a ON a.revision=r.old;")?;
     db.execute("INSERT INTO task_log_messages SELECT e.new,m.text FROM prior.task_log_messages m JOIN events e ON e.old=m.event",[])?;
     let author = Author::read(&args["author"])?;
     for mapping in &moved_ids {
-        let owner = tasks::resolve(db, req(mapping, "destination_id")?)?;
+        let owner = owners::resolve(db, req(mapping, "destination_id")?)?;
         let (source_parent, destination_parent): (Option<String>, Option<String>) = db.query_row(
             "SELECT a.public_id,b.public_id FROM nodes m JOIN prior.work_nodes s ON s.id=m.old
              JOIN work_nodes d ON d.id=m.new LEFT JOIN prior.task_ids a ON a.owner=s.parent
@@ -305,7 +321,20 @@ pub(in crate::ledger) fn install(
     Ok(result)
 }
 
-pub(in crate::ledger) fn remove(db: &Connection) -> Result<()> {
+pub(in crate::ledger) fn remove(db: &Connection, src: &str) -> Result<()> {
+    let mut departing = db.prepare(
+        "SELECT DISTINCT budget FROM work_passes
+        WHERE active=0 AND budget IN moving_nodes AND owner NOT IN moving_nodes",
+    )?;
+    for budget in departing.query_map([], |r| r.get::<_, i64>(0))? {
+        let budget = budget?;
+        db.execute(
+            "INSERT INTO pass_budget_origin SELECT rowid,?,? FROM work_passes
+            WHERE active=0 AND budget=? AND owner NOT IN moving_nodes",
+            params![src, owner_address(db, budget)?.to_string(), budget],
+        )?;
+    }
+    db.execute("UPDATE work_passes SET budget=NULL WHERE active=0 AND budget IN moving_nodes AND owner NOT IN moving_nodes", [])?;
     db.execute_batch("DELETE FROM task_log_messages WHERE event IN (SELECT id FROM work_events WHERE owner IN moving_nodes);
       DELETE FROM entry_status_history WHERE entry_id IN moving_nodes;
       DELETE FROM work_events WHERE owner IN moving_nodes;
@@ -313,7 +342,7 @@ pub(in crate::ledger) fn remove(db: &Connection) -> Result<()> {
       INSERT INTO moved_pass_keys SELECT budget,key FROM work_passes WHERE active=0 AND owner IN moving_nodes AND budget NOT IN moving_nodes;
       DELETE FROM moved_pass_keys WHERE budget IN moving_nodes;
       DELETE FROM pass_budget_origin WHERE pass IN (SELECT rowid FROM work_passes WHERE owner IN moving_nodes);
-      DELETE FROM work_passes WHERE budget IN moving_nodes OR owner IN moving_nodes;
+      DELETE FROM work_passes WHERE owner IN moving_nodes;
       DELETE FROM work_flows WHERE owner IN moving_nodes;
       DELETE FROM work_budgets WHERE owner IN moving_nodes;
       DELETE FROM work_flow_periods WHERE owner IN moving_nodes;

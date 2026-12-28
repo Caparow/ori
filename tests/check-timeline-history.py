@@ -6,6 +6,8 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from support.paging import Chunks, Pages
+from support.backup import backup
 from support.static_snapshot import entry as snapshot_entry, write
 import shutil
 import sqlite3
@@ -26,19 +28,23 @@ def check(binary):
         a, b = root / "alpha", root / "beta"
         for project in (a, b):
             project.mkdir()
-            subprocess.run([*cli, "project", "add", "--key", "EDIT"], cwd=project, check=True, capture_output=True)
+            subprocess.run([*cli, "project", "add", "--key", "EDIT"], cwd=project, check=True, capture_output=True, timeout=15)
             task = api.add_task(project, "Edit", "Plan delivery", status="planned")
         child = api.add_task(a, "Review", "X" * 600 + " später MÖWE", kind="milestone", parent=task)
         deep = api.call("task_list", a, text="möwe")["items"]
         assert [entry["id"] for entry in deep] == [task, child], deep
         for address, label in [(task, "Parent"), (child, "First"), (child, "Second")]:
             api.call("task_add", a, type="decision", parent=address, author={"kind":"agent","agent":"fixture","session":"setup"}, title=label, options=["A", "B"])
+        decisions = api.call("timeline", a, groups=["decisions"])["items"]
+        assert len(decisions) == 3 and all(row["type"] == "created" and row["task_type"] == "decision" for row in decisions)
         first = api.call("task_decisions", a, task=child)["items"][0]
         api.call("task_answer", a, task=first["id"], answer=2, author=owner, reason="Review")
         assert [d["title"] for d in api.call("task_decisions", a, task=task, direct=True)["items"]] == ["Parent"]
         items = api.call("task_decisions", a, task=task, limit=1)
         ordered = []
+        pages_seen = Pages(3)
         while True:
+            pages_seen.accept(items["items"], items["next_cursor"])
             ordered.extend(d["title"] for d in items["items"])
             if not items["next_cursor"]:
                 break
@@ -73,9 +79,10 @@ def check(binary):
         api.call("task_update", a, task=child,status="paused", reason="Continued", author=owner)
         assert not api.call("task_show", a, task=leaf)["historical"]
         api.call("task_answer",a,task=leaf_question["id"],answer=1,author=owner,reason="reopened")
-        call = lambda *args: json.loads(subprocess.check_output([*cli, *args], cwd=a))
+        call = lambda *args: json.loads(subprocess.check_output([*cli, *args], cwd=a, timeout=15))
         page = call("timeline", "--json", "--all", "--event", "log", "--limit", "1")
         rest = call("timeline", "--json", "--all", "--event", "log", "--limit", "1", "--cursor", page["next_cursor"])
+        assert len(page["items"]) == len(rest["items"]) == 1
         assert {i["text"] for i in page["items"] + rest["items"]} == {"First root message", "Second root message"}
         assert rest["next_cursor"] is None and [row["text"] for row in call("timeline", "--json", "--event", "log")["items"]] == ["First root message"]
         # Use a third project to import a historical log before native writes.
@@ -93,10 +100,13 @@ def check(binary):
         assert imported[1].get("recorded_date") == "2025-04-03" and imported[1].get("recorded_at") is None
         assert "with a continuation" in imported[1]["text"] and imported[2].get("recorded_date") is None
         assert all(v["task_id"] == "IMPORTED-T-1" for v in imported)
-        human = subprocess.check_output([*cli, "timeline", "--event", "log"], cwd=old, text=True)
+        human = subprocess.check_output([*cli, "timeline", "--event", "log"], cwd=old, text=True, timeout=15)
         for message, label in [("Recovered", "2025-04-04T07:15:02.000000000Z"), ("Observed first step", "2025-04-03"),
                                ("Undated note", "Undated")]:
             assert message in human and label in human
+            lines = human.splitlines()
+            index, = (i for i, line in enumerate(lines) if message in line)
+            assert index and lines[index - 1].startswith(label + " "), human
         question = "Original question " + "界"*2200 + " first wording"
         answer = "Original answer " + "é"*2400 + " old answer"
         reason = "Earlier reason " + "Ω"*2200 + " old status"
@@ -126,8 +136,10 @@ def check(binary):
 
 def read_event(api, project, entry, limit):
     cursor, offset, text = entry["cursor"], 0, []
+    progress = Chunks()
     while cursor:
         page = api.call("task_read", project, task=entry["task_id"], cursor=cursor, limit=limit)
+        progress.accept(cursor, page)
         assert page["offset"] == offset
         size = len(page["text"].encode())
         assert 0 < size <= limit
@@ -159,9 +171,11 @@ def mixed_timeline_pages(binary):
         for kind, scope in [("all", {}), ("log", {"task": first}), ("log", {"task": other})]:
             args = dict(event=["log","created","import"] if kind=="all" else ["log"], **scope)
             expected = api.call("timeline", project, limit=100, **args)["items"]
+            pages_seen = Pages(len(expected))
             actual, cursor = [], None
             while True:
                 page = api.call("timeline", project, limit=1, **args, **({"cursor":cursor} if cursor else {}))
+                pages_seen.accept(page["items"], page["next_cursor"])
                 actual.extend(page["items"])
                 cursor = page["next_cursor"]
                 if cursor is None:
@@ -207,8 +221,7 @@ def repeated_logs_after_restore(binary):
         source = project / ".ori"
         copy = restored / ".ori"
         copy.mkdir(parents=True)
-        with closing(sqlite3.connect(source / "ledger.db")) as db, closing(sqlite3.connect(copy / "ledger.db")) as backup:
-            db.backup(backup)
+        backup(source / "ledger.db", copy / "ledger.db")
         shutil.copytree(source / "storage", copy / "storage")
         with ExitStack() as stack:
             cli = start(stack, binary, home, os.environ)
@@ -262,6 +275,8 @@ def full_logs(binary):
             api=Mcp(cli)
             page=api.call("timeline",project,event=["log"])["items"]
             assert len(page)==2,page
+            assert len({item["event_id"] for item in page}) == 2
+            assert sum(item.get("recorded_at") is None for item in page) == 1
             for item in page:
                 expected = original if item.get("recorded_at") is None else message
                 assert item["truncated"]
@@ -269,6 +284,7 @@ def full_logs(binary):
                 first = json.loads(invoke(cli, project, "task", "read", task,
                     "--cursor", item["cursor"], "--offset", "0", "--limit", "1024", "--json"))
                 raw = read_event(api, project, item, 8481)
+                assert first["text"] == raw.encode()[:1024].decode("utf8", "ignore")
                 assert raw.startswith(first["text"]) and first["next_cursor"]
                 assert json.loads(raw)["text"] == expected and first["total"] == len(raw.encode())
                 split = raw.encode().index("🧭".encode()) + 1

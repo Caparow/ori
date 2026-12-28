@@ -2,8 +2,8 @@ use super::*;
 
 pub(super) fn check(status: &str) -> Result<()> {
     ensure!(
-        crate::operations::STATUS_VALUES.contains(&status),
-        "invalid_argument: status must be planned, in-progress, blocked, paused or closed"
+        crate::vocabulary::STATUS_VALUES.contains(&status),
+        crate::error::Refusal::TASK_STATUS
     );
     Ok(())
 }
@@ -45,7 +45,8 @@ pub(super) fn install_questions(db: &Connection) -> Result<()> {
             UNION SELECT n.parent FROM pending p JOIN work_nodes n ON n.id=p.id WHERE n.parent<>0)
             SELECT id FROM pending;
         CREATE TRIGGER entry_require_answer BEFORE UPDATE OF data ON work_nodes
-        WHEN NEW.current_status='closed' AND OLD.current_status<>'closed'
+        WHEN NEW.current_status='closed'
+          AND (OLD.current_status<>'closed' OR json_extract(OLD.data,'$.disposition')='rejected')
           AND NEW.archived=0 AND json_extract(NEW.data,'$.disposition') IS NOT 'rejected'
         BEGIN SELECT RAISE(ABORT,'conflict: an open decision in the active subtree requires an answer')
         WHERE EXISTS(WITH RECURSIVE branch(id) AS (SELECT NEW.id UNION ALL SELECT n.id FROM branch b
@@ -60,9 +61,6 @@ pub(super) fn ensure_completable(db: &Connection, id: i64) -> Result<()> {
         SELECT ?1 UNION ALL SELECT n.id FROM branch b JOIN work_nodes n ON n.parent=b.id JOIN entry_status s ON n.id=s.entry_id
         WHERE n.archived=0 AND s.status<>'closed')
         SELECT EXISTS(SELECT 1 FROM branch JOIN task_questions d ON d.owner=branch.id WHERE d.answer IS NULL)",[id],|r|r.get(0))?;
-    ensure!(
-        !pending,
-        "conflict: an open decision in the active subtree requires an answer"
-    );
+    ensure!(!pending, crate::error::Refusal::OPEN_DECISION);
     Ok(())
 }

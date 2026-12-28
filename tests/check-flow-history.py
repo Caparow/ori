@@ -1,13 +1,14 @@
 """Ownership and recovery of imported passes; bounded, retrievable public history."""
 import argparse
-import base64
 import subprocess
 from contextlib import ExitStack
 import json
+import re
 import os
 from pathlib import Path
+from support.paging import Chunks, Pages
 from support.static_snapshot import entry, write
-import runpy
+from support import terminal as tui
 import tempfile
 
 
@@ -16,10 +17,20 @@ from support.harness import Mcp, invoke
 TRANSITIONS = ["flow_start", "flow_pause", "flow_await", "flow_resume", "flow_close"]
 
 
-def flow_pages(fetch):
+def newest_transitions(call, tasks):
+    def recorded_at(task):
+        return call("timeline", task=task, event=TRANSITIONS)["items"][0]["recorded_at"]
+    # Stable sorting preserves task creation order for simultaneous transitions.
+    return sorted(tasks, key=recorded_at, reverse=True)
+
+
+def flow_pages(maximum, fetch):
+    pages_seen = Pages(maximum)
     ids, cursor, pages = [], None, 0
     while True:
         page = fetch(cursor)
+        pages_seen.accept(page["items"], page["next_cursor"])
+        assert page["unavailable"] == []
         pages += 1
         ids += [row["task_id"] for row in page["items"]]
         cursor = page["next_cursor"]
@@ -27,31 +38,48 @@ def flow_pages(fetch):
             return ids, pages
 
 
-def tui_flows(binary, temp, stack, port, project, ready, expected):
-    tui = runpy.run_path(str(Path(__file__).with_name("check-tui.py")))
-    terminal = tui["Terminal"](stack, temp, binary, port)
+def tui_flows(binary, temp, stack, port, project, ready, expected, titles):
+    terminal = tui.Terminal(stack, temp, binary, port)
     terminal.resize(80, 24)
     terminal.launch(project=project)
     terminal.wait(ready)
     terminal.keys("5")
-    terminal.wait_row("▌", expected[-1], "Flow 39")
+    terminal.wait_row("▌", expected[0], titles[expected[0]])
     terminal.keys("v", "v")
     terminal.wait("No flows in this state.")
     terminal.keys("v")
-    terminal.wait_row("▌", expected[-1], "Flow 39")
+    terminal.wait_row("▌", expected[0], titles[expected[0]])
     terminal.keys("v")
     terminal.wait("No flows in this state.")
     terminal.keys("v")
-    terminal.wait_row("▌", expected[-1], "Flow 39")
+    terminal.wait_row("▌", expected[0], titles[expected[0]])
     header = terminal.wait_row("5 Flows", "All")
     assert "All flows" not in header and "ALL FLOWS" not in header, header
-    terminal.wait(f"{len(expected)} shown, all loaded")
-    for key, task, title in (("Home", expected[-1], "Flow 39"), ("End", expected[0], "Flow 0")):
+    assert f"All {len(expected)}" in header, header
+    footer = lambda s: s.splitlines()[-1]
+    screen = terminal.ready("5 Flows", "] load more")
+    first = loaded = int(re.search(r"\d+/(\d+)\+", footer(screen)).group(1))
+    assert first < len(expected), screen
+    terminal.keys("End")
+    terminal.wait_row("▌", "Load more")
+    terminal.keys("Enter")
+    while True:
+        previous = loaded
+        screen = terminal.frame(lambda s: (found := re.search(r"\d+/(\d+)", footer(s))) is not None
+                                and int(found.group(1)) > previous, "Next flow page not loaded")
+        loaded = int(re.search(r"\d+/(\d+)", footer(screen)).group(1))
+        assert loaded <= len(expected), screen
+        if not re.search(r"\d+/\d+\+", footer(screen)):
+            break
+        terminal.keys("]")
+    assert loaded == len(expected) and "load more" not in footer(screen), screen
+    for key, task in (("Home", expected[0]), ("End", expected[-1])):
+        title = titles[task]
         terminal.keys(key)
         terminal.wait_row("▌", task, title, "◇ Paused")
         screen = terminal.ready(title)
         assert screen and f"FLOW · {task}" in terminal.screen(), terminal.screen()
-        tui["check_capture"](terminal.screen(), {"known": {"eventIds": [], "sha256": [], "sessions": []}}, 80)
+        tui.check_capture(terminal.screen(), {"known": {"eventIds": [], "sha256": [], "sessions": []}}, 80)
 
 
 def verify(binary, temp, case):
@@ -82,7 +110,8 @@ def verify(binary, temp, case):
             root = call("task_list", root=True)["items"][0]["id"]
             status = call("flow_status",task=root)
             assert [r["key"] for r in status["open_passes"]] == ["pending"], status
-            assert call("flow_pass_finish", author={"kind":"owner"}, task=root, key="pending",outcome="Done")["used"] == 1
+            finish_reply = call("flow_pass_finish", author={"kind":"owner"}, task=root, key="pending",outcome="Done")
+            assert finish_reply["used"] == 1
             return
         invoke(cli, project, "project", "add")
         root = add("task","Check flow history")
@@ -91,8 +120,10 @@ def verify(binary, temp, case):
             other = temp / "other"
             other.mkdir()
             invoke(cli, other, "project", "add","--key","PROJECT")
-            assert add("task","Check flow history",target=other) == root
-            assert add("sub_task","Check exact owner",root,target=other) == sub
+            created = add("task","Check flow history",target=other)
+            assert created == root
+            created = add("sub_task","Check exact owner",root,target=other)
+            assert created == sub
             for owner in (project, other):
                 mcp.call("task_log", owner, task=root, text="retained " + "X" * 9000, author={"kind":"owner"})
             page = call("task_history", task=root, limit=1)
@@ -127,7 +158,8 @@ def verify(binary, temp, case):
             call("flow_budget_adopt", **dict(args,task=sub), error="invalid_argument")
             call("flow_budget_adopt", **dict(args,deadline="2038-01-01T00:00:00.1Z"), error="invalid_argument")
             adopted = call("flow_budget_adopt", **args)
-            assert call("flow_budget_adopt", **args)["revision"] == adopted["revision"]
+            replayed = call("flow_budget_adopt", **args)
+            assert replayed["revision"] == adopted["revision"]
             call("flow_budget_adopt", **dict(args,cap=3), error="conflict")
             for target in (root,sub):
                 lines = invoke(cli,project,"flow","status",target).splitlines()
@@ -148,7 +180,8 @@ def verify(binary, temp, case):
             call("flow_pass_assert_idle", task=root, error="open_passes")
             invoke(cli, project, "flow","pass","finish","--task",sub,"--key","check","--outcome","Done")
             assert not call("flow_status", task=sub)["open_passes"]
-            assert call("flow_pass_assert_idle", task=root)["idle"]
+            assert_idle_reply = call("flow_pass_assert_idle", task=root)
+            assert assert_idle_reply["idle"]
             call("flow_pass_finish", author={"kind":"owner"}, task=sub, key="check", outcome="Done")
             call("flow_pass_finish", author={"kind":"owner"}, task=root, key="check", outcome="Done", error="conflict")
             assert call("flow_status", task=task)["open_passes"][0]["key"] == "check"
@@ -165,7 +198,19 @@ def verify(binary, temp, case):
             done = add("task", "Finished work")
             call("flow_start", author=owner, task=done)
             call("flow_close", author=owner, task=done, outcome="Shipped")
-            rows = {row["task_id"]: row for row in call("flow_list")["items"]}
+            listed = call("flow_list")["items"]
+            active = [waiting, *newest_transitions(call, [root, sub])]
+            assert [row["task_id"] for row in listed] == [*active, done], listed
+            assert [row["task_id"] for row in call("flow_list", state="active")["items"]] == active
+            assert not any(row["task_blocked"] for row in listed)
+            assert call("flow_list", attention="waiting", state="active")["items"] == [listed[0]]
+            assert not call("flow_list", attention="waiting", state="running")["items"]
+            call("task_update", author=owner, task=waiting, status="blocked", reason="Approval")
+            assert [row["task_id"] for row in call("flow_list")["items"] if row["task_blocked"]] == [waiting]
+            empty = call("flow_list", attention="waiting")
+            assert not empty["items"]
+            assert empty["unavailable"] == []
+            rows = {row["task_id"]: row for row in listed}
             assert rows[root]["budget"] == {"used":1, "cap":8, "deadline":deadline, "open":1}
             assert rows[root]["budget_root"] is None and rows[root]["ancestors"] == [] and "root" not in rows[root]
             assert rows[sub]["budget"] is None and rows[sub]["budget_root"] == root
@@ -181,8 +226,7 @@ def verify(binary, temp, case):
             expected_passes = {root: 0, sub: 1, waiting: 0}
             for task, count in expected_passes.items():
                 assert len(call("flow_status", task=task)["open_passes"]) == count
-            tui = runpy.run_path(str(Path(__file__).with_name("check-tui.py")))
-            terminal = tui["Terminal"](stack, temp, binary, cli[2])
+            terminal = tui.Terminal(stack, temp, binary, cli[2])
             terminal.resize(120, 36)
             terminal.launch(project=project)
             terminal.wait("Check flow history")
@@ -191,7 +235,7 @@ def verify(binary, temp, case):
             seen = set()
             for _ in range(3):
                 screen = terminal.frame(lambda s: any("▌" in row.split("│")[0] and
-                    any(task in row.split("│")[0] for task in expected_passes)
+                    any(task in row.split("│")[0].split() for task in expected_passes if task not in seen)
                     for row in s.splitlines()), "Selected flow unavailable")
                 selected = next(row.split("│")[0] for row in screen.splitlines()
                                 if "▌" in row.split("│")[0])
@@ -211,33 +255,37 @@ def verify(binary, temp, case):
             parent = root
             for depth in range(18):
                 parent = add("sub_task", f"Level {depth} " + "t" * 200, parent)
-            expected = []
+            titles = {}
             for index in range(40):
-                task = add("sub_task", f"Flow {index}", parent)
+                title = f"Flow {index}"
+                task = add("sub_task", title, parent)
                 call("flow_start", author=owner, task=task)
                 call("flow_pause", author=owner, task=task, checkpoint="c" * 2000)
-                expected.append(task)
-            mcp_ids, pages = flow_pages(lambda c: call("flow_list", **({"cursor": c} if c else {})))
-            assert pages >= 2 and mcp_ids == expected, (pages, mcp_ids)
+                titles[task] = title
+            mcp_ids, pages = flow_pages(len(titles), lambda c: call("flow_list", **({"cursor": c} if c else {})))
+            newest_first = newest_transitions(call, titles)
+            assert pages >= 2 and mcp_ids == newest_first, (pages, mcp_ids)
             def cli_page(cursor):
                 return json.loads(invoke(cli, project, "flow", "list", "--json", *(["--cursor", cursor] if cursor else [])))
-            assert flow_pages(cli_page) == (expected, pages)
+            assert flow_pages(len(newest_first), cli_page) == (newest_first, pages)
             def workspace(cursor):
                 reply = mcp.send("tools/call", {"name":"flow_list", "arguments":{"all":True, **({"cursor": cursor} if cursor else {})}})
                 assert not reply.get("isError"), reply
                 return reply["structuredContent"]
-            assert flow_pages(workspace)[0] == expected
-            tui_flows(binary, temp, stack, cli[2], project, "Check flow history", expected)
+            assert flow_pages(len(newest_first), workspace)[0] == newest_first
+            tui_flows(binary, temp, stack, cli[2], project, "Check flow history", newest_first, titles)
         if case == "history":
             big = ("X" + chr(1) * 99) * 100
             call("task_log", task=root, text=big, evidence=big, working_revision=big, author={"kind":"owner"})
             for i in range(17):
                 call("task_log", task=root, text=str(i) + "ü" * 2150, author={"kind":"owner"})
             cursor = None
+            pages_seen = Pages(19)
             events = {}
             while True:
                 page = call("task_history", task=root, limit=20, **({"cursor": cursor} if cursor else {}))
                 assert len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode()) <= 65536
+                pages_seen.accept(page["events"], page["next_cursor"])
                 assert page["events"]
                 for event in page["events"]:
                     assert event["id"] not in events
@@ -250,8 +298,10 @@ def verify(binary, temp, case):
             first_log = next(e for e in reversed(events.values()) if e["type"] == "log")
             continuation = first_log["continuations"][0]["cursor"]
             chunks = []
+            progress = Chunks(first_log["continuations"][0])
             while continuation:
                 part = call("task_read", task=root, cursor=continuation)
+                progress.accept(continuation, part)
                 chunks.append(part["text"])
                 continuation = part["next_cursor"]
             full = json.loads("".join(chunks))
@@ -272,8 +322,10 @@ def verify(binary, temp, case):
             recovered = status["checkpoint"]
             continuation = status["continuations"][0]["cursor"]
             assert isinstance(continuation,str)
+            progress = Chunks(status["continuations"][0])
             while continuation:
                 part = call("task_read", task=root, cursor=continuation)
+                progress.accept(continuation, part)
                 recovered += part["text"]
                 continuation = part["next_cursor"]
             assert recovered == checkpoint

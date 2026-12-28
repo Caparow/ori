@@ -1,4 +1,5 @@
 use super::*;
+use crate::ledger::owners::{identifier, resolve};
 use crate::vocabulary::Author;
 use std::path::Path;
 
@@ -49,34 +50,12 @@ pub(in crate::ledger) fn init(db: &Connection, project: &str, key: Option<&str>)
     Ok(())
 }
 
-pub(in crate::ledger) fn resolve(db: &Connection, public_id: &str) -> Result<i64> {
-    db.query_row(
-        "SELECT owner FROM task_ids WHERE public_id=?",
-        [public_id],
-        |r| r.get(0),
-    )
-    .optional()?
-    .with_context(|| format!("not_found: task {public_id}"))
-}
-pub(in crate::ledger) fn identifier(db: &Connection, owner: i64) -> Result<String> {
-    db.query_row(
-        "SELECT public_id FROM task_ids WHERE owner=?",
-        [owner],
-        |r| r.get(0),
-    )
-    .optional()?
-    .context("not_found: task")
-}
-
-pub(super) fn bind_affected(db: &Connection, owner: i64, value: &Value) -> Result<()> {
-    let target = resolve(
-        db,
-        value
-            .as_str()
-            .context("invalid_argument: expected affected task ID")?,
-    )?;
-    db.execute("INSERT INTO task_affected VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET target=excluded.target",params![owner,target])?;
-    Ok(())
+pub(in crate::ledger) fn contains(db: &Connection, task: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_ids WHERE public_id=?)",
+        [task],
+        |row| row.get(0),
+    )?)
 }
 
 pub(super) fn next_id(db: &Connection, kind: &str) -> Result<String> {
@@ -137,34 +116,6 @@ fn identity(db: &Connection, owner: i64) -> Result<Identity> {
         })?)
 }
 
-/// Ancestors of ?1, nearest first, with titles cut to ?2 characters.
-const ANCESTORS: &str = "WITH RECURSIVE a(id,depth) AS (
-        SELECT parent,1 FROM work_nodes WHERE id=?1 AND parent<>0
-        UNION ALL SELECT n.parent,a.depth+1 FROM a JOIN work_nodes n ON n.id=a.id WHERE n.parent<>0)
-    SELECT t.public_id,substr(json_extract(n.data,'$.title'),1,?2)
-    FROM a JOIN work_nodes n ON n.id=a.id JOIN task_ids t ON t.owner=a.id ORDER BY a.depth";
-const LISTED_ANCESTORS: usize = 16;
-
-/// Sets `ancestors` (root first, at most the 16 nearest) and `ancestors_omitted`.
-pub(in crate::ledger) fn attach_ancestors(
-    db: &Connection,
-    owner: i64,
-    item: &mut Value,
-) -> Result<()> {
-    let mut nearest = db
-        .prepare_cached(ANCESTORS)?
-        .query_map(params![owner, records::PREVIEW_CHARS + 1], |r| {
-            Ok(json!({"id":r.get::<_,String>(0)?,"title":records::preview_text(&r.get::<_,String>(1)?)}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let omitted = nearest.len().saturating_sub(LISTED_ANCESTORS);
-    nearest.truncate(LISTED_ANCESTORS);
-    nearest.reverse();
-    item["ancestors"] = nearest.into();
-    item["ancestors_omitted"] = omitted.into();
-    Ok(())
-}
-
 pub(super) fn get(db: &Connection, project: &str, owner: i64) -> Result<Value> {
     let identity = identity(db, owner)?;
     let mut item = detail_fields(db, owner, identity)?;
@@ -180,8 +131,8 @@ pub(super) fn get(db: &Connection, project: &str, owner: i64) -> Result<Value> {
         item["needs_input"] = r.get::<_,bool>(5)?.into();
         item["counts"] = json!({"children":r.get::<_,i64>(7)?,"decisions":r.get::<_,i64>(8)?,"notes":notes,
             "logs":r.get::<_,i64>(9)?,"artifacts":r.get::<_,i64>(10)?,"links":r.get::<_,i64>(11)?,
-            "child_done":r.get::<_,i64>(15)?,"child_total":r.get::<_,i64>(16)?});
-        item["branch_counts"] = json!({"open_decisions":r.get::<_,i64>(12)?,"artifacts":r.get::<_,i64>(13)?,"decisions":r.get::<_,i64>(14)?});
+            "child_done":r.get::<_,i64>(16)?,"child_total":r.get::<_,i64>(17)?});
+        item["branch_counts"] = json!({"tasks":r.get::<_,i64>(15)?,"open_decisions":r.get::<_,i64>(12)?,"artifacts":r.get::<_,i64>(13)?,"decisions":r.get::<_,i64>(14)?});
         r.get::<_,Option<String>>(6)
     })?;
     item["pending_decision"] = pending
@@ -191,7 +142,10 @@ pub(super) fn get(db: &Connection, project: &str, owner: i64) -> Result<Value> {
     let decision = item["type"] == "decision";
     // Added after bounding so task_read continuations and their digests stay unchanged.
     let mut result = present(project, owner, item)?;
-    attach_ancestors(db, owner, &mut result)?;
+    if result["archived"] == true && result["parent"].is_null() {
+        result["archive"] = records::archive_info(db, owner, &result["disposition"])?;
+    }
+    records::attach_ancestors(db, owner, &mut result)?;
     if !decision {
         result["created_at"] = db
             .prepare_cached(
@@ -251,13 +205,9 @@ pub(in crate::ledger) fn mutation_result(
 
 fn add(db: &Connection, project: &str, args: &Value) -> Result<Value> {
     let kind = req(args, "type")?;
-    req(args, "title")?;
+    crate::vocabulary::task_creation(args.as_object().unwrap(), kind)?;
     let public_id = next_id(db, kind)?;
     let question = kind == "decision";
-    ensure!(
-        question || args.get("options").is_none(),
-        "invalid_argument: question fields require a decision task"
-    );
     let owner = records::insert_task(
         db,
         project,
@@ -268,10 +218,6 @@ fn add(db: &Connection, project: &str, args: &Value) -> Result<Value> {
         crate::vocabulary::Author::read(&args["author"])?,
     )?;
     if question {
-        ensure!(
-            args["status"] != "closed",
-            "invalid_argument: use task_answer to close a question"
-        );
         decisions::create(db, owner, args)?;
     }
     mutation_result(db, project, owner)
@@ -279,12 +225,19 @@ fn add(db: &Connection, project: &str, args: &Value) -> Result<Value> {
 
 fn detail_fields(db: &Connection, owner: i64, identity: Identity) -> Result<Value> {
     let mut item = row_data(db, owner)?;
+    if item["finding"].is_object() {
+        item["finding"]["affected"] = db
+            .prepare_cached(&owners::affected_sql("?"))?
+            .query_row([owner], |r| r.get::<_, String>(0))
+            .optional()?
+            .into();
+    }
     item["tags"] = tags::for_owner(db, owner)?.into();
     if identity.kind == "decision" {
         decisions::fields(db, owner, &mut item)?;
     }
     set_identity(&mut item, identity);
-    crate::ledger::operation::task_fields(&mut item);
+    crate::ledger::continuations::task_fields(&mut item);
     Ok(item)
 }
 
@@ -304,7 +257,7 @@ fn present(project: &str, owner: i64, item: Value) -> Result<Value> {
         preview.push(json!({"text":text,"author":author}));
     }
     let preview = json!({"total":notes.len(),"items":preview});
-    let mut result = records::bounded(project, owner, item)?;
+    let mut result = crate::ledger::continuations::bounded(project, owner, item)?;
     result
         .as_object_mut()
         .unwrap()
@@ -312,6 +265,31 @@ fn present(project: &str, owner: i64, item: Value) -> Result<Value> {
         .or_insert_with(|| json!([]));
     result["notes_preview"] = preview;
     Ok(result)
+}
+
+pub(in crate::ledger) fn normalize_filters(
+    args: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
+    crate::vocabulary::task_filters(args)?;
+    if args.get("exclude_decisions") == Some(&Value::Bool(false)) {
+        args.remove("exclude_decisions");
+    }
+    if let Some(tags) = crate::vocabulary::tag_argument(args, "tag")? {
+        args.insert("tag".into(), tags.into());
+    }
+    Ok(())
+}
+
+pub(in crate::ledger) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value> {
+    let scope = args.get("parent").or_else(|| args.get("task"));
+    let root = match scope {
+        Some(id) if !id.is_null() => resolve(
+            db,
+            id.as_str().context("invalid_argument: expected task ID")?,
+        )?,
+        _ => 0,
+    };
+    records::list(db, project, args, root)
 }
 
 pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> Result<Value> {
@@ -324,7 +302,9 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
         "show" => return get(db, project, resolve(db, req(args, "task")?)?),
         "decisions" => return decisions::list(db, project, args),
         "answer" => {
-            return decisions::respond(db, project, resolve(db, req(args, "task")?)?, args, false);
+            owner = resolve(db, req(args, "task")?)?;
+            decisions::respond(db, owner, args, false)?;
+            return mutation_result(db, project, owner);
         }
         "links" => return links::list(db, project, args),
         "link" | "unlink" => return links::mutate(db, project, tool, args),
@@ -333,25 +313,18 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
             if old == "history" {
                 records::history(db, project, owner, args)?
             } else {
-                records::part(db, project, owner, &args["cursor"], || {
+                records::part(db, project, owner, args, || {
                     detail_fields(db, owner, identity(db, owner)?)
                 })?
             }
         }
         "list" => {
-            ensure!(
-                args.get("task").is_none() || args.get("parent").is_none(),
-                "invalid_argument: choose id or parent"
-            );
-            let scope = args.get("parent").or_else(|| args.get("task"));
-            let root = match scope {
-                Some(id) if !id.is_null() => resolve(
-                    db,
-                    id.as_str().context("invalid_argument: expected task ID")?,
-                )?,
-                _ => 0,
-            };
-            return records::list(db, project, args, root);
+            let mut filters = args
+                .as_object()
+                .context("invalid_argument: expected object")?
+                .clone();
+            normalize_filters(&mut filters)?;
+            return list(db, project, &Value::Object(filters));
         }
         "note" => {
             owner = resolve(db, req(args, "task")?)?;
@@ -373,7 +346,8 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
         "move" | "update" | "log" | "archive" | "reopen" => {
             owner = resolve(db, req(args, "task")?)?;
             if old == "reopen" && decisions::is_question(db, owner)? {
-                return decisions::respond(db, project, owner, args, true);
+                decisions::respond(db, owner, args, true)?;
+                return mutation_result(db, project, owner);
             }
             let dest = if old == "move" {
                 let p = parent(db, args)?;

@@ -2,11 +2,7 @@ use super::*;
 
 #[test]
 fn question_answers_close_the_task_and_reopen_keeps_history() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root)?;
-    let ledger = Ledger::open(temp.path().join("home"))?;
-    let project = ledger.register(root.canonicalize()?.to_str().unwrap())?;
+    let (_temp, ledger, project) = crate::ledger::tests::registered_project("project")?;
     let call = |tool, args: Value| ledger.native_call(&project, tool, &args);
     let task = call(
         "task_add",
@@ -59,11 +55,8 @@ fn question_answers_close_the_task_and_reopen_keeps_history() -> Result<()> {
 
 #[test]
 fn keyed_update_replays_while_the_former_ledger_path_is_obstructed() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let dir = temp.path().join("project");
-    std::fs::create_dir(&dir)?;
-    let ledger = Ledger::open(temp.path().join("home"))?;
-    let project = ledger.register(dir.canonicalize()?.to_str().unwrap())?;
+    let (_temp, ledger, project) = crate::ledger::tests::registered_project("project")?;
+    let dir = std::path::Path::new(&project);
     let project = project.trim();
     let task = ledger.native_call(project,"task_add",&json!({"type":"task","title":"Receipt","desc":"Check receipt","author":{"kind":"agent","agent":"review","session":"fixture"}}))?;
     let id = &task["id"];

@@ -7,9 +7,8 @@ from pathlib import Path
 from support.static_snapshot import write
 from support.daemon import start_daemon
 from support.harness import Mcp, invoke
-from support.registration import pause_rename, wait_until
+from support.registration import launch, pause_rename, wait_until
 import sqlite3
-import subprocess
 import sys
 import tempfile
 
@@ -22,8 +21,9 @@ def check(binary, directory, change):
     evidence.mkdir(parents=True)
     source = evidence / "proof.bin"
     source.write_bytes(b"original")
+    prepare = change in ("manifest", "file")
     arm, entered, release, env = pause_rename(
-        directory, source.name, source=tests / "support" / "pause-import.c"
+        directory, "prepare" if prepare else source.name, source=tests / "support" / "pause-import.c"
     )
     env["ORI_WORKERS"] = "2"
     if change == "crash":
@@ -37,9 +37,7 @@ def check(binary, directory, change):
             invoke(peer, project, "project", "add")
             api = Mcp(peer)
         arm.touch()
-        register = subprocess.Popen(
-            client + ["project", "import", snapshot], cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        )
+        register = launch(stack, client + ["project", "import", snapshot], project)
         sql = project / ".ori/ledger.db"
         try:
             wait_until(entered.exists, "first object was not parked")
@@ -51,7 +49,9 @@ def check(binary, directory, change):
                     db.execute("CREATE TABLE owner_probe(value INTEGER)")
                     db.execute("INSERT INTO owner_probe VALUES(123)")
                 db.commit()
-            if change == "source":
+            if change == "manifest":
+                (snapshot / "snapshot.jsonl").write_text("changed")
+            elif change in ("source", "file"):
                 source.write_bytes(b"changed source")
             elif change == "task":
                 saved = api.add_task(project, "Intervening write", "Keep this")
@@ -88,6 +88,9 @@ def check(binary, directory, change):
             assert committed()
             return
         assert register.returncode != 0 and "conflict:" in out + err, (out, err)
+        if prepare:
+            assert err.startswith("conflict:"), err
+            source.write_bytes(b"original")
         with closing(sqlite3.connect(sql)) as db:
             assert db.execute("SELECT count(*) FROM artifact_versions").fetchone() == (0,)
             if change == "sql":
@@ -97,19 +100,22 @@ def check(binary, directory, change):
             assert api.call("task_show", project, task=saved)["title"] == "Intervening write"
             return
         if change == "upload":
-            assert api.call("artifact_upload_begin", project, **begin) == handle
+            retry = api.call("artifact_upload_begin", project, **begin)
+            assert retry == handle
             return
         write(snapshot, [], [(source, "proof.bin", None)])
         invoke(client, project, "project", "import", snapshot)
         if change == "sql":
             with closing(sqlite3.connect(sql)) as db:
                 assert db.execute("SELECT value FROM owner_probe").fetchall() == [(123,)]
-        assert source.read_bytes() == (b"original" if change == "sql" else b"changed source")
+        assert source.read_bytes() == (b"original" if change != "source" else b"changed source")
+        imported = json.loads(invoke(client, project, "artifact", "show", "--name", "proof.bin", "--json"))
+        assert Path(imported["path"]).read_bytes() == source.read_bytes()
 
 
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).resolve(strict=True))
-    for change in ("sql", "source", "task", "upload", "reply", "crash"):
+    for change in ("manifest", "file", "sql", "source", "task", "upload", "reply", "crash"):
         with tempfile.TemporaryDirectory(prefix="ori-import-snapshot-") as tmp:
             check(binary, Path(tmp).resolve(), change)
     print("Private import leaves live SQL writable, rejects changed inputs, and retries successfully.")

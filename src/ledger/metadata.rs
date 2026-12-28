@@ -28,7 +28,7 @@ pub(super) fn ignore_present(base: &Path) -> Result<bool> {
         path.display()
     );
     let mut bytes = Vec::new();
-    super::physical_file(&path)?
+    crate::filesystem::physical_file(&path)?
         .take(meta.len() + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
@@ -217,7 +217,7 @@ struct Location {
 
 impl Location {
     fn inspect(dir: &Path) -> Result<Self> {
-        super::directory(dir, true)?;
+        crate::filesystem::directory(dir, true)?;
         let path = dir.join(NAME);
         let inspect = || -> Result<_> {
             let observed = Observed::read(&path)?;
@@ -303,11 +303,11 @@ impl Location {
         Ok(())
     }
 
-    fn install(&self, desired: Option<&Metadata>, token: &str) -> Result<()> {
+    fn install(&self, desired: &Metadata, token: &str) -> Result<()> {
         self.check(&self.path)?;
         let dir = self.stage(token);
         let parent = self.path.parent().unwrap();
-        let complete = self.metadata.as_ref() == desired;
+        let complete = self.metadata.as_ref() == Some(desired);
         match fs::symlink_metadata(&dir) {
             Ok(stat) => ensure!(
                 stat.is_dir(),
@@ -323,20 +323,12 @@ impl Location {
         }
         let previous = Self::pending_file(&dir)?;
         let stage = dir.join(tag(self.observed.as_ref())?);
-        let data = desired
-            .map(serde_json::to_vec)
-            .transpose()?
-            .map(|mut bytes| {
-                bytes.push(b'\n');
-                bytes
-            });
+        let mut data = serde_json::to_vec(desired)?;
+        data.push(b'\n');
         if let Some(previous) = previous {
             let file = Observed::read(&previous)?.context("metadata working file disappeared")?;
             let name = previous.file_name().and_then(|v| v.to_str()).unwrap_or("");
-            let prepared = valid_tag(name)
-                && data
-                    .as_ref()
-                    .is_some_and(|wanted| wanted.starts_with(&file.bytes));
+            let prepared = valid_tag(name) && data.starts_with(&file.bytes);
             let displaced = complete && file.fingerprint()? == name;
             ensure!(
                 prepared || displaced,
@@ -346,33 +338,23 @@ impl Location {
             fs::remove_file(previous)?;
         }
         if !complete {
-            if let Some(data) = data {
-                let mut file = OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(&stage)?;
-                file.write_all(&data)?;
-                file.sync_all()?;
-                File::open(&dir)?.sync_all()?;
-                self.check(&self.path)?;
-                if self.observed.is_none() {
-                    renameat_with(CWD, &stage, CWD, &self.path, RenameFlags::NOREPLACE)?;
-                } else {
-                    renameat_with(CWD, &stage, CWD, &self.path, RenameFlags::EXCHANGE)?;
-                    if let Err(changed) = self.check(&stage) {
-                        renameat_with(CWD, &stage, CWD, &self.path, RenameFlags::EXCHANGE)?;
-                        return Err(changed).with_context(|| {
-                            format!("metadata changed at {}", self.path.display())
-                        });
-                    }
-                    fs::remove_file(&stage)?;
-                }
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&stage)?;
+            file.write_all(&data)?;
+            file.sync_all()?;
+            File::open(&dir)?.sync_all()?;
+            self.check(&self.path)?;
+            if self.observed.is_none() {
+                renameat_with(CWD, &stage, CWD, &self.path, RenameFlags::NOREPLACE)?;
             } else {
-                renameat_with(CWD, &self.path, CWD, &stage, RenameFlags::NOREPLACE)?;
+                renameat_with(CWD, &stage, CWD, &self.path, RenameFlags::EXCHANGE)?;
                 if let Err(changed) = self.check(&stage) {
-                    renameat_with(CWD, &stage, CWD, &self.path, RenameFlags::NOREPLACE)?;
-                    return Err(changed);
+                    renameat_with(CWD, &stage, CWD, &self.path, RenameFlags::EXCHANGE)?;
+                    return Err(changed)
+                        .with_context(|| format!("metadata changed at {}", self.path.display()));
                 }
                 fs::remove_file(&stage)?;
             }
@@ -412,7 +394,7 @@ impl Preflight {
     pub(super) fn publish(&self, db: &Connection) -> Result<()> {
         let publish = || -> Result<()> {
             let (expected, token) = Metadata::committed(db)?;
-            self.destination.install(Some(&expected), &token)?;
+            self.destination.install(&expected, &token)?;
             Ok(())
         };
         publish().with_context(|| format!(

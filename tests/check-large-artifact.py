@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Exercise import, upload, read and restore of a reproducible large ZIP on loopback."""
-from contextlib import closing
+from base64 import b64decode
+from contextlib import closing, ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 from support.static_snapshot import entry, write
-import re
+from support.daemon import Daemon
+from support.registration import launch
 import sqlite3
 import statistics
 import subprocess
-import signal
 import sys
 import tempfile
 import threading
 import time
 import zipfile
-import runpy
+from support.backup import copy_snapshot
 
 PS = "/bin/ps" if sys.platform == "darwin" else "ps"
 SIZE = 431865141
@@ -47,6 +48,11 @@ def create_zip(path):
 
 
 def run(binary, directory):
+    with ExitStack() as stack:
+        measure(binary, directory, stack)
+
+
+def measure(binary, directory, stack):
     project = directory / "source"
     legacy = project / "snapshot/files/300.zip"
     create_zip(legacy)
@@ -55,14 +61,15 @@ def run(binary, directory):
     expected = file_hash(legacy)
     home = directory / "home"
     env = dict(os.environ, ORI_HOME=str(home))
-    daemon = subprocess.Popen([binary, "--port", "0", "serve"], stderr=subprocess.PIPE, text=True, env=env)
+    server = Daemon(stack, binary, home, env, exit_seconds=15)
+    daemon = server.process
     stop = threading.Event()
     rss = []
     sample_errors = []
     def sample():
         while not stop.wait(.3):
             try:
-                result = subprocess.run([PS,"-o","rss=","-p",str(daemon.pid)],text=True,capture_output=True)
+                result = subprocess.run([PS,"-o","rss=","-p",str(daemon.pid)],text=True,capture_output=True, timeout=5)
                 if result.returncode == 0:rss.append(int(result.stdout))
                 elif daemon.poll() is None:raise AssertionError(result)
             except Exception as error:
@@ -70,10 +77,9 @@ def run(binary, directory):
     worker = threading.Thread(target=sample)
     worker.start()
     try:
-        line = daemon.stderr.readline(); port = re.search(r"127\.0\.0\.1:(\d+)/",line)[1]
-        base = [binary, "--port", port]
+        base = server.cli
         def call(cwd,*args):
-            result=subprocess.run(base+list(args),cwd=cwd,text=True,capture_output=True,env=env)
+            result=subprocess.run(base+list(args),cwd=cwd,text=True,capture_output=True,env=env, timeout=120)
             assert result.returncode==0,(args,result.stderr,result.stdout)
             return result.stdout
         times = {}
@@ -92,6 +98,9 @@ def run(binary, directory):
         assert any(item["name"] == logical and item["sha256"] == expected for item in listing["items"])
         imported = json.loads(call(project, "artifact", "read", logical, "--task", owner, "--offset", "0", "--length", "16", "--json"))
         assert imported["sha256"] == expected and imported["size"] == SIZE
+        assert imported["offset"] == 0 and imported["next_offset"] == 16
+        with legacy.open("rb") as original:
+            assert b64decode(imported["bytes_base64"]) == original.read(16)
         receipt=json.loads(timed("upload_seconds",lambda:call(project,"artifact","add","--name","evidence",str(legacy),"--json")))
         assert receipt["size"]==SIZE and receipt["sha256"]==expected
         assert file_hash(Path(receipt["path"]))==expected
@@ -115,18 +124,26 @@ def run(binary, directory):
             for i in range(12):
                 key=f"duration-{i}"
                 start=time.monotonic_ns()
-                p=subprocess.Popen(base+["task","update",task["id"],"--next",key,"--request-key",key],
-                                   cwd=project,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-                while not db.execute("SELECT 1 FROM native_receipts WHERE key=?",(key,)).fetchone():
-                    if p.poll() is not None and p.returncode:
-                        raise AssertionError(p.communicate())
-                    time.sleep(.00025)
-                observed.append((time.monotonic_ns()-start)/1e6)
-                _,error=p.communicate(timeout=30);assert p.returncode==0,error
+                deadline = start + 30_000_000_000
+                with ExitStack() as update:
+                    p = launch(update, base + ["task", "update", task["id"], "--next", key, "--request-key", key], project)
+                    while True:
+                        exited = p.poll() is not None
+                        if db.execute("SELECT 1 FROM native_receipts WHERE key=?", (key,)).fetchone():
+                            break
+                        if exited:
+                            out, error = p.communicate(timeout=5)
+                            assert p.returncode == 0, (p.returncode, out, error)
+                            raise AssertionError(f"Update finished without receipt {key}")
+                        if time.monotonic_ns() >= deadline:
+                            raise TimeoutError(f"Waiting for update receipt {key}")
+                        time.sleep(.00025)
+                    observed.append((time.monotonic_ns()-start)/1e6)
+                    _, error = p.communicate(timeout=30)
+                    assert p.returncode == 0, error
                 completed.append((time.monotonic_ns()-start)/1e6)
         relocated=directory/"relocated"
-        backup=runpy.run_path(str(Path(__file__).with_name("check-backup-restore.py")))
-        timed("backup_seconds",lambda:backup["copy_snapshot"](project,relocated))
+        timed("backup_seconds",lambda:copy_snapshot(project,relocated))
         timed("restore_register_seconds",lambda:call(relocated,"project", "add"))
         restored=json.loads(call(relocated,"artifact","show","--name","evidence","--json"))
         assert Path(restored["path"]).is_relative_to(relocated) and file_hash(Path(restored["path"]))==expected
@@ -135,7 +152,9 @@ def run(binary, directory):
                               cli_to_visible_commit_ms_median=round(statistics.median(observed),3),
                               cli_round_trip_ms_median=round(statistics.median(completed),3),**times),indent=2),flush=True)
     finally:
-        stop.set();worker.join();daemon.send_signal(signal.SIGINT);daemon.wait(timeout=15)
+        stop.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "RSS sampler did not stop"
 
 
 if __name__=="__main__":

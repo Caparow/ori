@@ -4,7 +4,6 @@ from base64 import b64encode
 from hashlib import sha256
 from contextlib import ExitStack, closing
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -12,8 +11,7 @@ import sys
 import tempfile
 from support.rpc import post
 
-from support.daemon import start_daemon as start
-from support.harness import Mcp, invoke
+from support.harness import connect, Mcp, invoke
 owner = {"kind": "owner"}
 maximum = (1 << 63) - 1
 
@@ -47,7 +45,7 @@ def contracts(cli, mcp, project):
     update = [*cli, "task", "update", task, "--title", "Changed"]
     for flags, error in ((["--author", "A"], "supply both"), (["--session", "s"], "supply both"),
                          (["--owner", "--author", "A", "--session", "s"], "use --owner or --author")):
-        bad = subprocess.run([*update, *flags], cwd=project, capture_output=True, text=True)
+        bad = subprocess.run([*update, *flags], cwd=project, capture_output=True, text=True, timeout=15)
         assert bad.returncode and error in bad.stderr, bad
     assert mcp.call("task_show", project, task=task)["title"] == "CLI"
     invoke(cli, project, "task", "update", task, "--title", "Owner edit")
@@ -72,10 +70,11 @@ def bounds(cli, mcp, project):
         else:
             assert "i64" in refusal["message"], refusal
         bad = subprocess.run([*cli, "task", "update", task, "--title", "Rejected",
-                              f"--if-revision={value}"], cwd=project, capture_output=True)
+                              f"--if-revision={value}"], cwd=project, capture_output=True, timeout=15)
         why = b"if_revision must be in" if value == maximum + 1 else b"--if-revision expects a nonnegative integer"
         assert bad.returncode and why in bad.stderr, bad
-    assert raw(mcp, "task_update", project, if_revision=maximum, **change)["code"] == "conflict"
+    update_reply = raw(mcp, "task_update", project, if_revision=maximum, **change)
+    assert update_reply["code"] == "conflict"
     assert mcp.call("task_show", project, task=task) == initial
     # Baboon encodes an omitted optional field as null.
     status, updated = post(origin, "TaskService/taskUpdate",
@@ -123,7 +122,8 @@ def pins(cli, mcp, project):
     send(b"", "integrity_error")
     ack = send(b"abc")
     send(b"abd", "conflict")
-    assert ack["next_offset"] == 3 and send(b"abc") == ack
+    retry = send(b"abc")
+    assert ack["next_offset"] == 3 and retry == ack
     assert mcp.call("artifact_upload_status", project, upload=upload)["next_offset"] == 3
 
 
@@ -154,7 +154,8 @@ def replay(cli, mcp, project):
     args = dict(task=task, text="Original text", author=owner, request_key="original")
     original = mcp.call("task_log", project, **args)
     mcp.call("task_update", project, task=task, title="Edited", author=owner)
-    assert mcp.call("task_log", project, **args) == original
+    log_reply = mcp.call("task_log", project, **args)
+    assert log_reply == original
     moved = mcp.call("task_move", project, task=task, to_project=str(dest), root=True, author=owner)
     absent = raw(mcp, "task_log", project, **args)
     other = mcp.add_task(project, "Unrelated", "")
@@ -168,17 +169,14 @@ def replay(cli, mcp, project):
 def run(binary, case, root):
     project = root / "project"
     project.mkdir()
-    def connect(stack):
-        cli = start(stack, binary, root / "home", os.environ)
-        return cli, Mcp(cli)
     with ExitStack() as stack:
-        cli, mcp = connect(stack)
+        cli, mcp = connect(stack, binary, root / "home")
         mcp.call("project_add", project, key="SRC")
         moved = case(cli, mcp, project)
     if moved:
         args, dest, imported = moved
         with ExitStack() as stack:
-            _, mcp = connect(stack)
+            _, mcp = connect(stack, binary, root / "home")
             mcp.call("task_log", project, **args, error="conflict")
             mcp.call("task_move", dest, task=imported, to_project=str(project), root=True, author=owner)
             mcp.call("task_log", project, **args, error="conflict")

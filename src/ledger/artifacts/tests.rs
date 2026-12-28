@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, tests::registered_project};
 use std::{fs, io::Seek, os::unix::fs::symlink, sync::mpsc};
 
 #[derive(PartialEq)]
@@ -40,7 +40,7 @@ fn managed_keys_reject_mismatched_digests_and_links() -> Result<()> {
     fs::remove_file(&path)?;
     fs::rename(&target, &path)?;
     assert!(open_object(&base, &key, &crate::records::digest(b"other")).is_err());
-    verify_object(&base, &key, Some(6), &digest)?;
+    verify_object(&base, &key, 6, &digest)?;
     let directory = path.parent().unwrap();
     fs::rename(directory, &target)?;
     symlink(&target, directory)?;
@@ -77,7 +77,7 @@ fn range_verifies_length_and_only_the_chunks_it_touches() -> Result<()> {
         read(2).unwrap_err().to_string(),
         "integrity_error: managed content changed"
     );
-    assert!(verify_object(&base, &key, Some(size), &digest).is_err());
+    assert!(verify_object(&base, &key, size, &digest).is_err());
     fs::write(&path, &data[..CHUNK])?;
     assert_eq!(
         read(1).unwrap_err().to_string(),
@@ -88,12 +88,7 @@ fn range_verifies_length_and_only_the_chunks_it_touches() -> Result<()> {
 
 #[test]
 fn cancellation_preserves_receipts_and_completed_uploads() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().canonicalize()?;
-    let project = root.join("project");
-    fs::create_dir(&project)?;
-    let ledger = Ledger::open(root.join("home"))?;
-    let project = ledger.register(project.to_str().unwrap())?;
+    let (_tmp, ledger, project) = registered_project("project")?;
     let project = project.trim();
     let call = |tool, args: &Value| ledger.native_call(project, tool, args);
     for name in ["pending", "completed"] {
@@ -137,14 +132,33 @@ fn cancellation_preserves_receipts_and_completed_uploads() -> Result<()> {
 }
 
 #[test]
+fn discard_retries_after_an_unlink_failure() -> Result<()> {
+    let (tmp, ledger, project) = registered_project("project")?;
+    let start = ledger.native_call(&project, "artifact_upload_begin", &json!({"name":"retry"}))?;
+    let handle = string(&start, "upload")?;
+    ledger.upload_chunk(&project, handle, 0, b"staged")?;
+    let path = ledger.base(&project)?.join("storage/.staging").join(handle);
+    let saved = tmp.path().join("saved");
+    fs::rename(&path, &saved)?;
+    fs::create_dir(&path)?;
+    assert!(ledger.discard_unfinished_upload(&project, handle).is_err());
+    fs::remove_dir(&path)?;
+    fs::rename(&saved, &path)?;
+    ledger.discard_unfinished_upload(&project, handle)?;
+    assert!(!path.exists());
+    assert!(
+        ledger
+            .native_call(&project, "artifact_upload_status", &start)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn an_aborted_upload_from_a_subdirectory_is_discarded() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().canonicalize()?;
-    let project = root.join("project");
-    let sub = project.join("src/deep");
+    let (_tmp, ledger, project) = registered_project("project")?;
+    let sub = std::path::Path::new(&project).join("src/deep");
     fs::create_dir_all(&sub)?;
-    let ledger = Ledger::open(root.join("home"))?;
-    let project = ledger.register(project.to_str().unwrap())?;
     let project = project.trim();
     let sub = sub.to_str().unwrap();
     let receipt = ledger.native_call(
@@ -172,11 +186,7 @@ fn an_aborted_upload_from_a_subdirectory_is_discarded() -> Result<()> {
 
 #[test]
 fn archive_blocks_new_attachment_mutations_but_allows_final_receipt_replay() -> Result<()> {
-    let f = tempfile::tempdir()?;
-    let path = f.path().join("p");
-    std::fs::create_dir(&path)?;
-    let l = Ledger::open(f.path().join("home"))?;
-    let p = l.register(path.canonicalize()?.to_str().unwrap())?;
+    let (_tmp, l, p) = registered_project("p")?;
     let call = |tool: &str, args: Value| l.native_call(p.trim(), tool, &args);
     let task = call(
         "task_add",
@@ -225,13 +235,34 @@ fn archive_blocks_new_attachment_mutations_but_allows_final_receipt_replay() -> 
 }
 
 #[test]
+fn empty_inline_add_replays_once_and_rejects_changed_bytes() -> Result<()> {
+    let (_tmp, ledger, id) = registered_project("project")?;
+    let add = |data: &str| {
+        ledger.native_call(
+            id.trim(),
+            "artifact_add",
+            &json!({"name":"empty","bytes_base64":data,"request_key":"empty","author":{"kind":"owner"}}),
+        )
+    };
+    let first = add("")?;
+    assert_eq!(first["size"], 0);
+    assert_eq!(add("")?, first);
+    let error = crate::error::OriError::classify(add("YQ==").unwrap_err());
+    assert_eq!(error.code, crate::error::ErrorCode::Conflict);
+    let info = ledger.native_call(
+        id.trim(),
+        "artifact_show",
+        &json!({"name":"empty","versions":true}),
+    )?;
+    assert_eq!(info["versions"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
 fn artifact_file_input_streams_and_replays_pinned_digest() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
+    let (tmp, ledger, id) = registered_project("project")?;
+    let project = std::path::PathBuf::from(&id);
     let root = tmp.path().canonicalize()?;
-    let project = root.join("project");
-    fs::create_dir(&project)?;
-    let ledger = Ledger::open(root.join("home"))?;
-    let id = ledger.register(project.to_str().unwrap())?;
     let add = |args: &Value| ledger.native_call(id.trim(), "artifact_add", args);
     let file = project.join("proof.bin");
     let bytes = vec![42; CHUNK + 1];
@@ -243,6 +274,12 @@ fn artifact_file_input_streams_and_replays_pinned_digest() -> Result<()> {
     assert_eq!(add(&args)?, result);
     fs::write(&file, b"changed")?;
     assert!(add(&args).is_err());
+    let info = ledger.native_call(
+        id.trim(),
+        "artifact_show",
+        &json!({"name":"proof.bin","versions":true}),
+    )?;
+    assert_eq!(info["versions"].as_array().unwrap().len(), 1);
     fs::remove_file(&file)?;
     assert_eq!(
         crate::error::OriError::classify(add(&args).unwrap_err()).code,
@@ -378,12 +415,8 @@ fn add_changed_source(
     size: u64,
     change: impl FnOnce(&std::path::Path) + Send + 'static,
 ) -> Result<ResizedAdd> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().canonicalize()?;
-    let project = root.join("project");
-    fs::create_dir(&project)?;
-    let ledger = Ledger::open(root.join("home"))?;
-    let id = ledger.register(project.to_str().unwrap())?;
+    let (_tmp, ledger, id) = registered_project("project")?;
+    let project = std::path::Path::new(&id);
     let file = project.join("proof");
     fs::File::create(&file)?.set_len(size)?;
     let (opened, source) = mpsc::channel();
@@ -487,12 +520,8 @@ fn artifact_file_input_changed_chunk_does_not_poison_keyed_retry() -> Result<()>
 }
 
 fn retry_changed_source(offset: usize) -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().canonicalize()?;
-    let project = root.join("project");
-    fs::create_dir(&project)?;
-    let ledger = Ledger::open(root.join("home"))?;
-    let id = ledger.register(project.to_str().unwrap())?;
+    let (_tmp, ledger, id) = registered_project("project")?;
+    let project = std::path::Path::new(&id);
     let file = project.join("proof");
     let bytes = vec![7; CHUNK + 1];
     fs::write(&file, &bytes)?;
@@ -521,6 +550,21 @@ fn retry_changed_source(offset: usize) -> Result<()> {
         )?;
         db.execute_batch("CREATE TEMP TRIGGER change_source AFTER INSERT ON artifact_uploads BEGIN SELECT change_source(); END;")?;
     }
+    let private = json!({"file":file,"author":{"kind":"owner"}});
+    let error = ledger
+        .native_call(&id, "artifact_add", &private)
+        .unwrap_err();
+    assert!(error.to_string().contains("source changed"));
+    assert_eq!(
+        writer
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*) FROM artifact_uploads", [], |r| r
+                .get::<_, usize>(0))?,
+        0
+    );
+    assert!(Files::staged(&base)?.is_empty());
+    fs::write(&file, &bytes)?;
     let args = json!({"file":file,"request_key":"proof", "author":{"kind":"owner"}});
     assert!(ledger.native_call(&id, "artifact_add", &args).is_err());
     writer
@@ -537,13 +581,9 @@ fn artifact_source_error(
     source: &str,
     prepare: impl FnOnce(&std::path::Path) -> Result<()>,
 ) -> Result<crate::error::OriError> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().canonicalize()?;
-    let project = root.join("project");
-    fs::create_dir(&project)?;
-    let ledger = Ledger::open(root.join("home"))?;
-    let id = ledger.register(project.to_str().unwrap())?;
-    prepare(&project)?;
+    let (_tmp, ledger, id) = registered_project("project")?;
+    let project = std::path::Path::new(&id);
+    prepare(project)?;
     let args = json!({"file":project.join(source),"author":{"kind":"owner"}});
     let error = ledger.native_call(&id, "artifact_add", &args).unwrap_err();
     Ok(crate::error::OriError::classify(error))
@@ -589,19 +629,34 @@ fn artifact_source_symlink_component() -> Result<()> {
 fn artifact_source_fifo() -> Result<()> {
     use std::time::Duration;
     const TIMEOUT: Duration = Duration::from_secs(5);
+    let (_tmp, ledger, project) = registered_project("project")?;
+    let fifo = std::path::Path::new(&project).join("pipe");
+    let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes())?;
+    // SAFETY: path is a live, NUL-terminated pathname.
+    if unsafe { libc::mkfifo(path.as_ptr(), libc::S_IRUSR | libc::S_IWUSR) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let args = json!({"file":fifo,"author":{"kind":"owner"}});
     let (send, recv) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = artifact_source_error("pipe", |project| {
-            let path = std::ffi::CString::new(project.join("pipe").as_os_str().as_encoded_bytes())?;
-            // SAFETY: path is a live, NUL-terminated pathname.
-            if unsafe { libc::mkfifo(path.as_ptr(), libc::S_IRUSR | libc::S_IWUSR) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            Ok(())
-        });
-        send.send(result).unwrap();
+    let worker = std::thread::spawn(move || {
+        send.send(ledger.native_call(&project, "artifact_add", &args))
+            .unwrap();
     });
-    let error = recv.recv_timeout(TIMEOUT)??;
+    let result = recv.recv_timeout(TIMEOUT);
+    let released = if result.is_err() {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Release a blocking open before joining the reader on regression.
+        fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .map(drop)
+    } else {
+        Ok(())
+    };
+    worker.join().unwrap();
+    released?;
+    let error = crate::error::OriError::classify(result?.unwrap_err());
     assert_eq!(
         error.code,
         crate::error::ErrorCode::InvalidArgument,

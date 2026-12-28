@@ -17,6 +17,27 @@ fn fixture() -> Result<Connection> {
 }
 
 #[test]
+fn list_and_history_require_a_project_generation() -> Result<()> {
+    let mut db = fixture()?;
+    let task = add(&mut db, "task", None, "Project identity")?;
+    db.execute("DELETE FROM project_state", [])?;
+    for (op, input) in [
+        ("task_list", json!({})),
+        ("task_history", json!({"task":task})),
+    ] {
+        let err = invoke(&mut db, op, input).expect_err("missing project generation");
+        assert!(
+            matches!(
+                err.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::QueryReturnedNoRows)
+            ),
+            "{err:#}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn task_handoff_edits_preserve_finished_and_reserved_loop_rounds() -> Result<()> {
     let mut db = fixture()?;
     let task = add(&mut db, "task", None, "Inspect handoff")?;
@@ -103,6 +124,13 @@ fn task_detail_uses_the_parent_index_for_pending_descendants() -> Result<()> {
     let steps = plan
         .query_map([owner], |row| row.get::<_, String>(3))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.starts_with("SEARCH c USING ")
+                && step.contains("work_order (parent=?)")),
+        "{steps:?}"
+    );
     assert!(
         steps.iter().any(|step| step.contains("work_event_owner")),
         "{steps:?}"
@@ -232,6 +260,7 @@ fn transfer_removes_unassigned_entry_and_retains_its_origin() -> Result<()> {
     let mut db = fixture()?;
     let finding = add(&mut db, "defect", None, "Report")?;
     let before = invoke(&mut db, "task_show", json!({"task":finding}))?;
+    assert_eq!(before["origin"], finding);
     assert!(before["parent"].is_null());
     let root = add(&mut db, "task", None, "Task")?;
     invoke(
@@ -243,6 +272,22 @@ fn transfer_removes_unassigned_entry_and_retains_its_origin() -> Result<()> {
     assert_eq!(after["parent"], root);
     assert_eq!(after["origin"], before["origin"]);
     Ok(())
+}
+
+fn read_field(db: &mut Connection, task: &str, prefix: &str, mut cursor: Value) -> Result<String> {
+    let mut collected = prefix.to_owned();
+    let total = cursor["total"].as_u64().unwrap() as usize;
+    while !cursor.is_null() {
+        assert_eq!(cursor["offset"], collected.len());
+        let part = invoke(db, "task_read", json!({"task":task,"cursor":cursor}))?;
+        let text = part["text"].as_str().unwrap();
+        assert!(!text.is_empty());
+        collected.push_str(text);
+        assert!(collected.len() <= total);
+        cursor = part["next_cursor"].clone();
+    }
+    assert_eq!(collected.len(), total);
+    Ok(collected)
 }
 
 #[test]
@@ -259,25 +304,30 @@ fn long_history_and_wait_fields_can_be_read_through_pinned_parts() -> Result<()>
     let page = invoke(&mut db, "task_history", json!({"task":a}))?;
     let ev = page["events"].as_array().unwrap().first().unwrap();
     let c = ev["continuations"][0].clone();
-    let mut collected = ev["text"].as_str().unwrap().to_owned();
-    let mut cursor = c;
-    while !cursor.is_null() {
-        let part = invoke(&mut db, "task_read", json!({"task":a,"cursor":cursor}))?;
-        collected.push_str(part["text"].as_str().unwrap());
-        cursor = part["next_cursor"].clone();
-    }
+    let collected = read_field(&mut db, &a, ev["text"].as_str().unwrap(), c)?;
     assert_eq!(collected, big);
     invoke(
         &mut db,
         "flow_start",
         json!({"author":{"kind":"owner"},"task":a}),
     )?;
+    let checkpoint = "c".repeat(60_000);
     let wait = invoke(
         &mut db,
         "flow_await",
-        json!({"author":{"kind":"owner"},"task":a,"reason":big,"checkpoint":big}),
+        json!({"author":{"kind":"owner"},"task":a,"reason":big,"checkpoint":checkpoint}),
     )?;
     assert!(wait.to_string().len() < 32_768);
+    for (field, expected) in [("/wait/reason", big), ("/checkpoint", checkpoint)] {
+        let prefix = wait.pointer(field).unwrap().as_str().unwrap();
+        let cursor = wait["continuations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["field"] == field)
+            .unwrap();
+        assert_eq!(read_field(&mut db, &a, prefix, cursor.clone())?, expected);
+    }
     Ok(())
 }
 
@@ -356,7 +406,7 @@ fn canonical_status_triggers_validate_direct_writes_and_record_one_transition() 
         "task_add",
         json!({"type":"decision","title":"Proceed?","parent":root,"author":{"kind":"owner"}}),
     )?;
-    let owner = tasks::resolve(&db, &root)?;
+    let owner = owners::resolve(&db, &root)?;
     let update = "UPDATE work_nodes SET data=json_set(data,'$.status',?1) WHERE id=?2";
     assert!(
         db.execute(update, params!["closed", owner])
@@ -383,6 +433,25 @@ fn canonical_status_triggers_validate_direct_writes_and_record_one_transition() 
         .query_map([owner], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     assert_eq!(history, ["planned", "paused"]);
+
+    let disposition = "UPDATE work_nodes SET data=json_set(data,'$.disposition',?1) WHERE id=?2";
+    db.execute(disposition, params!["rejected", owner])?;
+    let edit = json!({"task":root,"title":"Edited","author":{"kind":"owner"}});
+    invoke(&mut db, "task_update", edit)?;
+    let close = json!({"task":root,"status":"closed","author":{"kind":"owner"}});
+    assert!(
+        invoke(&mut db, "task_update", close)
+            .unwrap_err()
+            .to_string()
+            .contains("open decision")
+    );
+    db.execute(update, params!["closed", owner])?;
+    assert!(
+        db.execute(disposition, params!["completed", owner])
+            .unwrap_err()
+            .to_string()
+            .contains("open decision")
+    );
     Ok(())
 }
 
@@ -488,6 +557,25 @@ fn tree_context_adds_each_ancestor_of_the_matches_once() -> Result<()> {
     let second = add(&mut db, "defect", Some(&middle), "Second defect")?;
     let below = add(&mut db, "sub_task", Some(&first), "Below")?;
     add(&mut db, "task", None, "Unrelated")?;
+    for context in [false, true] {
+        let text = invoke(
+            &mut db,
+            "task_list",
+            json!({"tree_context":context,"text":"defect"}),
+        )?;
+        assert_eq!(
+            ids(&text),
+            [root.clone(), middle.clone(), first.clone(), second.clone()]
+        );
+        assert_eq!(text["items"][0]["context"], true);
+        assert_eq!(text["items"][2]["context"], false);
+    }
+    let mismatch = invoke(
+        &mut db,
+        "task_list",
+        json!({"tree_context":true,"text":"defect","type":"task"}),
+    )?;
+    assert!(ids(&mismatch).is_empty());
     let defects = invoke(&mut db, "task_list", json!({"type":"defect"}))?;
     assert_eq!(ids(&defects), [first.clone(), second.clone()]);
     let full = invoke(
@@ -503,9 +591,9 @@ fn tree_context_adds_each_ancestor_of_the_matches_once() -> Result<()> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| row.get("context").cloned())
+        .map(|row| row["context"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(flags, [Some(json!(true)), Some(json!(true)), None, None]);
+    assert_eq!(flags, [true, true, false, false]);
     let scoped = invoke(
         &mut db,
         "task_list",
@@ -519,7 +607,9 @@ fn tree_context_adds_each_ancestor_of_the_matches_once() -> Result<()> {
     let mut args = json!({"type":"defect","tree_context":true,"limit":2});
     loop {
         let page = invoke(&mut db, "task_list", args.clone())?;
-        pages.extend(ids(&page));
+        let appended = ids(&page);
+        assert!(!appended.is_empty() && pages.len() + appended.len() <= ids(&full).len());
+        pages.extend(appended);
         if page["next_cursor"].is_null() {
             break;
         }
@@ -528,7 +618,6 @@ fn tree_context_adds_each_ancestor_of_the_matches_once() -> Result<()> {
     assert_eq!(pages, ids(&full));
     for invalid in [
         json!({"tree_context":true}),
-        json!({"tree_context":true,"text":"defect"}),
         json!({"tree_context":true,"type":"defect","root":true}),
         json!({"tree_context":true,"type":"defect","children":true,"task":root}),
         json!({"tree_context":true,"type":"defect","parent":root}),
@@ -590,6 +679,9 @@ fn task_detail_lists_ancestors_and_creation_time_outside_the_bounded_body() -> R
         )?;
     }
     let noted = invoke(&mut db, "task_show", json!({"task":chain[2]}))?;
+    for field in ["ancestors", "ancestors_omitted", "created_at"] {
+        assert_eq!(noted.get(field), third.get(field), "{field}");
+    }
     let cursor = noted["continuations"]
         .as_array()
         .unwrap()
@@ -608,13 +700,7 @@ fn task_detail_lists_ancestors_and_creation_time_outside_the_bounded_body() -> R
             &stored
         )?)?)
     );
-    let mut read = String::new();
-    let mut next = cursor;
-    while !next.is_null() {
-        let part = invoke(&mut db, "task_read", json!({"task":chain[2],"cursor":next}))?;
-        read.push_str(part["text"].as_str().unwrap());
-        next = part["next_cursor"].clone();
-    }
+    let read = read_field(&mut db, &chain[2], "", cursor)?;
     assert_eq!(
         serde_json::from_str::<Value>(&read)?
             .as_array()
@@ -622,6 +708,51 @@ fn task_detail_lists_ancestors_and_creation_time_outside_the_bounded_body() -> R
             .len(),
         8
     );
+    Ok(())
+}
+
+#[test]
+fn decision_preview_flags_count_unicode_scalars() -> Result<()> {
+    for length in [511, 512, 513] {
+        let mut db = fixture()?;
+        let text = "🦚".repeat(length);
+        let mut options = vec![text.clone(); if length == 513 { 21 } else { 20 }];
+        options[1] = format!("{}x", "🦚".repeat(512));
+        let task=invoke(&mut db,"task_add",json!({"type":"decision","title":"Choose","desc":text,"author":{"kind":"owner"},"options":options}))?["id"].take();
+        let page = invoke(&mut db, "task_decisions", json!({}))?;
+        let row = &page["items"][0];
+        assert_eq!(row["desc"], "🦚".repeat(length.min(512)));
+        assert_eq!(row["desc_truncated"], length > 512);
+        assert_eq!(
+            row["option_previews"][0],
+            json!({"label":"🦚".repeat(length.min(512)),"truncated":length>512})
+        );
+        assert_eq!(row["option_previews"][1]["truncated"], true);
+        assert_eq!(row["option_previews"].as_array().unwrap().len(), 20);
+        assert_eq!(row["options_total"], options.len());
+        assert!(row.get("options").is_none());
+        options.swap(0, 1);
+        invoke(
+            &mut db,
+            "task_update",
+            json!({"task":task,"author":{"kind":"owner"},"options":options}),
+        )?;
+        let next = invoke(&mut db, "task_decisions", json!({}))?;
+        assert_eq!(
+            next["items"][0]["option_previews"][1],
+            row["option_previews"][0]
+        );
+        invoke(
+            &mut db,
+            "task_answer",
+            json!({"task":task,"answer":options.len(),"author":{"kind":"owner"}}),
+        )?;
+        let answered = invoke(&mut db, "task_decisions", json!({}))?;
+        let summary = &answered["items"][0];
+        assert_eq!(summary["answer"], "🦚".repeat(length.min(512)));
+        assert_eq!(summary["answer_truncated"], length > 512);
+        assert_eq!(row["answer_truncated"], false);
+    }
     Ok(())
 }
 
@@ -646,9 +777,18 @@ fn decision_previews_carry_bounded_bodies_and_the_latest_answer_time() -> Result
     };
     let open = preview(&mut db)?;
     assert_eq!(open["desc"].as_str().unwrap().chars().count(), 512);
+    let detail = |db: &mut Connection| invoke(db, "task_show", json!({"task":question}));
+    assert_eq!(detail(&mut db)?["options_total"], 25);
     assert_eq!(open["options_total"], 25);
-    assert_eq!(open["options"].as_array().unwrap().len(), 20);
-    assert_eq!(open["options"][0].as_str().unwrap().chars().count(), 512);
+    assert_eq!(open["option_previews"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        open["option_previews"][0]["label"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        512
+    );
     assert_eq!(open["free_response"], false);
     assert!(open["answered_at"].is_null() && open["answer"].is_null());
     let answered_at = |db: &mut Connection| -> Result<Value> {
@@ -663,7 +803,9 @@ fn decision_previews_carry_bounded_bodies_and_the_latest_answer_time() -> Result
     };
     let answer = json!({"task":question,"answer":2,"reason":"Cheaper","author":{"kind":"owner"}});
     invoke(&mut db, "task_answer", answer.clone())?;
+    assert_eq!(db.execute("UPDATE work_events SET event=json_set(event,'$.recorded_at','2020-01-01T00:00:00Z') WHERE json_extract(event,'$.type')='task_answer'",[])?, 1);
     let first = preview(&mut db)?;
+    assert_eq!(detail(&mut db)?["answered_at"], first["answered_at"]);
     assert_eq!(first["answered_at"], answered_at(&mut db)?);
     assert!(first["answered_at"].is_string());
     assert_eq!(first["reason"], "Cheaper");
@@ -674,8 +816,8 @@ fn decision_previews_carry_bounded_bodies_and_the_latest_answer_time() -> Result
         json!({"task":question,"author":{"kind":"owner"}}),
     )?;
     let reopened = preview(&mut db)?;
+    assert!(detail(&mut db)?["answered_at"].is_null());
     assert!(reopened["answered_at"].is_null() && reopened["reason"].is_null());
-    std::thread::sleep(std::time::Duration::from_millis(5));
     invoke(&mut db, "task_answer", answer)?;
     let second = preview(&mut db)?;
     assert_eq!(second["answered_at"], answered_at(&mut db)?);
@@ -700,6 +842,7 @@ fn decisions_order_open_oldest_then_newest_answer() -> Result<()> {
     let mut order = Vec::new();
     loop {
         let page = invoke(&mut db, "task_decisions", args.clone())?;
+        assert!(!page["items"].as_array().unwrap().is_empty() && order.len() < ids.len());
         order.extend(
             page["items"]
                 .as_array()
@@ -713,6 +856,47 @@ fn decisions_order_open_oldest_then_newest_answer() -> Result<()> {
         args["cursor"] = page["next_cursor"].clone();
     }
     assert_eq!(order, ["B", "E", "D", "A", "C"]);
+    Ok(())
+}
+
+#[test]
+fn archive_detail_matches_restore_and_omits_imported_provenance() -> Result<()> {
+    let mut db = fixture()?;
+    let root = add(&mut db, "task", None, "Root")?;
+    let child = add(&mut db, "task", Some(&root), "Child")?;
+    let show = |db: &mut Connection, id: &str| invoke(db, "task_show", json!({"task":id}));
+    let before = show(&mut db, &root)?;
+    assert!(before.get("archive").is_none());
+    let write = json!({"task":root,"author":{"kind":"owner"},"archive_disposition":"cancelled"});
+    invoke(&mut db, "task_archive", write.clone())?;
+    let archived = show(&mut db, &root)?;
+    assert_eq!(archived["archive"]["previous_status"], before["status"]);
+    assert_eq!(archived["archive"]["disposition"], "cancelled");
+    assert_eq!(archived["archive"]["author"], write["author"]);
+    assert!(archived["archive"]["recorded_at"].is_string());
+    assert!(show(&mut db, &child)?.get("archive").is_none());
+    let mut db = fixture()?;
+    db.execute_batch(
+        "CREATE TEMP TABLE snapshot_rows(local TEXT, owner INTEGER);
+        INSERT INTO snapshot_rows(local) VALUES('a');",
+    )?;
+    snapshot::entry(
+        &db,
+        &serde_json::from_value(json!({"id":"a","type":"task","title":"Imported",
+        "author":{"kind":"owner"},"status":"closed","archived":true,"disposition":"cancelled"}))?,
+    )?;
+    let root: String = db.query_row("SELECT public_id FROM task_ids", [], |row| row.get(0))?;
+    let imported = show(&mut db, &root)?;
+    assert_eq!(imported["archive"]["previous_status"], "closed");
+    assert!(
+        imported["archive"]["author"].is_null() && imported["archive"]["recorded_at"].is_null()
+    );
+    invoke(
+        &mut db,
+        "task_reopen",
+        json!({"task":root,"author":{"kind":"owner"}}),
+    )?;
+    assert_eq!(show(&mut db, &root)?["status"], "closed");
     Ok(())
 }
 
@@ -734,6 +918,10 @@ fn live_branch_totals() -> Result<()> {
         json!({"task":answered,"answer":"Ready","author":{"kind":"owner"}}),
     )?;
     let record = invoke(&mut db, "task_show", json!({"task":root}))?;
+    assert_eq!(record["branch_counts"]["tasks"], 4);
+    let detail = invoke(&mut db, "task_show", json!({"task":answered}))?;
+    assert_eq!(detail["options_total"], 0);
+    assert!(detail["answered_at"].is_string());
     assert_eq!(record["branch_counts"]["open_decisions"], 1);
     assert_eq!(record["branch_counts"]["decisions"], 2);
     for (state, field) in [("any", "decisions"), ("open", "open_decisions")] {
@@ -758,7 +946,6 @@ fn task_list_validates_context_before_excluding_decisions() -> Result<()> {
     let root = add(&mut db, "decision", None, "Question")?;
     for mut invalid in [
         json!({"tree_context":true}),
-        json!({"tree_context":true,"text":"defect"}),
         json!({"tree_context":true,"type":"defect","root":true}),
         json!({"tree_context":true,"type":"defect","children":true,"task":root}),
         json!({"tree_context":true,"type":"defect","parent":root}),
@@ -832,9 +1019,13 @@ fn check_page_bytes(
     let padding = PAGE_BYTES - total(rows);
     for (index, row) in rows.iter_mut().enumerate() {
         let extra = padding / count + usize::from(index < padding % count);
-        let text = format!("{}{}", req(row, field)?, "x".repeat(extra));
+        let text = format!(
+            "{}{}",
+            row.pointer(field).unwrap().as_str().unwrap(),
+            "x".repeat(extra)
+        );
         assert_eq!(update(db, row, &text)?, 1);
-        row[field] = text.into();
+        *row.pointer_mut(field).unwrap() = text.into();
     }
     assert_eq!(total(rows), PAGE_BYTES);
     let exact = read(db, args.clone())?;
@@ -845,9 +1036,9 @@ fn check_page_bytes(
     assert_eq!(exact[key].as_array().unwrap(), rows);
 
     let last = rows.last_mut().unwrap();
-    let text = format!("{}x", req(last, field)?);
+    let text = format!("{}x", last.pointer(field).unwrap().as_str().unwrap());
     assert_eq!(update(db, last, &text)?, 1);
-    last[field] = text.into();
+    *last.pointer_mut(field).unwrap() = text.into();
     assert_eq!(total(rows), PAGE_BYTES + 1);
     let first = read(db, args.clone())?;
     assert!(!first["next_cursor"].is_null());
@@ -877,10 +1068,10 @@ fn flow_list_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
     check_page_bytes(
         &mut db,
         json!({"limit":150}),
-        |db, args| crate::ledger::dashboard::flows(db, "/project", &args),
+        |db, args| crate::ledger::dashboard::list_flows(db, "/project", &args),
         row_bytes,
         "items",
-        "title",
+        "/title",
         |db, row, text| {
             Ok(db.execute(
                 "UPDATE work_nodes SET data=json_set(data,'$.title',?)
@@ -906,7 +1097,7 @@ fn check_task_page_bytes(tool: &str, kind: &str, separator: usize) -> Result<()>
         |db, args| invoke(db, tool, args),
         |rows| row_bytes(rows) + separator * rows.len(),
         "items",
-        "desc",
+        "/desc",
         |db, row, text| {
             Ok(db.execute(
                 "UPDATE work_nodes SET data=json_set(data,'$.desc',?)
@@ -928,29 +1119,64 @@ fn task_decisions_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
 }
 
 #[test]
+fn listed_links_include_bounded_peers_in_both_directions() -> Result<()> {
+    let mut db = fixture()?;
+    let root = add(&mut db, "task", None, "Root")?;
+    let task = add(&mut db, "task", None, "Source")?;
+    let peer = add(&mut db, "decision", Some(&root), &"界".repeat(513))?;
+    let receipt = invoke(
+        &mut db,
+        "task_link",
+        json!({"task":task,"targets":[peer],"relation":"block","author":{"kind":"owner"}}),
+    )?;
+    invoke(
+        &mut db,
+        "task_answer",
+        json!({"task":peer,"answer":"ok","author":{"kind":"owner"}}),
+    )?;
+    invoke(
+        &mut db,
+        "task_archive",
+        json!({"task":root,"archive_disposition":"cancelled","author":{"kind":"owner"}}),
+    )?;
+    let page = invoke(&mut db, "task_links", json!({"task":task}))?;
+    let row = &page["items"][0];
+    assert_eq!(row["edge"], receipt["items"][0]);
+    assert_eq!(row["peer"]["title"], "界".repeat(512));
+    assert_eq!(row["peer"]["status"], "closed");
+    assert_eq!(row["peer"]["resolution"], "answered");
+    assert_eq!(row["peer"]["archived"], true);
+    assert_eq!(row["peer"]["ancestor_historical"], true);
+    let reverse = invoke(&mut db, "task_links", json!({"task":peer}))?;
+    assert_eq!(reverse["items"][0]["peer"]["id"], task);
+    assert_eq!(reverse["items"][0]["peer"]["ancestor_historical"], false);
+    Ok(())
+}
+
+#[test]
 fn task_links_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
     let mut db = fixture()?;
     let task = add(&mut db, "task", None, "Source")?;
-    let a = add(&mut db, "task", None, "First")?;
-    let b = add(&mut db, "task", None, "Last")?;
+    let targets = (0..100)
+        .map(|_| add(&mut db, "task", None, "Peer"))
+        .collect::<Result<Vec<_>>>()?;
     invoke(
         &mut db,
         "task_link",
-        json!({"task":task,"targets":[a,b],"relation":"block","author":{"kind":"owner"}}),
+        json!({"task":task,"targets":targets,"relation":"block","author":{"kind":"owner"}}),
     )?;
     let start = 256 + json!("/project").to_string().len();
-    // Generated IDs are short. Pad the stored target IDs without changing edge order.
     check_page_bytes(
         &mut db,
-        json!({"task":task}),
+        json!({"task":task,"limit":150}),
         |db, args| invoke(db, "task_links", args),
         |rows| start + row_bytes(rows) + rows.len(),
         "items",
-        "target",
+        "/peer/title",
         |db, row, text| {
             Ok(db.execute(
-                "UPDATE task_ids SET public_id=? WHERE public_id=?",
-                params![text, req(row, "target")?],
+                "UPDATE work_nodes SET data=json_set(data,'$.title',?) WHERE id=(SELECT owner FROM task_ids WHERE public_id=?)",
+                params![text, req(&row["peer"], "id")?],
             )?)
         },
     )
@@ -960,7 +1186,7 @@ fn task_links_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
 fn task_history_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
     let mut db = fixture()?;
     let task = add(&mut db, "task", None, "History")?;
-    let owner = tasks::resolve(&db, &task)?;
+    let owner = owners::resolve(&db, &task)?;
     for _ in 0..20 {
         db.execute("INSERT INTO entry_status_history(entry_id,new_status,description) VALUES(?,'blocked','Text')", [owner])?;
     }
@@ -975,7 +1201,7 @@ fn task_history_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
         |db, args| invoke(db, "task_history", args),
         |rows| envelope.to_string().len() + row_bytes(rows) + rows.len() - 1,
         "events",
-        "description",
+        "/description",
         |db, row, text| {
             Ok(db.execute(
                 "UPDATE entry_status_history SET description=? WHERE id=?",
@@ -1121,7 +1347,7 @@ fn flow_receipts_only_include_task_revision_on_finish() -> Result<()> {
     let task = add(&mut db, "task", None, "Review")?;
     let args = json!({"task":task,"author":{"kind":"owner"},"key":"review","assignment":"Inspect","used":0});
     let adopt = invoke(&mut db, "flow_budget_adopt", args.clone())?;
-    invoke(&mut db, "flow_start", args.clone())?;
+    let start = invoke(&mut db, "flow_start", args.clone())?;
     let reserve = invoke(&mut db, "flow_pass_reserve", args)?;
     let finish = invoke(
         &mut db,
@@ -1132,6 +1358,182 @@ fn flow_receipts_only_include_task_revision_on_finish() -> Result<()> {
         [adopt.get("task_revision"), reserve.get("task_revision")],
         [None, None]
     );
+    assert!(start.get("task_revision").is_none());
     assert!(finish.get("task_revision").is_some());
+    let current = invoke(&mut db, "task_show", json!({"task":task}))?;
+    assert!(current["revision"].is_number());
+    assert_eq!(finish["task_revision"], current["revision"]);
+    Ok(())
+}
+
+#[test]
+fn task_refusal_envelopes() -> Result<()> {
+    use crate::error::{
+        ErrorCode::{self, *},
+        OriError,
+    };
+    fn check(error: anyhow::Error, code: ErrorCode, message: &str, fix: &str, with_fix: bool) {
+        let prefix = serde_json::to_value(code).unwrap();
+        assert!(error.is::<OriError>() || error.is::<crate::error::Refusal>());
+        let display = if with_fix {
+            format!("{message} {fix}")
+        } else {
+            format!("{}: {message}", prefix.as_str().unwrap())
+        };
+        assert_eq!(error.to_string(), display);
+        let refusal = OriError::classify(error);
+        assert_eq!(
+            refusal.status().as_u16(),
+            if code == InvalidArgument { 400 } else { 409 }
+        );
+        assert_eq!(
+            json!(refusal),
+            json!({"code":prefix,"message":message,"fix":fix})
+        );
+    }
+    let mut db = fixture()?;
+    let root = add(&mut db, "task", None, "Root")?;
+    let child = add(&mut db, "task", Some(&root), "Child")?;
+    check(
+        invoke(
+            &mut db,
+            "task_archive",
+            json!({"author":{"kind":"owner"},"task":child}),
+        )
+        .unwrap_err(),
+        InvalidArgument,
+        "archive and restore require a top-level task",
+        "Select the top-level task.",
+        false,
+    );
+
+    check(
+        invoke(
+            &mut db,
+            "task_archive",
+            json!({"author":{"kind":"owner"},"task":root,"archive_disposition":"invalid"}),
+        )
+        .unwrap_err(),
+        InvalidArgument,
+        "choose a disposition of completed, cancelled, or superseded",
+        "Choose an archive disposition of completed, cancelled, or superseded.",
+        false,
+    );
+
+    check(invoke(&mut db,"task_update",json!({"author":{"kind":"owner"},"task":root,"status":"closed","disposition":"invalid"})).unwrap_err(),InvalidArgument, "unknown close disposition","Choose a listed close disposition.",false);
+
+    check(
+        invoke(
+            &mut db,
+            "task_update",
+            json!({"author":{"kind":"owner"},"task":root,"status":"invalid"}),
+        )
+        .unwrap_err(),
+        InvalidArgument,
+        "status must be planned, in-progress, blocked, paused or closed",
+        "Choose a listed task status.",
+        false,
+    );
+
+    check(
+        invoke(
+            &mut db,
+            "task_archive",
+            json!({"author":{"kind":"owner"},"task":root,"archive_disposition":"completed"}),
+        )
+        .unwrap_err(),
+        Conflict,
+        "unfinished descendants",
+        "Close the unfinished descendants first.",
+        false,
+    );
+
+    let decision = add(&mut db, "decision", Some(&root), "Why?")?;
+    check(
+        invoke(
+            &mut db,
+            "task_update",
+            json!({"author":{"kind":"owner"},"task":decision,"status":"closed"}),
+        )
+        .unwrap_err(),
+        InvalidArgument,
+        "use task_answer or task_reopen to change question resolution",
+        "Answer or reopen the decision, or archive its top-level task.",
+        true,
+    );
+
+    check(
+        invoke(
+            &mut db,
+            "task_update",
+            json!({"author":{"kind":"owner"},"task":root,"status":"closed"}),
+        )
+        .unwrap_err(),
+        Conflict,
+        "an open decision in the active subtree requires an answer",
+        "Answer or close the open decision first.",
+        false,
+    );
+
+    invoke(
+        &mut db,
+        "task_archive",
+        json!({"task":root,"author":{"kind":"owner"},"archive_disposition":"cancelled"}),
+    )?;
+    check(
+        invoke(
+            &mut db,
+            "task_note",
+            json!({"author":{"kind":"owner"},"task":root,"text":"note"}),
+        )
+        .unwrap_err(),
+        Conflict,
+        "task archived",
+        "Restore the task before changing it.",
+        false,
+    );
+
+    let flow = add(&mut db, "task", None, "Flow")?;
+    invoke(
+        &mut db,
+        "flow_budget_adopt",
+        json!({"task":flow,"author":{"kind":"owner"},"used":0}),
+    )?;
+    invoke(
+        &mut db,
+        "flow_start",
+        json!({"task":flow,"author":{"kind":"owner"}}),
+    )?;
+    check(
+        invoke(
+            &mut db,
+            "task_archive",
+            json!({"author":{"kind":"owner"},"task":flow}),
+        )
+        .unwrap_err(),
+        InvalidTransition,
+        "nonterminal flow",
+        "Close the open flow first.",
+        true,
+    );
+
+    invoke(
+        &mut db,
+        "flow_pass_reserve",
+        json!({"task":flow,"author":{"kind":"owner"},"key":"review","assignment":"Check"}),
+    )?;
+    check(
+        invoke(
+            &mut db,
+            "task_archive",
+            json!({"author":{"kind":"owner"},"task":flow}),
+        )
+        .unwrap_err(),
+        OpenPasses,
+        "unfinished pass",
+        "Finish the active pass first.",
+        true,
+    );
+
     Ok(())
 }

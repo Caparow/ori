@@ -1,4 +1,4 @@
-pub(super) mod schema;
+use super::snapshot_schema as schema;
 mod source;
 use super::{Ledger, artifacts, database, work::snapshot};
 use anyhow::{Context, Result, ensure};
@@ -95,7 +95,10 @@ impl Ledger {
         super::init_project(&tx, &project, Some(&target.key))?;
         let input_error = |err: anyhow::Error| {
             if let Some(error) = err.downcast_ref::<crate::error::OriError>()
-                && error.code == crate::error::ErrorCode::IntegrityError
+                && matches!(
+                    error.code,
+                    crate::error::ErrorCode::IntegrityError | crate::error::ErrorCode::Conflict
+                )
             {
                 return error.clone();
             }

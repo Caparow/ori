@@ -2,15 +2,14 @@
 from contextlib import ExitStack, closing
 from hashlib import sha256
 from pathlib import Path
+from support.paging import Pages
 from support.static_snapshot import entry, write
 import base64
-import os
 import sqlite3
 import sys
 import tempfile
 
-from support.daemon import start_daemon as start
-from support.harness import Mcp, invoke
+from support.harness import connect, invoke
 baseline = b"# Retained handoff history\n<!-- loop-state:finished --> - Round 1 `review`: Check import\tAccepted\n"
 messages = ["Reviewed Δ", "Second receipt ✓"]
 
@@ -34,13 +33,9 @@ def verify(binary, root):
     reference = src / "review.txt"
     reference.write_text("Signed review")
 
-    def connect(stack):
-        cli = start(stack, binary, root / "registry", os.environ)
-        return cli, Mcp(cli)
-
     curator = {"kind":"agent","agent":"curator","session":"revision"}
     with ExitStack() as stack:
-        cli, api = connect(stack)
+        cli, api = connect(stack, binary, root / "registry")
         for project in (src, dst):
             invoke(cli, project, "project", "add")
         invoke(cli, src, "project", "import", folder.parent)
@@ -56,6 +51,15 @@ def verify(binary, root):
     def provenance(api, project, task_id):
         rows = {row["name"]: row for row in api.call("artifact_list", project, task=task_id)["items"]}
         shown = api.call("artifact_show", project, task=task_id, name="Report", versions=True)
+        paged, cursor = [], {}
+        pages_seen = Pages(len(shown["versions"]))
+        while cursor is not None:
+            page = api.call("artifact_show", project, task=task_id, name="Report", versions=True, limit=1, **cursor)
+            assert len(page["versions"]) == 1 and page["more"] == (page["next_cursor"] is not None), page
+            pages_seen.accept(page["versions"], page["next_cursor"])
+            paged += page["versions"]
+            cursor = {"cursor": page["next_cursor"]} if page["more"] else None
+        assert paged == shown["versions"] and shown["next_cursor"] is None, (paged, shown)
         return ({name: (row["author"], row["recorded_at"], row["version_count"]) for name, row in rows.items()},
                 shown["versions"], shown["more"])
 
@@ -87,7 +91,7 @@ def verify(binary, root):
 
     move = dict(task=owner, to_project=str(dst), request_key="whole-task")
     with ExitStack() as stack:
-        cli, api = connect(stack)
+        cli, api = connect(stack, binary, root / "registry")
         invoke(cli, src, "project", "add")
         read_log(api, src, owner)
         before = provenance(api, src, owner)
@@ -108,8 +112,9 @@ def verify(binary, root):
         api.call("task_show", src, task=owner, error="not_found")
 
     with ExitStack() as stack:
-        cli, api = connect(stack)
-        assert api.call("task_move", src, author={"kind":"owner"}, **move) == moved
+        cli, api = connect(stack, binary, root / "registry")
+        move_reply = api.call("task_move", src, author={"kind":"owner"}, **move)
+        assert move_reply == moved
         read_log(api, dst, destination_id)
         assert provenance(api, dst, destination_id) == before
         linked = api.call("artifact_show", dst, task=destination_id, name="Reference")
@@ -127,7 +132,8 @@ def verify(binary, root):
         args = dict(task=destination_id, to_project=str(onward), request_key="second-transfer")
         transferred = api.call("task_move", dst, author={"kind":"owner"}, **args)
         read_log(api, onward, transferred["id"])
-        assert api.call("task_move", dst, author={"kind":"owner"}, **args) == transferred
+        move_reply = api.call("task_move", dst, author={"kind":"owner"}, **args)
+        assert move_reply == transferred
 
 
 def collision(binary, root, same_bytes):
@@ -135,14 +141,10 @@ def collision(binary, root, same_bytes):
     for project in (source, resident, destination):
         project.mkdir(parents=True)
 
-    def connect(stack):
-        cli = start(stack, binary, root / "registry", os.environ)
-        return cli, Mcp(cli)
-
     owners = {}
     proofs = {}
     with ExitStack() as stack:
-        cli, api = connect(stack)
+        cli, api = connect(stack, binary, root / "registry")
         for project in (source, resident, destination):
             invoke(cli, project, "project", "add")
         for project in (source, resident):
@@ -160,7 +162,7 @@ def collision(binary, root, same_bytes):
             artifact_owner=owners[resident], artifact_revision=revision, author={"kind":"owner"})
 
     with ExitStack() as stack:
-        cli, api = connect(stack)
+        cli, api = connect(stack, binary, root / "registry")
         for project in (source, resident):
             invoke(cli, project, "project", "add")
         # A resident history/finding pin must prevent its owning version leaving the backup.
@@ -179,7 +181,8 @@ def collision(binary, root, same_bytes):
         api.call("task_move", source, author={"kind":"owner"}, task=owners[source], parent=holder, to_project=str(resident))
         move = dict(task=holder, to_project=str(destination), request_key="holder-move")
         moved = api.call("task_move", resident, author={"kind":"owner"}, **move)
-        assert api.call("task_move", resident, author={"kind":"owner"}, **move) == moved
+        move_reply = api.call("task_move", resident, author={"kind":"owner"}, **move)
+        assert move_reply == moved
         finding = api.call("task_show", destination, task=moved["id"])
         event = next(item for item in api.call("task_history", destination, task=moved["id"])["events"]
                      if item["type"] == "log")

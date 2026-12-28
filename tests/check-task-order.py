@@ -6,16 +6,19 @@ import sqlite3
 import sys
 import tempfile
 
+from support.paging import Pages
 from support.daemon import start_daemon as start
 from support.harness import Mcp, invoke
 
 
 def ordered(api, project, **filters):
+    pages_seen = Pages(12)
     labels = []
     cursor = None
     while True:
         page = api.call("task_list", project, limit=1, **filters,
                         **({"cursor": cursor} if cursor else {}))
+        pages_seen.accept(page["items"], page["next_cursor"])
         labels.extend(item["title"] for item in page["items"])
         cursor = page["next_cursor"]
         if not cursor:
@@ -61,6 +64,9 @@ def run(binary, root):
         roots = ["X-01", "W-01", "V-01", "Y-01", "Z-01", "U-01", "P-01", "C-01", "B-01", "A-01"]
         result = ordered(api, project, children=True)
         assert result == roots, (result, roots)
+        ordered_roots = api.send("tools/call", {"name":"task_list", "arguments":{"all":True, "root":True, "project_order":[]}})["structuredContent"]
+        assert [row["title"] for row in ordered_roots["items"]] == roots
+        assert ordered_roots["unavailable"] == []
         closed = api.call("task_list", project, children=True, status="closed", limit=10)["items"]
         assert [(item["title"], item["disposition"]) for item in closed] == [("B-01", None), ("A-01", "rejected")], closed
         assert ordered(api, project) == roots[:1] + ["S-Z", "S-A"] + roots[1:]

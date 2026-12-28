@@ -12,6 +12,31 @@ use std::{
     },
 };
 
+pub(super) struct Observation {
+    pub identity: (u64, u64),
+    previous: Option<(i64, String)>,
+}
+impl Observation {
+    pub fn new(identity: (u64, u64)) -> Self {
+        Self {
+            identity,
+            previous: None,
+        }
+    }
+
+    pub(super) fn observe(&mut self, db: &Connection) -> Result<(&str, bool)> {
+        let stamp = database::commit_stamp(db)?;
+        let version = db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))?;
+        // SQLite data_version can only be compared across reads on the same connection.
+        let unstamped_change = self
+            .previous
+            .as_ref()
+            .is_some_and(|(old_version, old_stamp)| *old_version != version && *old_stamp == stamp);
+        let (_, stamp) = self.previous.insert((version, stamp));
+        Ok((stamp, unstamped_change))
+    }
+}
+
 const MAX_IDLE: usize = 8;
 struct Entry {
     base: PathBuf,
@@ -25,7 +50,7 @@ pub(super) struct Reader {
     base: PathBuf,
     id: (u64, u64),
     db: Connection,
-    dashboard: super::dashboard::Observation,
+    observation: Observation,
     idle: std::time::Instant,
 }
 impl Reader {
@@ -34,7 +59,7 @@ impl Reader {
             base: base.into(),
             id,
             db,
-            dashboard: super::dashboard::Observation::new(id),
+            observation: Observation::new(id),
             idle: std::time::Instant::now(),
         }
     }
@@ -132,7 +157,7 @@ impl Writers {
         base: &Path,
         generation: &Generation,
         opened: Option<Reader>,
-        f: impl FnOnce(&mut Connection, &mut super::dashboard::Observation) -> Result<T>,
+        f: impl FnOnce(&mut Connection, &mut Observation) -> Result<T>,
     ) -> Result<T> {
         database::check_paths(base)?;
         let identity = || -> Result<(u64, u64)> {
@@ -163,7 +188,7 @@ impl Writers {
                 Reader::new(base, id, db)
             }
         };
-        let result = f(&mut reader.db, &mut reader.dashboard);
+        let result = f(&mut reader.db, &mut reader.observation);
         if reader.db.is_autocommit() {
             reader.idle = std::time::Instant::now();
             let mut pool = lock()?;
@@ -256,11 +281,7 @@ mod tests {
 
     #[test]
     fn eviction_during_base_resolution_does_not_repool_project_writers() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let project = tmp.path().join("project");
-        fs::create_dir(&project)?;
-        let ledger = crate::ledger::Ledger::open(tmp.path().join("home"))?;
-        let id = ledger.register(project.to_str().unwrap())?;
+        let (_tmp, ledger, id) = crate::ledger::tests::registered_project("project")?;
         let base = crate::ledger::project_data(Path::new(&id));
         let mut home = ledger.home(true)?;
         let writer_cached = || {
@@ -302,11 +323,7 @@ mod tests {
 
     #[test]
     fn project_remove_drops_reader_checked_out_before_eviction() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let project = tmp.path().join("project");
-        fs::create_dir(&project)?;
-        let ledger = crate::ledger::Ledger::open(tmp.path().join("home"))?;
-        let id = ledger.register(project.to_str().unwrap())?;
+        let (_tmp, ledger, id) = crate::ledger::tests::registered_project("project")?;
         let base = crate::ledger::project_data(Path::new(&id));
         let pool = &ledger.writers;
         pool.read(&base, &pool.generation(&base), None, |_, _| {

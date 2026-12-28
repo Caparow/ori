@@ -1,10 +1,37 @@
 use super::*;
-use crate::ledger::native;
-use crate::operations::TASK_LIMIT_MAX;
+use crate::ledger::{
+    continuations::{
+        EXCERPT, bounded_as, excerpt, field_scope, flatten_review, flatten_review_summary,
+    },
+    paging,
+    receipts::log_reply,
+};
+use crate::limits::TASK_LIMIT_MAX;
 use crate::vocabulary::{REVIEW_FIELDS, REVIEW_TEXT_CHARS, REVIEW_VERDICTS};
 
+pub(in crate::ledger) fn severity(data: &str) -> String {
+    format!("json_extract({data},'$.finding.severity')")
+}
+
+/// Two integer columns: closed children and all children, excluding archived ones and decisions.
+pub(in crate::ledger) fn child_progress(owner: &str) -> String {
+    include_str!("child_progress.sql")
+        .trim()
+        .replace("{owner}", owner)
+}
+
+/// The task detail query: the select list, the child-progress columns, then the FROM clause.
+pub(in crate::ledger) static DETAIL_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| {
+        [
+            include_str!("detail_select.sql"),
+            &child_progress("?1"),
+            include_str!("detail_from.sql"),
+        ]
+        .join("\n")
+    });
+
 const PAGE: usize = 64;
-const EXCERPT: usize = 4096;
 pub(super) const PREVIEW_ITEMS: usize = 3;
 pub(super) const PREVIEW_CHARS: usize = 120;
 const LISTED_BLOCKS: usize = 3;
@@ -20,9 +47,10 @@ pub(in crate::ledger) const FLOW_COLUMNS: [&str; 2] =
 
 pub(in crate::ledger) fn summary_columns(node: &str) -> String {
     let [state, key] = FLOW_COLUMNS;
+    let affected = owners::affected_sql(&format!("{node}.id"));
     format!(
         "json_extract({node}.data,'$.finding.kind'),json_extract({node}.data,'$.finding.blocking'),
-        json_quote(json_extract({node}.data,'$.finding.affected')),substr(json_extract({node}.data,'$.assignee'),1,512),
+        ({affected}),substr(json_extract({node}.data,'$.assignee'),1,512),
         (SELECT json_group_array(public_id) FROM (SELECT t.public_id FROM task_links l JOIN task_ids t ON t.owner=l.target
             WHERE l.source={node}.id AND l.relation='block' ORDER BY l.target LIMIT {LISTED_BLOCKS})),
         (SELECT count(*) FROM task_links WHERE source={node}.id AND relation='block'),
@@ -41,7 +69,7 @@ pub(in crate::ledger) fn read_summary_columns(
     );
     item["finding_kind"] = r.get::<_, Option<String>>(first)?.into();
     item["blocking"] = r.get::<_, Option<bool>>(first + 1)?.into();
-    item["affected"] = serde_json::from_str(&r.get::<_, String>(first + 2)?)?;
+    item["affected"] = r.get::<_, Option<String>>(first + 2)?.into();
     item["assignee"] = r.get::<_, Option<String>>(first + 3)?.into();
     item["blocks"] = serde_json::from_str(&r.get::<_, String>(first + 4)?)?;
     item["blocks_count"] = r.get::<_, i64>(first + 5)?.into();
@@ -55,6 +83,79 @@ pub(in crate::ledger) fn read_summary_columns(
     }
     Ok(())
 }
+/// Ancestors of ?1, nearest first, with titles cut to ?2 characters.
+const ANCESTORS: &str = "WITH RECURSIVE a(id,depth) AS (
+        SELECT parent,1 FROM work_nodes WHERE id=?1 AND parent<>0
+        UNION ALL SELECT n.parent,a.depth+1 FROM a JOIN work_nodes n ON n.id=a.id WHERE n.parent<>0)
+    SELECT t.public_id,substr(json_extract(n.data,'$.title'),1,?2)
+    FROM a JOIN work_nodes n ON n.id=a.id JOIN task_ids t ON t.owner=a.id ORDER BY a.depth";
+const LISTED_ANCESTORS: usize = 16;
+
+/// ID and title of the top-level task above `owner`, or of `owner` itself at the top level.
+fn task_root(db: &Connection, owner: i64) -> Result<Value> {
+    Ok(db
+        .prepare_cached(
+            "SELECT t.public_id,substr(json_extract(n.data,'$.title'),1,512)
+            FROM work_nodes n JOIN task_ids t ON t.owner=n.id WHERE n.id=?",
+        )?
+        .query_row([top(db, owner)?], |r| {
+            Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?}))
+        })?)
+}
+
+/// Adds the reason and time of the latest status change and the ancestor path.
+pub(in crate::ledger) fn blocked_context(
+    db: &Connection,
+    owner: i64,
+    row: &mut Value,
+) -> Result<()> {
+    let (reason, recorded_at) = db
+        .prepare_cached(
+            "SELECT substr(description,1,512),recorded_at FROM entry_status_history
+            WHERE entry_id=? ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row([owner], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
+        })?;
+    row["reason"] = reason.into();
+    row["recorded_at"] = recorded_at.into();
+    attach_ancestors(db, owner, row)
+}
+
+/// Sets `ancestors` (root first, at most the 16 nearest) and `ancestors_omitted`.
+pub(in crate::ledger) fn attach_ancestors(
+    db: &Connection,
+    owner: i64,
+    item: &mut Value,
+) -> Result<()> {
+    let (nearest, omitted) = ancestors(db, owner)?;
+    item["ancestors"] = json!(nearest);
+    item["ancestors_omitted"] = omitted.into();
+    Ok(())
+}
+
+pub(in crate::ledger) fn ancestors(
+    db: &Connection,
+    owner: i64,
+) -> Result<(Vec<crate::records::TaskRef>, usize)> {
+    let mut nearest = db
+        .prepare_cached(ANCESTORS)?
+        .query_map(params![owner, PREVIEW_CHARS + 1], |r| {
+            Ok(crate::records::TaskRef {
+                id: r.get(0)?,
+                title: preview_text(&r.get::<_, String>(1)?),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let omitted = nearest.len().saturating_sub(LISTED_ANCESTORS);
+    nearest.truncate(LISTED_ANCESTORS);
+    nearest.reverse();
+    Ok((nearest, omitted))
+}
+
 pub(super) fn preview_text(value: &str) -> String {
     let mut chars = value.chars();
     let mut text: String = chars.by_ref().take(PREVIEW_CHARS).collect();
@@ -63,126 +164,118 @@ pub(super) fn preview_text(value: &str) -> String {
     }
     text
 }
-fn page(args: &Value) -> Result<(usize, usize)> {
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(PAGE as u64);
+struct TaskPage<'a> {
+    limit: usize,
+    generation: i64,
+    scope: String,
+    cursor: Option<&'a Value>,
+}
+
+fn page<'a>(
+    db: &Connection,
+    project: &str,
+    tool: &str,
+    args: &'a Value,
+    stale: &str,
+) -> Result<TaskPage<'a>> {
+    let limit = args["limit"].as_u64().unwrap_or(PAGE as u64);
     ensure!(
         limit > 0 && limit <= TASK_LIMIT_MAX,
         "invalid_argument: limit must be 1–{TASK_LIMIT_MAX}"
     );
-    let offset = args["cursor"]
-        .get("offset")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    Ok((limit as usize, offset as usize))
-}
-fn excerpt(text: &str, start: usize, limit: usize) -> Result<(&str, usize)> {
-    ensure!(
-        start <= text.len() && text.is_char_boundary(start),
-        "invalid_argument: UTF-8 offset"
-    );
-    let mut end = start.saturating_add(limit).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1
+    let generation = crate::ledger::database::project_generation(db)?;
+    let scope = paging::page_scope(db, project, tool, args)?;
+    let cursor = args.get("cursor").filter(|cursor| !cursor.is_null());
+    if let Some(c) = cursor {
+        ensure!(
+            c["generation"].is_i64() && c["scope"].is_string(),
+            "cursor_invalid: invalid task cursor"
+        );
+        ensure!(
+            c["generation"] == generation && c["scope"] == scope,
+            "cursor_stale: {stale}"
+        );
     }
-    ensure!(
-        end > start || start == text.len(),
-        "invalid_argument: limit must fit the next UTF-8 character"
+    Ok(TaskPage {
+        limit: limit as usize,
+        generation,
+        scope,
+        cursor,
+    })
+}
+const STATUS_HISTORY: &str = "SELECT h.id,n.origin,json_object(
+    'type','status','previous_status',h.previous_status,'new_status',h.new_status,
+    'description',h.description,'recorded_at',h.recorded_at,
+    'previous_disposition',json_extract(e.event,'$.previous_disposition'),
+    'patch',CASE WHEN json_extract(e.event,'$.patch.disposition') IS NOT NULL
+        THEN json_object('disposition',json_extract(e.event,'$.patch.disposition')) END)
+    FROM entry_status_history h JOIN work_nodes n ON n.id=h.entry_id
+    LEFT JOIN work_events e ON e.id=h.source_event WHERE h.entry_id=?1";
+
+fn summary_source(db: &Connection, id: i64) -> Result<Value> {
+    let sql = format!(
+        "SELECT n.revision,json_extract(n.data,'$.title'),{} FROM work_nodes n {CURRENT_FLOW_JOIN} WHERE n.id=?",
+        summary_columns("n")
     );
-    Ok((&text[start..end], end))
+    let mut statement = db.prepare_cached(&sql)?;
+    let mut rows = statement.query([id])?;
+    let row = rows.next()?.context("cursor_stale: summary unavailable")?;
+    let mut item = json!({"revision":row.get::<_,i64>(0)?, "title":row.get::<_,String>(1)?});
+    read_summary_columns(row, 2, &mut item)?;
+    Ok(item)
 }
-pub(super) fn bounded(project: &str, owner: i64, data: Value) -> Result<Value> {
-    let rev = data["revision"].as_i64().unwrap_or(0);
-    bounded_as(project, owner, data, "task", rev)
-}
-pub(super) fn bounded_as(
-    project: &str,
-    owner: i64,
-    mut data: Value,
-    source: &str,
+
+#[derive(serde::Deserialize)]
+struct FieldCursor<'a> {
+    source: &'a str,
     revision: i64,
-) -> Result<Value> {
-    fn trim(
-        value: &mut Value,
-        path: &str,
-        source: &str,
-        revision: i64,
-        out: &mut Vec<Value>,
-    ) -> Result<()> {
-        match value {
-            Value::Object(fields) => {
-                for (key, v) in fields {
-                    if matches!(key.as_str(), "address" | "origin") {
-                        continue;
-                    }
-                    let field = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
-                    trim(v, &field, source, revision, out)?;
-                }
-            }
-            Value::String(text) if text.len() > EXCERPT => {
-                let (part, offset) = excerpt(text, 0, EXCERPT)?;
-                out.push(json!({"source":source,"field":path,"revision":revision,"offset":offset,"total":text.len(),"digest":crate::records::digest(text)}));
-                *value = part.into();
-            }
-            Value::Array(items) if !items.is_empty() => {
-                let raw = serde_json::to_string(items)?;
-                if raw.len() > EXCERPT {
-                    out.push(json!({"source":source,"field":path,"revision":revision,"offset":0,"total":raw.len(),"encoding":"json","digest":crate::records::digest(&raw)}));
-                    items.clear();
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    let mut parts = Vec::new();
-    trim(&mut data, "", source, revision, &mut parts)?;
-    for cursor in &mut parts {
-        cursor["scope"] = field_scope(project, owner, cursor).into();
-    }
-    if !parts.is_empty() {
-        data["continuations"] = parts.into();
-    }
-    Ok(data)
+    field: &'a str,
+    encoding: Option<&'a str>,
+    offset: u64,
+    total: u64,
+    digest: &'a str,
+    scope: &'a str,
+    limit: Option<u64>,
 }
-fn field_scope(project: &str, owner: i64, cursor: &Value) -> String {
-    crate::records::digest(
-        &json!([
-            project,
-            "task_read",
-            owner,
-            cursor["source"],
-            cursor["revision"],
-            cursor["field"],
-            cursor["encoding"],
-            cursor["digest"],
-            cursor["total"]
-        ])
-        .to_string(),
-    )
-}
+
 pub(super) fn part(
     db: &Connection,
     project: &str,
     id: i64,
-    c: &Value,
+    args: &Value,
     record: impl FnOnce() -> Result<Value>,
 ) -> Result<Value> {
+    use crate::limits::READ_LIMIT_MAX;
+    use serde::Deserialize;
+    let c = &args["cursor"];
+    ensure!(c.is_object(), "cursor_invalid: invalid field continuation");
+    let cursor =
+        FieldCursor::deserialize(c).context("cursor_invalid: invalid field continuation")?;
     ensure!(
-        c["scope"] == field_scope(project, id, c),
+        cursor.offset <= cursor.total
+            && matches!(
+                cursor.source,
+                "task" | "summary" | "event" | "status" | "flow"
+            )
+            && (cursor.limit.is_some() || c.get("limit").is_none())
+            && cursor.encoding.is_none_or(|e| e == "json")
+            && cursor
+                .limit
+                .is_none_or(|n| (1..=READ_LIMIT_MAX).contains(&n)),
+        "cursor_invalid: invalid field continuation"
+    );
+    ensure!(
+        cursor.scope == field_scope(project, id, c),
         "cursor_stale: field continuation belongs to another project, owner or field"
     );
-    let rev = c["revision"]
-        .as_i64()
-        .context("invalid_argument: missing cursor revision")?;
-    let source = match c["source"]
-        .as_str()
-        .context("cursor_invalid: missing cursor source")?
-    {
+    let rev = cursor.revision;
+    let source = match cursor.source {
         "task" | "summary" => {
-            let record = record()?;
+            let record = if cursor.source == "summary" {
+                summary_source(db, id)?
+            } else {
+                record()?
+            };
             ensure!(
                 record["revision"] == rev,
                 "cursor_stale: task changed; read task_show to get a fresh continuation"
@@ -190,13 +283,13 @@ pub(super) fn part(
             record
         }
         "event" | "status" => {
+            let query = if cursor.source == "status" {
+                format!("{STATUS_HISTORY} AND h.id=?2")
+            } else {
+                "SELECT id,address,event FROM task_event_content WHERE owner=? AND id=?".into()
+            };
             let (address, raw): (String, String) = db
-                .query_row(
-                    if c["source"]=="status" {"SELECT n.origin,json_object('type','status','previous_status',h.previous_status,'new_status',h.new_status,'description',h.description,'recorded_at',h.recorded_at) FROM entry_status_history h JOIN work_nodes n ON n.id=h.entry_id WHERE entry_id=? AND h.id=?"}
-                    else {"SELECT address,event FROM task_event_content WHERE owner=? AND id=?"},
-                    params![id, rev],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+                .query_row(&query, params![id, rev], |r| Ok((r.get(1)?, r.get(2)?)))
                 .optional()?
                 .context("cursor_stale: historical event unavailable")?;
             history_event(rev, &address, &raw)?
@@ -204,12 +297,10 @@ pub(super) fn part(
         "flow" => flow::part_source(db, id, rev)?,
         _ => bail!("cursor_invalid: invalid cursor source"),
     };
-    let field = c["field"]
-        .as_str()
-        .context("invalid_argument: missing field")?;
+    let field = cursor.field;
     let value = if field.is_empty()
-        && matches!(c["source"].as_str(), Some("event" | "status"))
-        && c["encoding"] == "json"
+        && matches!(cursor.source, "event" | "status")
+        && cursor.encoding == Some("json")
     {
         Some(&source)
     } else if field.starts_with('/') {
@@ -217,9 +308,10 @@ pub(super) fn part(
     } else {
         source.get(field)
     }
+    .filter(|value| !value.is_null())
     .context("cursor_stale: field unavailable")?;
     let serialized;
-    let text = if c["encoding"] == "json" {
+    let text = if cursor.encoding == Some("json") {
         serialized = serde_json::to_string(value)?;
         serialized.as_str()
     } else {
@@ -228,40 +320,48 @@ pub(super) fn part(
             .context("invalid_argument: expected text field")?
     };
     ensure!(
-        c["digest"] == crate::records::digest(text),
+        cursor.total == text.len() as u64 && cursor.digest == crate::records::digest(text),
         "cursor_stale: field content changed"
     );
-    let (s, next) = excerpt(
-        text,
-        c["offset"]
-            .as_u64()
-            .context("invalid_argument: cursor offset")? as usize,
-        c["limit"].as_u64().map_or(EXCERPT, |n| n as usize),
-    )?;
+    let offset = args["offset"].as_u64().unwrap_or(cursor.offset);
+    let limit = args["limit"]
+        .as_u64()
+        .or(cursor.limit)
+        .unwrap_or(EXCERPT as u64);
+    ensure!(
+        (1..=READ_LIMIT_MAX).contains(&limit),
+        "invalid_argument: limit must be 1–{READ_LIMIT_MAX}"
+    );
+    let (s, next) = excerpt(text, offset as usize, limit as usize)?;
     let mut cursor = c.clone();
+    if args.get("limit").is_some() {
+        cursor["limit"] = limit.into();
+    }
     cursor["offset"] = next.into();
     Ok(
         json!({"text":s,"eof":next==text.len(),"next_cursor":if next==text.len(){Value::Null}else{cursor}}),
     )
 }
-fn generation(db: &Connection) -> Result<i64> {
-    Ok(db
-        .query_row("SELECT generation FROM project_state LIMIT 1", [], |r| {
-            r.get(0)
-        })
-        .optional()?
-        .unwrap_or(0))
-}
-pub(in crate::ledger) fn text_matches(active: Option<&str>, exclude_decisions: bool) -> String {
-    let kind = if exclude_decisions {
+pub(in crate::ledger) fn text_matches(
+    args: &serde_json::Map<String, Value>,
+    active_entries: &str,
+) -> String {
+    let kind = if args.get("exclude_decisions") == Some(&Value::Bool(true)) {
         "kind<>'decision' AND "
     } else {
         ""
     };
-    let visibility = active
-        .map(|table| format!("id IN (SELECT id FROM {table}) AND"))
-        .unwrap_or_default();
-    format!("WITH RECURSIVE ancestors(id) AS (
+    let visibility = if args.get("active") == Some(&Value::Bool(true))
+        || args.get("attention").is_some_and(Value::is_string)
+        || matches!(
+            args.get("view").and_then(Value::as_str),
+            Some("current" | "findings")
+        ) {
+        format!("id IN (SELECT id FROM {active_entries}) AND")
+    } else {
+        String::new()
+    };
+    format!("text_hits(id) AS MATERIALIZED (
         SELECT id FROM work_nodes WHERE {kind}{visibility} (
             instr(ori_fold((SELECT public_id FROM task_ids WHERE owner=work_nodes.id)),?3)>0
             OR instr(ori_fold(json_extract(data,'$.title')),?3)>0
@@ -269,75 +369,63 @@ pub(in crate::ledger) fn text_matches(active: Option<&str>, exclude_decisions: b
             OR EXISTS(SELECT 1 FROM task_tags tt WHERE tt.owner=work_nodes.id AND instr('#'||tt.tag,?3)>0)
             OR EXISTS(SELECT 1 FROM json_each(data,'$.notes') WHERE instr(ori_fold(json_extract(value,'$.text')),?3)>0)
             OR EXISTS(SELECT 1 FROM json_each(data,'$.requirements') WHERE instr(ori_fold(value),?3)>0))
-        UNION SELECT p.parent FROM ancestors a JOIN work_nodes p ON p.id=a.id WHERE p.parent<>0)
-        SELECT id FROM ancestors")
+    ), text_tree(id) AS (
+        SELECT id FROM text_hits
+        UNION SELECT p.parent FROM text_tree a JOIN work_nodes p ON p.id=a.id WHERE p.parent<>0)")
 }
 
-/// Validates `tree_context` and reports whether it is requested.
-pub(in crate::ledger) fn tree_context(args: &serde_json::Map<String, Value>) -> Result<bool> {
-    if args.get("tree_context") != Some(&Value::Bool(true)) {
-        return Ok(false);
-    }
-    ensure!(
-        ["type", "status", "flow_state", "tag"]
-            .iter()
-            .any(|key| args.get(*key).is_some_and(|v| !v.is_null())),
-        "invalid_argument: tree_context requires type, status, flow_state or tag"
-    );
-    ensure!(
-        args.get("parent").is_none()
-            && ["root", "children"]
-                .iter()
-                .all(|key| args.get(*key) != Some(&Value::Bool(true))),
-        "invalid_argument: tree_context cannot be combined with root, children or parent"
-    );
-    Ok(true)
+pub(in crate::ledger) fn no_waiting_flow(node: &str) -> String {
+    format!(
+        "NOT EXISTS(SELECT 1 FROM work_flows WHERE owner={node}.id AND current=1 AND state='waiting')"
+    )
+}
+
+pub(in crate::ledger) fn task_filters(
+    node: &str,
+    status: &str,
+    active: &str,
+    [state, kind, view, flow, tags, count, words]: [&str; 7],
+) -> String {
+    format!("({state} IS NULL OR {status}={state})
+        AND ({kind} IS NULL OR {node}.kind={kind})
+        AND ({view} IS NULL OR {view}='all' OR ({view}='archived' AND {node}.archived=1)
+             OR (({active}) AND ({view}='current' OR ({view}='findings' AND {node}.kind IN ('defect','backlog_item')))))
+        AND ({flow} IS NULL OR EXISTS(SELECT 1 FROM work_flows f WHERE f.owner={node}.id AND f.current=1 AND f.state={flow}))
+        AND ({tags} IS NULL OR (SELECT count(*) FROM task_tags tt WHERE tt.owner={node}.id AND tt.tag IN (SELECT value FROM json_each({tags})))={count})
+        AND ({words} IS NULL OR NOT EXISTS (
+            SELECT 1 FROM json_each({words}) word
+            WHERE instr(ori_fold(json_extract({node}.data,'$.title')),word.value)=0
+              AND instr(ori_fold((SELECT public_id FROM task_ids WHERE owner={node}.id)),word.value)=0))")
 }
 
 pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> Result<Value> {
-    let context = tree_context(
-        args.as_object()
-            .context("invalid_argument: expected object")?,
-    )?;
+    let context = args["tree_context"] == true;
     let direct = args["children"] == true || args["root"] == true || args.get("parent").is_some();
-    let (limit, _) = page(args)?;
-    let gen_id = generation(db)?;
+    let TaskPage {
+        limit,
+        generation: gen_id,
+        scope,
+        cursor,
+    } = page(
+        db,
+        project,
+        "task_list/task_order_v1",
+        args,
+        "project or filters changed",
+    )?;
     let exclude_decisions = args["exclude_decisions"] == true;
-    let tags = tags::parse_arg(args, "tag", false, true)?;
-    let mut normalized;
-    let args = if args["exclude_decisions"] == false || tags.is_some() {
-        normalized = args.clone();
-        if args["exclude_decisions"] == false {
-            normalized
-                .as_object_mut()
-                .unwrap()
-                .remove("exclude_decisions");
-        }
-        if let Some(tags) = &tags {
-            normalized["tag"] = json!(tags);
-        }
-        &normalized
-    } else {
-        args
+    let tags = args["tag"].as_array();
+    let after = match cursor {
+        Some(c) => c["sort"]
+            .as_str()
+            .filter(|key| !key.is_empty())
+            .context("cursor_invalid: invalid task position")?,
+        None => "",
     };
-    let scope = super::super::native::page_scope(db, project, "task_list/task_order_v1", args)?;
-    if !args["cursor"].is_null() {
-        ensure!(
-            args["cursor"].is_object()
-                && args["cursor"]["generation"].is_number()
-                && args["cursor"]["scope"].is_string(),
-            "cursor_invalid: invalid task cursor"
-        );
-        ensure!(
-            args["cursor"]["generation"] == gen_id && args["cursor"]["scope"] == scope,
-            "cursor_stale: project or filters changed"
-        );
-    }
-    let after = args["cursor"]["sort"].as_str().unwrap_or("");
     let projection;
     let (cte, sort_key, source, scope_filter, order) = match (direct, root) {
         _ if exclude_decisions => {
-            projection = super::super::task_order::projection(root != 0);
+            projection = super::super::task_order::projection(root != 0, direct);
             (
                 projection.as_str(),
                 "t.sort",
@@ -412,25 +500,33 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
             UNION SELECT n.parent FROM scoped_pending p JOIN work_nodes n ON n.id=p.id WHERE p.id<>?1)",
          "scoped_active", "scoped_pending")
     };
-    let text_filter = if args["text"].is_string() {
-        let active_matches = args["active"] == true
-            || args["attention"].is_string()
-            || matches!(args["view"].as_str(), Some("current" | "findings"));
-        let matches = text_matches(active_matches.then_some(active_entries), exclude_decisions);
-        format!("AND n.id IN ({matches})")
+    let (text_ctes, text_filter, text_context) = if args["text"].is_string() {
+        let matches = text_matches(args.as_object().unwrap(), active_entries);
+        let selected = if context { "text_hits" } else { "text_tree" };
+        (
+            format!(", {matches}"),
+            format!("AND n.id IN (SELECT id FROM {selected})"),
+            "n.id NOT IN (SELECT id FROM text_hits)",
+        )
     } else {
-        "AND ?3 IS NULL".into()
+        (String::new(), "AND ?3 IS NULL".into(), "0")
     };
-    let conditions = format!("(NOT ?2 OR n.id IN (SELECT id FROM {active_entries}))
+    let active = format!("n.id IN (SELECT id FROM {active_entries})");
+    let filters = task_filters(
+        "n",
+        "s.status",
+        &active,
+        ["?10", "?11", "?12", "?13", "?15", "?16", "?17"],
+    );
+    let no_waiting_flow = no_waiting_flow("n");
+    let conditions = format!("(NOT ?2 OR {active})
         AND (NOT ?4 OR (n.parent=0 AND json_extract(n.data,'$.finding.kind') IS NOT NULL))
         AND (?5 IS NULL OR json_extract(n.data,'$.finding.blocking')=?5)
         AND (?9 IS NULL OR n.id IN (SELECT rowid FROM entry_text WHERE entry_text MATCH ?9))
-        AND (?10 IS NULL OR s.status=?10) AND (?11 IS NULL OR n.kind=?11)
-        AND (?12 IS NULL OR ?12='all' OR (?12='archived' AND n.archived=1) OR (n.id IN (SELECT id FROM {active_entries}) AND (?12='current' OR (?12='findings' AND n.kind IN ('defect','backlog_item')))))
-        AND (?13 IS NULL OR EXISTS(SELECT 1 FROM work_flows f WHERE f.owner=n.id AND f.current=1 AND f.state=?13))
-        AND (?14 IS NULL OR (n.kind<>'decision' AND n.id IN (SELECT id FROM {active_entries}) AND (
-             (?14='needs_input' AND n.id IN (SELECT id FROM {pending_entries})) OR (?14='blocked' AND s.status='blocked') OR (?14='in_progress' AND s.status='in-progress'))))
-        AND (?15 IS NULL OR (SELECT count(*) FROM task_tags tt WHERE tt.owner=n.id AND tt.tag IN (SELECT value FROM json_each(?15)))=?16)
+        AND {filters}
+        AND (?14 IS NULL OR (n.kind<>'decision' AND {active} AND (
+             (?14='needs_input' AND n.id IN (SELECT id FROM {pending_entries})) OR (?14='blocked' AND s.status='blocked') OR (?14='in_progress' AND s.status='in-progress')
+             OR (?14='in_progress_roots' AND s.status='in-progress' AND {no_waiting_flow}))))
         {text_filter}");
     // With tree_context the rows are the matches plus their ancestors within the scope.
     let (parent, children) = if exclude_decisions {
@@ -456,12 +552,12 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
             "n.id NOT IN (SELECT id FROM matched)",
         )
     } else {
-        (String::new(), conditions, "0")
+        (String::new(), conditions, text_context)
     };
-    let progress = super::child_progress("n.id");
-    let severity = super::severity("n.data");
+    let progress = child_progress("n.id");
+    let severity = severity("n.data");
     let summary = summary_columns("n");
-    let sql=format!("WITH RECURSIVE {roots}{cte}{scope_ctes}{context_ctes} SELECT {sort_key},i.public_id,n.archived,n.revision,json_extract(n.data,'$.title'),
+    let sql=format!("WITH RECURSIVE {roots}{cte}{scope_ctes}{text_ctes}{context_ctes} SELECT {sort_key},i.public_id,n.archived,n.revision,json_extract(n.data,'$.title'),
         n.id,
         {children},s.status,substr(json_extract(n.data,'$.desc'),1,512),
         CASE WHEN n.kind<>'decision' AND EXISTS(SELECT 1 FROM task_questions WHERE answer IS NULL)
@@ -486,12 +582,13 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
         args["view"].as_str(),
         args["flow_state"].as_str(),
         args["attention"].as_str(),
-        tags.as_ref().map(|_| args["tag"].to_string()),
-        tags.as_ref().map(Vec::len)
+        tags.map(|_| args["tag"].to_string()),
+        tags.map(Vec::len),
+        args.get("words").map(Value::to_string)
     ])?;
     let mut items = Vec::new();
     let mut last = String::new();
-    let mut bytes = 0;
+    let mut budget = paging::PageBudget::new(limit, paging::PAGE_BYTES);
     let mut more = false;
     while let Some(r) = rows.next()? {
         let mut value = json!({"project":project,"id":r.get::<_,String>(1)?,"parent":r.get::<_,Option<String>>(10)?,"type":r.get::<_,String>(11)?,
@@ -500,16 +597,20 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
             "title":r.get::<_,String>(4)?,"status":r.get::<_,String>(7)?,"desc":r.get::<_,String>(8)?,"needs_input":r.get::<_,bool>(9)?,
             "severity":r.get::<_,Option<String>>(12)?});
         read_summary_columns(r, FIRST_SUMMARY_COLUMN, &mut value)?;
-        if r.get::<_, bool>(FIRST_SUMMARY_COLUMN + SUMMARY_COLUMNS)? {
-            value["context"] = true.into();
+        value["context"] = r
+            .get::<_, bool>(FIRST_SUMMARY_COLUMN + SUMMARY_COLUMNS)?
+            .into();
+        let owner = r.get(5)?;
+        let mut item = bounded_as(project, owner, value, "summary", r.get(3)?)?;
+        if args["attention"] == "blocked" && item["context"] == false {
+            item["root"] = task_root(db, owner)?;
+            blocked_context(db, owner, &mut item)?;
         }
-        let item = bounded_as(project, r.get(5)?, value, "summary", r.get(3)?)?;
         let size = serde_json::to_vec(&item)?.len();
-        if items.len() == limit || (!items.is_empty() && bytes + size > native::PAGE_BYTES) {
+        if !budget.admit(items.len(), size) {
             more = true;
             break;
         }
-        bytes += size;
         last = r.get(0)?;
         items.push(item);
     }
@@ -520,24 +621,25 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     }
     Ok(page)
 }
-pub(in crate::ledger) fn flatten_review(item: &mut Value) {
-    let fields = item.as_object_mut().unwrap();
-    if let Some(Value::Object(review)) = fields.remove("review") {
-        fields.extend(review);
-    }
+fn last_archive(db: &Connection, owner: i64) -> Result<Value> {
+    Ok(db
+        .prepare_cached(
+            "SELECT event FROM work_events
+        WHERE owner=? AND json_extract(event,'$.type')='archive' ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row([owner], |row| row.get::<_, String>(0))
+        .optional()?
+        .map(|raw| serde_json::from_str::<Value>(&raw))
+        .transpose()?
+        .unwrap_or(Value::Null))
 }
 
-pub(in crate::ledger) fn flatten_review_summary(item: &mut Value) {
-    if let Some(review) = item["review"].as_object_mut() {
-        for value in review.values_mut() {
-            if let Value::String(text) = value
-                && let Some((end, _)) = text.char_indices().nth(REVIEW_TEXT_CHARS)
-            {
-                text.truncate(end);
-            }
-        }
-    }
-    flatten_review(item);
+pub(super) fn archive_info(db: &Connection, owner: i64, disposition: &Value) -> Result<Value> {
+    let event = last_archive(db, owner)?;
+    Ok(
+        json!({"previous_status":event["previous_status"].as_str().unwrap_or("closed"),
+        "disposition":disposition, "author":event["author"], "recorded_at":event["recorded_at"]}),
+    )
 }
 
 fn clears_review(key: &str, value: &Value) -> bool {
@@ -597,17 +699,27 @@ fn common_patch(data: &mut Value, args: &Value) -> Result<()> {
             data[key] = v.clone();
         }
     }
-    req(data, "title")?;
     ensure!(
         !req(data, "title")?.chars().any(char::is_control),
         "invalid_argument: single-line title"
     );
     status::check(req(data, "status")?)?;
+    if !args["disposition"].is_null() {
+        ensure!(
+            data["status"] == "closed",
+            "invalid_argument: disposition requires a closed task"
+        );
+        ensure!(
+            args["disposition"]
+                .as_str()
+                .is_some_and(|value| crate::vocabulary::CLOSE_DISPOSITIONS.contains(&value)),
+            crate::error::Refusal::CLOSE_DISPOSITION
+        );
+    }
     if !data["finding"].is_null() {
         for (source, key) in [
             ("kind", "kind"),
             ("finding_status", "status"),
-            ("affected", "affected"),
             ("severity", "severity"),
             ("blocking", "blocking"),
             ("evidence", "evidence"),
@@ -656,27 +768,29 @@ fn history_event(id: i64, address: &str, raw: &str) -> Result<Value> {
     Ok(event)
 }
 pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> Result<Value> {
-    let (limit, offset) = page(args)?;
-    let gen_id = generation(db)?;
-    let scope = super::super::native::page_scope(db, project, "task_history", args)?;
-    if !args["cursor"].is_null() {
-        ensure!(
-            args["cursor"].is_object()
-                && args["cursor"]["generation"].is_number()
-                && args["cursor"]["scope"].is_string(),
-            "cursor_invalid: invalid task cursor"
-        );
-        ensure!(
-            args["cursor"]["generation"] == gen_id && args["cursor"]["scope"] == scope,
-            "cursor_stale: history changed"
-        );
-    }
+    let TaskPage {
+        limit,
+        generation: gen_id,
+        scope,
+        cursor,
+    } = page(db, project, "task_history", args, "history changed")?;
+    let before = match cursor {
+        Some(c) => c["offset"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .context("cursor_invalid: invalid history offset")?,
+        None => i64::MAX,
+    };
     let statuses = args["status"].is_array();
     let source = if statuses { "status" } else { "event" };
-    let mut stmt = db.prepare(if statuses {
-        "SELECT h.id,n.origin,json_object('type','status','previous_status',h.previous_status,'new_status',h.new_status,'description',h.description,'recorded_at',h.recorded_at)
-        FROM entry_status_history h JOIN work_nodes n ON n.id=h.entry_id WHERE h.entry_id=?1 AND h.id<?2 AND h.new_status IN (SELECT value FROM json_each(?4)) ORDER BY h.id DESC LIMIT ?3"
-    } else {"SELECT id,address,event FROM task_event_content WHERE owner=?1 AND id<?2 AND ?4 IS NULL ORDER BY id DESC LIMIT ?3"})?;
+    let query = if statuses {
+        format!(
+            "{STATUS_HISTORY} AND h.id<?2 AND h.new_status IN (SELECT value FROM json_each(?4)) ORDER BY h.id DESC LIMIT ?3"
+        )
+    } else {
+        "SELECT id,address,event FROM task_event_content WHERE owner=?1 AND id<?2 AND ?4 IS NULL ORDER BY id DESC LIMIT ?3".into()
+    };
+    let mut stmt = db.prepare(&query)?;
     let mut out = Vec::new();
     let cursor = |offset: i64| json!({"generation":gen_id,"scope":scope,"offset":offset});
     let mut envelope = json!({"project":project,"events":[],"next_cursor":cursor(i64::MAX)});
@@ -686,11 +800,6 @@ pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> 
     let overhead = envelope.to_string().len();
     let mut bytes = overhead;
     let mut next_cursor = Value::Null;
-    let before = if args["cursor"].is_null() {
-        i64::MAX
-    } else {
-        i64::try_from(offset)?
-    };
     for e in stmt.query_map(
         params![
             id,
@@ -709,7 +818,7 @@ pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> 
         let (key, a, v) = e?;
         let mut event = bounded_as(project, id, history_event(key, &a, &v)?, source, key)?;
         let mut size = event.to_string().len();
-        if overhead + size > native::PAGE_BYTES {
+        if overhead + size > paging::PAGE_BYTES {
             let full = history_event(key, &a, &v)?.to_string();
             event = json!({"id":key,"type":event["type"],"continuations":[
                 {"source":source,"project":project,"revision":key,"field":"","encoding":"json","offset":0,
@@ -718,7 +827,7 @@ pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> 
             cursor["scope"] = field_scope(project, id, cursor).into();
             size = event.to_string().len();
         }
-        if out.len() == limit || bytes + size + usize::from(!out.is_empty()) > native::PAGE_BYTES {
+        if out.len() == limit || bytes + size + usize::from(!out.is_empty()) > paging::PAGE_BYTES {
             let last: &Value = out.last().context("history entry exceeds the page limit")?;
             next_cursor = cursor(last["id"].as_i64().context("missing event ID")?);
             break;
@@ -741,36 +850,25 @@ pub(super) fn insert_task(
     author: crate::vocabulary::Author,
 ) -> Result<i64> {
     active(db, p)?;
-    let mut data = new_data(
-        req(args, "title")?,
-        args["desc"].as_str().unwrap_or(""),
-        "planned",
-    );
+    let mut data = new_data("", "", "planned");
     data["author"] = json!(author);
     if matches!(k, "backlog_item" | "defect") {
         let fk = if k == "defect" { "defect" } else { "proposal" };
-        data["finding"] = json!({"kind":fk,"affected":null,"blocking":null,"severity":null,"status":null,"evidence":null});
+        data["finding"] =
+            json!({"kind":fk,"blocking":null,"severity":null,"status":null,"evidence":null});
     }
     common_patch(&mut data, args)?;
     review_patch(&mut data, args, k == "decision", false)?;
     let (version, artifact) = pin(db, project, args)?;
     if let Some(proof) = &artifact {
-        ensure!(
-            !data["finding"].is_null(),
-            "invalid_argument: evidence attachment requires a finding"
-        );
         data["finding"]["artifact"] = proof.clone();
     }
     let id = insert_generated_node(db, p, k, label, &data)?;
     if let Some(target) = args.get("affected") {
-        ensure!(
-            !data["finding"].is_null(),
-            "invalid_argument: affected requires a finding"
-        );
-        tasks::bind_affected(db, id, target)?;
+        owners::bind_affected(db, id, target)?;
     }
     let mut created = json!({"type":"created","title":data["title"],"desc":data["desc"],"parent":args["parent"],"options":args["options"],"status":data["status"],"evidence":args["evidence"],"artifact":artifact});
-    if let Some(tags) = tags::parse_arg(args, "tags", true, false)?
+    if let Some(tags) = crate::vocabulary::tag_argument(args.as_object().unwrap(), "tags")?
         && !tags.is_empty()
     {
         tags::replace(db, id, &tags)?;
@@ -824,44 +922,35 @@ pub(super) fn mutate(
     }
     match tool {
         "task_update" => {
+            crate::vocabulary::finding_fields(
+                args.as_object().unwrap(),
+                !data["finding"].is_null(),
+            )?;
             let before = data.clone();
             let patch = args;
             let (version, artifact) = pin(db, project, patch)?;
             if let Some(proof) = &artifact {
-                ensure!(
-                    !data["finding"].is_null(),
-                    "invalid_argument: evidence attachment requires a finding"
-                );
                 data["finding"]["artifact"] = proof.clone();
             }
-            if patch["status"] == "closed" && data["status"] != "closed" {
-                if patch["disposition"] != "rejected" {
-                    status::ensure_completable(db, id)?;
-                }
-                ensure!(
-                    patch["disposition"].is_null()
-                        || patch["disposition"].as_str().is_some_and(|value| {
-                            crate::vocabulary::CLOSE_DISPOSITIONS.contains(&value)
-                        }),
-                    "invalid_argument: unknown close disposition"
-                );
-            }
             let previous = data["status"].clone();
-            if previous == "closed"
-                && patch.get("status").is_some_and(|new| new != "closed")
+            if patch.get("status").is_some_and(|new| new != &previous)
                 && patch.get("disposition").is_none()
             {
                 data["disposition"] = Value::Null;
             }
             common_patch(&mut data, patch)?;
-            review_patch(&mut data, patch, question, true)?;
-            if let Some(target) = patch.get("affected") {
-                ensure!(
-                    !data["finding"].is_null(),
-                    "invalid_argument: affected requires a finding"
-                );
-                tasks::bind_affected(db, id, target)?;
+            if data["status"] == "closed"
+                && data["disposition"] != "rejected"
+                && (previous != "closed" || before["disposition"] == "rejected")
+            {
+                status::ensure_completable(db, id)?;
             }
+            review_patch(&mut data, patch, question, true)?;
+            let affected_changed = if let Some(target) = patch.get("affected") {
+                owners::bind_affected(db, id, target)?
+            } else {
+                false
+            };
             let mut changed = Vec::new();
             for key in args.as_object().unwrap().keys() {
                 let differs = match key.as_str() {
@@ -870,7 +959,8 @@ pub(super) fn mutate(
                         before["review"][key] != data["review"][key]
                     }
                     "finding_status" => before["finding"]["status"] != data["finding"]["status"],
-                    "kind" | "affected" | "severity" | "blocking" | "evidence" | "artifact" => {
+                    "affected" => affected_changed,
+                    "kind" | "severity" | "blocking" | "evidence" | "artifact" => {
                         before["finding"][key] != data["finding"][key]
                     }
                     _ => before[key] != data[key],
@@ -885,8 +975,8 @@ pub(super) fn mutate(
             if edits.is_some() {
                 changed.push("tags");
             }
-            // A change in either child table needs a revision only if store did not advance it.
-            if edits.is_some() || choices_changed {
+            // A change in a child table needs a revision only if store did not advance it.
+            if edits.is_some() || choices_changed || affected_changed {
                 let current: i64 =
                     db.query_row("SELECT revision FROM work_nodes WHERE id=?", [id], |r| {
                         r.get(0)
@@ -935,14 +1025,7 @@ pub(super) fn mutate(
         }
         "task_log" => {
             if !root {
-                let owner: String = db.query_row(
-                    "WITH RECURSIVE ancestors(id,parent) AS (
-                    SELECT id,parent FROM work_nodes WHERE id=? UNION ALL SELECT n.id,n.parent
-                    FROM ancestors a JOIN work_nodes n ON n.id=a.parent)
-                    SELECT public_id FROM ancestors JOIN task_ids ON owner=id WHERE parent=0",
-                    [id],
-                    |r| r.get(0),
-                )?;
+                let owner = owners::identifier(db, top(db, id)?)?;
                 bail!("invalid_argument: logs belong to the top-level task {owner}");
             }
             let text = req(args, "text")?;
@@ -974,7 +1057,8 @@ pub(super) fn mutate(
                 child(db, p, &k, &new_label)?.is_none_or(|n| n == id),
                 "conflict: destination occupied"
             );
-            if top(db, id)? != top(db, p)? {
+            let destination_root = if p == 0 { id } else { top(db, p)? };
+            if top(db, id)? != destination_root {
                 ensure!(
                     !flow::subtree_has_open_passes(db, id)?,
                     "open_passes: unfinished pass tied to source budget"
@@ -987,21 +1071,16 @@ pub(super) fn mutate(
             event(db, id, &author, &movement, None)?;
         }
         "task_archive" | "task_reopen" => {
-            ensure!(
-                root,
-                "invalid_argument: archive and restore require a top-level task"
-            );
+            ensure!(root, crate::error::Refusal::TOP_LEVEL_REQUIRED);
             flow::ensure_clear(db, id)?;
             let before = data["status"].clone();
             let reopen = tool == "task_reopen";
             let transition = if reopen {
                 ensure!(data["archived"] == true, "conflict: task is active");
-                let previous = db.query_row("SELECT json_extract(event,'$.previous_status') FROM work_events
-                    WHERE owner=? AND json_extract(event,'$.type')='archive' ORDER BY id DESC LIMIT 1",
-                    [id], |row| row.get::<_,Option<String>>(0)).optional()?.flatten();
-                let prior = previous.as_deref().unwrap_or("closed");
+                let archive = last_archive(db, id)?;
+                let prior = archive["previous_status"].as_str().unwrap_or("closed");
                 data["status"] = prior.into();
-                data["disposition"] = Value::Null;
+                data["disposition"] = archive["previous_disposition"].clone();
                 if let Some(next) = args.get("next") {
                     data["next"] = next.clone();
                 }
@@ -1014,7 +1093,7 @@ pub(super) fn mutate(
                     disposition.is_some_and(
                         |value| crate::vocabulary::ARCHIVE_DISPOSITIONS.contains(&value)
                     ),
-                    "invalid_argument: choose a disposition of completed, cancelled, or superseded"
+                    crate::error::Refusal::ARCHIVE_DISPOSITION
                 );
                 if disposition == Some("completed") {
                     status::ensure_completable(db, id)?;
@@ -1022,14 +1101,26 @@ pub(super) fn mutate(
                         let child = row_data(db, descendant)?;
                         ensure!(
                             child["status"] == "closed",
-                            "conflict: unfinished descendants"
+                            crate::error::Refusal::UNFINISHED_DESCENDANTS
                         );
                     }
                 }
+                let mut archive = json!({"type":"archive","previous_status":before,"new_status":"closed","disposition":disposition,"reason":args["reason"]});
+                if before == "closed" && data["disposition"].is_string() {
+                    archive["previous_disposition"] = data["disposition"].take();
+                }
                 data["status"] = "closed".into();
                 data["disposition"] = json!(disposition);
-                json!({"type":"archive","previous_status":before,"new_status":"closed","disposition":disposition,"reason":args["reason"]})
+                archive
             };
+            let revision = revision(db)?;
+            db.execute(
+                "WITH RECURSIVE branch(id) AS (VALUES(?1) UNION ALL
+                SELECT n.id FROM branch b JOIN work_nodes n ON n.parent=b.id)
+                UPDATE work_nodes SET archived=?2,revision=?3 WHERE id IN branch",
+                params![id, !reopen, revision],
+            )?;
+            store(db, id, data)?;
             for owner in subtree(db, id)? {
                 if owner != id {
                     let kind = if reopen {
@@ -1065,13 +1156,6 @@ pub(super) fn mutate(
                     )?;
                 }
             }
-            let revision = revision(db)?;
-            db.execute(
-                "WITH RECURSIVE branch(id) AS (VALUES(?1) UNION ALL
-                SELECT n.id FROM branch b JOIN work_nodes n ON n.parent=b.id)
-                UPDATE work_nodes SET archived=?2,revision=?3 WHERE id IN branch",
-                params![id, !reopen, revision],
-            )?;
             if reopen {
                 db.execute(
                     "WITH RECURSIVE branch(id) AS (VALUES(?1) UNION ALL
@@ -1080,47 +1164,9 @@ pub(super) fn mutate(
                     [id],
                 )?;
             }
-            store(db, id, data)?;
             event(db, id, &author, &transition, None)?;
         }
         _ => bail!("invalid_argument: unknown task operation {tool}"),
     }
     Ok(None)
-}
-pub(in crate::ledger) fn log_reply(
-    db: &Connection,
-    project: &str,
-    event: i64,
-    receipt: Option<&Value>,
-) -> Result<Value> {
-    if let Some(saved) = receipt {
-        let matches: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM work_events e JOIN task_ids t ON t.owner=e.owner
-             WHERE e.id=? AND t.public_id=? AND json_extract(e.event,'$.type')='log'
-               AND json_extract(e.event,'$.timeline_id')=? AND json_extract(e.event,'$.revision')=?)",
-            params![event, saved["task_id"].as_str(), saved["event_id"].as_str(), saved["revision"].as_i64()],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            matches,
-            "conflict: original task log is no longer available"
-        );
-    }
-    let (owner, raw): (i64, String) = db.query_row(
-        "SELECT owner,event FROM task_event_content WHERE id=?",
-        [event],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let mut data: Value = serde_json::from_str(&raw)?;
-    flatten_review(&mut data);
-    let event_id = data
-        .as_object_mut()
-        .context("invalid log event")?
-        .remove("timeline_id")
-        .context("missing log identity")?;
-    let revision = data["revision"].as_i64().context("missing log revision")?;
-    let content = bounded_as(project, owner, data, "event", event)?;
-    let mut reply = json!({"event_id":event_id,"log_receipt":event,"revision":revision});
-    reply["event"] = content;
-    Ok(reply)
 }

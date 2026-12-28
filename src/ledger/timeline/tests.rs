@@ -1,4 +1,5 @@
 use super::*;
+use crate::ledger::tests::registered_project;
 use crate::operations::{Kind, into_arguments, lookup};
 use std::collections::BTreeSet;
 use std::fs;
@@ -28,11 +29,7 @@ fn workspace_token_limit_includes_the_transport_wrapper() {
 
 #[test]
 fn snapshot_status_and_logs_keep_precision_and_order() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let ledger = Ledger::open(tmp.path().join("home"))?;
-    let dir = tmp.path().join("project");
-    fs::create_dir(&dir)?;
-    let project = ledger.register(dir.to_str().unwrap())?;
+    let (tmp, ledger, project) = registered_project("project")?;
     let input = tmp.path().canonicalize()?.join("input");
     fs::create_dir(&input)?;
     fs::write(
@@ -93,8 +90,10 @@ fn interleave_transfer(separate_home: bool, reverse: bool, move_page: usize) -> 
     let reader = Ledger::open(tmp.path().join("home"))?;
     let writer = separate_home
         .then(|| Ledger::open(tmp.path().join("second")))
-        .transpose()?;
-    let writer = writer.as_ref().unwrap_or(&reader);
+        .transpose()?
+        .map(std::sync::Arc::new);
+    let transfer = writer.clone();
+    let writer = writer.as_deref().unwrap_or(&reader);
     let mut projects = Vec::new();
     for name in ["alpha", "beta"] {
         let dir = tmp.path().join(name);
@@ -126,18 +125,20 @@ fn interleave_transfer(separate_home: bool, reverse: bool, move_page: usize) -> 
         assert!(!page["next_cursor"].is_null());
         args["cursor"] = page["next_cursor"].clone();
     }
-    let mut transferred = false;
-    let result = reader.timeline_page(Selection::Timeline, into_arguments(args), |index| {
-        if index == 0 && !transferred {
-            writer.native_call(
-                source,
-                "task_move",
-                &json!({"author":{"kind":"owner"},"task":moved,"to_project":destination}),
-            )?;
-            transferred = true;
-        }
+    let first = projects[0].clone();
+    let from = source.clone();
+    let movement = json!({"author":{"kind":"owner"},"task":moved,"to_project":destination});
+    *reader.after_read.lock().unwrap() = Some(Box::new(move |reader, project| {
+        assert_eq!(project, first);
+        transfer
+            .as_deref()
+            .unwrap_or(reader)
+            .native_call(&from, "task_move", &movement)
+            .unwrap();
         Ok(())
-    });
+    }));
+    let result = reader.timeline(into_arguments(args));
+    let transferred = reader.after_read.lock().unwrap().is_none();
     assert!(transferred);
     if move_page != 0 {
         assert!(result.unwrap_err().to_string().starts_with("cursor_stale:"));
@@ -147,12 +148,7 @@ fn interleave_transfer(separate_home: bool, reverse: bool, move_page: usize) -> 
     }
     let current = reader.timeline(into_arguments(json!({"all":true,"event":["created"]})))?;
     let identities = |page: &Value| {
-        let mut ids = page["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["event_id"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>();
+        let mut ids = event_ids(page);
         ids.sort();
         ids
     };
@@ -180,11 +176,7 @@ fn interleave_transfer(separate_home: bool, reverse: bool, move_page: usize) -> 
 
 #[test]
 fn ordinary_commits_preserve_pages_until_snapshot_expires() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let ledger = Ledger::open(tmp.path().join("home"))?;
-    let dir = tmp.path().join("project");
-    fs::create_dir(&dir)?;
-    let project = ledger.register(dir.to_str().unwrap())?;
+    let (_tmp, ledger, project) = registered_project("project")?;
     let task = ledger.native_call(
         &project,
         "task_add",
@@ -225,15 +217,6 @@ fn ordinary_commits_preserve_pages_until_snapshot_expires() -> Result<()> {
     Ok(())
 }
 
-fn subtree_ledger() -> Result<(tempfile::TempDir, Ledger, String)> {
-    let tmp = tempfile::tempdir()?;
-    let ledger = Ledger::open(tmp.path().join("home"))?;
-    let dir = tmp.path().join("project");
-    fs::create_dir(&dir)?;
-    let project = ledger.register(dir.to_str().unwrap())?;
-    Ok((tmp, ledger, project))
-}
-
 fn add_task(ledger: &Ledger, project: &str, title: &str, parent: Option<&Value>) -> Result<Value> {
     Ok(ledger.native_call(
         project,
@@ -250,6 +233,65 @@ fn event_ids(page: &Value) -> Vec<String> {
         .iter()
         .map(|row| row["event_id"].as_str().unwrap().to_owned())
         .collect()
+}
+
+#[test]
+fn timeline_groups_select_before_paging_and_keep_project_events() -> Result<()> {
+    let (_tmp, ledger, project) = registered_project("project")?;
+    let owner = json!({"kind":"owner"});
+    let task = add_task(&ledger, &project, "Original", None)?;
+    ledger.native_call(
+        &project,
+        "task_update",
+        &json!({"task":task,"status":"blocked","author":owner}),
+    )?;
+    ledger.native_call(
+        &project,
+        "artifact_link",
+        &json!({"name":"Report","location":"https://example.org/report","author":owner}),
+    )?;
+    for i in 0..16 {
+        ledger.native_call(
+            &project,
+            "task_add",
+            &json!({"type":"decision","title":format!("Why {i}?"),"author":owner}),
+        )?;
+    }
+    let page = |mut args: Value| {
+        args["project"] = json!(project);
+        ledger.timeline(into_arguments(args))
+    };
+    let life = page(json!({"groups":["lifecycle"],"limit":1}))?;
+    assert_eq!(life["items"][0]["task_id"], task);
+    assert!(life["next_cursor"].is_null());
+    assert_eq!(
+        page(json!({"groups":["status"]}))?["items"][0]["type"],
+        "status"
+    );
+    assert_eq!(
+        page(json!({"groups":["files"]}))?["items"][0]["type"],
+        "artifact_link"
+    );
+    assert_eq!(event_ids(&page(json!({"groups":["decisions"]}))?).len(), 16);
+    assert_eq!(event_ids(&page(json!({"event":["created"]}))?).len(), 17);
+    assert!(event_ids(&page(json!({"groups":[]}))?).is_empty());
+    for invalid in [
+        json!({"groups":["other"]}),
+        json!({"groups":[],"event":["log"]}),
+    ] {
+        assert!(page(invalid).is_err());
+    }
+    let first = page(json!({"groups":["decisions","status"],"limit":1}))?;
+    let cursor = &first["next_cursor"];
+    assert!(cursor.is_object());
+    page(json!({"groups":["status","decisions","status"],"cursor":cursor}))?;
+    assert!(
+        page(json!({"groups":["decisions"],"cursor":cursor}))
+            .unwrap_err()
+            .to_string()
+            .contains("cursor_stale")
+    );
+    Ok(())
 }
 
 #[test]
@@ -277,10 +319,10 @@ fn recap_pages_match_filtered_timeline_for_every_action() -> Result<()> {
             .iter()
             .all(|event| events.contains(event))
     );
-    let (_tmp, ledger, project) = subtree_ledger()?;
+    let (_tmp, ledger, project) = registered_project("project")?;
     let task = add_task(&ledger, &project, "Root", None)?;
     ledger.write_native(&project, |db| {
-        let id = work::tasks::resolve(db, task.as_str().unwrap())?;
+        let id = owners::resolve(db, task.as_str().unwrap())?;
         for (i, &action) in events.iter().enumerate() {
             for (j, author) in [
                 json!({"kind":"owner"}),
@@ -364,7 +406,7 @@ fn recap_pages_match_filtered_timeline_for_every_action() -> Result<()> {
 
 #[tokio::test]
 async fn recap_and_timeline_reject_each_others_cursors() -> Result<()> {
-    let (_tmp, ledger, project) = subtree_ledger()?;
+    let (_tmp, ledger, project) = registered_project("project")?;
     for title in ["First", "Second"] {
         add_task(&ledger, &project, title, None)?;
     }
@@ -373,11 +415,11 @@ async fn recap_and_timeline_reject_each_others_cursors() -> Result<()> {
         (Selection::Timeline, Selection::Recap),
         (Selection::Recap, Selection::Timeline),
     ] {
-        let first = ledger.timeline_page(source, into_arguments(args.clone()), |_| Ok(()))?;
+        let first = ledger.timeline_page(source, into_arguments(args.clone()))?;
         let mut next = args.clone();
         next["cursor"] = first["next_cursor"].clone();
         let error = ledger
-            .timeline_page(target, into_arguments(next), |_| Ok(()))
+            .timeline_page(target, into_arguments(next))
             .unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -408,7 +450,7 @@ async fn recap_and_timeline_reject_each_others_cursors() -> Result<()> {
 
 #[test]
 fn descendants_select_the_subtree_and_require_a_task() -> Result<()> {
-    let (_tmp, ledger, project) = subtree_ledger()?;
+    let (_tmp, ledger, project) = registered_project("project")?;
     let root = add_task(&ledger, &project, "Root", None)?;
     let child = add_task(&ledger, &project, "Child", Some(&root))?;
     let grandchild = add_task(&ledger, &project, "Grandchild", Some(&child))?;
@@ -444,7 +486,7 @@ fn descendants_select_the_subtree_and_require_a_task() -> Result<()> {
 #[test]
 fn descendant_pages_stay_consistent_when_tasks_move_across_the_subtree() -> Result<()> {
     for outward in [true, false] {
-        let (_tmp, ledger, project) = subtree_ledger()?;
+        let (_tmp, ledger, project) = registered_project("project")?;
         let root = add_task(&ledger, &project, "Root", None)?;
         let outside = add_task(&ledger, &project, "Outside", None)?;
         let mut inner = Vec::new();
@@ -497,7 +539,7 @@ fn descendant_pages_stay_consistent_when_tasks_move_across_the_subtree() -> Resu
 
 #[test]
 fn task_tags_edits_are_complete_in_all_timelines() -> Result<()> {
-    let (_tmp, ledger, project) = subtree_ledger()?;
+    let (_tmp, ledger, project) = registered_project("project")?;
     let task = add_task(&ledger, &project, "Root", None)?;
     let tags = json!(["a", "b", "c", "d", "e"]);
     for mut edit in [
@@ -512,15 +554,16 @@ fn task_tags_edits_are_complete_in_all_timelines() -> Result<()> {
     let args = into_arguments(json!({"project":project}));
     let all = ledger.timeline(args.clone())?;
     let items = &all["items"];
+    assert_eq!(items[0]["tags_added"], json!(["new"]));
     assert_eq!(items[0]["tags_removed"], json!(["c"]));
     assert_eq!(items[0]["patch"], json!({}));
     assert_eq!(items[1]["tags_added"], tags);
+    assert!(items[1].get("tags_removed").is_none());
     assert_eq!(items[1]["patch"], json!({}));
     assert_eq!(items[2]["patch"]["title"], "Legacy");
     assert_eq!(ledger.recap(args)?["items"], *items);
-    assert_eq!(
-        ledger.read_native(&project, |db| recent(db, &project))?[0].1,
-        items[0]
-    );
+    let recent = ledger.read_native(&project, |db| recent(db, &project))?;
+    assert_eq!(recent[0].1, items[0]);
+    assert_eq!(recent[1].1, items[1]);
     Ok(())
 }

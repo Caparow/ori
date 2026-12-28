@@ -1,13 +1,10 @@
 use super::*;
+use crate::ledger::database::schema::{Family, install_tag_triggers, install_triggers};
 use crate::search::{Change, Entry, Source};
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) struct Family {
-    pub name: &'static str,
-    pub table: &'static str,
-    key: &'static str,
-}
+pub(super) const INDEPENDENT_EVENTS: &str = "('log','task_link','task_unlink','move')";
 
 pub(super) const FAMILIES: &[Family] = &[
     Family {
@@ -50,43 +47,6 @@ pub(in crate::ledger) fn install(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::ledger) fn install_tag_triggers(db: &Connection) -> Result<()> {
-    install_triggers(
-        db,
-        "tag",
-        &Family {
-            name: "entry",
-            table: "task_tags",
-            key: "CAST(@owner AS TEXT)",
-        },
-    )
-}
-
-fn install_triggers(db: &Connection, trigger: &str, family: &Family) -> Result<()> {
-    for (op, refs) in [
-        ("INSERT", &["NEW"][..]),
-        ("UPDATE", &["OLD", "NEW"][..]),
-        ("DELETE", &["OLD"][..]),
-    ] {
-        let mut body = String::new();
-        for reference in refs {
-            let key = family.key.replace('@', &format!("{reference}."));
-            let changed = if op == "UPDATE" && *reference == "OLD" {
-                format!(" WHERE {key} IS NOT {}", family.key.replace('@', "NEW."))
-            } else {
-                String::new()
-            };
-            body.push_str(&format!("INSERT INTO corpus_changes(family,source_key) SELECT '{}',{key}{changed}
-                 ON CONFLICT(family,source_key) DO UPDATE SET seq=(SELECT coalesce(max(seq),0)+1 FROM corpus_changes);",family.name));
-        }
-        db.execute_batch(&format!(
-            "CREATE TRIGGER corpus_{}_{} AFTER {} ON {} BEGIN {} END;",
-            trigger, op, op, family.table, body
-        ))?;
-    }
-    Ok(())
-}
-
 impl Family {
     pub(super) fn keys(
         &self,
@@ -107,10 +67,8 @@ impl Family {
         }
         let filter = match self.name {
             "decision" | "status" => return Ok(Vec::new()),
-            "event" => {
-                "AND json_extract(event,'$.type') IN ('log','task_link','task_unlink','move')"
-            }
-            _ => "",
+            "event" => format!("AND json_extract(event,'$.type') IN {INDEPENDENT_EVENTS}"),
+            _ => String::new(),
         };
         let sql = format!(
             "SELECT rowid,CAST({} AS TEXT) FROM {} WHERE rowid>? {filter} ORDER BY rowid LIMIT ?",
@@ -349,7 +307,8 @@ impl Event {
 fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Entry>> {
     let [flow_state, wait_key] = work::FLOW_COLUMNS;
     let flow_join = work::CURRENT_FLOW_JOIN;
-    let mut stmt=db.prepare_cached(&format!("SELECT n.id,n.parent,n.kind,t.public_id,n.revision,n.archived,n.data,q.options,q.answer,{flow_state},{wait_key}
+    let affected = owners::affected_sql("n.id");
+    let mut stmt=db.prepare_cached(&format!("SELECT n.id,n.parent,n.kind,t.public_id,n.revision,n.archived,n.data,q.options,q.answer,{flow_state},{wait_key},({affected})
         FROM work_nodes n JOIN task_ids t ON t.owner=n.id LEFT JOIN task_questions q ON q.owner=n.id
         {flow_join} WHERE n.id=?"))?;
     let mut rows = stmt.query([key])?;
@@ -359,7 +318,14 @@ fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Ent
     let owner: i64 = row.get(0)?;
     let kind: String = row.get(2)?;
     let label: String = row.get(3)?;
-    let data: Value = serde_json::from_str(row.get_ref(6)?.as_str()?)?;
+    let mut data: Value = serde_json::from_str(row.get_ref(6)?.as_str()?)?;
+    if data["finding"].is_object() {
+        let target = row.get::<_, Option<String>>(11)?;
+        // Historical lists annotate areas. Only the relation identifies an affected task.
+        if target.is_some() || !data["finding"]["affected"].is_array() {
+            data["finding"]["affected"] = target.into();
+        }
+    }
     let title = data["title"].as_str().context("invalid title")?.to_owned();
     let status = data["status"]
         .as_str()
@@ -372,7 +338,7 @@ fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Ent
         .transpose()?;
     let answer: Option<String> = row.get(8)?;
     let mut events = Vec::new();
-    let mut stmt=db.prepare_cached("SELECT id,event FROM work_events WHERE owner=? AND json_extract(event,'$.type') NOT IN ('log','task_link','task_unlink','move') ORDER BY id")?;
+    let mut stmt=db.prepare_cached(&format!("SELECT id,event FROM work_events WHERE owner=? AND json_extract(event,'$.type') NOT IN {INDEPENDENT_EVENTS} ORDER BY id"))?;
     let mut rows = stmt.query([owner])?;
     while let Some(r) = rows.next()? {
         let data: Value = serde_json::from_str(r.get_ref(1)?.as_str()?)?;
@@ -452,6 +418,7 @@ fn entry(db: &Connection, key: &str, out: &mut Vec<Source>) -> Result<Option<Ent
         label,
         title,
         status,
+        disposition: string(&data["disposition"]),
         archived: row.get(5)?,
         assignee: string(&data["assignee"]),
         blocking: finding["blocking"].as_bool(),
@@ -521,7 +488,12 @@ fn edits(
                     &event.data["review"][key]
                 }
                 "created" if key == "evidence" => &event.data["evidence"],
-                "created" if field == "question" => &event.data["question"],
+                "created" if field == "question" && event.data["question"].is_string() => {
+                    &event.data["question"]
+                }
+                "created" | "import" if matches!(key, "title" | "desc" | "options") => {
+                    &event.data[key]
+                }
                 "archive" if key == "disposition" => &event.data["disposition"],
                 _ => continue,
             };
@@ -612,16 +584,13 @@ fn statuses(db: &Connection, base: &Source, out: &mut Vec<Source>) -> Result<()>
 }
 
 fn flows(db: &Connection, base: &Source, events: &[Event], out: &mut Vec<Source>) -> Result<()> {
-    // Imported pass rows have a budget but may have no corresponding event.
+    // An imported flow may have no event, and its passes may use an ancestor’s budget.
     let budget = db
         .prepare_cached("SELECT deadline FROM work_budgets WHERE owner=?")?
         .query_row([base.owner], |r| r.get::<_, Option<String>>(0))
         .optional()?;
-    if budget.is_none() && !events.iter().any(|e| e.kind().starts_with("flow_")) {
-        return Ok(());
-    }
     let mut stmt = db.prepare_cached(
-        "SELECT id,current,rev,data FROM work_flows WHERE owner=? ORDER BY id DESC",
+        "SELECT id,current,rev,data,state FROM work_flows WHERE owner=? ORDER BY id DESC",
     )?;
     let mut rows = stmt.query([base.owner])?;
     let mut transitions = events
@@ -641,7 +610,7 @@ fn flows(db: &Connection, base: &Source, events: &[Event], out: &mut Vec<Source>
             ..base.clone()
         }
         .attributed(&Value::Null);
-        s.value(out, "state", &data["state"]);
+        s.value(out, "state", &Value::String(row.get(4)?));
         s.value(out, "outcome", &data["outcome"]);
         s.value(out, "wait_key", &data["wait"]["key"]);
         s.value(out, "wait_reason", &data["wait"]["reason"]);

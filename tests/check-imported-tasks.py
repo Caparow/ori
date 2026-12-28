@@ -1,22 +1,15 @@
 """Verify Markdown originals, immutable task artifacts, native edits and backup restore."""
 import argparse
 import base64
-from contextlib import ExitStack, closing
-import os
+from contextlib import ExitStack
 from pathlib import Path
+from support.backup import backup
 from support.static_snapshot import entry, write
 import shutil
-import sqlite3
 import tempfile
 
-from support.daemon import start_daemon as start
-from support.harness import Mcp, invoke
+from support.harness import connect, invoke
 rules = ["Match Äß", "Repeat", "Repeat", "Keep markup <!-- X -->\n- [x] D99"]
-
-
-def daemon(stack, binary, home):
-    cli = start(stack, binary, home, os.environ)
-    return cli, Mcp(cli)
 
 
 def check(binary, directory, layout):
@@ -41,7 +34,7 @@ def check(binary, directory, layout):
     originals = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
     home = directory / "home"
     with ExitStack() as stack:
-        cli, api = daemon(stack, binary, home)
+        cli, api = connect(stack, binary, home)
         invoke(cli, project, "project", "add")
         invoke(cli, project, "project", "import", source)
         def call(tool, **args):
@@ -89,12 +82,11 @@ def check(binary, directory, layout):
 
     restored=directory/"restore"
     (restored/".ori").mkdir(parents=True)
-    with closing(sqlite3.connect(ledger/"ledger.db")) as s, closing(sqlite3.connect(restored/".ori/ledger.db")) as d:
-        s.backup(d)
+    backup(ledger/"ledger.db", restored/".ori/ledger.db")
     if (ledger/"storage").exists():
         shutil.copytree(ledger/"storage",restored/".ori/storage")
     with ExitStack() as stack:
-        cli,api=daemon(stack,binary,home)
+        cli,api=connect(stack,binary,home)
         for target in (project,restored):
             invoke(cli,target,"project", "add")
             assert [n["text"] for n in api.call("task_show",target,task=child)["notes"]]==rules

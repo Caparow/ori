@@ -96,11 +96,7 @@ impl Tree {
                     "{args}"
                 );
                 assert_eq!(item["has_children"], children, "{args}: {item}");
-                assert_eq!(
-                    item.get("context"),
-                    context.then_some(&Value::Bool(true)),
-                    "{args}"
-                );
+                assert_eq!(item["context"], context, "{args}");
             }
         }
         Ok(pages.into_iter().flatten().collect())
@@ -108,13 +104,7 @@ impl Tree {
 }
 
 fn list(store: &Ledger, args: &Value) -> Result<Value> {
-    let search =
-        crate::search::memory_tests::Memory::new(std::sync::Weak::<Ledger>::new(), String::new());
-    let page = store.execute_operation(
-        crate::operations::lookup("task_list")?,
-        args.as_object().unwrap().clone(),
-        &search,
-    )?;
+    let page = tests::exec(store, "task_list", args.clone())?;
     if args["all"] == true {
         assert_eq!(page["unavailable"], json!([]), "{page}");
     }
@@ -132,15 +122,14 @@ fn pages(store: &Ledger, mut args: Value) -> Result<Vec<Vec<Value>>> {
             return Ok(result);
         }
         assert!(seen.insert(cursor.as_str().unwrap().to_owned()));
+        assert!(seen.len() < tests::MAX_WALK_PAGES, "{cursor}");
         args["cursor"] = cursor.clone();
     }
 }
 
 #[test]
 fn child_progress_ignores_projection_and_page_boundaries() -> Result<()> {
-    let f = Fixture::new()?;
-    let store = f.start()?;
-    f.add(&store)?;
+    let (f, store) = tests::fixture_with_dirs(&[])?;
     let tree = Tree::create(&store, &f.project, SIMPLE)?;
     let root = &tree.ids["A"];
     let add = |status: &str| {
@@ -181,7 +170,7 @@ fn child_progress_ignores_projection_and_page_boundaries() -> Result<()> {
         add("planned")?;
     }
     check(52, 2)?;
-    store.read_project(&f.project, true, |db| {
+    store.read_native(&f.project, |db| {
         let sql = format!(
             "EXPLAIN QUERY PLAN SELECT {} FROM work_nodes n",
             work::child_progress("n.id")
@@ -215,9 +204,7 @@ fn child_progress_ignores_projection_and_page_boundaries() -> Result<()> {
 
 #[test]
 fn projected_scopes_filters_and_ancestry() -> Result<()> {
-    let f = Fixture::new()?;
-    let store = f.start()?;
-    f.add(&store)?;
+    let (f, store) = tests::fixture_with_dirs(&[])?;
     let tree = Tree::create(&store, &f.project, T)?;
     let a = ("A", "", true, false);
     let b = ("B", "A", true, false);
@@ -256,7 +243,7 @@ fn projected_scopes_filters_and_ancestry() -> Result<()> {
             json!({"text":"quartz","status":"planned","tree_context":true}),
             vec![],
         ),
-        (json!({"text":"birch"}), vec![a, b]),
+        (json!({"text":"birch"}), vec![context_a, b]),
         (json!({"status":"blocked"}), vec![b, e]),
         (
             json!({"text":"birch","status":"blocked","tree_context":true}),
@@ -264,7 +251,7 @@ fn projected_scopes_filters_and_ancestry() -> Result<()> {
         ),
         (
             json!({"text":"birch","type":"task","tree_context":true}),
-            vec![a, b],
+            vec![context_a, b],
         ),
         (
             json!({"task":"Q","status":"blocked","tree_context":true}),
@@ -279,7 +266,7 @@ fn projected_scopes_filters_and_ancestry() -> Result<()> {
         for (args, want) in [
             (json!({"root":true}), vec![a]),
             (json!({"root":true,"text":"quartz"}), vec![]),
-            (json!({"root":true,"text":"birch"}), vec![a]),
+            (json!({"root":true,"text":"birch"}), vec![context_a]),
             (json!({"root":true,"type":"decision"}), vec![]),
         ] {
             tree.check(&store, args, all, &[&want])?;
@@ -353,9 +340,7 @@ fn projected_direct_and_recursive_pages() -> Result<()> {
         ),
         (Case::PromotedRoots, U),
     ] {
-        let f = Fixture::new()?;
-        let store = f.start()?;
-        f.add(&store)?;
+        let (f, store) = tests::fixture_with_dirs(&[])?;
         let tree = Tree::create(&store, &f.project, nodes)?;
         let check =
             |args, all, want: &[&[(&str, &str, bool, bool)]]| tree.check(&store, args, all, want);
@@ -434,9 +419,7 @@ fn projected_direct_and_recursive_pages() -> Result<()> {
 
 #[test]
 fn projected_roots_use_physical_activity() -> Result<()> {
-    let f = Fixture::new()?;
-    let store = f.start()?;
-    f.add(&store)?;
+    let (f, store) = tests::fixture_with_dirs(&[])?;
     let tree = Tree::create(&store, &f.project, &[("Q", ""), ("B", "Q"), ("F", "Q")])?;
     let defect = ("F", "", false, false);
     for all in [false, true] {
@@ -466,32 +449,26 @@ fn projected_roots_use_physical_activity() -> Result<()> {
     Ok(())
 }
 
-fn register(store: &Ledger, f: &Fixture, name: &str) -> Result<String> {
-    let path = Path::new(&f.project).with_file_name(name);
-    fs::create_dir(&path)?;
-    store.register(path.to_str().unwrap())
-}
-
 #[test]
 fn projected_workspace_scans_and_equal_paths() -> Result<()> {
     let f = Fixture::new()?;
     let store = f.start()?;
     for i in 1..=12 {
-        let p = register(&store, &f, &format!("p{i:02}"))?;
+        let p = tests::second_project(&f, &store, &format!("p{i:02}"))?;
         Tree::create(&store, &p, &[("Q", "")])?;
     }
-    let p = register(&store, &f, "p13")?;
+    let p = tests::second_project(&f, &store, "p13")?;
     let tree = Tree::create(&store, &p, &[("Q", ""), ("B", "Q")])?;
     let b = ("B", "", false, false);
-    tree.check(&store, json!({"limit":1}), true, &[&[], &[b]])?;
+    tree.check(&store, json!({"limit":1}), true, &[&[b]])?;
     tree.check(&store, json!({"root":true,"limit":1}), true, &[&[b]])?;
     let roots = json!({"all":true,"root":true,"limit":1,"exclude_decisions":true});
     assert_eq!(list(&store, &roots)?["examined"], 13);
 
     let f = Fixture::new()?;
     let store = f.start()?;
-    let x = Tree::create(&store, &register(&store, &f, "x")?, U)?;
-    let y = Tree::create(&store, &register(&store, &f, "y")?, U)?;
+    let x = Tree::create(&store, &tests::second_project(&f, &store, "x")?, U)?;
+    let y = Tree::create(&store, &tests::second_project(&f, &store, "y")?, U)?;
     let merged = pages(&store, roots)?;
     assert_eq!(merged.len(), 6);
     for (pair, name) in merged.as_chunks::<2>().0.iter().zip(["B", "E", "C"]) {
@@ -502,7 +479,7 @@ fn projected_workspace_scans_and_equal_paths() -> Result<()> {
             assert_eq!(row["id"], tree.ids[name]);
             assert_eq!(row.get("parent"), Some(&Value::Null));
             assert_eq!(row["has_children"], name == "B");
-            assert!(row.get("context").is_none());
+            assert_eq!(row["context"], false);
         }
     }
     Ok(())
@@ -510,9 +487,7 @@ fn projected_workspace_scans_and_equal_paths() -> Result<()> {
 
 #[test]
 fn projected_cursor_identity_and_snapshot() -> Result<()> {
-    let f = Fixture::new()?;
-    let store = f.start()?;
-    f.add(&store)?;
+    let (f, store) = tests::fixture_with_dirs(&[])?;
     Tree::create(&store, &f.project, SIMPLE)?;
     Tree::create(&store, &f.project, &[("Q2", ""), ("E", "Q2")])?;
     for base in [
@@ -541,6 +516,7 @@ fn projected_cursor_identity_and_snapshot() -> Result<()> {
                 break;
             }
             assert!(seen.insert(cursor.as_str().unwrap().to_owned()));
+            assert!(seen.len() < tests::MAX_WALK_PAGES, "{cursor}");
             omitted["cursor"] = right["next_cursor"].clone();
             explicit["cursor"] = left["next_cursor"].clone();
             for args in [&omitted, &explicit] {
@@ -587,9 +563,7 @@ fn projected_cursor_identity_and_snapshot() -> Result<()> {
 #[test]
 fn projected_byte_limit_keeps_maximal_prefixes() -> Result<()> {
     assert_eq!(native::PAGE_BYTES, 65_536);
-    let f = Fixture::new()?;
-    let store = f.start()?;
-    f.add(&store)?;
+    let (f, store) = tests::fixture_with_dirs(&[])?;
     let tree = Tree::create(&store, &f.project, &[("Q", "")])?;
     let mut ids = Vec::new();
     for i in 1..=100 {
@@ -613,7 +587,7 @@ fn projected_byte_limit_keeps_maximal_prefixes() -> Result<()> {
             assert_eq!(&item["id"], id);
             assert_eq!(item.get("parent"), Some(&Value::Null));
             assert_eq!(item["has_children"], false);
-            assert!(item.get("context").is_none());
+            assert_eq!(item["context"], false);
             let size = serde_json::to_vec(item)?.len();
             if bytes + size > native::PAGE_BYTES {
                 expected.push(Vec::new());
@@ -647,6 +621,39 @@ fn populate(
 }
 
 #[test]
+fn ordinary_deep_task_cursors_are_readable_or_refused_before_emission() -> Result<()> {
+    for depth in [2300, 2350] {
+        let (f, store) = tests::fixture_with_dirs(&[])?;
+        populate(
+            &store,
+            &f.project,
+            (0..depth).map(|i| (i, true)).chain([(depth, false); 2]),
+        )?;
+        for mut args in [json!({"project":f.project}), json!({"all":true})] {
+            args["limit"] = 1.into();
+            args["type"] = "task".into();
+            if depth == 2300 {
+                let result = pages(&store, args)?;
+                assert_eq!(result.len(), 2);
+                assert_ne!(result[0][0]["id"], result[1][0]["id"]);
+            } else {
+                match list(&store, &args) {
+                    Ok(page) => panic!(
+                        "emitted {} byte token",
+                        page["next_cursor"].as_str().unwrap().len()
+                    ),
+                    Err(error) => assert_eq!(
+                        error.to_string(),
+                        "cursor_invalid: generated continuation exceeded the length limit"
+                    ),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn projected_oversized_continuations_fail_before_emission() -> Result<()> {
     for (depth, merged, oversized) in [
         (280, true, false),
@@ -654,9 +661,7 @@ fn projected_oversized_continuations_fail_before_emission() -> Result<()> {
         (2300, false, false),
         (2350, false, true),
     ] {
-        let f = Fixture::new()?;
-        let store = f.start()?;
-        f.add(&store)?;
+        let (f, store) = tests::fixture_with_dirs(&[])?;
         populate(
             &store,
             &f.project,
@@ -671,7 +676,15 @@ fn projected_oversized_continuations_fail_before_emission() -> Result<()> {
             args["exclude_decisions"] = true.into();
             args["limit"] = 1.into();
             if oversized {
-                let error = crate::error::OriError::classify(list(&store, &args).unwrap_err());
+                let raw = list(&store, &args).unwrap_err();
+                assert!(raw.is::<crate::error::Refusal>());
+                assert_eq!(
+                    raw.to_string(),
+                    "cursor_invalid: generated continuation exceeded the length limit"
+                );
+                let error = crate::error::OriError::classify(raw);
+                assert_eq!(error.status().as_u16(), 400);
+                assert_eq!((error.detail.as_ref(), error.cause.as_ref()), (None, None));
                 assert_eq!(error.code, crate::error::ErrorCode::CursorInvalid);
                 assert_eq!(
                     error.message,
@@ -694,9 +707,7 @@ fn projected_query_timings() -> Result<()> {
     const WIDTH: usize = 5000;
     const DEPTH: usize = 500;
     for shape in ["wide", "deep"] {
-        let f = Fixture::new()?;
-        let store = f.start()?;
-        f.add(&store)?;
+        let (f, store) = tests::fixture_with_dirs(&[])?;
         let parent = if shape == "wide" {
             populate(
                 &store,
@@ -710,8 +721,8 @@ fn projected_query_timings() -> Result<()> {
                 (0..DEPTH).map(|i| (i, (i + 1) % 5 == 0)),
             )?
         };
-        store.read_project(&f.project,true,|db|{
-            let sql=format!("EXPLAIN QUERY PLAN WITH RECURSIVE {}{} SELECT id,pp,has_children FROM projected WHERE first_level AND NOT boundary ORDER BY sort LIMIT 51",task_order::ROOTS,task_order::projection(false));
+        store.read_native(&f.project,|db|{
+            let sql=format!("EXPLAIN QUERY PLAN WITH RECURSIVE {}{} SELECT id,pp,has_children FROM projected WHERE first_level AND NOT boundary ORDER BY sort LIMIT 51",task_order::ROOTS,task_order::projection(false, true));
             let mut stmt=db.prepare(&sql)?;
             for line in stmt.query_map([],|r|r.get::<_,String>(3))?{println!("{shape} {}",line?);}
             Ok(())
@@ -759,9 +770,7 @@ fn projected_query_timings() -> Result<()> {
 
 #[test]
 fn workspace_root_list_admits_rows_exactly_at_the_page_byte_limit() -> Result<()> {
-    let f = Fixture::new()?;
-    let store = f.start()?;
-    f.add(&store)?;
+    let (f, store) = tests::fixture_with_dirs(&[])?;
     let tree = Tree::create(&store, &f.project, &[("Q", "")])?;
     for _ in 0..80 {
         store.native_call(

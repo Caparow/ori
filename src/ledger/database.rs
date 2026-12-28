@@ -1,3 +1,4 @@
+pub(super) mod schema;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{fs, io::ErrorKind, os::unix::fs::MetadataExt, path::Path, time::Duration};
@@ -463,7 +464,7 @@ impl Template {
             PROJECT
         })?;
         if role == Role::Home {
-            tx.execute_batch(super::moves::JOURNAL)?;
+            tx.execute_batch(schema::JOURNAL)?;
         }
         tx.pragma_update(None, "application_id", application(role))?;
         tx.pragma_update(None, "user_version", format(role))?;
@@ -524,8 +525,8 @@ pub(super) fn open_for_migration(base: &Path) -> Result<Connection> {
 }
 
 pub(super) fn migrate_v1_to_v2(tx: &Connection) -> Result<()> {
-    super::work::tags::init(tx)?;
-    super::corpus::collect::install_tag_triggers(tx)?;
+    schema::init_tags(tx)?;
+    schema::install_tag_triggers(tx)?;
     tx.pragma_update(None, "user_version", 2)?;
     Ok(())
 }
@@ -579,21 +580,35 @@ fn open_database(
     Ok(db)
 }
 
+pub(super) fn recorded_instant(value: &str) -> Result<String> {
+    if value.len() == 10 {
+        crate::vocabulary::utc_instant(&format!("{value}T00:00:00Z"))
+    } else {
+        crate::vocabulary::utc_instant(value)
+    }
+}
+
 pub(super) fn project_functions(db: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
+    db.create_scalar_function("ori_instant", 1, flags, |args| {
+        args.get::<Option<String>>(0)?
+            .as_deref()
+            .map(recorded_instant)
+            .transpose()
+            .map_err(|err| rusqlite::Error::UserFunctionError(err.into()))
+    })?;
     db.create_scalar_function("ori_fold", 1, flags, |args| {
         Ok(crate::records::fold(&args.get::<String>(0)?))
     })?;
     Ok(())
 }
 
-pub(super) fn projects(db: &Connection, all: bool) -> Result<Vec<String>> {
-    let mut q =
-        db.prepare("SELECT project FROM projects WHERE generation>0 OR ?1 ORDER BY project")?;
-    Ok(q.query_map([all], |r| r.get(0))?
+pub(super) fn projects(db: &Connection) -> Result<Vec<String>> {
+    let mut q = db.prepare("SELECT project FROM projects WHERE generation>0 ORDER BY project")?;
+    Ok(q.query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 pub(super) fn home_generation(db: &Connection, id: &str) -> Result<Option<i64>> {
@@ -607,7 +622,7 @@ pub(super) fn home_generation(db: &Connection, id: &str) -> Result<Option<i64>> 
 }
 pub(super) fn registered_generation(db: &Connection, id: &str, minimum: i64) -> Result<i64> {
     validate_header(db, Role::Project, db.path().unwrap_or(""), false)?;
-    super::moves::available(db)?;
+    schema::available(db)?;
     let generation = state(db, id)?.context("registered project database identity missing")?;
     ensure!(
         generation >= minimum,

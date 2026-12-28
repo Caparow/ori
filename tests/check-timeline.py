@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 
+from support.paging import Chunks, Pages
 from support.daemon import start_daemon as start
 from support.harness import Mcp, invoke
 from support.static_snapshot import entry, write
@@ -32,6 +33,7 @@ def check(binary):
             return call("timeline", **args)
 
         task = call("task_add", type="task", title="Index", desc="Original", author=actor)["id"]
+        assert call("task_projects", task=task) == {"projects":[str(project)], "unavailable":[]}
         call("task_update", task=task, status="paused", reason="Waiting", author=actor)
         initial = page()
         assert [r["type"] for r in initial["items"]] == ["status", "created"]
@@ -39,6 +41,10 @@ def check(binary):
         assert change["previous_status"] == "planned" and change["new_status"] == "paused"
         for invalid in ([], None, ["paused"], ["started"], ["invalid"]):
             page(event=invalid, error="invalid_argument")
+        assert page(groups=[])["items"] == []
+        assert page(groups=["status"])["items"] == [change]
+        page(groups=["status"], event=["status"], error="invalid_argument")
+        page(groups=["unknown"], error="invalid_argument")
         page(kind="timeline", error="invalid_argument")
         call("project_activity", error="not_found")
         assert initial["items"][0]["reason"] == "Waiting"
@@ -74,8 +80,10 @@ def check(binary):
         def detail(row, **owner_scope):
             text = []
             cursor = row["cursor"]
+            progress = Chunks()
             while cursor:
                 chunk = call("task_read", cursor=cursor, limit=301, **owner_scope)
+                progress.accept(cursor, chunk)
                 text.append(chunk["text"])
                 cursor = chunk["next_cursor"]
                 assert chunk["eof"] == (cursor is None) and "next_offset" not in chunk
@@ -89,14 +97,16 @@ def check(binary):
         blob = b"Private report"
         upload = dict(name=name, bytes_base64=b64encode(blob).decode(), author=long_actor, request_key="upload")
         stored = call("artifact_add", **upload)
-        assert call("artifact_add", **upload) == stored
+        artifact_add_reply = call("artifact_add", **upload)
+        assert artifact_add_reply == stored
         artifact, = page(event=["artifact_add"])["items"]
         assert "task_id" not in artifact and artifact["truncated"] and artifact["task_title"] is None
         full = detail(artifact)
         assert full["artifact_change"]["name"] == name and full["author"] == long_actor
         call("task_read", cursor=artifact["cursor"], task=task, error="cursor_stale")
         call("artifact_remove", name=name, if_revision=stored["revision"], author=owner)
-        assert detail(artifact) == full
+        artifact_detail = detail(artifact)
+        assert artifact_detail == full
         path = root / "document"
         path.write_bytes(blob)
         invoke(cli, project, "artifact", "add", str(path), "--task", task,
@@ -116,7 +126,8 @@ def check(binary):
         assert artifact["revision"] == stored["revision"], artifact
         assert publication["revision"] == publication["artifact_change"]["revision"], publication
         assert replacement["revision"] == replacement["artifact_change"]["revision"] != publication["revision"], replacement
-        assert replacement["revision"] == call("artifact_show", task=task, name=path.name)["revision"], replacement
+        artifact_detail = call("artifact_show", task=task, name=path.name)
+        assert replacement["revision"] == artifact_detail["revision"], replacement
         call("flow_start", task=task, author=owner)
         started, = page(event=["flow_start"], task=task)["items"]
         assert started["revision"] == call("task_show", task=task)["revision"], started
@@ -135,8 +146,10 @@ def check(binary):
             expected = page(limit=100)["items"]
             args = {"limit":size}
             actual = []
+            pages_seen = Pages(len(expected))
             while True:
                 batch = page(**args)
+                pages_seen.accept(batch["items"], batch["next_cursor"])
                 actual.extend(batch["items"])
                 if not batch["next_cursor"]:
                     break
@@ -191,7 +204,24 @@ def check(binary):
         reply = api.send("tools/call", {"name": "timeline", "arguments": args})
         assert reply["structuredContent"]["items"][0]["patch"] == {"status":"in-progress","title":"Updated name"}
         command = invoke(cli, project, "timeline", "--task", probe, "--event", "status", "--limit", "1")
-        for output in (command, reply["content"][0]["text"]):
+        event, = reply["structuredContent"]["items"]
+        cursor = reply["structuredContent"]["next_cursor"]
+        event_id = event["event_id"]
+        assert cursor and len(event_id) > 6
+        stamp = event["recorded_at"]
+        day, clock = stamp.split("T")
+        lines = command.splitlines()
+        assert lines[0].startswith(f"{stamp}  Owner  changed status of  {project}  task  {probe}")
+        assert lines[0].endswith(f"  {event_id}")
+        assert lines[-1] == f"Next page  --cursor {cursor}" and command.count("--cursor") == 1
+        assert "Next cursor:" not in command and "More events" not in command
+        summary = reply["content"][0]["text"]
+        lines = summary.splitlines()
+        assert lines[0] == f"project  task {probe}  {day} UTC  Owner  changed status of"
+        assert lines[1].split()[:2] == [clock[:8], event_id[:6]]
+        assert lines[-1] == "More events" and summary.count("More events") == 1
+        assert event_id not in summary and cursor not in summary and "--cursor" not in summary
+        for output in (command, summary):
             assert "Title  Updated name" in output and output.count("Second review") == 1, output
             assert output.count("in-progress") == 1 and '"title":' not in output, output
         options = [str(i) + "漢" * 450 for i in range(18)]
@@ -217,11 +247,13 @@ def check(binary):
             if filters:
                 query["event"] = filters
             actual = []
+            pages_seen = Pages(len(expected))
             while True:
                 batch = call("recap", **query)
                 cursor = ["--cursor", query["cursor"]] if "cursor" in query else []
                 command = invoke(cli, project, "recap", "--json", "--limit", "3", *flags, *cursor)
                 assert json.loads(command) == batch
+                pages_seen.accept(batch["items"], batch["next_cursor"])
                 actual.extend(batch["items"])
                 if batch["next_cursor"] is None:
                     break

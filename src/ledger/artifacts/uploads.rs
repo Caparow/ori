@@ -1,5 +1,4 @@
 use super::Files;
-use crate::ledger::Ledger;
 use anyhow::Result;
 use rusqlite::{Connection, Transaction, params};
 use std::path::Path;
@@ -13,6 +12,54 @@ pub(in crate::ledger) fn sweep_completed(db: &Connection, base: &Path) -> Result
             Files::discard_if_present(base, &id)?;
         }
     }
+    Ok(())
+}
+
+const SUPERSEDED: &str = "SELECT u.upload FROM artifact_uploads u
+    LEFT JOIN artifact_names a ON a.owner=u.owner AND a.name=u.name
+    LEFT JOIN artifact_move_ids m ON m.revision=a.revision
+    WHERE u.finished IS NULL AND u.expected_revision>0
+    AND u.expected_revision IS NOT coalesce(m.number,a.revision)";
+
+pub(in crate::ledger) fn pending_in_subtree(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM artifact_uploads WHERE owner IN moving_nodes
+        AND finished IS NULL AND upload NOT IN ({SUPERSEDED}))"
+        ),
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+// Only an upload that expected a positive revision can become permanently stale.
+// Keep its binding until transfer so a late finish still reports the revision conflict.
+pub(in crate::ledger) fn retire_superseded(
+    db: &Connection,
+    base: &Path,
+    name: Option<&str>,
+) -> Result<()> {
+    let filter = match name {
+        Some(_) => "u.name=?",
+        None => "u.owner IN moving_nodes",
+    };
+    let mut query = db.prepare_cached(&format!("{SUPERSEDED} AND {filter}"))?;
+    let mut rows = query.query(rusqlite::params_from_iter(name))?;
+    while let Some(row) = rows.next()? {
+        let id = row.get_ref(0)?.as_str()?;
+        discard_data(db, base, id)?;
+        db.execute(
+            "UPDATE artifact_uploads SET next_offset=0 WHERE upload=? AND next_offset<>0",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn discard_data(db: &Connection, base: &Path, id: &str) -> Result<()> {
+    Files::discard_if_present(base, id)?;
+    db.execute("DELETE FROM artifact_upload_chunks WHERE upload=?", [id])?;
+    db.execute("DELETE FROM artifact_pending_hash WHERE upload=?", [id])?;
     Ok(())
 }
 
@@ -68,28 +115,4 @@ fn forget_uploads(db: &Transaction<'_>) -> Result<()> {
           AND NOT EXISTS(SELECT 1 FROM artifact_uploads WHERE upload=json_extract(native_receipts.result,'$.upload'));
         DROP TABLE lost_uploads;")?;
     Ok(())
-}
-impl Ledger {
-    pub(crate) fn discard_unfinished_upload(&self, project: &str, handle: &str) -> Result<()> {
-        let project = &self.resolve_project(project)?;
-        let base = self.base(project)?;
-        let pending = self.stage_native(project, |db| {
-            let removed = db.execute(
-                "DELETE FROM artifact_uploads WHERE upload=? AND finished IS NULL",
-                [handle],
-            )?;
-            if removed > 0 {
-                db.execute(
-                    "DELETE FROM artifact_upload_chunks WHERE upload=?",
-                    [handle],
-                )?;
-                db.execute("DELETE FROM artifact_pending_hash WHERE upload=?", [handle])?;
-            }
-            Ok(removed > 0)
-        })?;
-        if pending && base.join("storage").join(".staging").try_exists()? {
-            Files::open(&base, false)?.discard(handle)?;
-        }
-        Ok(())
-    }
 }

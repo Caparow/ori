@@ -1,7 +1,7 @@
 use crate::{
     error::{ErrorCode, OriError},
     ledger::Ledger,
-    operations::{self, Handler, Operation},
+    operations::{self, Operation},
     search::{SearchEngine, SearchSource},
 };
 use anyhow::Result;
@@ -18,41 +18,7 @@ fn validation_error(error: anyhow::Error) -> OriError {
 }
 
 #[cfg(test)]
-mod validation_tests {
-    use super::validation_error;
-    use crate::error::{ErrorCode, OriError};
-    use serde_json::json;
-
-    #[test]
-    fn typed_refusal_keeps_its_fix() {
-        let refused =
-            validation_error(OriError::invalid_input("bad path", "Give an absolute path.").into());
-        assert_eq!(refused.code, ErrorCode::InvalidArgument);
-        assert_eq!(refused.message, "bad path");
-        assert_eq!(refused.fix, "Give an absolute path.");
-    }
-
-    #[test]
-    fn untyped_error_becomes_invalid_argument() {
-        let refused = validation_error(anyhow::anyhow!("choose root or parent"));
-        assert_eq!(refused.code, ErrorCode::InvalidArgument);
-        assert_eq!(refused.message, "choose root or parent");
-        assert_eq!(
-            refused.fix,
-            OriError::new(ErrorCode::InvalidArgument, "").fix
-        );
-    }
-
-    #[test]
-    fn relative_registration_path_carries_the_path_fix() {
-        let args = json!({"project": "relative/project"});
-        let op = crate::operations::lookup("project_add").unwrap();
-        let refused = validation_error(op.validate(args.as_object().unwrap()).unwrap_err());
-        assert_eq!(refused.code, ErrorCode::InvalidArgument);
-        assert_eq!(refused.message, "invalid project: Absolute path.");
-        assert_eq!(refused.fix, "Give an absolute path.");
-    }
-}
+mod validation_tests;
 #[derive(Clone)]
 pub(crate) struct Store(Arc<Services>);
 
@@ -63,6 +29,14 @@ struct Services {
 }
 
 impl Store {
+    #[cfg(test)]
+    pub(crate) fn for_test(home: std::path::PathBuf) -> Result<Self> {
+        Ok(Self::with_search(
+            Ledger::open(home)?,
+            crate::search::SearchOptions::default().factory(),
+        ))
+    }
+
     pub(crate) fn with_search(
         ledger: Ledger,
         factory: impl FnOnce(
@@ -114,6 +88,28 @@ impl Store {
             .await
     }
 
+    pub(crate) async fn download_chunk(
+        &self,
+        mut args: Map<String, Value>,
+        offset: u64,
+        length: u64,
+        size: u64,
+        digest: String,
+    ) -> Result<Vec<u8>, OriError> {
+        args.insert("offset".into(), offset.into());
+        args.insert("length".into(), length.into());
+        operations::lookup("artifact_read")
+            .expect("artifact_read is registered")
+            .validate(&args)
+            .map_err(validation_error)?;
+        self.run(move |ledger| {
+            let args = Value::Object(args);
+            let project = args["project"].as_str().expect("validated project path");
+            ledger.download_chunk(project, &args, size, &digest)
+        })
+        .await
+    }
+
     pub(crate) async fn discard_unfinished_upload(
         &self,
         project: String,
@@ -126,15 +122,6 @@ impl Store {
     pub(crate) fn start_search(&self) -> Result<()> {
         self.0.engine.start()?;
         Ok(())
-    }
-
-    pub(crate) async fn register(
-        &self,
-        project: String,
-        key: Option<String>,
-    ) -> Result<String, OriError> {
-        self.run(move |l| l.register_project(&project, key.as_deref()))
-            .await
     }
 
     pub(crate) async fn import_project(
@@ -173,17 +160,6 @@ impl Store {
         args: Map<String, Value>,
     ) -> Result<Value, OriError> {
         op.validate(&args).map_err(validation_error)?;
-        if op.handler == Handler::Register {
-            let project = self
-                .register(
-                    args["project"].as_str().unwrap().to_owned(),
-                    args.get("key").and_then(Value::as_str).map(str::to_owned),
-                )
-                .await?;
-            return self
-                .run(move |ledger| ledger.registration_details(&project))
-                .await;
-        }
         let services = self.0.clone();
         self.run(move |ledger| ledger.execute_operation(op, args, services.engine.as_ref()))
             .await

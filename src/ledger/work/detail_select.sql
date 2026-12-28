@@ -21,7 +21,7 @@ WITH RECURSIVE ancestry(id,parent,historical) AS (
 SELECT (SELECT substr(json_extract(data,'$.title'),1,512) FROM work_nodes WHERE id=n.parent),
     root_id.public_id,substr(json_extract(root.data,'$.title'),1,512),
     (SELECT json_extract(event,'$.recorded_at') FROM work_events WHERE owner=?1 ORDER BY
-        coalesce(json_extract(event,'$.recorded_at'),json_extract(event,'$.recorded_date'),'') DESC,id DESC LIMIT 1),
+        ori_instant(coalesce(json_extract(event,'$.recorded_at'),json_extract(event,'$.recorded_date'))) DESC,id DESC LIMIT 1),
     (SELECT max(historical) FROM ancestry),
     CASE WHEN n.kind<>'decision' AND EXISTS(SELECT 1 FROM task_questions WHERE answer IS NULL)
         AND NOT EXISTS(SELECT 1 FROM ancestry WHERE historical)
@@ -36,3 +36,4 @@ SELECT (SELECT substr(json_extract(data,'$.title'),1,512) FROM work_nodes WHERE 
         (SELECT count(*) FROM active a JOIN task_questions q ON q.owner=a.id WHERE q.answer IS NULL) ELSE 0 END,
     (SELECT count(*) FROM branch b CROSS JOIN artifact_names f ON f.owner=b.id),
     (SELECT count(*) FROM branch b CROSS JOIN task_questions q ON q.owner=b.id),
+    (SELECT count(*) FROM branch),

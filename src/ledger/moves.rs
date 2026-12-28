@@ -1,6 +1,6 @@
 use super::{
     Ledger,
-    database::{self, Role},
+    database::{self, Role, schema::PendingMove},
     project_data, search, work,
 };
 use anyhow::{Context, Result, ensure};
@@ -9,38 +9,6 @@ use serde_json::Value;
 use std::{fs::File, path::Path};
 
 const UNCLAIMED_RECEIPT: i64 = 2;
-const PARTICIPANT: &str = "CREATE TABLE subtree_move(slot INTEGER PRIMARY KEY CHECK(slot=1),job TEXT NOT NULL,phase TEXT NOT NULL,result TEXT)";
-pub(super) const JOURNAL: &str = "CREATE TABLE subtree_moves(id TEXT PRIMARY KEY,source TEXT NOT NULL,destination TEXT NOT NULL,arguments TEXT NOT NULL,request_key TEXT,committed INTEGER NOT NULL DEFAULT 0,source_generation INTEGER,dest_generation INTEGER,done INTEGER NOT NULL DEFAULT 0,UNIQUE(source,request_key))";
-
-pub(super) fn schema(db: &Connection) -> Result<()> {
-    db.execute_batch(PARTICIPANT)?;
-    db.execute_batch(
-        "CREATE TABLE subtree_move_receipts(job TEXT PRIMARY KEY,result TEXT NOT NULL)",
-    )?;
-    Ok(())
-}
-#[derive(Debug)]
-pub(super) struct PendingMove(String);
-
-impl std::fmt::Display for PendingMove {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "move_in_progress: {}", self.0)
-    }
-}
-
-impl std::error::Error for PendingMove {}
-
-pub(super) fn available(db: &Connection) -> Result<()> {
-    let id: Option<String> = db
-        .query_row("SELECT job FROM subtree_move WHERE slot=1", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    if let Some(id) = id {
-        return Err(PendingMove(id).into());
-    }
-    Ok(())
-}
 fn reserve(db: &mut Connection, id: &str, project: &str, minimum: i64) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -56,11 +24,6 @@ fn reserve(db: &mut Connection, id: &str, project: &str, minimum: i64) -> Result
         tx.execute("INSERT INTO subtree_move VALUES(1,?,'prepared',NULL)", [id])?;
     }
     tx.commit()?;
-    Ok(())
-}
-
-fn generation(db: &Connection) -> Result<()> {
-    search::advance_generation(db)?;
     Ok(())
 }
 
@@ -172,7 +135,7 @@ impl Ledger {
         let _guards = self.move_guards(src, dst)?;
         let mut home = self.home(true)?;
 
-        let key = super::native::check_request_key(args["request_key"].as_str())?;
+        let key = super::receipts::check_request_key(args["request_key"].as_str())?;
         let args_text = args.to_string();
         let job = home
             .query_row(
@@ -231,10 +194,10 @@ impl Ledger {
         let source = project_data(Path::new(src));
         let target = project_data(Path::new(dst));
         let mut a = database::open(&source, Role::Project, true, false).map_err(|error| {
-            crate::error::OriError::project_storage(error, src, crate::error::Access::Write)
+            crate::error::OriError::project_storage(error, src, crate::storage_error::Access::Write)
         })?;
         let mut b = database::open(&target, Role::Project, true, false).map_err(|error| {
-            crate::error::OriError::project_storage(error, dst, crate::error::Access::Write)
+            crate::error::OriError::project_storage(error, dst, crate::storage_error::Access::Write)
         })?;
         let committed: bool = home.query_row(
             "SELECT committed FROM subtree_moves WHERE id=?",
@@ -260,9 +223,10 @@ impl Ledger {
                     )?;
                 }
                 // The participant locks are already held. Inspect each project in its own snapshot.
-                let tx = a.transaction()?;
+                let tx = a.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 database::registered_generation(&tx, src, self.known(src)?)?;
                 let staged = work::transfer::source(&tx, args)?;
+                super::artifacts::uploads::retire_superseded(&tx, &source, None)?;
                 tx.commit()?;
                 let tx = b.transaction()?;
                 database::registered_generation(&tx, dst, self.known(dst)?)?;
@@ -286,7 +250,7 @@ impl Ledger {
 
                 // Exercise source projection and referential checks before the destination decision.
                 let preflight = a.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                work::transfer::remove(&preflight)?;
+                work::transfer::remove(&preflight, src)?;
                 preflight.rollback()?;
                 b.execute(
                     "ATTACH DATABASE ? AS prior",
@@ -302,7 +266,7 @@ impl Ledger {
                     "INSERT INTO subtree_move_receipts VALUES(?,?)",
                     params![id, moved],
                 )?;
-                generation(&tx)?;
+                search::advance_generation(&tx)?;
                 tx.execute(
                     "UPDATE subtree_move SET phase='installed',result=? WHERE job=?",
                     params![moved, id],
@@ -334,9 +298,8 @@ impl Ledger {
                 })?;
             if phase != "removed" {
                 let tx = a.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                work::transfer::source(&tx, args)?;
-                work::transfer::remove(&tx)?;
-                generation(&tx)?;
+                work::transfer::remove_installed(&tx, src, args)?;
+                search::advance_generation(&tx)?;
                 tx.execute("UPDATE subtree_move SET phase='removed' WHERE job=?", [id])?;
                 tx.commit()?;
             }

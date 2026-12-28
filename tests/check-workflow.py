@@ -3,16 +3,14 @@ import argparse
 import base64
 from contextlib import ExitStack
 import hashlib
-import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import tempfile
 
 from support.daemon import start_daemon as start
-from support.harness import Mcp, invoke
-until = runpy.run_path(str(Path(__file__).with_name("check-unified-search.py")))["until"]
+from support.harness import ids_after_move, Mcp, invoke
+from support.search import until
 
 def review_passes(base, project):
     coordinator = Mcp(base)
@@ -38,14 +36,16 @@ def review_passes(base, project):
         request=dict(task=pr,key=lens,assignment=assignment)
         reservation=reviewer.call("flow_pass_reserve",project,author={"kind":"owner"}, **request,request_key="reserve-"+lens)
         assert reservation["used"]==index+2 and reservation["cap"]==4
-        assert call("flow_pass_reserve",author={"kind":"owner"}, **request,request_key="reserve-"+lens)==reservation
+        reserve_reply = call("flow_pass_reserve",author={"kind":"owner"}, **request,request_key="reserve-"+lens)
+        assert reserve_reply==reservation
         call("flow_pass_assert_idle",task=task,error="open_passes")
         state=call("flow_status",task=pr)
         assert len(state["open_passes"])==1 and state["open_passes"][0]["assignment"]==assignment
         call("flow_close",author={"kind":"owner"}, task=pr,outcome="premature",error="open_passes")
         reviewer.call("flow_pass_finish",project,author={"kind":"owner"}, task=pr,key=lens,outcome=outcome)
         call("flow_pass_finish",author={"kind":"owner"}, task=pr,key=lens,outcome="Contradictory outcome",error="conflict")
-        assert call("flow_pass_assert_idle",task=task)["idle"]
+        assert_idle_reply = call("flow_pass_assert_idle",task=task)
+        assert assert_idle_reply["idle"]
     call("flow_pass_reserve",author={"kind":"owner"}, task=pr,key="fourth",assignment="Exceed cap",error="budget_exhausted")
     call("flow_await",author={"kind":"owner"}, task=pr,reason="Waiting for the explicit release decision",wait_key="approval",checkpoint="Three reviews recorded",next="Read the decision")
     call("flow_resume",author={"kind":"owner"}, task=pr,wait_key="different",answer="Unrelated reply",error="conflict")
@@ -58,12 +58,15 @@ def review_passes(base, project):
     destination.mkdir()
     invoke(base,destination,"project", "add")
     result=coordinator.call("task_move",project,author={"kind":"owner"}, task=task,to_project=str(destination),request_key="move-reviewed")
-    assert coordinator.call("task_move",project,author={"kind":"owner"}, task=task,to_project=str(destination),request_key="move-reviewed")==result
+    move_reply = coordinator.call("task_move",project,author={"kind":"owner"}, task=task,to_project=str(destination),request_key="move-reviewed")
+    assert move_reply==result
     call("task_show",task=pr,error="not_found")
-    mapping={row["source_id"]:row["destination_id"] for row in result["mapping"]}
+    mapping = ids_after_move(result, project, destination)
+    assert set(mapping) == {task, pr}
     task, pr = mapping[task], mapping[pr]
     recipient=Mcp(base)
-    assert recipient.call("flow_pass_assert_idle",destination,task=task)["idle"]
+    assert_idle_reply = recipient.call("flow_pass_assert_idle",destination,task=task)
+    assert assert_idle_reply["idle"]
     history=recipient.call("task_history",destination,task=pr)["events"]
     for key,assignment,outcome in lenses:
         assert any(e.get("key")==key and e.get("assignment")==assignment for e in history)
@@ -76,7 +79,8 @@ def review_passes(base, project):
     call("flow_budget_adopt",author={"kind":"owner"}, task=expired,used=0,deadline="2000-02-29T00:00:00Z")
     call("flow_start",author={"kind":"owner"}, task=expired)
     call("flow_pass_reserve",author={"kind":"owner"}, task=expired,key="expired",assignment="After deadline",error="deadline_reached")
-    assert call("flow_pass_assert_idle",task=expired)["idle"]
+    assert_idle_reply = call("flow_pass_assert_idle",task=expired)
+    assert assert_idle_reply["idle"]
 
 
 def exercise(binary):
@@ -125,7 +129,10 @@ def exercise(binary):
         assert details["options"][0]=="Recommended"
         call("flow_resume", author={"kind":"owner"}, task=review,wait_key="policy",answer="Owner chose Alternative")
         call("flow_close",author={"kind":"owner"}, task=review,outcome="Independent verification recorded")
-        call("task_update",author={"kind":"owner"}, task=review,status="closed",disposition="completed",evidence="Reviewed r2")
+        call("task_update",author={"kind":"owner"}, task=review,status="closed",disposition="completed",
+             evidence="Reviewed r2",error="invalid_argument")
+        call("task_update",author={"kind":"owner"}, task=review,status="closed",disposition="completed",reason="Reviewed r2")
+        assert call("task_history", task=review, status=["closed"])["events"][0]["description"] == "Reviewed r2"
         call("flow_pass_assert_idle",task=task)
         call("task_archive",task=task,author={"kind":"owner"},archive_disposition="completed",reason="Completed review and original measurements")
         other=Mcp(base)

@@ -1,20 +1,20 @@
 use super::{
-    Ledger, database, moves,
-    operation::{MAX_CURSOR_BYTES, token},
-    work,
+    Ledger, database, owners,
+    paging::{MAX_CURSOR_BYTES, token},
 };
-use crate::{error::OriError, records::digest};
+use crate::{
+    error::OriError,
+    records::digest,
+    vocabulary::{CREATED_GROUPS, TIMELINE_GROUPS},
+};
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, SecondsFormat};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-mod detail;
 #[cfg(test)]
 mod tests;
 
-const ATTEMPTS: usize = 3;
 const PAGE_SIZE: usize = 25;
 
 pub(crate) const RECAP_AGENT_EVENTS: &[&str] = &[
@@ -63,16 +63,10 @@ struct Query {
     descendants: bool,
     #[serde(default)]
     event: Vec<String>,
+    groups: Option<Vec<String>>,
     since: Option<String>,
     until: Option<String>,
     limit: Option<usize>,
-}
-
-fn bound(value: &str) -> Result<String> {
-    let time = DateTime::parse_from_rfc3339(value)
-        .context("invalid_argument: expected an RFC3339 timestamp")?
-        .to_utc();
-    Ok(time.to_rfc3339_opts(SecondsFormat::Nanos, true))
 }
 
 #[derive(Serialize, Deserialize, Ord, PartialOrd, Eq, PartialEq, Clone)]
@@ -212,38 +206,45 @@ fn local(
     let owner = query
         .task
         .as_deref()
-        .map(|id| work::tasks::resolve(db, id))
+        .map(|id| owners::resolve(db, id))
         .transpose()?;
     let project_events = if snapshot.project_event != 0 && owner.is_none() {
-        "UNION ALL SELECT json_extract(event,'$.recorded_at'),1,id,json_extract(event,'$.type'),NULL,NULL,json_extract(event,'$.author.kind'),0
+        "UNION ALL SELECT json_extract(event,'$.recorded_at'),1,id,json_extract(event,'$.type'),NULL,NULL,json_extract(event,'$.author.kind'),0,NULL
             FROM project_events WHERE id<=?3"
     } else {
         ""
     };
     let predicate = selection.predicate();
-    let sql = format!("WITH facts(at,src,id,kind,old,new,author,verdict_changed) AS (
+    let sql = format!("WITH facts(at,src,id,kind,old,new,author,verdict_changed,task_kind) AS (
         SELECT coalesce(json_extract(e.event,'$.recorded_at'),h.recorded_at,json_extract(e.event,'$.recorded_date'),''),
             0,e.id,json_extract(e.event,'$.type'),coalesce(json_extract(e.event,'$.previous_status'),h.previous_status),
             coalesce(json_extract(e.event,'$.new_status'),h.new_status),
             json_extract(e.event,'$.author.kind'),
-            json_extract(e.event,'$.previous_verdict') IS NOT json_extract(e.event,'$.new_verdict')
-        FROM work_events e LEFT JOIN entry_status_history h ON h.source_event=e.id
+            json_extract(e.event,'$.previous_verdict') IS NOT json_extract(e.event,'$.new_verdict'),n.kind
+        FROM work_events e JOIN work_nodes n ON n.id=e.owner LEFT JOIN entry_status_history h ON h.source_event=e.id
         WHERE e.id<=?1 AND (?2 IS NULL OR e.owner=?2 OR (?13 AND e.owner IN ({DESCENDANTS})))
             AND (json_array_length(e.event,'$.timeline_fields') IS NOT 0
                 OR json_extract(e.event,'$.tags_added') IS NOT NULL OR json_extract(e.event,'$.tags_removed') IS NOT NULL)
         {project_events}),
         actions AS (
         SELECT CASE WHEN length(at)=10 THEN at||'T00:00:00.000000000Z'
-                    WHEN length(at)=24 THEN substr(at,1,23)||'000000Z' ELSE at END instant, src,id,author,verdict_changed,
+                    WHEN length(at)=24 THEN substr(at,1,23)||'000000Z' ELSE at END instant, src,id,author,verdict_changed,task_kind,
             CASE WHEN kind='updated' AND old IS NOT new THEN 'status'
                 ELSE kind END action FROM facts)
         SELECT instant,src,id,action FROM actions
         WHERE (?4 IS NULL OR instant>=?4) AND (?5 IS NULL OR (instant<>'' AND instant<?5))
             AND {predicate}
+            AND (?14 IS NULL OR action<>'created' OR (task_kind IS 'decision')=?14)
             AND (instant,?7,src,id)<(?8,?9,?10,?11)
         ORDER BY instant DESC,src DESC,id DESC LIMIT ?12");
     let mut statement = db.prepare_cached(&sql)?;
-    let filters = (!query.event.is_empty()).then(|| json!(query.event).to_string());
+    let filters =
+        (query.groups.is_some() || !query.event.is_empty()).then(|| json!(query.event).to_string());
+    let created_decision = query.groups.as_ref().and_then(|groups| {
+        let decisions = groups.iter().any(|key| key == CREATED_GROUPS.decision);
+        let lifecycle = groups.iter().any(|key| key == CREATED_GROUPS.otherwise);
+        (decisions != lifecycle).then_some(decisions)
+    });
     let mut rows = statement.query(params![
         snapshot.event,
         owner,
@@ -257,7 +258,8 @@ fn local(
         after.map(|p| p.source as u8),
         after.map(|p| p.id),
         limit,
-        query.descendants
+        query.descendants,
+        created_decision
     ])?;
     let mut results = Vec::new();
     while let Some(row) = rows.next()? {
@@ -273,7 +275,7 @@ fn local(
             id: row.get(2)?,
         };
         let action: String = row.get(3)?;
-        let item = detail::preview(db, project, &position, &action)?;
+        let item = preview(db, project, &position, &action)?;
         results.push((position, item));
     }
     Ok(results)
@@ -284,7 +286,7 @@ fn subtree_digest(db: &Connection, query: &Query) -> Result<String> {
         .task
         .as_deref()
         .context("invalid_argument: descendants requires a task")?;
-    let owner = work::tasks::resolve(db, task)?;
+    let owner = owners::resolve(db, task)?;
     let ids = db
         .prepare_cached(&format!(
             "SELECT ?2 UNION ALL SELECT id FROM ({DESCENDANTS}) ORDER BY 1"
@@ -298,19 +300,14 @@ fn subtree_digest(db: &Connection, query: &Query) -> Result<String> {
 
 impl Ledger {
     pub(super) fn timeline(&self, args: Map<String, Value>) -> Result<Value> {
-        self.timeline_page(Selection::Timeline, args, |_| Ok(()))
+        self.timeline_page(Selection::Timeline, args)
     }
 
     pub(super) fn recap(&self, args: Map<String, Value>) -> Result<Value> {
-        self.timeline_page(Selection::Recap, args, |_| Ok(()))
+        self.timeline_page(Selection::Recap, args)
     }
 
-    fn timeline_page(
-        &self,
-        selection: Selection,
-        mut args: Map<String, Value>,
-        mut observed: impl FnMut(usize) -> Result<()>,
-    ) -> Result<Value> {
+    fn timeline_page(&self, selection: Selection, mut args: Map<String, Value>) -> Result<Value> {
         let name = selection.name();
         let cursor: Option<Cursor> = args
             .remove("cursor")
@@ -318,23 +315,30 @@ impl Ledger {
             .transpose()
             .with_context(|| format!("cursor_invalid: expected a {name} page"))?;
         let mut query: Query = serde_json::from_value(Value::Object(args))?;
-        ensure!(
-            !query.all || query.task.is_none(),
-            "invalid_argument: task requires a project"
-        );
-        ensure!(
-            !query.descendants || query.task.is_some(),
-            "invalid_argument: descendants requires a task"
-        );
+        crate::vocabulary::timeline_scope(query.all, query.task.is_some(), query.descendants)?;
+        if let Some(groups) = &mut query.groups {
+            ensure!(
+                matches!(selection, Selection::Timeline) && query.event.is_empty(),
+                "invalid_argument: choose groups or event"
+            );
+            groups.sort();
+            groups.dedup();
+            for key in groups {
+                let group = TIMELINE_GROUPS
+                    .iter()
+                    .find(|g| g.key == key)
+                    .context("invalid_argument: unknown timeline group")?;
+                query
+                    .event
+                    .extend(group.events.iter().map(|event| (*event).to_owned()));
+            }
+        }
         query.event.sort();
         query.event.dedup();
-        query.since = query.since.as_deref().map(bound).transpose()?;
-        query.until = query.until.as_deref().map(bound).transpose()?;
-        if let (Some(since), Some(until)) = (&query.since, &query.until) {
-            ensure!(since < until, "invalid_argument: since must precede until");
-        }
+        (query.since, query.until) =
+            crate::vocabulary::timeline_window(query.since.as_deref(), query.until.as_deref())?;
         let limit = query.limit.unwrap_or(PAGE_SIZE);
-        for _ in 0..ATTEMPTS {
+        for _ in 0..super::paging::WORKSPACE_ATTEMPTS {
             let projects = match &query.project {
                 Some(p) => vec![p.clone()],
                 None => self.projects()?,
@@ -347,6 +351,7 @@ impl Ledger {
                     query.task,
                     query.descendants,
                     query.event,
+                    query.groups,
                     query.since,
                     query.until
                 ])
@@ -358,9 +363,7 @@ impl Ledger {
                     "cursor_stale: {name} scope changed, restart the {name}"
                 );
             }
-            let Some(mut page) =
-                self.gather(selection, &projects, &query, cursor.as_ref(), &mut observed)?
-            else {
+            let Some(mut page) = self.gather(selection, &projects, &query, cursor.as_ref())? else {
                 continue;
             };
             let next = if page.rows.len() > limit {
@@ -395,7 +398,6 @@ impl Ledger {
         projects: &[String],
         query: &Query,
         cursor: Option<&Cursor>,
-        observed: &mut impl FnMut(usize) -> Result<()>,
     ) -> Result<Option<Page>> {
         let name = selection.name();
         let mut current = Vec::new();
@@ -406,17 +408,17 @@ impl Ledger {
             subtree: None,
         };
         let limit = query.limit.unwrap_or(PAGE_SIZE) + 1;
+        let mut unavailable = Vec::new();
         for (index, project) in projects.iter().enumerate() {
+            current.push(None);
             let result = self.read_native(project, |db| {
-                let snapshot = Snapshot::observe(db)?;
-                let pinned = if let Some(c) = cursor {
-                    let pinned = c.snapshots[index]
-                        .as_ref()
-                        .context("cursor_stale: project became available")?;
-                    pinned.validate(db, &snapshot, selection)?;
+                let snapshot = current[index].insert(Snapshot::observe(db)?);
+                let pinned = if let Some(pinned) = cursor.and_then(|c| c.snapshots[index].as_ref())
+                {
+                    pinned.validate(db, snapshot, selection)?;
                     pinned
                 } else {
-                    &snapshot
+                    snapshot
                 };
                 let rows = local(
                     db,
@@ -424,7 +426,10 @@ impl Ledger {
                     selection,
                     query,
                     pinned,
-                    cursor.map(|c| &c.after),
+                    // A failed project has no position in the merged page.
+                    cursor
+                        .filter(|c| c.snapshots[index].is_some())
+                        .map(|c| &c.after),
                     limit,
                 )?;
                 // Snapshot::validate does not see moves into or out of the subtree.
@@ -436,17 +441,20 @@ impl Ledger {
                     cursor.is_none_or(|c| c.subtree == subtree),
                     "cursor_stale: task subtree changed, restart the {name}"
                 );
-                Ok((snapshot, rows, subtree))
+                ensure!(
+                    cursor.is_none_or(|c| c.snapshots[index].is_some()),
+                    "cursor_stale: project became available"
+                );
+                Ok((rows, subtree))
             });
             match result {
-                Ok((snapshot, rows, subtree)) => {
+                Ok((rows, subtree)) => {
                     page.subtree = subtree;
                     page.rows.extend(rows);
                     page.rows.sort_unstable_by(|a, b| b.0.cmp(&a.0));
                     page.rows.truncate(limit);
-                    current.push(Some(snapshot));
                 }
-                Err(error) if error.is::<moves::PendingMove>() => return Ok(None),
+                Err(error) if error.is::<database::schema::PendingMove>() => return Ok(None),
                 Err(error) if query.all && !error.to_string().starts_with("cursor_stale:") => {
                     ensure!(
                         cursor.is_none_or(|c| c.snapshots[index].is_none()),
@@ -454,11 +462,10 @@ impl Ledger {
                     );
                     page.unavailable
                         .push(json!({"project":project,"error":OriError::project_read(error)}));
-                    current.push(None);
+                    unavailable.push(index);
                 }
                 Err(error) => return Err(error),
             }
-            observed(index)?;
         }
         // A different ORI_HOME can move a branch without updating our registry.
         // Validate all observations after the last read so their lifetimes overlap.
@@ -466,7 +473,7 @@ impl Ledger {
             for (project, first) in projects.iter().zip(&current) {
                 match self.read_native(project, Snapshot::observe) {
                     Ok(second) if Some(&second) == first.as_ref() => {}
-                    Err(e) if first.is_none() && !e.is::<moves::PendingMove>() => {}
+                    Err(e) if first.is_none() && !e.is::<database::schema::PendingMove>() => {}
                     _ => return Ok(None),
                 }
             }
@@ -474,7 +481,208 @@ impl Ledger {
                 return Ok(None);
             }
         }
+        for index in unavailable {
+            current[index] = None;
+        }
         page.snapshots = cursor.map_or(current, |c| c.snapshots.clone());
         Ok(Some(page))
+    }
+}
+
+const PREVIEW_BYTES: usize = 1024;
+const PREVIEW_ITEMS: usize = 16;
+const READ_SIZE: usize = 8192;
+
+#[derive(Serialize, Deserialize)]
+struct Pin {
+    source: Source,
+    row: i64,
+    action: String,
+    digest: String,
+    offset: usize,
+}
+
+/// The event with its task title, which callers keep outside the pin digest.
+fn event(
+    db: &Connection,
+    project: &str,
+    source: Source,
+    id: i64,
+) -> Result<(Value, Option<String>)> {
+    let sql = match source {
+        Source::Event => {
+            "SELECT e.event,t.public_id,n.kind,h.previous_status,h.new_status,h.description,
+            h.recorded_at,m.text,p.pin,e.address,
+            substr(json_extract(n.data,'$.title'),1,512)
+            FROM work_events e JOIN task_ids t ON t.owner=e.owner JOIN work_nodes n ON n.id=e.owner
+            LEFT JOIN entry_status_history h ON h.source_event=e.id
+            LEFT JOIN task_log_messages m ON m.event=e.id
+            LEFT JOIN moved_event_pins p ON p.event=e.id WHERE e.id=?"
+        }
+        Source::Project => {
+            "SELECT event,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM project_events WHERE id=?"
+        }
+    };
+    let mut stmt = db.prepare_cached(sql)?;
+    let mut rows = stmt.query([id])?;
+    let row = rows
+        .next()?
+        .context("cursor_stale: timeline event missing")?;
+    let mut value: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+    crate::ledger::continuations::flatten_review(&mut value);
+    for (i, key) in [
+        "task_id",
+        "task_type",
+        "previous_status",
+        "new_status",
+        "description",
+        "recorded_at",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if value[*key].is_null()
+            && let Some(field) = row.get::<_, Option<String>>(i + 1)?
+        {
+            value[*key] = field.into();
+        }
+    }
+    if let Some(bytes) = row.get::<_, Option<Vec<u8>>>(7)? {
+        value["text"] = String::from_utf8(bytes)?.into();
+    }
+    if let Some(pin) = row.get::<_, Option<String>>(8)? {
+        value["artifact"] = serde_json::from_str(&pin)?;
+    }
+    if let Some(address) = row.get::<_, Option<String>>(9)? {
+        let original: Value = serde_json::from_str(&address)?;
+        if original != value["task_id"] {
+            value["original_owner"] = original;
+        }
+    }
+    let identity = value
+        .as_object_mut()
+        .unwrap()
+        .remove("timeline_id")
+        .context("missing timeline identity")?;
+    value["event_id"] = identity;
+    value["project"] = project.into();
+    if let Some(note) = value.as_object_mut().unwrap().remove("note") {
+        value["text"] = note["text"].clone();
+    }
+    if let Some(reason) = value["patch"].get("reason") {
+        value["reason"] = reason.clone();
+    }
+    if let Some(fields) = value.as_object_mut().unwrap().remove("timeline_fields") {
+        let fields = fields.as_array().context("invalid timeline fields")?;
+        value["patch"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| fields.iter().any(|name| name == key));
+    }
+    if let Some(patch) = value.get_mut("patch").and_then(Value::as_object_mut) {
+        for k in [
+            "author",
+            "task",
+            "if_revision",
+            "request_key",
+            "tags",
+            "add_tags",
+            "remove_tags",
+        ] {
+            patch.remove(k);
+        }
+    }
+    let change = &value["artifact_change"];
+    let file_revision = [&change["revision"], &change["previous_revision"]]
+        .into_iter()
+        .find(|revision| !revision.is_null())
+        .cloned();
+    if let Some(revision) = file_revision {
+        value["revision"] = revision;
+    }
+    value.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+    Ok((value, row.get(10)?))
+}
+
+fn shorten(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) if text.len() > PREVIEW_BYTES => {
+            text.truncate(text.floor_char_boundary(PREVIEW_BYTES));
+            true
+        }
+        Value::Array(items) => {
+            let mut truncated = items.len() > PREVIEW_ITEMS;
+            items.truncate(PREVIEW_ITEMS);
+            for item in items {
+                truncated |= shorten(item);
+            }
+            truncated
+        }
+        Value::Object(fields) => {
+            let mut truncated = false;
+            for item in fields.values_mut() {
+                truncated |= shorten(item);
+            }
+            truncated
+        }
+        _ => false,
+    }
+}
+
+fn preview(db: &Connection, project: &str, position: &Position, action: &str) -> Result<Value> {
+    let (mut item, title) = event(db, project, position.source, position.id)?;
+    item["type"] = action.into();
+    let raw = item.to_string();
+    let mut truncated = false;
+    for (key, field) in item.as_object_mut().unwrap() {
+        if !matches!(
+            key.as_str(),
+            "project" | "task_id" | "tags" | "tags_added" | "tags_removed"
+        ) {
+            truncated |= shorten(field);
+        }
+    }
+    if truncated {
+        let pin = Pin {
+            source: position.source,
+            row: position.id,
+            action: action.into(),
+            digest: digest(&raw),
+            offset: 0,
+        };
+        item["cursor"] = token(("timeline_detail", pin)).into();
+        item["truncated"] = true.into();
+    }
+    // Added after the pin digest so a later title change keeps the pin readable.
+    item["task_title"] = title.into();
+    Ok(item)
+}
+
+impl Ledger {
+    pub(in crate::ledger) fn timeline_detail(
+        &self,
+        project: &str,
+        task: Option<&str>,
+        cursor: Value,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Value> {
+        let mut pin: Pin =
+            serde_json::from_value(cursor).context("cursor_invalid: invalid timeline pin")?;
+        let limit = limit.unwrap_or(READ_SIZE as u64) as usize;
+        let offset = offset as usize;
+        self.read_native(project, |db| {
+            let (mut item, _) = event(db,project,pin.source,pin.row)?;
+            item["type"] = pin.action.clone().into();
+            let bytes = item.to_string();
+            ensure!(task == item["task_id"].as_str() && digest(&bytes) == pin.digest,
+                "cursor_stale: wrong project, task or timeline event");
+            ensure!(offset <= bytes.len() && bytes.is_char_boundary(offset), "invalid_argument: invalid UTF-8 offset");
+            let end = bytes.floor_char_boundary(offset.saturating_add(limit));
+            ensure!(end > offset || offset == bytes.len(), "invalid_argument: increase limit to fit a UTF-8 character");
+            pin.offset = end;
+            let next = (end < bytes.len()).then(|| token(("timeline_detail", pin)));
+            Ok(json!({"text":&bytes[offset..end],"offset":offset,"total":bytes.len(),"eof":next.is_none(),"next_cursor":next}))
+        })
     }
 }

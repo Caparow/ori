@@ -3,16 +3,14 @@ from contextlib import closing, ExitStack
 from pathlib import Path
 import json
 import os
-import re
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 
-from support.daemon import start_daemon
+from support.daemon import Daemon, start_daemon
 from support.harness import invoke
-from support.registration import pause_rename, wait_until
+from support.registration import launch, pause_rename, wait_until
 
 def concurrent_first_frame(binary, root, source):
     race = root / "concurrent"
@@ -27,8 +25,7 @@ def concurrent_first_frame(binary, root, source):
     with ExitStack() as stack:
         client = start_daemon(stack, binary, race / "home", env)
         arm.touch()
-        pending = subprocess.Popen([*client, "project", "add"], cwd=project, text=True,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pending = launch(stack, [*client, "project", "add"], project)
         try:
             wait_until(entered.exists, "validation did not open the checkpointed database")
             with closing(sqlite3.connect(path)) as writer:
@@ -46,7 +43,7 @@ def concurrent_first_frame(binary, root, source):
 
 binary = str(Path(sys.argv[1]).resolve(strict=True))
 for role, wal_header in (("home", False), ("project", False), ("home", True), ("project", True)):
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as crash:
         root = Path(tmp).resolve()
         home = root / "home"
         project = root / "project"
@@ -61,27 +58,26 @@ for role, wal_header in (("home", False), ("project", False), ("home", True), ("
             env["ORI_TEST_WAL_PATH"] = str(wal)
         if role == "home" and not wal_header:
             arm.touch()
-        proc = subprocess.Popen([binary, "--port", "0", "serve"], env=dict(env, ORI_HOME=str(home)),
-                                stderr=subprocess.PIPE, text=True)
+        server = Daemon(crash, binary, home, env)
+        proc = server.process
         registering = None
         try:
             if role == "project" or wal_header:
-                port = re.search(r"127\.0\.0\.1:(\d+)/", proc.stderr.readline())[1]
+                client = server.cli
                 arm.touch()
-                client = [binary, "--port", port]
                 args = ["project", "add"]
                 if wal_header and role == "project":
                     invoke(client, project, *args)
                     args = ["task", "add", "--type", "task", "--title", "First write"]
-                registering = subprocess.Popen([*client, *args],
-                                               cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                registering = launch(crash, [*client, *args], project)
             wait_until(entered.exists, f"{role} initial header transaction did not pause")
         finally:
             proc.kill()
             proc.wait(timeout=10)
-            proc.stderr.close()
+            release.touch()
             if registering:
                 registering.communicate(timeout=10)
+            crash.close()
         if wal_header:
             assert wal.stat().st_size == 32, (role, wal.stat())
         if role == "project" and wal_header:

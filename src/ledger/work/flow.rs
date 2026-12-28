@@ -27,8 +27,20 @@ pub(super) fn part_source(db: &Connection, owner: i64, revision: i64) -> Result<
         .filter(|f| f.rev == revision)
         .with_context(|| OriError::new(ErrorCode::CursorStale, "flow changed"))?;
     let mut data = f.data;
+    flow_fields(
+        &mut data,
+        owners::identifier(db, owner)?.into(),
+        &f.state,
+        f.rev,
+    );
     data["open_passes"] = passes(db, owner)?.into();
     Ok(data)
+}
+
+fn flow_fields(out: &mut Value, address: Value, state: &str, revision: i64) {
+    out["address"] = address;
+    out["state"] = state.into();
+    out["revision"] = revision.into();
 }
 pub(super) fn ensure_clear(db: &Connection, id: i64) -> Result<()> {
     let mut stmt = db.prepare_cached(
@@ -41,12 +53,12 @@ pub(super) fn ensure_clear(db: &Connection, id: i64) -> Result<()> {
     while let Some(row) = rows.next()? {
         ensure!(
             !row.get::<_, bool>(4)?,
-            OriError::new(ErrorCode::OpenPasses, "unfinished pass")
+            OriError::from(crate::error::Refusal::UNFINISHED_PASS)
         );
         if row.get::<_, Option<i64>>(0)?.is_some() {
             ensure!(
                 Flow::read(row)?.state == "closed",
-                OriError::new(ErrorCode::InvalidTransition, "nonterminal flow")
+                OriError::from(crate::error::Refusal::NONTERMINAL_FLOW)
             );
         }
     }
@@ -72,14 +84,6 @@ pub(in crate::ledger) fn flow_since_sql(owner: &str) -> String {
 /// Number of open passes charged to the budget of the task selected by the SQL expression `budget`.
 pub(in crate::ledger) fn open_passes_sql(budget: &str) -> String {
     format!("SELECT count(*) FROM work_passes WHERE budget={budget} AND active=1")
-}
-/// Id of the top-level task above the task selected by the SQL expression `owner`.
-pub(in crate::ledger) fn budget_root_sql(owner: &str) -> String {
-    format!(
-        "WITH RECURSIVE a(id,parent) AS (SELECT id,parent FROM work_nodes WHERE id={owner}
-            UNION ALL SELECT w.id,w.parent FROM a JOIN work_nodes w ON w.id=a.parent)
-         SELECT id FROM a WHERE parent=0"
-    )
 }
 const LISTED_PASSES: usize = 8;
 /// Refusal detail: the first open passes of the subtree with their owners, and their total.
@@ -117,7 +121,7 @@ fn budget_revision(db: &Connection, root: i64) -> Result<Option<i64>> {
 }
 pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> Result<Value> {
     let addr = &args["task"];
-    let owner = tasks::resolve(db, req(args, "task")?)?;
+    let owner = owners::resolve(db, req(args, "task")?)?;
     if tool.starts_with("flow_pass_") || tool == "flow_budget_adopt" {
         return accounting(db, tool, args, owner);
     }
@@ -137,9 +141,7 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
         None => json!({"checkpoint":null,"next":null,"wait":null,"outcome":null}),
     };
     let state = flow.as_ref().map_or("absent", |f| f.state.as_str());
-    out["address"] = addr.clone();
-    out["state"] = state.into();
-    out["revision"] = rev.into();
+    flow_fields(&mut out, addr.clone(), state, rev);
     out["open_passes"] = passes(db, owner)?.into();
     if tool == "flow_status" {
         let (revision, budget) = db.query_row(
@@ -147,7 +149,7 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
                 "SELECT b.rev,b.initial,b.used,b.cap,b.deadline,({})
                 FROM work_budgets b WHERE b.owner=({})",
                 open_passes_sql("b.owner"),
-                budget_root_sql("?1")
+                owners::top_sql("?1")
             ),
             [owner],
             |row| Ok((row.get::<_, i64>(0)?, json!({
@@ -162,10 +164,11 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
             .prepare_cached(&format!("SELECT ({})", flow_since_sql("?1")))?
             .query_row([owner], |r| r.get::<_, Option<String>>(0))?
             .into();
-        return records::bounded_as(project, owner, out, "flow", rev);
+        return crate::ledger::continuations::bounded_as(project, owner, out, "flow", rev);
     }
     active(db, owner)?;
     check_rev(args, rev)?;
+
     let target = match tool {
         "flow_start" if state == "absent" => "running",
         "flow_pause" if state == "running" => "paused",
@@ -187,7 +190,7 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
         "flow_close" if matches!(state, "paused" | "waiting" | "running") => {
             ensure!(
                 out["open_passes"].as_array().unwrap().is_empty(),
-                OriError::new(ErrorCode::OpenPasses, "unfinished pass")
+                OriError::from(crate::error::Refusal::UNFINISHED_PASS)
             );
             out["outcome"] = req(args, "outcome")?.into();
             out["wait"] = Value::Null;
@@ -207,16 +210,19 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
     out["state"] = target.into();
     out["revision"] = revision(db)?.into();
     let next = out["revision"].as_i64().unwrap();
+    let payload = json!({"checkpoint":out["checkpoint"], "next":out["next"], "wait":out["wait"],
+        "outcome":out["outcome"], "previous_state":state,"open_passes":out["open_passes"]})
+    .to_string();
     let flow_id = if let Some(f) = &flow {
         db.execute(
             "UPDATE work_flows SET state=?,rev=?,data=? WHERE id=?",
-            params![target, next, out.to_string(), f.id],
+            params![target, next, payload, f.id],
         )?;
         f.id
     } else {
         db.execute(
             "INSERT INTO work_flows(owner,current,state,rev,data) VALUES(?,1,?,?,?)",
-            params![owner, target, next, out.to_string()],
+            params![owner, target, next, payload],
         )?;
         db.last_insert_rowid()
     };
@@ -236,17 +242,19 @@ pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> 
         );
     }
     let author = Author::read(&args["author"])?;
-    let mut change = json!({"type":tool,"instance":flow_id,"previous_state":state,"state":target,"previous":null,"result":args["answer"],"revision":next});
+    // PreviousFlow retains the pass snapshot at the last transition, absent on import.
+    let previous = flow.map(|mut f| {
+        flow_fields(&mut f.data, addr.clone(), &f.state, f.rev);
+        f.data
+    });
+    let mut change = json!({"type":tool,"instance":flow_id,"previous_state":out["previous_state"],"state":target,"previous":previous,"result":args["answer"]});
     for field in ["checkpoint", "next", "reason", "wait_key", "outcome"] {
         if let Some(value) = args.get(field) {
             change[field] = value.clone();
         }
     }
-    if let Some(f) = flow {
-        change["previous"] = f.data;
-    }
     event(db, owner, &author, &change, None)?;
-    records::bounded_as(project, owner, out, "flow", next)
+    crate::ledger::continuations::bounded_as(project, owner, out, "flow", next)
 }
 pub(super) fn valid_deadline(s: &str) -> bool {
     if s.len() != 20 || !s.is_ascii() {
@@ -486,7 +494,7 @@ fn accounting(db: &Connection, tool: &str, args: &Value, owner: i64) -> Result<V
         )?;
     if changed {
         let author = Author::read(&args["author"])?;
-        let mut change = json!({"type":tool,"revision":rev});
+        let mut change = json!({"type":tool});
         if tool == "flow_budget_adopt" {
             change["adopted"] = initial.into();
             change["cap"] = cap.into();

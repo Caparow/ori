@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::native;
+use crate::ledger::paging;
 use std::collections::HashSet;
 
 pub(super) fn init(db: &Connection) -> Result<()> {
@@ -21,7 +21,7 @@ fn triple(source: &str, target: &str, relation: &str) -> Value {
 
 pub(super) fn mutate(db: &Connection, project: &str, tool: &str, args: &Value) -> Result<Value> {
     let id = req(args, "task")?;
-    let owner = tasks::resolve(db, id)?;
+    let owner = owners::resolve(db, id)?;
     active(db, owner)?;
     if args.get("if_revision").is_some() {
         let current = db.query_row(
@@ -34,7 +34,7 @@ pub(super) fn mutate(db: &Connection, project: &str, tool: &str, args: &Value) -
     let author = Author::read(&args["author"])?;
     let relation = req(args, "relation")?;
     ensure!(
-        crate::operations::RELATIONS.contains(&relation),
+        crate::vocabulary::RELATIONS.contains(&relation),
         "invalid_argument: unknown task link type"
     );
     let targets = args["targets"]
@@ -61,7 +61,7 @@ pub(super) fn mutate(db: &Connection, project: &str, tool: &str, args: &Value) -
             "invalid_argument: a task cannot link to itself"
         );
         if seen.insert(other) {
-            let target = tasks::resolve(db, other)?;
+            let target = owners::resolve(db, other)?;
             active(db, target)?;
             let (from, to, item) = if relation == "relate" && owner > target {
                 (target, owner, triple(other, id, relation))
@@ -85,33 +85,58 @@ pub(super) fn mutate(db: &Connection, project: &str, tool: &str, args: &Value) -
 
 pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value> {
     const ENVELOPE_BYTES: usize = 256;
-    let owner = tasks::resolve(db, req(args, "task")?)?;
-    let native::Page {
+    let owner = owners::resolve(db, req(args, "task")?)?;
+    let paging::Page {
         limit,
         offset,
         generation,
-    } = native::page(db, project, "task_links", args)?;
+    } = paging::page(db, project, "task_links", args)?;
     let mut q = db.prepare_cached(
-        "WITH edges AS NOT MATERIALIZED (
-            SELECT e.source,e.target,e.relation,s.public_id AS src,t.public_id AS dst
-            FROM task_links e JOIN task_ids s ON s.owner=e.source JOIN task_ids t ON t.owner=e.target
+        "WITH edges AS (
+            SELECT *,target AS peer FROM task_links WHERE source=?1
+            UNION ALL SELECT *,source AS peer FROM task_links WHERE target=?1
+            ORDER BY source,target,relation LIMIT ?2 OFFSET ?3
         )
-        SELECT * FROM edges WHERE source=?1 UNION ALL SELECT * FROM edges WHERE target=?1
-        ORDER BY source,target,relation LIMIT ?2 OFFSET ?3",
+        SELECT e.source=?1,n.kind,e.relation,s.public_id,t.public_id,substr(json_extract(n.data,'$.title'),1,?4),
+            n.current_status,json_extract(n.data,'$.disposition'),n.archived,
+            CASE WHEN q.owner IS NOT NULL THEN CASE WHEN q.answer IS NULL THEN 'open' ELSE 'answered' END END,
+            EXISTS(WITH RECURSIVE ancestors(id) AS (
+                SELECT n.parent UNION ALL SELECT p.parent FROM ancestors a JOIN work_nodes p ON p.id=a.id)
+                SELECT 1 FROM ancestors a JOIN work_nodes p ON p.id=a.id WHERE p.archived OR p.current_status='closed')
+        FROM edges e JOIN task_ids s ON s.owner=e.source JOIN task_ids t ON t.owner=e.target
+        JOIN work_nodes n ON n.id=e.peer LEFT JOIN task_questions q ON q.owner=n.id
+        ORDER BY e.source,e.target,e.relation",
     )?;
-    let mut rows = q.query(params![owner, limit + 1, offset])?;
+    let mut rows = q.query(params![
+        owner,
+        limit + 1,
+        offset,
+        crate::limits::PREVIEW_CHARS
+    ])?;
     let mut items = Vec::new();
-    let mut bytes = ENVELOPE_BYTES + serde_json::to_vec(project)?.len();
+    let mut budget = paging::PageBudget::new(
+        limit as usize,
+        paging::PAGE_BYTES.saturating_sub(ENVELOPE_BYTES + serde_json::to_vec(project)?.len()),
+    );
     let mut next = Value::Null;
     while let Some(row) = rows.next()? {
-        let item = triple(
+        let edge = triple(
             row.get_ref(3)?.as_str()?,
             row.get_ref(4)?.as_str()?,
             row.get_ref(2)?.as_str()?,
         );
-        bytes += serde_json::to_vec(&item)?.len() + 1;
-        if items.len() as u64 == limit || (!items.is_empty() && bytes > native::PAGE_BYTES) {
-            next = native::next_cursor(
+        let peer = if row.get::<_, bool>(0)? {
+            &edge["target"]
+        } else {
+            &edge["source"]
+        };
+        let item = json!({"edge":edge,"peer":{"id":peer,"type":row.get::<_,String>(1)?,
+            "title":row.get::<_,String>(5)?,"status":row.get::<_,String>(6)?,
+            "disposition":row.get::<_,Option<String>>(7)?,"archived":row.get::<_,bool>(8)?,
+            "resolution":row.get::<_,Option<String>>(9)?,"ancestor_historical":row.get::<_,bool>(10)?}});
+        let len = serde_json::to_vec(&item)?.len() + 1;
+        if !budget.admit(items.len(), len) {
+            next = paging::next_cursor(
                 db,
                 project,
                 "task_links",
@@ -123,7 +148,7 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value
         }
         items.push(item);
     }
-    Ok(native::project_page(project, generation, items, next))
+    Ok(paging::project_page(project, generation, items, next))
 }
 
 pub(super) fn guard_move(db: &Connection) -> Result<()> {

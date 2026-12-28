@@ -1,10 +1,10 @@
 pub(super) mod collect;
-use super::{Ledger, database, work};
+use super::{Ledger, database, owners, work};
 use crate::search::{
     Batch, Checkpoint, Live, Position, Record, SearchSource, SourceReader, StaleSource, TaskSummary,
 };
 use anyhow::{Context, Result, ensure};
-use collect::FAMILIES;
+use collect::{FAMILIES, INDEPENDENT_EVENTS};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     collections::HashSet,
@@ -17,13 +17,13 @@ const BYTE_BATCH: usize = 2 * 1024 * 1024;
 pub(super) fn origin(db: &Connection, project: &str) -> Result<String> {
     let md = fs::metadata(super::project_data(std::path::Path::new(project)).join(database::NAME))?;
     let epoch: String = db.query_row("SELECT epoch FROM corpus_origin", [], |r| r.get(0))?;
-    Ok(format!("search-parts-v2:{epoch}:{}:{}", md.dev(), md.ino()))
+    Ok(format!("search-parts-v3:{epoch}:{}:{}", md.dev(), md.ino()))
 }
 
 fn regular(project: &str, path: &str, hash: &str) -> Result<File> {
     let path = Path::new(path);
     if hash.is_empty() {
-        super::artifacts::files::physical_file(path)
+        crate::filesystem::physical_file(path)
     } else {
         let base = super::project_data(Path::new(project));
         let key = path
@@ -34,14 +34,20 @@ fn regular(project: &str, path: &str, hash: &str) -> Result<File> {
     }
 }
 
+pub(super) fn sequence(db: &Connection) -> Result<i64> {
+    Ok(
+        db.query_row("SELECT coalesce(max(seq),0) FROM corpus_changes", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 fn live(db: &Connection, project: &str, indexed: &Position) -> Result<Live> {
     let position = Position {
         epoch: origin(db, project)?,
         generation: database::project_generation(db)?,
         stamp: database::commit_stamp(db)?,
-        seq: db.query_row("SELECT coalesce(max(seq),0) FROM corpus_changes", [], |r| {
-            r.get(0)
-        })?,
+        seq: sequence(db)?,
     };
     let same_history = indexed.epoch == position.epoch
         && indexed.seq <= position.seq
@@ -91,22 +97,21 @@ fn collect_batch(db: &Connection, project: &str, cp: Checkpoint) -> Result<Batch
         && bytes < BYTE_BATCH
         && seq < target
     {
-        // Work events cover flow-only mutations on existing ledgers too. Node creation
-        // and deletion cover imports, transfers and retirement of the owner's history.
-        let mut stmt=db.prepare("SELECT c.seq,c.family,c.source_key,e.owner,
-                json_extract(e.event,'$.type') LIKE 'flow_%',h.entry_id
+        let mut stmt=db.prepare(&format!("SELECT c.seq,c.family,c.source_key,e.owner,
+                json_extract(e.event,'$.type') IN {INDEPENDENT_EVENTS},h.entry_id
                 FROM corpus_changes c LEFT JOIN work_events e ON c.family='event' AND e.id=c.source_key
                 LEFT JOIN entry_status_history h ON c.family='status' AND h.id=c.source_key
-                WHERE c.seq>? AND c.seq<=? ORDER BY c.seq LIMIT ?")?;
+                WHERE c.seq>? AND c.seq<=? ORDER BY c.seq LIMIT ?"))?;
         let mut rows = stmt.query(params![seq, target, BATCH - changes.len() as i64])?;
         let mut owners = HashSet::new();
         while let Some(r) = rows.next()? {
             seq = r.get(0)?;
             let family = r.get_ref(1)?.as_str()?;
             let key = r.get_ref(2)?.as_str()?;
+            let independent = r.get::<_, Option<bool>>(4)?;
             let owner = match family {
                 "decision" | "entry" => Some(key.parse::<i64>()?),
-                "event" if r.get::<_, Option<bool>>(4)? == Some(true) => r.get(3)?,
+                "event" if independent == Some(false) => r.get(3)?,
                 "status" => r.get(5)?,
                 _ => None,
             };
@@ -117,7 +122,7 @@ fn collect_batch(db: &Connection, project: &str, cp: Checkpoint) -> Result<Batch
                 bytes += change.sources.iter().map(|s| s.text.len()).sum::<usize>();
                 changes.push(change);
             }
-            if matches!(family, "artifact" | "event") {
+            if family == "artifact" || (family == "event" && independent != Some(false)) {
                 let change = collect::read(db, project, family, key)?;
                 bytes += change.sources.iter().map(|s| s.text.len()).sum::<usize>();
                 changes.push(change);
@@ -154,7 +159,7 @@ impl SearchSource for Ledger {
         self.known(project).map(|_| ())
     }
     fn resolve(&self, project: &str, task: &str) -> Result<i64> {
-        self.read_native(project, |db| work::tasks::resolve(db, task))
+        self.read_native(project, |db| owners::resolve(db, task))
     }
     fn live(&self, project: &str, indexed: &Position) -> Result<Live> {
         self.read_native(project, |db| live(db, project, indexed))
@@ -219,10 +224,19 @@ impl SourceReader for Ledger {
                 StaleSource("conflict: search source epoch changed")
             );
             let change = collect::read(db, project, family, key)?;
-            let owner = change.sources.first().map(|s| s.owner).unwrap_or(0);
+            let source = change.sources.first();
+            let owner = source.map_or(0, |s| s.owner);
+            let (ancestors, ancestors_omitted) = if source.is_some_and(|s| s.is_task_source()) {
+                work::ancestors(db, owner)?
+            } else {
+                (Vec::new(), 0)
+            };
             let task = if let Some(entry) = change.entry {
                 Some(TaskSummary {
+                    ancestors,
+                    ancestors_omitted,
                     id: entry.label,
+                    disposition: entry.disposition,
                     flow_state: entry.flow_state,
                     wait_key: entry.wait_key,
                     title: entry.title,
@@ -234,15 +248,18 @@ impl SourceReader for Ledger {
                 let [state, key] = work::FLOW_COLUMNS;
                 let flow_join = work::CURRENT_FLOW_JOIN;
                 let mut lookup = db.prepare_cached(&format!(
-                    "SELECT t.public_id,json_extract(n.data,'$.title'),n.revision,{state},{key}
+                    "SELECT t.public_id,json_extract(n.data,'$.title'),n.revision,{state},{key},json_extract(n.data,'$.disposition')
                      FROM work_nodes n JOIN task_ids t ON t.owner=n.id {flow_join} WHERE n.id=?"
                 ))?;
                 Some(
                     lookup
                         .query_row([owner], |r| {
                             Ok(TaskSummary {
+                                ancestors,
+                                ancestors_omitted,
                                 flow_state: r.get(3)?,
                                 wait_key: r.get(4)?,
+                                disposition: r.get(5)?,
                                 id: r.get(0)?,
                                 title: r.get(1)?,
                                 revision: r.get::<_, i64>(2)?.to_string(),

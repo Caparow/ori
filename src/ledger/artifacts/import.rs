@@ -176,7 +176,7 @@ impl Imported {
         let address = if owner == 0 {
             serde_json::json!([])
         } else {
-            serde_json::json!(crate::ledger::work::tasks::identifier(db, owner)?)
+            serde_json::json!(crate::ledger::owners::identifier(db, owner)?)
         };
         let project: String =
             db.query_row("SELECT project FROM project_state", [], |r| r.get(0))?;

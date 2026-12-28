@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 
+from support.backup import backup
 from support.daemon import start_daemon as start
 binary = str(Path(sys.argv.pop(1)).resolve(strict=True))
 payload = b"durable upload bytes"
@@ -48,9 +49,7 @@ class Storage(unittest.TestCase):
         return self.cli("mcp", "call", tool, json.dumps({"project": str(kwargs.get("project", self.project)), **(params or {})}), **kwargs)
 
     def backup(self, path):
-        with closing(sqlite3.connect(self.project / ".ori/ledger.db")) as source:
-            with closing(sqlite3.connect(path)) as dest:
-                source.backup(dest)
+        backup(self.project / ".ori/ledger.db", path)
 
     def chunk(self, handle, data=payload, offset=0, **kwargs):
         return self.op("artifact_upload_chunk", {

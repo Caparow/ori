@@ -1,8 +1,6 @@
 """Restore context from a static task tree and closed findings through public MCP."""
 from base64 import b64decode
 from contextlib import ExitStack
-from hashlib import sha256
-import json
 import os
 from pathlib import Path
 from support.static_snapshot import entry, write
@@ -64,6 +62,7 @@ def check(binary, root):
         assert finding["affected"] == sub["id"] and finding["severity"] == "high" and finding["blocking"] is True
         assert finding["evidence"] == "device trace at frame 27" and defect["parent"]==sub["id"]
         siblings = call("task_list", parent=task["id"])["items"]
+        assert len(siblings) == 2
         assert {row["type"]: row["status"] for row in siblings} == {"milestone":"in-progress", "backlog_item":"closed"}, siblings
         proposal = next(call("task_show", task=row["id"]) for row in rows if row["type"] == "backlog_item" and row["status"] != "closed")
         assert notes(proposal) == ["Profile before tuning"]
@@ -75,6 +74,7 @@ def check(binary, root):
         assert archived["status"] == "closed" and archived["disposition"] == "rejected" and archived["origin"] == archived["id"], archived
         assert notes(archived) == ["Retain the rejection"] and archived["affected"] is None
         logs = call("timeline", task=task["id"], event=["log"])["items"]
+        assert len(logs) == 2
         assert {event["text"] for event in logs} == {"## Driver handoff", "- Round 1 — Inspected the device trace"}, logs
         for path, original in sources.items():
             assert (agents / "files" / path).read_bytes() == original.encode(), path
@@ -96,4 +96,4 @@ def check(binary, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ori-migrated-context-") as directory:
         check(str(Path(sys.argv[1]).resolve()), Path(directory).resolve())
-    print("Restored task tree, findings, origin, requirements and history through fresh client sessions.")
+    print("Restored task tree, findings, origin, managed files and history through fresh client sessions.")

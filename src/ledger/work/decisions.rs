@@ -1,6 +1,14 @@
 use super::*;
 use crate::error::{ErrorCode, OriError};
-use crate::ledger::native;
+use crate::ledger::paging;
+use crate::limits::{LISTED_OPTIONS, PREVIEW_CHARS};
+
+/// Creation time of the decision `q`.
+macro_rules! created_at {
+    () => {
+        "(SELECT recorded_at FROM entry_status_history WHERE entry_id=q.owner ORDER BY id LIMIT 1)"
+    };
+}
 
 pub(super) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -74,15 +82,18 @@ fn historical_ancestor(db: &Connection, owner: i64) -> Result<bool> {
 
 pub(super) fn fields(db: &Connection, owner: i64, item: &mut Value) -> Result<()> {
     let (options, answer): (String, Option<String>) = db
-        .prepare_cached("SELECT q.options,q.answer,
-            (SELECT recorded_at FROM entry_status_history WHERE entry_id=q.owner ORDER BY id LIMIT 1)
-            FROM task_questions q WHERE q.owner=?")?
+        .prepare_cached(concat!(
+            "SELECT q.options,q.answer,",
+            created_at!(),
+            " FROM task_questions q WHERE q.owner=?"
+        ))?
         .query_row([owner], |r| {
             item["created_at"] = r.get::<_, Option<String>>(2)?.into();
             Ok((r.get(0)?, r.get(1)?))
         })?;
     let choices: Vec<String> = serde_json::from_str(&options)?;
     item["free_response"] = choices.is_empty().into();
+    item["options_total"] = choices.len().into();
     item["options"] = choices.into();
     item["resolution"] = if answer.is_some() { "answered" } else { "open" }.into();
     let response: Value = if answer.is_some() {
@@ -94,6 +105,9 @@ pub(super) fn fields(db: &Connection, owner: i64, item: &mut Value) -> Result<()
     };
     item["answer"] = answer.into();
     item["chosen_option"] = response["option"].clone();
+    if !response["recorded_at"].is_null() {
+        item["answered_at"] = response["recorded_at"].clone();
+    }
     item["answerer"] = response["author"].clone();
     item["reason"] = response["reason"].clone();
     item["ancestor_historical"] = historical_ancestor(db, owner)?.into();
@@ -103,10 +117,7 @@ pub(super) fn fields(db: &Connection, owner: i64, item: &mut Value) -> Result<()
 pub(super) fn check_edit(db: &Connection, owner: i64, tool: &str, args: &Value) -> Result<bool> {
     ensure!(
         tool != "task_archive" && args.get("status").is_none(),
-        OriError::new(
-            ErrorCode::InvalidArgument,
-            "use task_answer or task_reopen to change question resolution"
-        )
+        OriError::from(crate::error::Refusal::DECISION_RESOLUTION)
     );
     ensure!(
         !historical(db, owner)?,
@@ -126,13 +137,7 @@ pub(super) fn check_edit(db: &Connection, owner: i64, tool: &str, args: &Value) 
     Ok(false)
 }
 
-pub(super) fn respond(
-    db: &Connection,
-    project: &str,
-    owner: i64,
-    args: &Value,
-    reopen: bool,
-) -> Result<Value> {
+pub(super) fn respond(db: &Connection, owner: i64, args: &Value, reopen: bool) -> Result<()> {
     ensure!(
         is_question(db, owner)?,
         OriError::new(ErrorCode::InvalidArgument, "task is not a decision")
@@ -204,37 +209,56 @@ pub(super) fn respond(
     event_data["previous_status"] = old;
     store(db, owner, data)?;
     event(db, owner, &author, &event_data, None)?;
-    tasks::mutation_result(db, project, owner)
+    Ok(())
 }
 
-const COLUMNS: &str = "q.owner,i.public_id,p.public_id,substr(json_extract(n.data,'$.title'),1,512),s.status,q.answer IS NOT NULL,n.revision,n.archived,n.parent,
+fn columns() -> String {
+    concat!("i.public_id,p.public_id,substr(json_extract(n.data,'$.title'),1,512),s.status,q.answer IS NOT NULL,n.revision,n.archived,n.parent,
     substr(json_extract(parent.data,'$.title'),1,512),json_extract(n.data,'$.author'),
-    (SELECT recorded_at FROM entry_status_history WHERE entry_id=q.owner ORDER BY id LIMIT 1),
-    (WITH RECURSIVE ancestors(id,parent) AS (SELECT n.id,n.parent UNION ALL
-      SELECT w.id,w.parent FROM ancestors a JOIN work_nodes w ON w.id=a.parent)
-     SELECT json_object('id',t.public_id,'title',substr(json_extract(w.data,'$.title'),1,512))
-     FROM ancestors a JOIN work_nodes w ON w.id=a.id JOIN task_ids t ON t.owner=a.id WHERE a.parent=0),
+    ",created_at!(),",
+    (SELECT json_object('id',t.public_id,'title',substr(json_extract(w.data,'$.title'),1,512))
+     FROM work_nodes w JOIN task_ids t ON t.owner=w.id WHERE w.id=({root})),
     CASE WHEN q.answer IS NOT NULL THEN (SELECT json_object('option',json_extract(event,'$.option'),
         'author',json_extract(event,'$.author'),'reason',substr(json_extract(event,'$.reason'),1,512),
         'answered_at',json_extract(event,'$.recorded_at')) FROM work_events WHERE owner=q.owner
         AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) END,
-    substr(json_extract(n.data,'$.desc'),1,512),
-    q.options,substr(q.answer,1,512),
-    (SELECT json_group_array(tag ORDER BY tag) FROM task_tags WHERE owner=q.owner)";
+    substr(json_extract(n.data,'$.desc'),1,513),
+    q.options,substr(q.answer,1,513),
+    (SELECT json_group_array(tag ORDER BY tag) FROM task_tags WHERE owner=q.owner)").replace("{root}", &owners::top_sql("n.id"))
+}
 /// Answered decisions list newest answer first; open ones keep creation order.
-const ANSWERED_ORDER: &str = "(SELECT id FROM work_events WHERE owner=q.owner
-    AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) DESC";
-const LISTED_OPTIONS: usize = 20;
-const OPTION_CHARS: usize = 512;
+const ANSWERED_ORDER: &str = "(SELECT ori_instant(json_extract(event,'$.recorded_at')) FROM work_events WHERE owner=q.owner
+    AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) DESC,
+    (SELECT id FROM work_events WHERE owner=q.owner AND json_extract(event,'$.type')='task_answer' ORDER BY id DESC LIMIT 1) DESC";
+
+fn truncate_preview(text: &mut String) -> bool {
+    if let Some((end, _)) = text.char_indices().nth(PREVIEW_CHARS) {
+        text.truncate(end);
+        true
+    } else {
+        false
+    }
+}
 const FROM: &str =
     "task_questions q CROSS JOIN work_nodes n ON n.id=q.owner CROSS JOIN task_ids i ON i.owner=q.owner
     LEFT JOIN work_nodes parent ON parent.id=n.parent LEFT JOIN task_ids p ON p.owner=n.parent CROSS JOIN entry_status s ON s.entry_id=q.owner";
-const VISIBLE: &str = "n.archived=0 AND NOT EXISTS (
+const MATCHES: &str = "(?4 IS NULL OR instr(ori_fold(json_extract(n.data,'$.title')),ori_fold(?4))>0 OR instr(ori_fold(i.public_id),ori_fold(?4))>0)";
+/// Neither the task `n` nor an ancestor is archived, and no ancestor is closed.
+/// The `active` tree of `dashboard::Attention::read` applies the same rule.
+pub(in crate::ledger) const VISIBLE: &str = "n.archived=0 AND NOT EXISTS (
     WITH RECURSIVE ancestry(id,parent,archived) AS (
       SELECT id,parent,archived FROM work_nodes WHERE id=n.parent UNION ALL
       SELECT p.id,p.parent,p.archived FROM ancestry a JOIN work_nodes p ON p.id=a.parent)
     SELECT 1 FROM ancestry a CROSS JOIN entry_status st ON st.entry_id=a.id
       WHERE a.archived OR st.status='closed')";
+
+/// Whether the owner of flow f already appears in Decisions or Blocked.
+pub(in crate::ledger) fn in_decisions_or_blocked() -> String {
+    format!("EXISTS(SELECT 1 FROM work_nodes n WHERE n.id=f.owner AND (
+        (n.kind<>'decision' AND n.current_status='blocked') OR
+        (n.kind='decision' AND EXISTS(SELECT 1 FROM task_questions q WHERE q.owner=n.id AND q.answer IS NULL))
+    ) AND {VISIBLE})")
+}
 
 fn filter(value: Option<&str>) -> Result<&'static str> {
     match value {
@@ -253,75 +277,96 @@ fn preview(
     project: &str,
     row: &rusqlite::Row<'_>,
     scoped_history: bool,
-) -> Result<(i64, Value)> {
-    let id: i64 = row.get(0)?;
-    let parent: i64 = row.get(8)?;
-    let archived: bool = row.get(7)?;
+) -> Result<Value> {
+    let parent: i64 = row.get(7)?;
+    let archived: bool = row.get(6)?;
     let ancestor = scoped_history && parent != 0 && historical(db, parent)?;
     let creator = row
-        .get::<_, Option<String>>(10)?
+        .get::<_, Option<String>>(9)?
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()?;
-    let root: Value = serde_json::from_str(&row.get::<_, String>(12)?)?;
+    let root: Value = serde_json::from_str(&row.get::<_, String>(11)?)?;
     let response = row
-        .get::<_, Option<String>>(13)?
+        .get::<_, Option<String>>(12)?
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()?
         .unwrap_or_default();
-    let options: Vec<String> = serde_json::from_str(row.get_ref(15)?.as_str()?)?;
+    let options: Vec<String> = serde_json::from_str(row.get_ref(14)?.as_str()?)?;
     let options_total = options.len();
-    let listed: Vec<String> = options
+    let mut desc = row.get::<_, Option<String>>(13)?;
+    let desc_truncated = desc.as_mut().is_some_and(truncate_preview);
+    let mut answer = row.get::<_, Option<String>>(15)?;
+    let answer_truncated = answer.as_mut().is_some_and(truncate_preview);
+    let listed: Vec<Value> = options
         .into_iter()
         .take(LISTED_OPTIONS)
-        .map(|option| option.chars().take(OPTION_CHARS).collect())
+        .map(|mut label| {
+            let truncated = truncate_preview(&mut label);
+            json!({"label":label,"truncated":truncated})
+        })
         .collect();
-    Ok((
-        id,
-        json!({"project":project,"id":row.get::<_,String>(1)?,"parent":row.get::<_,Option<String>>(2)?,
-        "parent_title":row.get::<_,Option<String>>(9)?,"asker":creator,"created_at":row.get::<_,Option<String>>(11)?,
+    Ok(
+        json!({"project":project,"id":row.get::<_,String>(0)?,"parent":row.get::<_,Option<String>>(1)?,
+        "parent_title":row.get::<_,Option<String>>(8)?,"asker":creator,"created_at":row.get::<_,Option<String>>(10)?,
         "root":root,"chosen_option":response["option"],"answerer":response["author"],
-        "reason":response["reason"],"answered_at":response["answered_at"],"answer":row.get::<_,Option<String>>(16)?,
-        "desc":row.get::<_,Option<String>>(14)?,"options":listed,"tags":serde_json::from_str::<Value>(row.get_ref(17)?.as_str()?)?,
+        "reason":response["reason"],"answered_at":response["answered_at"],
+        "answer":answer,"answer_truncated":answer_truncated,
+        "desc":desc,"desc_truncated":desc_truncated,"option_previews":listed,"tags":serde_json::from_str::<Value>(row.get_ref(16)?.as_str()?)?,
         "options_total":options_total,"free_response":options_total==0,
-        "title":row.get::<_,String>(3)?,"type":"decision","status":row.get::<_,String>(4)?,
-        "resolution":if row.get::<_,bool>(5)?{"answered"}else{"open"},"revision":row.get::<_,i64>(6)?,
+        "title":row.get::<_,String>(2)?,"type":"decision","status":row.get::<_,String>(3)?,
+        "resolution":if row.get::<_,bool>(4)?{"answered"}else{"open"},"revision":row.get::<_,i64>(5)?,
         "ancestor_historical":ancestor,"archived":archived}),
-    ))
+    )
 }
 
-pub(in crate::ledger) fn summaries(
+/// Open decisions after the key `[sort, project, id]`, oldest first, as (sort, id, row).
+/// The order equals `dashboard::oldest_first`.
+pub(in crate::ledger) fn oldest(
     db: &Connection,
     project: &str,
-    status: Option<&str>,
-    text: &str,
-    after: i64,
+    text: Option<&str>,
+    [sort, last_project, id]: [&str; 3],
     count: u64,
-) -> Result<Vec<(i64, Value)>> {
-    let open = status == Some("open");
-    let visible = if open { VISIBLE } else { "1" };
-    let filter = filter(status)?;
-    let sql=format!("SELECT {COLUMNS} FROM {FROM} WHERE q.owner>?1 AND {visible} {filter}
-        AND (?2='' OR instr(ori_fold(json_extract(n.data,'$.title')),?2)>0 OR instr(ori_fold(i.public_id),?2)>0)
-        ORDER BY q.owner LIMIT ?3");
+) -> Result<Vec<(String, String, Value)>> {
+    let sql = format!(
+        "WITH open AS MATERIALIZED (
+            SELECT q.owner,i.public_id,
+              ori_instant({created}) created
+            FROM {FROM} WHERE q.answer IS NULL AND {VISIBLE} AND {MATCHES}
+        ), ordered AS MATERIALIZED (
+            SELECT owner,public_id,printf('%d:%s',created IS NULL,coalesce(created,'')) sort_key FROM open
+        ), page AS MATERIALIZED (
+            SELECT owner,public_id,sort_key FROM ordered WHERE (sort_key,?1,public_id)>(?2,?3,?5)
+            ORDER BY sort_key,public_id LIMIT ?6
+        )
+        SELECT {columns},page.sort_key FROM page CROSS JOIN {FROM} WHERE q.owner=page.owner
+        ORDER BY page.sort_key,page.public_id",
+        columns = columns(),
+        created = created_at!()
+    );
     let mut q = db.prepare_cached(&sql)?;
-    let mut rows = q.query(params![after, text, count])?;
+    let mut rows = q.query(params![project, sort, last_project, text, id, count])?;
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
-        items.push(preview(db, project, row, !open)?);
+        items.push((
+            row.get("sort_key")?,
+            row.get(0)?,
+            preview(db, project, row, false)?,
+        ));
     }
     Ok(items)
 }
 
 pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value> {
-    let native::Page {
+    let paging::Page {
         limit,
         offset,
         generation,
-    } = native::page(db, project, "task_decisions", args)?;
+    } = paging::page(db, project, "task_decisions", args)?;
     let owner = args
         .get("task")
         .map(|v| {
-            tasks::resolve(
+            owners::resolve(
                 db,
                 v.as_str().with_context(|| {
                     OriError::new(ErrorCode::InvalidArgument, "expected task ID")
@@ -343,19 +388,20 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value
     };
     let visible = if scoped_history { "1" } else { VISIBLE };
     let sql = format!(
-        "SELECT {COLUMNS} FROM {FROM} WHERE {scope} {filter} AND {visible} AND (?4 IS NULL OR instr(ori_fold(json_extract(n.data,'$.title')),ori_fold(?4))>0 OR instr(ori_fold(i.public_id),ori_fold(?4))>0) ORDER BY q.answer IS NOT NULL,CASE WHEN q.answer IS NULL THEN q.owner END,{ANSWERED_ORDER},q.owner LIMIT ?2 OFFSET ?3"
+        "SELECT {columns} FROM {FROM} WHERE {scope} {filter} AND {visible} AND {MATCHES} ORDER BY q.answer IS NOT NULL,CASE WHEN q.answer IS NULL THEN ori_instant({created}) END ASC NULLS LAST,CASE WHEN q.answer IS NULL THEN q.owner END,{ANSWERED_ORDER},q.owner LIMIT ?2 OFFSET ?3",
+        created = created_at!(),
+        columns = columns()
     );
     let mut q = db.prepare_cached(&sql)?;
     let mut rows = q.query(params![owner, limit + 1, offset, args["text"].as_str()])?;
     let mut items = Vec::new();
-    let mut bytes = 0;
+    let mut budget = paging::PageBudget::new(limit as usize, paging::PAGE_BYTES);
     let mut next = Value::Null;
     while let Some(row) = rows.next()? {
-        let item = preview(db, project, row, scoped_history)?.1;
+        let item = preview(db, project, row, scoped_history)?;
         let len = serde_json::to_vec(&item)?.len() + 1;
-        if items.len() == limit as usize || (!items.is_empty() && bytes + len > native::PAGE_BYTES)
-        {
-            next = native::next_cursor(
+        if !budget.admit(items.len(), len) {
+            next = paging::next_cursor(
                 db,
                 project,
                 "task_decisions",
@@ -365,8 +411,7 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value) -> Result<Value
             )?;
             break;
         }
-        bytes += len;
         items.push(item);
     }
-    Ok(native::project_page(project, generation, items, next))
+    Ok(paging::project_page(project, generation, items, next))
 }

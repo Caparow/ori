@@ -18,6 +18,7 @@ from ori_api.ori.api.ActivityService_Client import ActivityServiceClient
 from ori_api.ori.api.FlowService_Client import FlowServiceClient
 from ori_api.ori.api.activityservice.timeline.In import In as Timeline
 from ori_api.ori.api.flowservice.flowstatus.In import In as FlowStatus
+from support.backup import backup
 from support.daemon import start_daemon
 from support.rpc import client
 from support.static_snapshot import entry, write
@@ -127,7 +128,8 @@ def invalid(cli, project):
     for bad in ['{"version":0}', '{"version":1}\n\n', '{"version":1,"version":1}',
                 '{"version":1}\n{"record":"entry","author":{"kind":"owner"},"id":"a","id":"b","type":"task","title":"T","status":"planned"}']:
         manifest.write_text(bad)
-        assert "line" in reject(cli, project, data)
+        error = reject(cli, project, data)
+        assert "line" in error
     manifest.write_text("# Tasks\n")
     reject(cli, project, manifest)
     reject(cli, project, data)
@@ -138,7 +140,8 @@ def invalid(cli, project):
     proof = files / "data"
     proof.write_bytes(b"abc")
     write(data, [task], [(proof, "data", "missing")])
-    assert "artifact.owner" in reject(cli, project, data)
+    error = reject(cli, project, data)
+    assert "artifact.owner" in error
     managed = project / ".ori/storage" / sha256(b"abc").hexdigest() / "data"
     assert not managed.exists(), managed
     write(data, [task], [(proof, "data", "root")])
@@ -148,24 +151,36 @@ def invalid(cli, project):
         reject(cli, project, data)
     manifest.write_text(source)
     proof.write_bytes(b"bad")
-    assert reject(cli, project, data).startswith("invalid_argument:")
+    error = reject(cli, project, data)
+    assert error.startswith("invalid_argument:")
     proof.write_bytes(b"abc")
     managed.parent.mkdir(exist_ok=True)
     managed.write_bytes(b"bad")
-    assert reject(cli, project, data).startswith("integrity_error:")
+    error = reject(cli, project, data)
+    assert error.startswith("integrity_error:")
     assert managed.read_bytes() == b"bad"
+    managed.write_bytes(proof.read_bytes())
+    control = project.parent / "valid"
+    control.mkdir()
+    invoke(cli, control, "project", "add")
+    invoke(cli, control, "project", "import", data)
+
+    def invalid_entry(reason):
+        error = reject(cli, project, data)
+        assert error.startswith("invalid_argument:") and reason in error, error
+        with closing(sqlite3.connect(project / ".ori/ledger.db")) as db:
+            assert db.execute("SELECT generation FROM project_state").fetchone() == (1,)
+            assert db.execute("SELECT count(*) FROM work_nodes").fetchone() == (0,)
+        assert managed.read_bytes() == b"abc"
+        link.unlink()
+
     link = files / "link"
     link.symlink_to(proof)
-    reject(cli, project, data)
-    link.unlink()
+    invalid_entry("unexpected snapshot entry files/link")
     link.hardlink_to(proof)
-    reject(cli, project, data)
-    link.unlink()
+    invalid_entry("hard-linked input files/")
     link.write_bytes(b"extra")
-    reject(cli, project, data)
-    with closing(sqlite3.connect(project / ".ori/ledger.db")) as db:
-        assert db.execute("SELECT generation FROM project_state").fetchone() == (1,)
-        assert db.execute("SELECT count(*) FROM work_nodes").fetchone() == (0,)
+    invalid_entry("unlisted files in snapshot")
 
 
 def validate_fields(cli, root):
@@ -261,7 +276,7 @@ def imported_flow_history(cli, project, api):
     api.call("flow_close", project, task=task, outcome="Done", author=owner)
 
     activity = client(origin, ActivityServiceClient)
-    query = Timeline(project=str(project), task=task, event=["flow_pause", "flow_resume", "flow_close"],
+    query = Timeline(project=str(project), task=task, groups=None, event=["flow_pause", "flow_resume", "flow_close"],
                      all=None, cursor=None, descendants=None, limit=None, since=None, until=None)
     for read in (activity.timeline_json, activity.timeline):
         closed, resumed, paused = read(query).items
@@ -363,11 +378,11 @@ def check(binary, root):
         state(Mcp(cli), project)
     with ExitStack() as stack:
         cli = start_daemon(stack, binary, home, os.environ)
-        assert json.loads(invoke(cli, root, *args)) == results[0]
+        replayed = json.loads(invoke(cli, root, *args))
+        assert replayed == results[0]
         restored = root / "restored"
         (restored / ".ori").mkdir(parents=True)
-        with closing(sqlite3.connect(dbfile)) as source, closing(sqlite3.connect(restored / ".ori/ledger.db")) as copied:
-            source.backup(copied)
+        backup(dbfile, restored / ".ori/ledger.db")
         shutil.copytree(project / ".ori/storage", restored / ".ori/storage")
         invoke(cli, restored, "project", "add")
         receipt = json.loads(invoke(cli, restored, "project", "import", snapshot, "--json"))

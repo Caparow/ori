@@ -1,14 +1,15 @@
 """Exercise decision tasks through the CLI and Streamable HTTP MCP."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import tempfile
 
+from support.paging import Chunks, Pages
+from support.backup import backup
 from support.daemon import start_daemon as start
 from support.harness import Mcp, invoke
 
@@ -43,17 +44,21 @@ def verify(binary, directory):
                 "--author", "reviewer", "--session", "cli-s1", "--request-key", "ask-build")
         first = command(cli, a, "add", *args)
         q = first["id"]
-        assert q == "QA-Q-3" and command(cli, a, "add", *args) == first
+        created = command(cli, a, "add", *args)
+        assert q == "QA-Q-3" and created == first
         first = command(cli, a, "show", q)
         assert first["type"] == "decision" and first["parent"] == child
         assert first["title"] == "Which build should ship?" and first["options"] == ["Stable", "Beta", "Beta"]
+        assert first["options_total"] == 3 and "asker" not in first and "answered_at" not in first
         assert first["author"] == {"kind":"agent","agent":"reviewer","session":"cli-s1"}
         assert not first["free_response"] and first["answer"] is None
         assert command(cli, a, "show", q) == mcp.call("task_show", a, task=q)
         assert "1. Stable (recommended)" in invoke(cli, a, "task", "show", q)
         brief, = mcp.call("task_decisions", a, task=child, direct=True)["items"]
         assert brief["id"] == q and brief["resolution"] == "open"
-        assert (brief["options"], brief["options_total"], brief["free_response"]) == (["Stable", "Beta", "Beta"], 3, False)
+        assert "options" not in brief and not brief["desc_truncated"]
+        assert (brief["option_previews"], brief["options_total"], brief["free_response"]) == (
+            [{"label": label, "truncated": False} for label in ["Stable", "Beta", "Beta"]], 3, False)
         assert brief["desc"] == "" and all(brief[k] is None for k in ("answer", "reason", "answered_at"))
         assert not {"authority", "basis"}.intersection(brief)
         ordinary = mcp.call("task_show", a, task=child)
@@ -80,8 +85,12 @@ def verify(binary, directory):
         assert [row["id"] for row in listing(task=root, direct=True)["items"]] == [second["id"]]
         assert {row["id"] for row in command(cli, a, "decisions", child, "--open")["items"]} == {q, third["id"]}
         page = listing(limit=1)
+        pages_seen = Pages(3)
         seen = set()
         while True:
+            pages_seen.accept(page["items"], page["next_cursor"])
+            item, = page["items"]
+            assert item["id"] not in seen and len(seen) < 3
             seen.add(page["items"][0]["id"])
             if page["next_cursor"] is None:
                 break
@@ -90,10 +99,13 @@ def verify(binary, directory):
         long_option = "選択" * 1800
         long_row = mcp.call("task_update", a, author={"kind":"owner"}, task=third["id"], options=[long_option, "Other"])
         long_row = mcp.call("task_show", a, task=third["id"])
-        part, = (p["cursor"] for p in long_row["continuations"] if p["field"] == "/options")
+        field, = (p for p in long_row["continuations"] if p["field"] == "/options")
         chunks = []
+        part = field["cursor"]
+        progress = Chunks(field)
         while part is not None:
             result = mcp.call("task_read", a, task=third["id"], cursor=part)
+            progress.accept(part, result)
             chunks.append(result["text"])
             part = result["next_cursor"]
         assert json.loads("".join(chunks)) == [long_option, "Other"]
@@ -112,7 +124,8 @@ def verify(binary, directory):
         assert resolved["status"] == "closed" and resolved["answer"] == "C"
         detail = mcp.call("task_show", a, task=q)
         assert (detail["answerer"], detail["reason"]) == ({"kind":"owner"}, "Reviewed test report")
-        assert mcp.call("task_answer", a, **answer) == resolved
+        replayed = mcp.call("task_answer", a, **answer)
+        assert replayed == resolved
         assert mcp.call("task_show", a, task=q)["title"] == updated["title"]
         answered, = listing(state="answered")["items"]
         answer_event = next(e for e in mcp.call("task_history", a, task=q)["events"] if e["type"] == "task_answer")
@@ -130,7 +143,7 @@ def verify(binary, directory):
         assert "New test report" in json.dumps(mcp.call("task_history", a, task=q)["events"])
         for flags in (("--clear-options", "--option", "A"), ("--option", "A", "--clear-options"),
                       ("--free-response",)):
-            result = subprocess.run([*cli, "task", "update", q, *flags], cwd=a, capture_output=True, text=True)
+            result = subprocess.run([*cli, "task", "update", q, *flags], cwd=a, capture_output=True, text=True, timeout=15)
             assert result.returncode and ("unknown option" if len(flags)==1 else "choose --option") in result.stderr
         mcp.call("task_update", a, task=q, author={"kind":"owner"}, free_response=True, error="invalid_argument")
         command(cli, a, "update", q, "--title", "Check again")
@@ -138,6 +151,7 @@ def verify(binary, directory):
         changed = command(cli, a, "update", q, "--clear-options")
         changed = mcp.call("task_show", a, task=q)
         assert changed["free_response"] and changed["options"] == []
+        before_answers = [e for e in mcp.call("task_history", a, task=q)["events"] if e["type"] == "task_answer"]
         def answer_once(label):
             return mcp.send("tools/call", {"name": "task_answer", "arguments": {
                 "project": str(a), "task": q, "answer": label, "author": {"kind":"owner"}, "reason": "Race",
@@ -147,9 +161,17 @@ def verify(binary, directory):
         assert sorted(bool(r.get("isError")) for r in results) == [False, True]
         final = mcp.call("task_show", a, task=q)
         assert final["status"] == "closed" and final["answer"] in ("First", "Second")
+        for label, reply in zip(("First", "Second"), results):
+            if reply.get("isError"):
+                assert reply["structuredContent"]["code"] == "conflict", reply
+            else:
+                assert reply["structuredContent"]["answer"] == final["answer"] == label
+        answers = [e for e in mcp.call("task_history", a, task=q)["events"] if e["type"] == "task_answer"]
+        assert answers[1:] == before_answers and answers[0]["answer"] == final["answer"]
         assert {"C", final["answer"]} <= {event.get("answer") for event in mcp.call("task_history",a,task=q)["events"]}
         latest = next(e for e in mcp.call("task_history", a, task=q)["events"] if e["type"] == "task_answer")
         final_brief, = listing(task=q)["items"]
+        assert command(cli, a, "show", q)["answered_at"] == latest["recorded_at"]
         assert final_brief["answered_at"] == latest["recorded_at"] > answer_event["recorded_at"]
         assert final_brief["answer"] == final["answer"] and final_brief["free_response"]
 
@@ -174,8 +196,7 @@ def verify(binary, directory):
         restored = directory / "relocated"
         base = restored / ".ori"
         base.mkdir(parents=True)
-        with closing(sqlite3.connect(a / ".ori/ledger.db")) as src, closing(sqlite3.connect(base / "ledger.db")) as dst:
-            src.backup(dst)
+        backup(a / ".ori/ledger.db", base / "ledger.db")
         invoke(cli, restored, "project", "add")
         copy = mcp.call("task_show", restored, task=q)
         assert (copy["id"], copy["parent"], copy["title"], copy["answer"], copy["revision"]) == (

@@ -1,34 +1,40 @@
-pub(super) mod artifacts;
+mod artifacts;
 mod connections;
+mod continuations;
 mod corpus;
-use crate::directory;
-pub(crate) mod dashboard;
+mod paging;
+mod receipts;
+use crate::filesystem::{self, physical_directory, project_data};
+mod dashboard;
 mod database;
+mod events;
 mod import;
 mod metadata;
 mod moves;
-pub(super) mod native;
+mod native;
 mod operation;
-pub(crate) use artifacts::files::{physical_directory, physical_file};
+mod owners;
+mod snapshot_schema;
+use crate::records::REMOVED_GENERATION;
 mod parallel;
 mod search;
 mod task_order;
 mod timeline;
-pub(super) mod work;
-pub(crate) use work::tags::normalize;
-pub(crate) const ARTIFACT_CHUNK: usize = artifacts::files::CHUNK;
+mod work;
+enum ProjectWrite {
+    Stage,
+    Publish,
+}
+
 /// Fix for a registration path that is not an existing directory.
 const REGISTRATION_FIX: &str = "Give the absolute path of an existing directory.";
-pub(crate) fn project_data(project: &Path) -> PathBuf {
-    project.join(".ori")
-}
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Containing<'a> {
+enum Containing<'a> {
     Registered(&'a str),
     UnregisteredRoot(PathBuf),
     Outside,
 }
-pub(crate) fn containing_project<'a>(
+fn containing_project<'a>(
     directory: &Path,
     projects: &'a [String],
 ) -> std::io::Result<Containing<'a>> {
@@ -61,9 +67,6 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
-/// A change with this generation announces a removed project.
-pub(crate) const REMOVED_GENERATION: i64 = 0;
-
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct Change {
     pub project: String,
@@ -89,6 +92,8 @@ pub struct Ledger {
     pub(crate) workers: parallel::BulkWorkers,
     #[cfg(test)]
     source_change: std::sync::Mutex<Option<artifacts::tests::SourceChange>>,
+    #[cfg(test)]
+    pub(crate) after_read: std::sync::Mutex<Option<tests::AfterRead>>,
 }
 
 pub fn state_dir() -> Result<PathBuf> {
@@ -119,11 +124,11 @@ fn init_project(tx: &Connection, id: &str, key: Option<&str>) -> Result<()> {
     tx.execute_batch(&database::project_events())?;
     tx.execute_batch(database::PROJECT_IMPORT)?;
     artifacts::init(tx)?;
-    native::init(tx)?;
+    receipts::init(tx)?;
     work::init(tx)?;
     work::tasks::init(tx, id, key)?;
     work::transfer::pass_schema(tx)?;
-    moves::schema(tx)?;
+    database::schema::init_moves(tx)?;
     search::install_commits(tx)?;
     corpus::collect::install(tx)?;
     tx.execute_batch(include_str!("ledger/timeline/schema.sql"))?;
@@ -132,7 +137,7 @@ fn init_project(tx: &Connection, id: &str, key: Option<&str>) -> Result<()> {
 
 impl Ledger {
     pub fn open(cache: PathBuf) -> Result<Self> {
-        directory(&cache, true)?;
+        filesystem::directory(&cache, true)?;
         fs::create_dir_all(&cache)?;
         let cache = cache.canonicalize()?;
         fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
@@ -161,6 +166,8 @@ impl Ledger {
             workers: parallel::BulkWorkers::from_env()?,
             #[cfg(test)]
             source_change: Default::default(),
+            #[cfg(test)]
+            after_read: Default::default(),
         };
         ledger.recover_moves()?;
         Ok(ledger)
@@ -181,8 +188,8 @@ impl Ledger {
         snapshot.commit()?;
         Ok(result)
     }
-    pub(crate) fn registration_details(&self, project: &str) -> Result<serde_json::Value> {
-        self.read_project(project, false, |db| {
+    fn registration_details(&self, project: &str) -> Result<serde_json::Value> {
+        self.read_native(project, |db| {
             let key: String =
                 db.query_row("SELECT key FROM task_project WHERE slot=1", [], |r| {
                     r.get(0)
@@ -191,7 +198,7 @@ impl Ledger {
         })
     }
     pub fn projects(&self) -> Result<Vec<String>> {
-        self.read_registry(|db| database::projects(db, false))
+        self.read_registry(database::projects)
     }
     pub(crate) fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Change> {
         self.changes.subscribe()
@@ -238,7 +245,7 @@ impl Ledger {
                 return Err(crate::error::OriError::project_storage(
                     error.into(),
                     project,
-                    crate::error::Access::Read,
+                    crate::storage_error::Access::Read,
                 ));
             }
         };
@@ -269,7 +276,7 @@ impl Ledger {
             crate::error::OriError::project_storage(
                 error.into(),
                 project,
-                crate::error::Access::Read,
+                crate::storage_error::Access::Read,
             )
         })?;
         match containing {
@@ -310,7 +317,7 @@ impl Ledger {
     }
     fn checked_base(&self, id: &str) -> Result<(PathBuf, Option<connections::Reader>)> {
         self.locate_base(id).map_err(|error| {
-            crate::error::OriError::project_storage(error, id, crate::error::Access::Read)
+            crate::error::OriError::project_storage(error, id, crate::storage_error::Access::Read)
         })
     }
     fn locate_base(&self, id: &str) -> Result<(PathBuf, Option<connections::Reader>)> {
@@ -327,7 +334,7 @@ impl Ledger {
             "registered project path has been redirected"
         );
         let data = self.project_directory(path)?;
-        let metadata = directory(&data, false)
+        let metadata = filesystem::directory(&data, false)
             .and_then(|()| Ok(fs::symlink_metadata(data.join(database::NAME))?))
             .map_err(|error| match error.downcast_ref::<std::io::Error>() {
                 Some(io) if io.kind() == std::io::ErrorKind::NotFound => {
@@ -391,11 +398,11 @@ impl Ledger {
             self.cache != project && !self.cache.starts_with(&data),
             "invalid_argument: ORI_HOME overlaps the project ledger"
         );
-        directory(&data, true).map_err(|error| {
+        filesystem::directory(&data, true).map_err(|error| {
             let error = crate::error::OriError::project_storage(
                 error,
                 &project.display().to_string(),
-                crate::error::Access::Read,
+                crate::storage_error::Access::Read,
             );
             if error.is::<crate::error::OriError>() {
                 error
@@ -458,7 +465,7 @@ impl Ledger {
                     )
                 }.into());
             }
-            directory(base, false)?;
+            filesystem::directory(base, false)?;
             if database::validate_path_migratable(&base.join(database::NAME), Role::Project)?
                 < database::PROJECT_FORMAT
             {
@@ -585,7 +592,7 @@ impl Ledger {
             Ok(())
         };
         check_root()?;
-        directory(&base, true)?;
+        filesystem::directory(&base, true)?;
         database::check_paths(&base)?;
         let existing = base.join(database::NAME).try_exists()?;
         let migrate = existing
@@ -627,7 +634,7 @@ impl Ledger {
                 fs::create_dir(&base)?;
                 guard.sync_all()?;
             }
-            directory(&base, false)?;
+            filesystem::directory(&base, false)?;
             metadata::install_ignore(&base)?;
             check_root()?;
             template.publish(&base)?;
@@ -681,6 +688,19 @@ impl Ledger {
         let mut home = self.home(true)?;
         let tx = home.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_root()?;
+        Self::commit_registration(tx, &id, &base, generation, mode)?;
+        if minimum != generation {
+            self.notify(&id, generation);
+        }
+        Ok(id)
+    }
+    fn commit_registration(
+        tx: rusqlite::Transaction<'_>,
+        id: &str,
+        base: &Path,
+        generation: i64,
+        mode: Registration,
+    ) -> Result<()> {
         match mode {
             Registration::Explicit => {
                 tx.execute(
@@ -703,122 +723,104 @@ impl Ledger {
         tx.execute(
             "INSERT INTO project_files VALUES(?1,?2)
                 ON CONFLICT(project) DO UPDATE SET identity=excluded.identity",
-            params![id, Self::registration_identity(&base)?],
+            params![id, Self::registration_identity(base)?],
         )?;
         tx.commit()?;
-        if minimum != generation {
-            self.notify(&id, generation);
-        }
-        Ok(id)
+        Ok(())
     }
     pub(super) fn read_native<T>(
         &self,
         id: &str,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
-        self.read_project(id, false, f)
-    }
-    fn read_project<T>(
-        &self,
-        id: &str,
-        paged: bool,
-        f: impl FnOnce(&Connection) -> Result<T>,
-    ) -> Result<T> {
-        self.project_reader(id, paged, |db, _| f(db))
+        self.project_reader(id, |db, _| f(db))
     }
     fn project_reader<T>(
         &self,
         id: &str,
-        _paged: bool,
-        f: impl FnOnce(&Connection, &mut dashboard::Observation) -> Result<T>,
+        f: impl FnOnce(&Connection, &mut connections::Observation) -> Result<T>,
     ) -> Result<T> {
         let minimum = self.known(id)?;
-        self.with_move_recovery(f, |f| {
-            let generation = self.writers.generation(&project_data(Path::new(id)));
-            let (base, opened) = self.checked_base(id)?;
-            self.writers
-                .read(&base, &generation, opened, |db, dashboard| {
-                    let tx = db.transaction()?;
-                    database::registered_generation(&tx, id, minimum)?;
-                    let out = f.take().unwrap()(&tx, dashboard)?;
-                    tx.commit()?;
-                    Ok(out)
-                })
-        })
-        .map_err(|error| {
-            crate::error::OriError::project_storage(error, id, crate::error::Access::Read)
-        })
+        let result = self
+            .with_move_recovery(f, |f| {
+                let generation = self.writers.generation(&project_data(Path::new(id)));
+                let (base, opened) = self.checked_base(id)?;
+                self.writers
+                    .read(&base, &generation, opened, |db, dashboard| {
+                        let tx = db.transaction()?;
+                        database::registered_generation(&tx, id, minimum)?;
+                        let out = f.take().unwrap()(&tx, dashboard)?;
+                        tx.commit()?;
+                        Ok(out)
+                    })
+            })
+            .map_err(|error| {
+                crate::error::OriError::project_storage(
+                    error,
+                    id,
+                    crate::storage_error::Access::Read,
+                )
+            })?;
+        #[cfg(test)]
+        {
+            let action = self.after_read.lock().unwrap().take();
+            if let Some(action) = action {
+                action(self, id)?;
+            }
+        }
+        Ok(result)
     }
     pub(super) fn stage_native<T>(
         &self,
         id: &str,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
-        let minimum = self.known(id)?;
-        self.stage_unmapped(id, minimum, f).map_err(|error| {
-            crate::error::OriError::project_storage(error, id, crate::error::Access::Write)
-        })
-    }
-    fn stage_unmapped<T>(
-        &self,
-        id: &str,
-        minimum: i64,
-        f: impl FnOnce(&Connection) -> Result<T>,
-    ) -> Result<T> {
-        let generation = self.writers.generation(&project_data(Path::new(id)));
-        let base = self.base(id)?;
-        self.with_move_recovery(f, |f| {
-            let writer = self.writers.writer(&base, &generation)?;
-            let mut db = writer
-                .lock()
-                .map_err(|_| anyhow::anyhow!("project connection poisoned"))?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let before = database::registered_generation(&tx, id, minimum)?;
-            let out = f.take().unwrap()(&tx)?;
-            let after = database::project_generation(&tx)?;
-            tx.commit()?;
-            if after != before {
-                self.notify(id, after);
-            }
-            Ok(out)
-        })
+        self.project_write(id, ProjectWrite::Stage, f)
     }
     pub(super) fn write_native<T>(
         &self,
         id: &str,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
-        let minimum = self.known(id)?;
-        self.write_unmapped(id, minimum, f).map_err(|error| {
-            crate::error::OriError::project_storage(error, id, crate::error::Access::Write)
-        })
+        self.project_write(id, ProjectWrite::Publish, f)
     }
-    fn write_unmapped<T>(
+
+    fn project_write<T>(
         &self,
         id: &str,
-        minimum: i64,
+        mode: ProjectWrite,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        let minimum = self.known(id)?;
         let generation = self.writers.generation(&project_data(Path::new(id)));
-        let base = self.base(id)?;
-        self.with_move_recovery(f, |f| {
-            let writer = self.writers.writer(&base, &generation)?;
-            let mut db = writer
-                .lock()
-                .map_err(|_| anyhow::anyhow!("project connection poisoned"))?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            database::registered_generation(&tx, id, minimum)?;
-            let before = tx.total_changes();
-            let out = f.take().unwrap()(&tx)?;
-            if tx.total_changes() == before {
+        let access = || {
+            let base = self.base(id)?;
+            self.with_move_recovery(f, |f| {
+                let writer = self.writers.writer(&base, &generation)?;
+                let mut db = writer
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("project connection poisoned"))?;
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let before = database::registered_generation(&tx, id, minimum)?;
+                let changes = tx.total_changes();
+                let out = f.take().unwrap()(&tx)?;
+                let after = match mode {
+                    ProjectWrite::Stage => database::project_generation(&tx)?,
+                    ProjectWrite::Publish if tx.total_changes() == changes => before,
+                    ProjectWrite::Publish => {
+                        search::advance_generation(&tx)?;
+                        database::state(&tx, id)?.context("missing project generation")?
+                    }
+                };
                 tx.commit()?;
-                return Ok(out);
-            }
-            search::advance_generation(&tx)?;
-            let generation = database::state(&tx, id)?.context("missing project generation")?;
-            tx.commit()?;
-            self.notify(id, generation);
-            Ok(out)
+                if after != before {
+                    self.notify(id, after);
+                }
+                Ok(out)
+            })
+        };
+        access().map_err(|error| {
+            crate::error::OriError::project_storage(error, id, crate::storage_error::Access::Write)
         })
     }
 }

@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 
-from support.daemon import start_daemon as start
+from support.daemon import Daemon, start_daemon as start
+from support.registration import opened, wait_until
 from support.harness import Mcp, invoke
 binary = str(Path(sys.argv[1]).resolve(strict=True))
 
@@ -22,7 +23,7 @@ def registration(home, project):
         return row
 
 
-def replaced_root(root, api):
+def replaced_root(root, api, pid):
     project = root / "locked"
     project.mkdir()
     moved = root / "moved"
@@ -34,12 +35,9 @@ def replaced_root(root, api):
             return fd
         original = hold()
         pending = pool.submit(api.call, "project_add", project, error="conflict")
-        try:
-            pending.result(timeout=0.35)
-        except TimeoutError:
-            pass
-        else:
-            raise AssertionError("registration did not wait for the project lock")
+        wait_until(lambda: opened(pid, project, original), "registration did not open the locked directory")
+        assert not pending.done(), "registration did not wait for the project lock"
+        assert os.path.samestat(project.stat(), os.fstat(original))
         project.rename(moved)
         project.mkdir()
         hold()
@@ -54,7 +52,7 @@ def check(root):
     home = root / "home"
     project = root / "project"
     project.mkdir()
-    subprocess.run(["git", "init", "--quiet"], cwd=project, check=True)
+    subprocess.run(["git", "init", "--quiet"], cwd=project, check=True, timeout=15)
     legacy = project / "agents"
     (legacy / "ledger").mkdir(parents=True)
     (legacy / "tasks.md").write_bytes(b"# Active tasks\n")
@@ -66,10 +64,11 @@ def check(root):
     database = base / "ledger.db"
     for restart in range(2):
         with ExitStack() as stack:
-            cli = start(stack, binary, home, os.environ)
+            server = Daemon(stack, binary, home, os.environ)
+            cli = server.cli
             api = Mcp(cli)
             if not restart:
-                replaced_root(root, api)
+                replaced_root(root, api, server.process.pid)
                 api.call("project_add", home, error="invalid_argument")
                 for entry in ("symlink", "directory", "contents", "hardlink"):
                     blocked = root / entry
@@ -99,8 +98,12 @@ def check(root):
                 api.call("project_add", project)
                 add.result()
             assert database.is_file() and ignore.read_bytes() == b"*\n"
-            assert not api.call("task_list", project)["items"]
-            assert not api.call("artifact_list", project)["items"]
+            reply = api.send("tools/call", {"name":"project_resolve","arguments":{"directory":str(base)}})
+            assert reply["structuredContent"] == {"root":str(project.resolve()), "registered":True}
+            tasks = api.call("task_list", project)
+            artifacts = api.call("artifact_list", project)
+            assert not tasks["items"]
+            assert not artifacts["items"]
             assert (legacy / "tasks.md").read_bytes() == b"# Active tasks\n"
             assert (legacy / "ledger/tasks.md").read_bytes() == b"\xff"
             assert (legacy / "proof").is_symlink()
@@ -125,7 +128,7 @@ def check(root):
             paths = [".ori/" + name for name in (".gitignore", "ledger.db", "ledger.meta",
                      "ledger.db-wal", "ledger.db-shm", "storage/abc/file", "storage/.staging/upload")]
             ignored = subprocess.check_output(["git", "check-ignore", "--no-index", *paths],
-                                              text=True, cwd=project).splitlines()
+                                              text=True, cwd=project, timeout=15).splitlines()
             assert ignored == paths, ignored
     for path in (base, database):
         saved = root / "saved"

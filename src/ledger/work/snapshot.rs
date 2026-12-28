@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::import::schema::*;
+use crate::ledger::snapshot_schema::*;
 use crate::vocabulary::{ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS};
 
 pub(in crate::ledger) fn lookup(db: &Connection, id: &str) -> Result<i64> {
@@ -91,6 +91,10 @@ pub(in crate::ledger) fn entry(db: &Connection, e: &Entry) -> Result<()> {
             "invalid finding kind"
         );
         data["finding"] = json!(f);
+        data["finding"]
+            .as_object_mut()
+            .context("expected finding")?
+            .remove("affected");
     } else {
         ensure!(
             !matches!(e.kind.as_str(), "defect" | "backlog_item"),
@@ -100,7 +104,7 @@ pub(in crate::ledger) fn entry(db: &Connection, e: &Entry) -> Result<()> {
     let public_id = tasks::next_id(db, &e.kind)?;
     let id = insert_generated_node(db, parent, &e.kind, &public_id, &data)?;
     if let Some(values) = &e.tags {
-        tags::replace(db, id, &tags::normalize(values, true)?)?;
+        tags::replace(db, id, &crate::vocabulary::normalize(values, true)?)?;
     }
     db.execute(
         "UPDATE snapshot_rows SET owner=? WHERE local=?",
@@ -209,17 +213,16 @@ fn details(db: &Connection, e: &Entry) -> Result<()> {
     let parent = e
         .parent
         .as_deref()
-        .map(|p| tasks::identifier(db, lookup(db, p).context("entry.parent")?))
+        .map(|p| owners::identifier(db, lookup(db, p).context("entry.parent")?))
         .transpose()?;
     let mut proof = None;
     if let Some(f) = &e.finding {
         if let Some(target) = &f.affected {
-            let public = json!(tasks::identifier(
+            let public = json!(owners::identifier(
                 db,
                 lookup(db, target).context("finding.affected")?
             )?);
-            tasks::bind_affected(db, id, &public)?;
-            data["finding"]["affected"] = public;
+            owners::bind_affected(db, id, &public)?;
         }
         if let Some(key) = &f.artifact {
             let p = pin(db, key).context("finding.artifact")?;
@@ -315,7 +318,7 @@ pub(in crate::ledger) fn apply(db: &Connection, record: Record) -> Result<()> {
         } => {
             let id = lookup(db, &owner).context("flow.owner")?;
             ensure!(
-                crate::operations::FLOW_STATES.contains(&state.as_str())
+                crate::vocabulary::FLOW_STATES.contains(&state.as_str())
                     && (state == "waiting") == wait.is_some()
                     && (state == "closed") == outcome.is_some(),
                 "inconsistent flow state"
@@ -327,7 +330,7 @@ pub(in crate::ledger) fn apply(db: &Connection, record: Record) -> Result<()> {
                 "invalid wait or outcome"
             );
             let rev = revision(db)?;
-            let data = json!({"checkpoint":checkpoint,"next":next,"wait":wait,"outcome":outcome,"revision":rev,"state":state});
+            let data = json!({"checkpoint":checkpoint,"next":next,"wait":wait,"outcome":outcome});
             ensure!(db.execute(
                 "INSERT INTO work_flows(owner,current,state,rev,data) VALUES(?,1,?,?,?) ON CONFLICT DO NOTHING",
                 params![id, state, rev, data.to_string()],

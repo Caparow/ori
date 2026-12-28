@@ -1,7 +1,6 @@
 """Check the project reader, native headers and repeat registration on disposable projects."""
 import argparse
 from contextlib import closing, ExitStack
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -9,7 +8,6 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-from time import monotonic, perf_counter_ns, sleep
 
 from support.daemon import start_daemon
 PROJECT_ID = 0x4F525031

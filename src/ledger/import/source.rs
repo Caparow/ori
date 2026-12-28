@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::{ErrorCode, OriError};
 use artifacts::{files, import::ImportFiles};
 use rustix::fs::{self as at, AtFlags, Dir, FileType, Mode, OFlags, Stat};
 use sha2::{Digest, Sha256};
@@ -95,7 +96,7 @@ impl Source {
                 "snapshot overlaps project data or registry"
             );
         }
-        let root = files::physical_directory(&path)?;
+        let root = crate::filesystem::physical_directory(&path)?;
         let mut items = BTreeMap::new();
         inventory(&root, "", &mut items)?;
         Ok(Self { path, root, items })
@@ -103,13 +104,13 @@ impl Source {
 
     pub(super) fn verify(&self) -> Result<()> {
         let mut items = BTreeMap::new();
-        let now = files::physical_directory(&self.path)?;
+        let now = crate::filesystem::physical_directory(&self.path)?;
         let stat = now.metadata()?;
         let orig = self.root.metadata()?;
         inventory(&now, "", &mut items)?;
         ensure!(
             (stat.dev(), stat.ino()) == (orig.dev(), orig.ino()) && items == self.items,
-            "conflict: snapshot changed during import"
+            OriError::new(ErrorCode::Conflict, "snapshot changed during import")
         );
         Ok(())
     }
@@ -131,7 +132,7 @@ impl Source {
                 )?);
                 ensure!(
                     Stamp::from(at::fstat(&file)?) == *expected,
-                    "input changed: {path}"
+                    OriError::new(ErrorCode::Conflict, format!("input changed: {path}"))
                 );
                 return Ok(file);
             }

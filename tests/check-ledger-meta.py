@@ -3,18 +3,18 @@ from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
 
-from support.daemon import start_daemon as start
+from support.backup import backup
+from support.daemon import Daemon, start_daemon as start
 from support.harness import Mcp, invoke
-from support.registration import pause_rename, wait_until
+from support.registration import launch, pause_rename, wait_until
 binary = str(Path(sys.argv[1]).resolve(strict=True))
-version = subprocess.check_output([binary, "--version"], text=True).strip().split()[-1]
+version = subprocess.check_output([binary, "--version"], text=True, timeout=15).strip().split()[-1]
 expected = dict(meta_version=1, ori_version=version, application_id=0x4F525031,
                 database_format=2, project_key="ORI")
 
@@ -67,9 +67,7 @@ def registration(cli, root):
     moved = root / "relocated"
     base = moved / ".ori"
     base.mkdir(parents=True)
-    with closing(sqlite3.connect(project / ".ori/ledger.db")) as src, \
-         closing(sqlite3.connect(base / "ledger.db")) as dst:
-        src.backup(dst)
+    backup(project / ".ori/ledger.db", base / "ledger.db")
     invoke(cli, moved, "project", "add")
     verify(moved)
     assert Mcp(cli).call("task_show", moved, task=task)["id"] == task
@@ -133,7 +131,8 @@ def conflicts(cli, root):
         elif occupant in changes:
             meta.write_text(json.dumps(dict(expected, **changes[occupant])))
         else:
-            meta.write_text("{" if occupant == "malformed" else "Owner's file")
+            assert occupant == "malformed", occupant
+            meta.write_text("{")
         before = meta.lstat()
         detail = refuse(cli, project, "project", "add", "--key", "ORI")
         assert "conflict" in detail and "ledger.meta" in detail, detail
@@ -171,8 +170,7 @@ def race(root, recognized):
     with ExitStack() as stack:
         cli = start(stack, binary, root / "registry", env)
         arm.touch()
-        result = subprocess.Popen(cli + ["project", "add", "--key", "ORI"], cwd=project,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        result = launch(stack, cli + ["project", "add", "--key", "ORI"], project)
         try:
             wait_until(entered.exists, "registration did not reach metadata publication")
             if recognized:
@@ -208,31 +206,27 @@ def killed(root, *, replace, after):
     name = "after-metadata" if after else ("ledger.meta" if sys.platform == "darwin" else "before-metadata")
     arm, entered, release, env = pause_rename(
         root, name, source=Path(__file__).with_name("support") / "pause-metadata.c")
-    with subprocess.Popen([binary, "--port", "0", "serve"], text=True, stderr=subprocess.PIPE,
-                          env=dict(env, ORI_HOME=str(root / "registry"))) as daemon:
+    with ExitStack() as stack:
+        server = Daemon(stack, binary, root / "registry", env)
+        cli = server.cli
+        arm.touch()
+        register = launch(stack, cli + ["project", "add", "--key", "ORI"], project)
         try:
-            port = re.search(r"127\.0\.0\.1:(\d+)/", daemon.stderr.readline())[1]
-            arm.touch()
-            with subprocess.Popen([binary, "--port", port, "project", "add", "--key", "ORI"], cwd=project,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as register:
-                try:
-                    wait_until(entered.exists, f"metadata replacement={replace} after={after}")
-                    stages = list(base.glob(".ori-ledger-meta-*"))
-                    assert len(stages) == 1, stages
-                    entries = list(stages[0].iterdir())
-                    if after:
-                        assert json.loads((base / "ledger.meta").read_bytes()) == expected
-                        if replace:
-                            assert len(entries) == 1 and json.loads(entries[0].read_bytes())["ori_version"] == "0.0.1"
-                    else:
-                        assert len(entries) == 1 and json.loads(entries[0].read_bytes()) == expected
-                finally:
-                    daemon.kill()
-                    daemon.wait()
-                    release.touch()
-                register.communicate(timeout=10)
+            wait_until(entered.exists, f"metadata replacement={replace} after={after}")
+            stages = list(base.glob(".ori-ledger-meta-*"))
+            assert len(stages) == 1, stages
+            entries = list(stages[0].iterdir())
+            if after:
+                assert json.loads((base / "ledger.meta").read_bytes()) == expected
+                if replace:
+                    assert len(entries) == 1 and json.loads(entries[0].read_bytes())["ori_version"] == "0.0.1"
+            else:
+                assert len(entries) == 1 and json.loads(entries[0].read_bytes()) == expected
         finally:
-            daemon.kill()
+            server.process.kill()
+            server.process.wait(timeout=10)
+            release.touch()
+        register.communicate(timeout=10)
     unrelated = base / ".tmp-owner"
     unrelated.write_text("owner file")
     with ExitStack() as stack:
