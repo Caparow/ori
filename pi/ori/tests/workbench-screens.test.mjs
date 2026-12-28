@@ -2,19 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chmod, lstat, mkdir, readdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
-import { join } from "node:path";
-import { Artifact, Author, Event, EventData_Archive, EventData_Pass, input, ArtifactService, FlowService, ProjectService } from "ori-api";
+import { basename, join } from "node:path";
+import { Artifact, Author, EventData_Archive, EventData_Pass, input, ArtifactService, FlowService, ProjectService } from "ori-api";
 import { createWorkbenchSession } from "../dist/ui/index.js";
 import { publishCopy } from "../dist/ui/edit.js";
-import { browse, eventSentence, inspect, initialRoute } from "../dist/ui/browse.js";
+import { eventSentence, initialRoute } from "../dist/ui/browse.js";
+import { inspect } from "../dist/ui/inspect.js";
 import { EVENT_VERBS } from "../dist/ui/vocabulary.js";
-import { add, back, beaconProject, end, enter, left, listing, owner, right, save, projectTab, registerProject, startFlow, saveReviewed, ui } from "./ui-support.mjs";
+import { surveyFlow, savePath, registerForm, openFiles, activeTask, add, addFile, listPane, moveLedger, timelineEvent, browse, back, beaconProject, counted, end, enter, left, listing, owner, right, save, projectTab, registerProject, startFlow, saveReviewed, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
 async function brokenProject(fx) {
-  const lost = join(fx.dir, "lost");
-  await mkdir(lost);
-  await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("LOST", lost));
+  const lost = await registerProject(fx, join(fx.dir, "lost"), "LOST");
   await add(fx.client, lost, "Hidden question", { type: "decision", options: ["a", "b"] });
   await rename(lost, lost + "-moved");
   return lost;
@@ -64,9 +63,9 @@ test("the project list marks a project that could not be read", async t => {
   const fx = await fixture(t);
   const lost = await brokenProject(fx);
   const list = await browse(fx.client, { ...listing, view: "Projects" });
-  const words = Object.fromEntries(list.rows.filter(item => item.target.kind === "project").map(item => [item.project, item.chip.word]));
-  assert.equal(words[lost], "Unreadable");
-  assert.equal(words[fx.project], "");
+  const named = project => list.rows.find(item => item.project === project);
+  assert.equal(named(lost).chip.word, "Unreadable");
+  assert.deepEqual(named(fx.project).target.counts, { openTasks: 0n, openDecisions: 0n, blocked: 0n, flows: 0 });
   const view = ui(t, fx, { currentProject: () => undefined });
   await view.ready("lost could not be read");
   view.send("p");
@@ -86,8 +85,7 @@ test("the palette tells projects of the same folder name apart", async t => {
 });
 
 test("every All Projects total keeps the count of unavailable projects", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx } = await activeTask(t, "Pearl");
   await brokenProject(fx);
   for (const view of ["Needs you", "Decisions", "Tasks", "Flows"]) {
     const list = await browse(fx.client, { ...listing, view });
@@ -103,9 +101,9 @@ test("an unreadable project's tab offers no New task and N opens nothing", async
     view.send(key);
     await view.ready("lost could not be read");
     assert(!view.screen().includes("N new"), view.screen());
-    view.send("?");
+    view.send("a");
     assert(!view.screen().includes("New task"), view.screen());
-    view.send("?");
+    view.send("a");
     view.send("N");
     assert(view.screen().includes("lost could not be read"), view.screen());
     assert(!view.screen().includes("New task"), view.screen());
@@ -126,13 +124,13 @@ test("a long state keeps the project label in All Projects", async t => {
   const fx = await fixture(t);
   for (const [parent, key] of [["x", "XB"], ["y", "YB"]]) {
     const path = await beaconProject(fx, parent, key);
-    await startFlow(fx.client, path, "Survey run", "access-code");
+    await surveyFlow(fx.client, path);
   }
   const view = ui(t, fx, { currentProject: () => undefined });
   await view.ready("Survey run");
   view.send("5");
   await view.ready("await: access-code");
-  const rows = view.pane.render(96).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
+  const rows = view.pane.render(100).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
   assert.equal(rows.length, 2, view.screen());
   assert(rows.some(line => line.includes("x/beacon")), view.screen());
   assert(rows.some(line => line.includes("y/beacon")), view.screen());
@@ -183,25 +181,29 @@ function corrupting(client, damage) {
   return new Proxy(client, { get: (target, prop) => prop === "artifacts" ? artifacts : target[prop] });
 }
 
-async function failedCopy(t, damage) {
+async function failedCopy(t, damage, reason) {
   const fx = await fixture(t);
   const out = join(fx.dir, "out");
   await mkdir(out);
   await writeFile(join(out, "blob.bin"), "old");
   await uploadBlob(fx, randomBytes(BLOB_BYTES), "blob.bin");
-  const view = ui(t, fx, { workingDirectory: () => out, client: signal => corrupting(fx.daemon.client(signal), damage) });
+  const reads = [];
+  const view = ui(t, fx, { workingDirectory: () => out, client: signal => corrupting(fx.daemon.client(signal), (part, read) => {
+    reads.push(read);
+    return damage(part, read);
+  }) });
   await view.ready("Nothing needs you right now");
-  view.send("6");
-  await view.ready("blob.bin");
+  await openFiles(view, "blob.bin");
   view.send(enter);
   await view.ready("Location");
-  view.send("s");
-  await view.ready("Save to local path");
+  await savePath(view);
   view.send(save);
   await view.ready("Replaces the existing file");
   view.send(save);
   await until(() => !view.screen().includes("Replaces the existing file"), "copy submitted");
   await until(() => !view.screen().includes("Saving…"), "copy finished");
+  assert.deepEqual(reads.slice(0, 2), [1, 2]);
+  assert(view.screen().includes(reason), view.screen());
   return out;
 }
 
@@ -209,7 +211,7 @@ test("a saved copy keeps the existing file when a later chunk fails", async t =>
   const out = await failedCopy(t, (part, read) => {
     if (read === 2) throw new Error("connection lost");
     return part;
-  });
+  }, "connection lost");
   assert.equal(await readFile(join(out, "blob.bin"), "utf8"), "old");
   assert.deepEqual(await readdir(out), ["blob.bin"]);
 });
@@ -220,7 +222,7 @@ test("a saved copy keeps the existing file on a checksum mismatch", async t => {
     const bytes = Buffer.from(part.bytesBase64, "base64");
     bytes[0] ^= 0xff;
     return { ...part, bytesBase64: bytes.toString("base64") };
-  });
+  }, "Saved copy does not match the stored checksum");
   assert.equal(await readFile(join(out, "blob.bin"), "utf8"), "old");
   assert.deepEqual(await readdir(out), ["blob.bin"]);
 });
@@ -235,13 +237,7 @@ async function registerThroughAlias(t) {
   await symlink(real, alias);
   let closed = false;
   const view = ui(t, fx, { currentProject: () => undefined, workingDirectory: () => alias, done() { closed = true; } });
-  await view.ready("Nothing needs you right now");
-  view.send("p");
-  await view.ready("↵ open");
-  view.send(end);
-  await view.ready("Register project…");
-  view.send(enter);
-  await view.ready("Path");
+  await registerForm(view);
   await saveReviewed(view);
   await until(() => /\[(real|alias)\]/.test(view.screen()), "tab opened");
   return { fx, view, alias, closed: () => closed };
@@ -263,10 +259,7 @@ test("Backspace after Register returns instead of closing", async t => {
 });
 
 function eventOf(type, extra) {
-  const plain = Object.fromEntries(["id", "eventId", "project", "taskId", "taskTitle", "taskType", "author", "revision", "recordedAt", "recordedDate",
-    "description", "reason", "status", "previousStatus", "previousDisposition", "newStatus", "artifact", "originalOwner", "evidence", "workingRevision", "truncated",
-    "cursor", "continuations", "title", "next", "payload"].map(key => [key, undefined]));
-  return Event.fromPlain({ ...plain, type, taskId: "BCN-T-9", author: owner, ...extra });
+  return timelineEvent(type, { taskId: "BCN-T-9", ...extra });
 }
 
 test("an event without a target of its own reads as actor, verb and task", () => {
@@ -341,7 +334,7 @@ test("open decisions support editing tags without entering an answer", async t =
   const fx = await fixture(t);
   const task = await add(fx.client, fx.project, "Proceed?", { type: "decision", tags: ["api"] });
   const view = ui(t, fx);
-  await view.ready("w answer");
+  await view.ready("w write answer");
   view.send("e", ...Array(4).fill("\t"));
   assert.match(view.screen(), /Edit task.*Tags/);
   view.send(...", #UX", save);
@@ -349,12 +342,11 @@ test("open decisions support editing tags without entering an answer", async t =
   view.send(save);
   await view.ready("Saved " + task.id);
   await view.ready("#api #ux");
-  assert(view.screen().includes("w answer"));
+  assert(view.screen().includes("w write answer"));
 });
 
 test("the search sheet shows the closed state when the Closed status is chosen", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx } = await activeTask(t, "Pearl");
   const view = ui(t, fx);
   await view.ready("Pearl");
   view.send("/");
@@ -369,8 +361,7 @@ test("the search sheet shows the closed state when the Closed status is chosen",
 });
 
 test("a search without a match names the filters that widen it", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx } = await activeTask(t, "Pearl");
   const view = ui(t, fx);
   await view.ready("Pearl");
   view.send("/");
@@ -395,20 +386,33 @@ test("the task detail's decision line uses the status word", async t => {
 });
 
 test("offline hides write entries and Ctrl+S explains itself and stores nothing", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
-  const view = ui(t, fx);
-  await view.ready("Pearl");
-  view.send("N");
-  await view.ready("New task");
-  view.send(..."Offline note");
-  view.pane.setOnline(false);
-  view.send(save);
-  const screen = view.screen();
-  assert(screen.includes("Offline · cannot save"), screen);
-  assert.equal((await browse(fx.client, { ...initialRoute(fx.project), view: "Timeline" })).rows.some(row => row.title.includes("Offline note")), false);
+  const { fx } = await activeTask(t, "Pearl");
+  const tasks = async () => (await browse(fx.client, { ...listing, project: fx.project })).rows.map(row => [row.id, row.title]);
+  const before = await tasks();
+  assert.equal(before.length, 1);
+  for (const confirm of [false, true]) {
+    const creates = counted(fx, "/taskAdd");
+    const view = ui(t, fx, creates);
+    await view.ready("Pearl");
+    view.send("N");
+    await view.ready("New task");
+    view.send(..."Offline note");
+    if (confirm) {
+      view.send(save);
+      await view.ready("Ctrl+S confirm");
+    }
+    view.pane.setOnline(false);
+    view.send(save);
+    const screen = view.screen();
+    assert(screen.includes("Offline · cannot save"), screen);
+    assert.deepEqual(await tasks(), before);
+    assert.equal(creates.bodies.length, 0);
+    assert.equal((await browse(fx.client, { ...initialRoute(fx.project), view: "Timeline" })).rows.some(row => row.title.includes("Offline note")), false);
+  }
   const other = ui(t, fx, { online: false });
+  await other.ready(": commands");
   other.send(":");
+  await other.ready("Enter run");
   await other.ready("Timeline");
   const palette = other.screen();
   assert(!palette.includes("Register project"), palette);
@@ -423,16 +427,15 @@ test("the staged-choice footer offers w", async t => {
   view.send(enter);
   await view.ready("north");
   view.send("1");
-  await view.ready("⌃S review");
-  assert(view.screen().includes("w answer"), view.screen());
+  await view.ready("Ctrl+S review");
+  assert(view.screen().includes("w write answer"), view.screen());
   assert(!view.screen().includes("a draft"), view.screen());
   view.send("w");
   await view.ready("Write answer");
 });
 
 test("a partial search names the unreadable project", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx } = await activeTask(t, "Pearl");
   await brokenProject(fx);
   const view = ui(t, fx, { currentProject: () => undefined });
   await view.ready("Pearl");
@@ -444,17 +447,18 @@ test("a partial search names the unreadable project", async t => {
 });
 
 test("project files list task files with their owner", async t => {
-  const fx = await fixture(t);
-  const task = await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx, task } = await activeTask(t, "Pearl");
   const link = (name, taskId) => fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
     { project: fx.project, task: taskId, author: owner, name, location: "https://example.org/" + name }));
   await link("project-spec", undefined);
   await link("task-notes", task.id);
   const view = ui(t, fx);
   await view.ready("Pearl");
-  view.send("6");
-  await view.ready("project-spec");
+  await openFiles(view, "project-spec");
   const screen = view.screen();
+  const files = listPane(view, 106);
+  assert(files.some(line => line.includes("project-spec") && line.includes("Project")), screen);
+  assert(files.some(line => line.includes("task-notes") && line.includes(task.id)), screen);
   assert(screen.includes("task-notes"), screen);
   assert(screen.includes("Project"), screen);
   assert(screen.includes(task.id), screen);
@@ -475,13 +479,7 @@ test("the review heading does not repeat the path", async t => {
   const directory = join(fx.dir, "zzuniq");
   await mkdir(directory);
   const view = ui(t, fx, { currentProject: () => undefined, workingDirectory: () => directory });
-  await view.ready("Nothing needs you right now");
-  view.send("p");
-  await view.ready("↵ open");
-  view.send(end);
-  await view.ready("Register project…");
-  view.send(enter);
-  await view.ready("Path");
+  await registerForm(view);
   view.send(save);
   await view.ready("Review");
   const count = view.screen().split("zzuniq").length - 1;
@@ -490,26 +488,24 @@ test("the review heading does not repeat the path", async t => {
 
 test("long project labels keep the project key", async t => {
   const fx = await fixture(t);
-  for (const parent of ["alphabetical", "gammadelta"]) {
+  for (const parent of ["alphabetical-moorings", "gammadelta-moorings"]) {
     const path = await registerProject(fx, join(fx.dir, parent, "harbour"), parent.slice(0, 3).toUpperCase());
-    await startFlow(fx.client, path, "Survey run", "access-code");
+    await surveyFlow(fx.client, path);
   }
   const view = ui(t, fx, { currentProject: () => undefined });
   await view.ready("Survey run");
   view.send("5");
-  await view.ready("◐ await");
-  const rows = view.pane.render(96).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
+  await view.ready("await: access");
+  const rows = view.pane.render(100).map(line => line.split("│")[1] ?? "").filter(left => left.includes("await:"));
   assert.equal(rows.length, 2, view.screen());
-  assert(rows.some(left => left.includes("  alp…/harbour  ")), rows.join("\n"));
-  assert(rows.some(left => left.includes("  gam…/harbour  ")), rows.join("\n"));
+  assert(rows.some(left => / {2}alph\S*…\/harbour /.test(left)), rows.join("\n"));
+  assert(rows.some(left => / {2}gamm\S*…\/harbour /.test(left)), rows.join("\n"));
 });
 
 async function ledgerMoved(fx) {
-  const lost = join(fx.dir, "ledgerless");
-  await mkdir(lost);
-  await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("LEDG", lost));
+  const lost = await registerProject(fx, join(fx.dir, "ledgerless"), "LEDG");
   await add(fx.client, lost, "Hidden", { status: "in-progress" });
-  await rename(join(lost, ".ori"), join(lost, ".ori-away"));
+  await moveLedger(lost);
   return lost;
 }
 
@@ -543,21 +539,17 @@ test("a moved ledger folder reads as unreadable in All Projects", async t => {
 });
 
 test("single-project file rows keep owner, kind, revision, age and size", async t => {
-  const fx = await fixture(t);
-  const task = await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx, task } = await activeTask(t, "Pearl");
   for (const [name, taskId] of [["project-spec.bin", undefined], ["task-notes.bin", task.id]]) {
-    await fx.client.artifacts.artifactAddJson(input(ArtifactService.methods.artifactadd.In, {
-      project: fx.project, task: taskId, author: owner, name, filename: name, bytesBase64: Buffer.from("twelve bytes").toString("base64"),
-    }));
+    await addFile(fx.client, fx.project, name, taskId, "twelve bytes");
   }
   const view = ui(t, fx);
   await view.ready("Pearl");
-  view.send("6");
-  await view.ready("task-notes.bin");
+  await openFiles(view, "task-notes.bin");
   for (const width of [130, 80]) {
     const lines = view.pane.render(width).map(line => line.replace(/^│ ?/, ""));
-    for (const owner of ["Project", task.id]) {
-      const row = lines.find(line => line.includes("stored") && line.includes(owner));
+    for (const [name, owner] of [["project-spec.bin", "Project"], ["task-notes.bin", task.id]]) {
+      const row = lines.find(line => line.includes(name) && line.includes("stored") && line.includes(owner));
       assert(row, owner + " " + width + "\n" + lines.join("\n"));
       assert(/r\d+/.test(row) && /(ago|now)/.test(row) && /\d+ B/.test(row), width + " " + row);
       assert.equal(row.split(task.id).length - 1, owner === task.id ? 1 : 0, width + " " + row);
@@ -573,12 +565,10 @@ async function saveSmall(t, fx, out, name, mutate) {
   await mutate();
   const view = ui(t, fx, { workingDirectory: () => out });
   await view.ready("Nothing needs you right now");
-  view.send("6");
-  await view.ready(name);
+  await openFiles(view, name);
   view.send(enter);
   await view.ready("Location");
-  view.send("s");
-  await view.ready("Save to local path");
+  await savePath(view);
   view.send(save);
   await view.ready("Review");
   return view;
@@ -586,13 +576,17 @@ async function saveSmall(t, fx, out, name, mutate) {
 
 test("a local copy error shows its text and keeps writes enabled", async t => {
   const fx = await fixture(t);
-  const out = join(fx.dir, "readonly");
-  const view = await saveSmall(t, fx, out, "blob.bin", () => chmod(out, 0o555));
-  t.after(() => chmod(out, 0o755).catch(error => assert.equal(error.code, "ENOENT")));
+  const out = join(fx.dir, "out");
+  const view = await saveSmall(t, fx, out, "blob.bin", () => rename(out, out + "-away"));
   view.send(save);
-  await until(() => /EACCES|permission denied/i.test(view.screen()), "local error shown");
+  await view.ready("ENOENT");
+  await assert.rejects(stat(join(out, "blob.bin")), { code: "ENOENT" });
   assert(!view.screen().includes("Delivery uncertain"), view.screen());
   assert.equal(view.session.uncertain, undefined);
+  await mkdir(out);
+  await saveReviewed(view);
+  await view.ready("Saved");
+  assert.equal(await readFile(join(out, "blob.bin"), "utf8"), "fresh bytes");
 });
 
 test("a copy falls back to exclusive create when links are unsupported", async t => {
@@ -634,7 +628,7 @@ test("a shortened wait state keeps the key whole", async t => {
   await view.ready("Survey run");
   view.send("5");
   await view.ready("◐ Waiting");
-  const left = view.pane.render(96).map(line => line.split("│")[1] ?? "").filter(text => text.includes("T-1"));
+  const left = view.pane.render(100).map(line => line.split("│")[1] ?? "").filter(text => text.includes("T-1"));
   assert(left.some(text => text.includes("await: access-code")), left.join("\n"));
   assert(left.some(text => text.includes("await: access-card")), left.join("\n"));
 });
@@ -649,6 +643,9 @@ test("the page after Register lists project labels, not full paths", async t => 
   const { fx, view } = await registerThroughAlias(t);
   await view.ready("Register project…");
   const left = view.screen().split("\n").map(line => line.split("│")[1] ?? "").join("\n");
-  assert(!/\/(private|var)\//.test(left), view.screen());
-  assert(left.includes("real"), view.screen());
+  const path = (await registeredPaths(fx)).find(value => value !== fx.project);
+  const row = left.split("\n").find(line => line.includes("[REAL]"));
+  assert(row, view.screen());
+  assert.equal(row.trim().split(/\s+/)[2], basename(path), row);
+  assert(!row.includes(path), row);
 });

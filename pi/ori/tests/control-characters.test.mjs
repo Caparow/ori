@@ -52,9 +52,9 @@ async function world(t) {
 }
 
 const CASES = [
-  ["Needs you list", [], "· " + FOLDED],
+  ["Needs you list", [], "await: " + FOLDED],
   ["Decisions reader", ["2", enter], "second"],
-  ["Decision options", ["2", enter, "1"], "1  " + FOLDED],
+  ["Decision options", ["2", enter, "1"], "[1]         " + FOLDED],
   ["Tasks list", ["4"], "Assigned"],
   ["Task reader", [async view => {
     view.send("4");
@@ -63,14 +63,21 @@ const CASES = [
     view.send(enter);
   }], "Assignee  " + FOLDED],
   ["Timeline list", ["3"], "By agent"],
-  ["Timeline reader title", ["3", enter], FOLDED + " created ORI-T-5  ·  By agent"],
+  ["Timeline reader title", ["3", enter], FOLDED + " created ORI-T-5"],
   ["Timeline reader", ["3", enter], "By          " + FOLDED],
   ["Flows list", ["5"], FOLDED],
-  ["Flow reader", ["5", enter], "Need " + FOLDED],
+  ["Flow reader", ["5", async view => {
+    await view.ready("Flowing");
+    view.send(enter);
+  }], "Need " + FOLDED],
   ["Files list", ["6"], "Report"],
-  ["Files reader", ["6", enter], "Location"],
+  ["Files reader", ["6", async view => {
+    await view.ready("Report");
+    view.send(enter);
+  }], "Location"],
   ["Palette", [":"], "Assigned"],
-  ["Actions menu", ["4", enter, "?"], "Open"],
+  ["Keys", ["4", enter, "?"], "Open"],
+  ["Actions menu", ["4", enter, "a"], "Actions  ·"],
 ];
 
 test("ledger text with control characters renders as plain text in every view", async t => {
@@ -92,12 +99,21 @@ test("ledger text with control characters renders as plain text in every view", 
 test("a load failure message with control characters renders as plain text in the list and the notice", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Anything", { status: "in-progress" });
+  let unavailable = true;
   const daemon = new Daemon(fx.port, async (url, init) => {
-    if (url.endsWith("/taskList")) throw new Error("refused " + POISON);
+    if (url.endsWith("/taskList") && unavailable) throw new Error("refused " + POISON);
     return fetch(url, init);
   });
   const view = ui(t, fx, { client: signal => daemon.client(signal) });
   await view.ready("could not be loaded");
   await view.ready("refused");
   assertPlain(view, "load failure");
+  unavailable = false;
+  view.send("r");
+  await view.ready("Anything");
+  unavailable = true;
+  view.send("r");
+  await view.ready("refused");
+  assert(view.screen().includes("Anything"), view.screen());
+  assertPlain(view, "refresh failure");
 });

@@ -1,5 +1,6 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
-import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import type { TaskLink, Wait } from "ori-api";
 
 // Copied from src/vocabulary.rs (served as /admin/vocabulary.js); tests/vocabulary.test.mjs compares both.
 export const STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -46,23 +47,19 @@ export const LINK_TYPES: readonly LinkType[] = [
   { label: RELATION_LABELS.relate, relation: "relate", incoming: false },
 ];
 
-export interface Edge {
-  source: string;
-  target: string;
-  relation: string;
-}
-
 // An edge reads from the viewpoint of one of its tasks (TUI link_relation and link_peer).
-export function linkLabel(edge: Edge, owner: string): string {
+export function linkLabel(edge: TaskLink, owner: string): string {
   const incoming = edge.target === owner && edge.relation !== "relate";
   const type = LINK_TYPES.find(item => item.relation === edge.relation && item.incoming === incoming);
   if (!type) throw new Error("Unknown link relation " + edge.relation);
   return type.label;
 }
 
-export function linkPeer(edge: Edge, owner: string): string {
+export function linkPeer(edge: TaskLink, owner: string): string {
   return edge.target === owner ? edge.source : edge.target;
 }
+
+export const linkIdentity = ({ source, target, relation }: TaskLink) => JSON.stringify([source, target, relation]);
 
 // Values of the server's task list view (fields.rs); labels as in the TUI and web workspace.
 export type TaskSegment = "current" | "all" | "archived";
@@ -92,8 +89,8 @@ export const FLOW_SEGMENTS: readonly { value: FlowSegment; label: string }[] = [
 // Flow states accepted by the filter sheet (TUI FILTER_OPTIONS).
 export const FLOW_FILTER_STATES: readonly string[] = ["waiting", "running", "paused", "closed"];
 
-// Timeline words, shaped as the daemon's /admin/vocabulary.js exports eventVerbs, decisionEventVerbs, ownerEventVerbs,
-// timelineGroups and createdGroups.
+// Timeline words, shaped as the daemon's /admin/vocabulary.js exports events, eventVerbs, decisionEventVerbs, ownerEventVerbs
+// and timelineGroups.
 export const EVENT_VERBS: Readonly<Record<string, string>> = {
   created: "created", updated: "edited", note: "added a note to", log: "logged progress on", status: "changed status of",
   task_answer: "answered", task_reopen: "reopened the decision", archive: "archived", branch_archive: "archived",
@@ -103,34 +100,33 @@ export const EVENT_VERBS: Readonly<Record<string, string>> = {
   flow_resume: "resumed the flow on", flow_close: "closed the flow on", flow_retired: "retired the flow on",
   flow_budget_adopt: "set a budget on", flow_pass_reserve: "started pass", flow_pass_finish: "finished pass",
 };
+export const EVENT_LABELS: Readonly<Record<string, string>> = {
+  created: "Task created", updated: "Task updated", note: "Note added", log: "Log entry", status: "Status changed", move: "Task moved",
+  link: "Tasks linked", unlink: "Tasks unlinked", import: "Imported", task_answer: "Decision answered", task_reopen: "Decision reopened",
+  flow_start: "Flow started", flow_pause: "Flow paused", flow_await: "Flow awaiting input", flow_resume: "Flow resumed", flow_close: "Flow closed",
+  flow_budget_adopt: "Round budget set", flow_pass_reserve: "Pass reserved", flow_pass_finish: "Pass finished",
+  artifact_add: "File added", artifact_link: "File linked", artifact_replace: "File replaced", artifact_remove: "File removed",
+  task_link: "Tasks linked", task_unlink: "Tasks unlinked", flow_retired: "Flow retired", branch_archive: "Branch archived",
+  branch_reopen: "Branch restored", archive: "Task archived", reopen: "Task restored",
+};
 export const DECISION_EVENT_VERBS: Readonly<Record<string, string>> = { created: "asked" };
 export const OWNER_EVENT_VERBS: Readonly<Record<string, string>> = { flow_await: "are waiting for a reply on" };
 
 export interface TimelineGroup {
   key: string;
   label: string;
-  events: readonly string[];
   default: boolean;
 }
 
 export const TIMELINE_GROUPS: readonly TimelineGroup[] = [
-  { key: "status", label: "Status", events: ["status"], default: true },
-  { key: "notes", label: "Notes", events: ["note"], default: true },
-  { key: "logs", label: "Logs", events: ["log"], default: false },
-  { key: "decisions", label: "Decisions", events: ["created", "task_answer", "task_reopen"], default: true },
-  { key: "files", label: "Files", events: ["artifact_add", "artifact_replace", "artifact_link", "artifact_remove"], default: true },
-  { key: "flows", label: "Flows", events: ["flow_start", "flow_pause", "flow_await", "flow_resume", "flow_close", "flow_retired",
-    "flow_budget_adopt", "flow_pass_reserve", "flow_pass_finish"], default: true },
-  { key: "lifecycle", label: "Lifecycle", events: ["created", "updated", "archive", "reopen", "branch_archive", "branch_reopen", "move",
-    "task_link", "task_unlink", "import"], default: true },
+  { key: "status", label: "Status", default: true },
+  { key: "notes", label: "Notes", default: true },
+  { key: "logs", label: "Logs", default: false },
+  { key: "decisions", label: "Decisions", default: true },
+  { key: "files", label: "Files", default: true },
+  { key: "flows", label: "Flows", default: true },
+  { key: "lifecycle", label: "Lifecycle", default: true },
 ];
-export const CREATED_GROUPS: Readonly<Record<"decision" | "other", string>> = { decision: "decisions", other: "lifecycle" };
-
-// Key of the group a shown event belongs to; a creation belongs to Decisions or Lifecycle by the record's type.
-export function eventGroup(type: string, taskType: string | undefined): string | undefined {
-  if (type === "created") return CREATED_GROUPS[taskType === "decision" ? "decision" : "other"];
-  return TIMELINE_GROUPS.find(group => group.events.includes(type))?.key;
-}
 
 // Search modes and field groups (TUI app/search.rs).
 export const SEARCH_MODES: readonly { value: string; label: string }[] = [
@@ -175,14 +171,6 @@ export const cycle = (index: number, step: number, count: number) => (index + st
 
 export const clampIndex = (value: number, count: number) => Math.max(0, Math.min(value, count - 1));
 
-export function nextSegment<T extends string>(segments: readonly { value: T; label: string }[], value: T) {
-  return segments[cycle(segments.findIndex(item => item.value === value), 1, segments.length)];
-}
-
-export function previousSegment<T extends string>(segments: readonly { value: T; label: string }[], value: T) {
-  return segments[cycle(segments.findIndex(item => item.value === value), -1, segments.length)];
-}
-
 export const yesNoLabel = (value: boolean) => value ? "Yes" : "No";
 
 export function capitalised(value: string): string {
@@ -196,7 +184,7 @@ export const STATUS_GLYPHS: Readonly<Record<string, string>> = {
 export type Role = Extract<ThemeColor, "muted" | "text" | "accent" | "success" | "warning" | "error">;
 export type Motion = "spin" | "glow";
 export const STATUS_ROLES: Readonly<Record<string, Role>> = {
-  planned: "muted", "in-progress": "text", blocked: "error", paused: "warning", closed: "success", open: "accent", answered: "success", rejected: "error",
+  planned: "muted", "in-progress": "text", blocked: "error", paused: "warning", closed: "success", open: "accent", answered: "success", rejected: "muted",
 };
 const STATUS_MOTIONS: Readonly<Record<string, Motion>> = { blocked: "glow", paused: "glow" };
 export const DECISION_LABELS: Readonly<Record<string, string>> = { open: "Open", answered: "Answered" };
@@ -205,13 +193,10 @@ export const FLOW_STATE_LABELS: Readonly<Record<string, string>> = {
   running: "Running", waiting: "Waiting", paused: "Paused", closed: "Closed", absent: "No flow",
 };
 export const FLOW_GLYPHS: Readonly<Record<string, string>> = { absent: "◌", running: "●", waiting: "◐", paused: "◇", closed: "✓" };
-export const FLOW_ROLES: Readonly<Record<string, Role>> = { absent: "muted", running: "success", waiting: "accent", paused: "warning", closed: "success" };
+export const FLOW_ROLES: Readonly<Record<string, Role>> = { absent: "muted", running: "success", waiting: "accent", paused: "warning", closed: "text" };
 export const FLOW_MOTIONS: Readonly<Record<string, Motion>> = { running: "spin", waiting: "glow", paused: "glow" };
 // Running shows its still glyph, or these frames in turn while animated.
 export const SPIN_FRAMES: readonly string[] = ["◐", "◓", "◑", "◒"];
-
-// The key that reads a page again, which is also how an unreadable project is retried.
-export const RETRY_KEY = "r";
 
 // A task row carries one mark for its flow: the glyph of the state, or a dotted circle for no flow (book W6).
 export const NO_FLOW = "absent";
@@ -243,15 +228,16 @@ function statusWord(key: string): string {
 }
 
 export const ARCHIVED_STATUS = "archived";
-const CHIP_DETAIL_GAP = "  ";
+export const CHIP_DETAIL_GAP = "  ";
 
-// A state shown in a row: an optional coloured glyph, the state word and the text after it. `short` replaces the chip when it does not fit.
+// A state shown in a row: an optional coloured glyph, the state word and the text after it.
 // A task status reads as its word alone (`wordOnly`); its glyph shows in brackets when there is no room for the word.
 export interface Chip {
   glyph?: string;
   word: string;
   detail?: string;
-  short?: Chip;
+  // The rounds of a flow, last.
+  rounds?: string;
   role: Role;
   motion?: Motion;
   wordOnly?: boolean;
@@ -265,7 +251,7 @@ export function chipWord(chip: Chip): string {
 }
 
 export function chipText(chip: Chip): string {
-  return chip.detail ? chipWord(chip) + CHIP_DETAIL_GAP + chip.detail : chipWord(chip);
+  return [chipWord(chip), chip.detail, chip.rounds].filter((part, i) => !i || part).join(CHIP_DETAIL_GAP);
 }
 
 export function bracketed(glyph: string): string {
@@ -307,8 +293,12 @@ export function oneLine(text: string) {
   return plain(text).replaceAll("\n", " ");
 }
 
-export function waitLabel(key: string | undefined): string {
-  return "await: " + oneLine(key ?? "");
+export function waitLabel(key: string): string {
+  return "await: " + oneLine(key);
+}
+
+export function waitDetail({ key, reason }: Wait, separator: string): string {
+  return [key && waitLabel(key), reason].filter(Boolean).join(separator);
 }
 
 export function actorLabel(author: { kind: string; agent?: string } | undefined): string {
@@ -345,15 +335,10 @@ const NO_SIZE = "—";
 export function sizeLabel(bytes: bigint | undefined): string {
   if (bytes === undefined) return NO_SIZE;
   const value = Number(bytes);
-  const units = ["B", "KB", "MB"];
-  let scaled = value;
-  let unit = 0;
-  while (scaled >= SIZE_STEP && unit < units.length - 1) {
-    scaled /= SIZE_STEP;
-    unit++;
-  }
-  const text = unit === 0 ? String(scaled) : String(Math.round(scaled * SIZE_DECIMALS_SCALE) / SIZE_DECIMALS_SCALE);
-  return text + " " + units[unit];
+  if (value < SIZE_STEP) return value + " B";
+  const rounded = (unit: number) => Math.round(value * SIZE_DECIMALS_SCALE / unit) / SIZE_DECIMALS_SCALE;
+  const kb = rounded(SIZE_STEP);
+  return kb < SIZE_STEP ? kb + " KB" : rounded(SIZE_STEP * SIZE_STEP) + " MB";
 }
 
 export const revisionLabel = (revision: bigint | number): string => "r" + revision;
@@ -365,8 +350,10 @@ export function hashLabel(sha256: string, full: boolean): string {
 }
 
 export function budgetList(used: bigint, cap: bigint | undefined): string {
-  return cap === undefined ? used + " rounds" : used + "/" + cap + " rounds";
+  return used + (cap === undefined ? "" : "/" + cap) + "r";
 }
+
+export const counted = (count: bigint | number, singular: string): string => count + " " + singular + (Number(count) === 1 ? "" : "s");
 
 export function budgetDetail(used: bigint, cap: bigint | undefined, open: bigint): string {
   const finished = used - open;
@@ -387,29 +374,33 @@ export function dayHeading(instant: string, now: Date): string {
   return parts.weekday + " " + parts.day + " " + parts.month;
 }
 
-const FILE_EVENT_LABELS: Readonly<Record<string, string>> = {
-  artifact_add: "File added", artifact_replace: "File replaced", artifact_link: "File linked", artifact_remove: "File removed",
-};
-
-export function fileEventLabel(type: string): string {
-  const label = FILE_EVENT_LABELS[type];
-  if (!label) throw new Error("Not a file event: " + type);
-  return label;
-}
-
 // Shortest path suffix that no other path in the set shares (S4).
 export function shortestSuffixes(paths: readonly string[]): Map<string, string> {
-  const unique = [...new Set(paths)];
-  const parts = new Map(unique.map(path => [path, path.split("/").filter(Boolean)]));
-  const suffix = (path: string, depth: number) => parts.get(path)!.slice(-depth).join("/");
+  const pending = new Map([...new Set(paths)].map(path => [path, path.split("/").filter(Boolean)]));
   const labels = new Map<string, string>();
-  for (const path of unique) {
-    const total = parts.get(path)!.length;
-    let depth = 1;
-    while (depth < total && unique.some(other => other !== path && suffix(other, depth) === suffix(path, depth))) depth++;
-    labels.set(path, suffix(path, depth));
+  for (let depth = 1; pending.size; depth++) {
+    const counts = new Map<string, number>();
+    for (const [path, parts] of pending) {
+      if (depth > parts.length) {
+        labels.set(path, path);
+        pending.delete(path);
+        continue;
+      }
+      const suffix = parts.slice(-depth).join("/");
+      labels.set(path, suffix);
+      counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+    }
+    for (const path of pending.keys()) if (counts.get(labels.get(path)!) === 1) pending.delete(path);
   }
   return labels;
+}
+
+const DUE_DATE_PARTS: Intl.DateTimeFormatOptions = { weekday: "short", day: "numeric", month: "short" };
+
+// The local day a budget ends, `Thu 7 Jan`.
+export function dueDateLabel(instant: string): string {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", DUE_DATE_PARTS).formatToParts(new Date(instant)).map(part => [part.type, part.value]));
+  return parts.weekday + " " + parts.day + " " + parts.month;
 }
 
 export const timeZoneName = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -419,14 +410,4 @@ export function dateTimeLabel(instant: string): string {
   return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate()) + " " + clockLabel(instant);
 }
 
-const AUTHOR_GAP = "  ";
-const MIN_SOURCE_WIDTH = 2;
-const ELLIPSIS = "…";
-
-// Author stays whole; the hash or address after it ends in an ellipsis when it does not fit (S16).
-export function fileSourceLine(author: string, source: string, width: number): string {
-  const room = width - visibleWidth(author) - AUTHOR_GAP.length;
-  if (room < MIN_SOURCE_WIDTH) return author;
-  return author + AUTHOR_GAP + (visibleWidth(source) <= room ? source : sliceByColumn(source, 0, room - ELLIPSIS.length, true) + ELLIPSIS);
-}
-
+export const FIELD_GAP = "  ";

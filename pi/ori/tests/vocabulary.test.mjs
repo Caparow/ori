@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import {
-  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, CLOSURE_LABELS, CREATED_GROUPS, DECISION_EVENT_VERBS, DECISION_LABELS, STATUS_GLYPHS, displayStatus, EVENT_VERBS, FLOW_STATE_LABELS, KIND_LABELS, LINK_TYPES,
-  OWNER_EVENT_VERBS, RELATION_LABELS, STATUS_LABELS, TIMELINE_GROUPS, FLOW_GLYPHS, NO_FLOW, SPIN_FRAMES, flowMark,
+  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, CLOSURE_LABELS, DECISION_EVENT_VERBS, DECISION_LABELS, STATUS_GLYPHS, displayStatus, EVENT_LABELS, EVENT_VERBS, FLOW_STATE_LABELS, KIND_LABELS, LINK_TYPES,
+  OWNER_EVENT_VERBS, RELATION_LABELS, STATUS_LABELS, TIMELINE_GROUPS, FINDING_SEVERITIES, FLOW_GLYPHS, NO_FLOW, SPIN_FRAMES, flowMark,
 } from "../dist/ui/vocabulary.js";
 import { fixture } from "../../tests/fixture.mjs";
 
@@ -20,16 +20,17 @@ test("Pi vocabulary equals the daemon's shared vocabulary in values", async t =>
   assert.deepEqual(RELATION_LABELS, shared.relations);
   assert.deepEqual(ARCHIVE_DISPOSITIONS, shared.archiveDispositions);
   assert.deepEqual(CLOSE_DISPOSITIONS, shared.closeDispositions);
-  assert.deepEqual([...new Set(TIMELINE_GROUPS.flatMap(group => group.events))].sort(), [...shared.timelineTypes].sort());
+  assert.deepEqual(FINDING_SEVERITIES, shared.findingSeverities);
+  assert.deepEqual(TIMELINE_GROUPS.map(group => group.key), shared.timelineGroups.map(group => group.key));
 });
 
 test("Pi timeline words and flow state labels equal the served ones", async t => {
   const shared = await servedVocabulary(t);
   assert.deepEqual(EVENT_VERBS, shared.eventVerbs);
+  assert.deepEqual(EVENT_LABELS, shared.events);
   assert.deepEqual(DECISION_EVENT_VERBS, shared.decisionEventVerbs);
   assert.deepEqual(OWNER_EVENT_VERBS, shared.ownerEventVerbs);
-  assert.deepEqual(CREATED_GROUPS, shared.createdGroups);
-  assert.deepEqual(TIMELINE_GROUPS, shared.timelineGroups);
+  assert.deepEqual(TIMELINE_GROUPS, shared.timelineGroups.map(({ key, label, default: enabled }) => ({ key, label, default: enabled })));
   assert.deepEqual(FLOW_STATE_LABELS, shared.flows);
 });
 

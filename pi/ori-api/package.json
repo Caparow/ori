@@ -10,7 +10,7 @@
   },
   "files": ["contract", "dist"],
   "scripts": {
-    "build": "rm -rf contract && mkdir contract && cp -R ../../api/declarations/. contract/ && cp ../../api/browser.mjs contract/index.js && tsc -p .",
+    "build": "rm -rf contract dist && mkdir contract && cp -R ../../api/declarations/. contract/ && cp ../../api/browser.mjs contract/index.js && tsc -p .",
     "prepack": "npm run build"
   },
   "devDependencies": {

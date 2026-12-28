@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ArtifactService, input, TaskService } from "ori-api";
-import { browse, inspect } from "../dist/ui/browse.js";
+import { inspect } from "../dist/ui/inspect.js";
 import { fixture } from "../../tests/fixture.mjs";
-import { add, back, enter, isSelected, left, listing, owner, right, startFlow, ui } from "./ui-support.mjs";
+import { add, browse, clickCell, back, enter, isSelected, left, listing, owner, right, startFlow, ui } from "./ui-support.mjs";
 
 async function link(client, project, task, target) {
   await client.tasks.taskLinkJson(input(TaskService.methods.tasklink.In, { project, task, relation: "block", targets: [target], author: owner }));
@@ -24,11 +24,13 @@ test("Work lists direct subtasks and links before notes, branch decisions, files
   const { rows } = await browse(client, { ...listing, project });
   const detail = async id => (await inspect(client, rows.find(row => row.id === id), true)).sections;
   const sections = await detail(root.id);
-  assert.deepEqual([...new Set(sections.map(s => s.label))], ["Subtasks", "Subtask", "Links", "Blocks", "Note", "Open decisions", "Decision", "File", "Log", "Flow", "Timeline"]);
-  assert.deepEqual(sections.filter(s => s.heading).map(s => s.body), ["[0/1]", "1"]);
+  assert.deepEqual([...new Set(sections.map(s => s.label))], ["Subtasks", "Subtask", "Links", "Blocks", "Notes", "Note",
+    "Decisions", "Open decisions", "Decision", "Files", "File", "Log", "Flow", "Flow timeline", "Timeline"]);
+  assert.deepEqual(sections.filter(s => s.heading).map(s => s.body), ["[0/1]", "1", "1", "1", "1", "1"]);
   assert.deepEqual(sections.filter(s => s.open).map(s => [s.open.kind, s.open.id, s.open.project]),
     [["subtask", child.id, project], ["link", peer.id, project], ["decision", decision.id, project]]);
   assert.equal((await detail(child.id))[0].open.id, root.id);
+  assert.equal(sections.find(s => s.label === "Blocks").open.title, peer.title);
   assert.equal((await detail(peer.id)).find(s => s.label === "Blocked by").open.id, root.id);
 });
 
@@ -38,13 +40,14 @@ test("historical branches retain subtasks and decision-only branches omit the he
   const child = await add(client, project, "Rail", { parent: root.id });
   await add(client, project, "Colour?", { parent: child.id, type: "decision" });
   await client.tasks.taskArchiveJson(input(TaskService.methods.taskarchive.In, { project, task: root.id, author: owner, archiveDisposition: "cancelled" }));
-  const { rows } = await browse(client, { ...listing, project, tasks: "archived" });
+  const folds = new Map([[JSON.stringify([project, root.id, "task", root.id]), false]]);
+  const { rows } = await browse(client, { ...listing, project, tasks: "archived" }, { folds });
   const sections = async id => (await inspect(client, rows.find(row => row.id === id), true)).sections;
   assert.equal((await sections(root.id)).find(s => s.open?.kind === "subtask")?.open.id, child.id);
   assert(!(await sections(child.id)).some(s => s.label === "Subtasks"));
 });
 
-test("brackets wrap, prose scrolls independently and chained hops restore reader focus and scroll", async t => {
+test("braces wrap, prose scrolls independently and chained hops restore reader focus and scroll", async t => {
   const fx = await fixture(t);
   const { client, project } = fx;
   const root = await add(client, project, "Harbour", { status: "in-progress", desc: "Survey the pier.\n\n".repeat(30) });
@@ -56,26 +59,28 @@ test("brackets wrap, prose scrolls independently and chained hops restore reader
   view.send("4");
   await view.ready("[4 Tasks]");
   if (!isSelected(view.screen(), "Harbour")) view.send("j");
-  await view.ready("Description");
-  assert(!view.screen().includes("] next link"));
-  view.send(enter, "]");
+  await view.ready("description");
+  assert(!view.screen().includes("} next link"));
+  view.send(enter, "}");
   assert(isSelected(view.screen(), child.id), view.screen());
-  assert(view.screen().includes("→/↵ open"));
+  assert(view.screen().includes("→/Enter open"));
   view.send("g");
   assert(!isSelected(view.screen(), child.id));
   view.send("G");
   assert(isSelected(view.screen(), child.id));
+  const bottom = view.screen();
   view.send("k");
   const before = view.screen();
+  assert.notEqual(before, bottom);
   assert(isSelected(before, child.id), before);
   view.send(enter);
   await view.ready("Parent");
-  view.send("[");
+  view.send("{");
   const onLink = view.screen();
   assert(isSelected(onLink, "Blocks"));
-  view.send("]");
+  view.send("}");
   assert(isSelected(view.screen(), "Parent"));
-  view.send("[", right);
+  view.send("{", right);
   await view.ready("await: crew");
   view.send(left, right);
   await view.ready("Landing");
@@ -84,7 +89,7 @@ test("brackets wrap, prose scrolls independently and chained hops restore reader
   await view.ready("Subtasks");
   assert.equal(view.screen(), before);
   view.send(back, enter);
-  assert(!view.screen().includes("→/↵ open"));
+  assert(!view.screen().includes("→/Enter open"));
 });
 
 test("animation preserves manual scroll away from a focused reference; a resize recenters it", async t => {
@@ -101,7 +106,7 @@ test("animation preserves manual scroll away from a focused reference; a resize 
   } };
   const view = ui(t, fx, { animate: true, clock, rows: 24 });
   await view.ready("Landing");
-  view.send(enter, "]");
+  view.send(enter, "}");
   assert(isSelected(view.screen(), "Landing"));
   view.send("G");
   assert(view.screen().includes("Timeline  "));
@@ -118,16 +123,18 @@ test("decision staging overrides link focus and leaves no active link after canc
   const view = ui(t, fx);
   await view.ready("Route?");
   view.send(enter);
-  for (const [key, option] of [["2", "▸ 2  South"], ["o", "▸ 1  North"]]) {
-    view.send("]");
+  for (const [key, option] of [["2", "▸ 2  South"], ["1", "▸ 1  North"]]) {
+    view.send("}");
     assert(isSelected(view.screen(), "Parent"));
-    view.send(key, "[");
+    view.send(key, "{");
     assert(view.screen().includes(option), view.screen());
     assert(!view.screen().includes("next link"));
     view.send(back);
     await view.ready("1–9 choose");
-    assert(!view.screen().includes("→/↵ open"));
+    assert(!view.screen().includes("→/Enter open"));
   }
+  view.send("o");
+  await view.ready("Open decisions");
 });
 
 for (const width of [100, 80]) test(`link clicks open and wheels scroll the ${width === 100 ? "split preview" : "expanded reader"}`, async t => {
@@ -148,8 +155,7 @@ for (const width of [100, 80]) test(`link clicks open and wheels scroll the ${wi
   view.pane.handleMouse({ ...before, type: "wheel", wheelDelta: 1 });
   const after = point();
   assert.equal(after.y, before.y - 1);
-  view.pane.handleMouse({ ...after, type: "press" });
-  view.pane.handleMouse({ ...after, type: "click" });
+  clickCell(view.pane, after);
   await view.ready("Parent");
   view.send(back);
   await view.ready("Subtask ");

@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { input, ArtifactService, Coverage, FlowService, ProjectService, SearchService, TaskService, TextChange } from "ori-api";
-import { browse, inspect, initialRoute } from "../dist/ui/browse.js";
+import { input, ArtifactService, Coverage, FlowService, TaskService, TextChange } from "ori-api";
+import { inspect } from "../dist/ui/inspect.js";
 import * as vocabulary from "../dist/ui/vocabulary.js";
 const { budgetDetail, chipText, dateTimeLabel } = vocabulary;
 const dayHeading = (...args) => vocabulary.dayHeading(...args);
-import { add, enter, listing, listPane, owner, registerProject, startFlow, ui } from "./ui-support.mjs";
+import { activeTask, add, browse, enter, freezeAtLatestEvent, listing, listPane, moveLedger, owner, registerProject, startFlow, ui } from "./ui-support.mjs";
 import { fixture } from "../../tests/fixture.mjs";
 
 
@@ -61,8 +60,10 @@ test("budget detail subtracts the rounds in progress and omits an empty second p
 
 test("flow reader shows finished rounds and the deadline as a date-time", async t => {
   const fx = await fixture(t);
-  const { task, revision } = await startFlow(fx.client, fx.project, "Survey run");
-  const deadline = "2026-12-28T02:02:07Z";
+  const { task } = await startFlow(fx.client, fx.project, "Survey run");
+  const year = new Date().getFullYear() + 1;
+  const deadline = new Date(year, 6, 15, 9, 5, 7).toISOString().slice(0, 19) + "Z";
+  const expected = year + "-07-15 09:05";
   await fx.client.flows.flowBudgetAdoptJson(input(FlowService.methods.flowbudgetadopt.In, {
     project: fx.project, task: task.id, author: owner, cap: 8n, used: 3n, deadline: new TextChange(deadline),
   }));
@@ -75,8 +76,11 @@ test("flow reader shows finished rounds and the deadline as a date-time", async 
   const detail = await inspect(fx.client, rows[0], false);
   const budget = detail.sections.find(section => section.label === "Budget").body;
   assert(budget.includes("3 of 8 rounds used, 1 in progress"), budget);
+  assert.equal(dateTimeLabel(deadline), expected);
   assert(budget.includes(dateTimeLabel(deadline)), budget);
-  assert(!budget.includes("T02:02:07Z"), budget);
+  assert(budget.endsWith(expected), budget);
+  assert(!budget.includes(deadline), budget);
+  assert(!budget.includes(deadline.slice(10)), budget);
 });
 
 // A label never shrinks to what another project in scope also matches.
@@ -92,8 +96,11 @@ test("narrow rows keep the unambiguous project label", async t => {
   view.send("5");
   await view.ready("Survey run");
   const lines = listPane(view, 106).filter(line => /T-\d/.test(line));
-  assert(lines.some(line => line.includes("p/ATL")), lines.join("\n"));
-  assert(lines.some(line => line.includes("x/ATL")), lines.join("\n"));
+  for (const [prefix, label] of [["ATL-T-", "p/ATL"], ["XAT-T-", "x/ATL"]]) {
+    const project = lines.filter(line => line.includes(prefix));
+    assert.equal(project.length, 2, lines.join("\n"));
+    assert(project.every(line => line.includes(label)), lines.join("\n"));
+  }
   assert(!lines.some(line => / ATL(\s|$)/.test(line)), lines.join("\n"));
 });
 
@@ -102,6 +109,8 @@ test("a linked file row has no size cell and keeps revision and age", async t =>
   const fx = await fixture(t);
   await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
     { project: fx.project, author: owner, name: "outside-spec", location: "https://example.invalid/spec.pdf" }));
+  const { items: [file] } = await fx.client.artifacts.artifactListJson(input(ArtifactService.methods.artifactlist.In, { project: fx.project }));
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(file.recordedAt) });
   const rows = (await browse(fx.client, { ...listing, view: "Files", project: fx.project })).rows;
   const { chip } = rows.find(row => row.title === "outside-spec");
   assert(!chipText(chip).includes("Unknown"), chipText(chip));
@@ -110,27 +119,21 @@ test("a linked file row has no size cell and keeps revision and age", async t =>
 
 // Only a project that could not be searched is named; unread sources are counted.
 test("a partial search names unreadable projects and counts unavailable sources", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
-  const lost = join(fx.dir, "lost");
-  await mkdir(lost);
-  await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("LOST", lost));
-  await rename(join(lost, ".ori"), join(lost, ".ori-away"));
+  const { fx } = await activeTask(t, "Pearl");
+  const lost = await registerProject(fx, join(fx.dir, "lost"), "LOST");
+  await moveLedger(lost);
   const list = await browse(fx.client, { ...listing, view: "Search", query: "Pearl" });
   const warning = list.warnings.find(item => item.startsWith("Partial search"));
   assert(warning, list.warnings.join("\n"));
   assert(warning.includes(" · lost"), warning);
   assert(!warning.includes("lost unavailable"), warning);
-  assert(!warning.includes(fx.project.split("/").at(-1)) || warning.includes("lost"), warning);
+  assert.match(warning, /^Partial search(?: · Unavailable sources: \d+)? · lost(?: · Indexing incomplete)?$/);
 });
 
 test("a partial search states the unavailable source count before the project names", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
-  const lost = join(fx.dir, "lost");
-  await mkdir(lost);
-  await fx.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("LOST", lost));
-  await rename(join(lost, ".ori"), join(lost, ".ori-away"));
+  const { fx } = await activeTask(t, "Pearl");
+  const lost = await registerProject(fx, join(fx.dir, "lost"), "LOST");
+  await moveLedger(lost);
   const search = { searchQueryJson: async request => (await fx.client.search.searchQueryJson(request)).with({ partial: true, unavailableCount: 4n }) };
   const client = new Proxy(fx.client, { get: (target, name) => name === "search" ? search : target[name] });
   const list = await browse(client, { ...listing, view: "Search", query: "Pearl" });
@@ -139,8 +142,7 @@ test("a partial search states the unavailable source count before the project na
 });
 
 test("a project with unread sources is counted, not named", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx } = await activeTask(t, "Pearl");
   const stub = { search: { searchQueryJson: async request => {
     const page = await fx.client.search.searchQueryJson(request);
     const coverage = Coverage.fromPlain({
@@ -168,6 +170,7 @@ test("day headings read Today, Yesterday and a weekday date", () => {
 test("the timeline lists today's events under Today", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Pearl", {});
+  await freezeAtLatestEvent(t, fx);
   const rows = (await browse(fx.client, { ...listing, view: "Timeline", project: fx.project })).rows;
   assert.equal(rows[0].section, "Today");
 });

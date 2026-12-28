@@ -1,11 +1,15 @@
-import { CURSOR_MARKER, Editor, Input, Key, matchesKey, truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, Editor, Input, truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { activeFields, chosenLabels, chosenValues, choiceLabel, VALUE_SEPARATOR, type Draft, type Field, type FieldSet } from "./edit.js";
-import { windowStart } from "./render.js";
+import { activeFields, chosenLabels, chosenValues, choiceLabel, VALUE_SEPARATOR, type Field, type FieldSet } from "./fields.js";
+import { type Draft, type FilterDraft } from "./session.js";
+import { bound, inputFor } from "./keys.js";
+import { selectedLine } from "./paint.js";
+import { ROW_MARGIN, windowStart } from "./fit.js";
 import { cycle, oneLine } from "./vocabulary.js";
 
 function commit(draft: FieldSet, field: Field, value: string) {
   field.value = value;
+  field.edited = true;
   field.derive?.(value, draft.fields);
   draft.dirty = true;
 }
@@ -16,8 +20,37 @@ function stepChoice(draft: FieldSet, field: Field, step: number) {
   commit(draft, field, choices[cycle(index, step, choices.length)].value);
 }
 
+export function inputCursor(input: Input, restore?: number) {
+  if (restore !== undefined) input["cursor"] = Math.max(0, Math.min(restore, input.getValue().length));
+  return input["cursor"];
+}
+
+export class SingleLineInput extends Input {
+  private paste = "";
+
+  get pasting() {
+    return this.paste.length > 0;
+  }
+
+  override handleInput(data: string) {
+    if (this.pasting || data.startsWith("\x1b[200~")) {
+      this.paste += data;
+      if (!this.paste.includes("\x1b[201~")) return;
+      data = this.paste.replace(/\r\n?|\n/g, " ");
+      this.paste = "";
+    }
+    super.handleInput(data);
+  }
+}
+
+function fieldStep(data: string, position: number, count: number, multiline: boolean) {
+  if (bound(data, "tab") || (!multiline && bound(data, "down"))) return cycle(position, 1, count);
+  if (bound(data, "prevTab") || (!multiline && bound(data, "up"))) return cycle(position, -1, count);
+  if (!multiline && (bound(data, "enter") || bound(data, "newlineCtrl"))) return Math.min(position + 1, count - 1);
+}
+
 export class Form {
-  private readonly editors: Editor[];
+  private readonly editors: (Editor | SingleLineInput | undefined)[];
   private position = 0;
   stale = false;
 
@@ -25,6 +58,13 @@ export class Form {
     const accent = (text: string) => theme.fg("accent", text);
     const dim = (text: string) => theme.fg("dim", text);
     this.editors = draft.fields.map(field => {
+      if (field.choices) return;
+      if (!field.multiline && !/[\r\n]/.test(field.value)) {
+        const input = new SingleLineInput({ prompt: "" });
+        input.focused = true;
+        input.setValue(field.value.replaceAll("\t", "    "));
+        return input;
+      }
       const editor = new Editor(tui, {
         borderColor: accent,
         selectList: { selectedPrefix: accent, selectedText: accent, description: dim, scrollInfo: dim, noMatch: dim },
@@ -41,7 +81,7 @@ export class Form {
     return this.editors[this.position];
   }
 
-  private get field() {
+  get field() {
     return this.draft.fields[this.position];
   }
 
@@ -49,26 +89,38 @@ export class Form {
     return activeFields(this.draft).length > 1;
   }
 
+  get pasting() {
+    return this.editor instanceof SingleLineInput && this.editor.pasting;
+  }
+
+  get multiline() {
+    return this.editor instanceof Editor;
+  }
+
   handleInput(data: string) {
-    if (matchesKey(data, Key.tab) || matchesKey(data, Key.shift("tab"))) {
-      this.position = cycle(this.position, matchesKey(data, Key.tab) ? 1 : -1, activeFields(this.draft).length);
+    const next = this.pasting ? undefined : fieldStep(data, this.position, activeFields(this.draft).length, this.multiline);
+    if (next !== undefined) {
+      this.position = next;
       return;
     }
-    if (this.field.choices) {
-      const step = matchesKey(data, Key.right) || matchesKey(data, Key.down) ? 1
-        : matchesKey(data, Key.left) || matchesKey(data, Key.up) ? -1 : 0;
+    const editor = this.editor;
+    if (!editor) {
+      const step = bound(data, "right") ? 1 : bound(data, "left") ? -1 : 0;
       if (step) stepChoice(this.draft, this.field, step);
-    } else if (matchesKey(data, Key.enter)) {
-      this.editor.insertTextAtCursor("\n");
-    } else {
-      this.editor.handleInput(data);
-    }
+    } else if (editor instanceof Input) {
+      const before = editor.getValue();
+      editor.handleInput(data);
+      if (editor.getValue() !== before) commit(this.draft, this.field, editor.getValue());
+    } else if (bound(data, "enter") || bound(data, "newlineShift")
+      || bound(data, "newlineAlt") || bound(data, "newlineCtrl")) {
+      editor.insertTextAtCursor("\n");
+    } else editor.handleInput(data);
   }
 
   render(width: number, height: number) {
     const fields = activeFields(this.draft);
     const label = this.draft.action + "  ·  " + (this.position + 1) + "/" + fields.length + "  " + this.field.label;
-    const body = this.field.choices ? ["←  " + choiceLabel(this.field) + "  →"] : this.editor.render(width);
+    const body = this.field.choices ? ["←  " + choiceLabel(this.field) + "  →"] : this.editor!.render(width);
     if (body.length < height) return [label, ...body];
     const count = height - 1;
     const cursor = body.findIndex(line => line.includes(CURSOR_MARKER));
@@ -79,35 +131,78 @@ export class Form {
 
 export class FilterForm {
   private position = 0;
-  private readonly editors: (Input | undefined)[];
+  private readonly editors: (SingleLineInput | undefined)[];
 
   constructor(private readonly theme: Theme, readonly draft: FieldSet) {
-    this.editors = draft.fields.map(field => field.choices ? undefined : new Input({ prompt: "" }));
+    this.editors = [];
     this.syncEditors();
+    this.focus(0);
+  }
+
+  snapshot(): FilterDraft {
+    const values: FilterDraft["values"] = new Map();
+    this.draft.fields.forEach((field, i) => {
+      const editor = this.editors[i];
+      values.set(field.label, { value: field.value, cursor: editor ? inputCursor(editor) : field.cursor });
+    });
+    return { values, position: this.position };
+  }
+
+  restore(saved: FilterDraft) {
+    for (const [i, field] of this.draft.fields.entries()) {
+      const held = saved.values.get(field.label);
+      if (!held || (field.choices && !field.multiple && !field.choices.some(choice => choice.value === held.value))) continue;
+      field.value = held.value;
+      if (field.derive && !field.multiple) {
+        field.derive(field.value, this.draft.fields);
+        this.syncEditors();
+      }
+      const editor = this.editors[i];
+      if (editor) {
+        editor.setValue(field.value);
+        inputCursor(editor, held.cursor);
+      } else field.cursor = held.cursor;
+    }
+    this.focus(Math.min(saved.position, this.draft.fields.length - 1));
+    this.draft.dirty = true;
   }
 
   syncEditors() {
-    this.editors.forEach((editor, i) => editor?.setValue(this.draft.fields[i].value));
+    const { fields } = this.draft;
+    this.editors.length = fields.length;
+    fields.forEach((field, i) => {
+      if (field.choices) return;
+      const editor = this.editors[i] ??= new SingleLineInput({ prompt: "" });
+      if (editor.getValue() !== field.value) editor.setValue(field.value);
+    });
+    if (this.position >= fields.length) this.focus(fields.length - 1);
   }
 
-  private get field() {
+  get field() {
     return this.draft.fields[this.position];
   }
 
+  get pasting() {
+    return this.editors[this.position]?.pasting;
+  }
+
   focus(index: number) {
+    const previous = this.editors[this.position];
+    if (previous) previous.focused = false;
     this.position = index;
+    const editor = this.editors[index];
+    if (editor) editor.focused = true;
   }
 
   activateField(index: number) {
     if (index !== this.position) return this.focus(index);
-    if (this.field.multiple) this.handleInput(" ");
-    else if (this.field.choices) stepChoice(this.draft, this.field, 1);
+    if (this.field.multiple) this.handleInput(inputFor("toggle"));
+    else if (this.field.choices) this.handleInput(inputFor("right"));
   }
 
   handleInput(data: string) {
-    const move = matchesKey(data, Key.tab) || matchesKey(data, Key.down) ? 1
-      : matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.up) ? -1 : 0;
-    if (move) return this.focus(cycle(this.position, move, this.draft.fields.length));
+    const next = this.pasting ? undefined : fieldStep(data, this.position, this.draft.fields.length, false);
+    if (next !== undefined) return this.focus(next);
     const field = this.field;
     const { choices } = field;
     if (!choices) {
@@ -116,19 +211,22 @@ export class FilterForm {
       if (editor.getValue() !== field.value) commit(this.draft, field, editor.getValue());
       return;
     }
-    const step = matchesKey(data, Key.right) ? 1 : matchesKey(data, Key.left) ? -1 : 0;
+    const step = bound(data, "right") ? 1 : bound(data, "left") ? -1 : 0;
     if (!field.multiple) {
-      if (step || (data === " " && choices.length === 2)) stepChoice(this.draft, field, step || 1);
+      if (step || (bound(data, "toggle") && choices.length === 2)) {
+        stepChoice(this.draft, field, step || 1);
+        if (field.derive) this.syncEditors();
+      }
       return;
     }
     const cursor = field.cursor ?? 0;
     if (step) field.cursor = cycle(cursor, step, choices.length);
-    else if (data === " ") {
+    else if (bound(data, "toggle")) {
       const chosen = new Set(chosenValues(field));
       const target = choices[cursor].value;
       if (!chosen.delete(target)) chosen.add(target);
       commit(this.draft, field, choices.filter(choice => chosen.has(choice.value)).map(choice => choice.value).join(VALUE_SEPARATOR));
-    } else if (matchesKey(data, Key.delete) || data === "x") commit(this.draft, field, "");
+    } else if (bound(data, "delete") || bound(data, "clearOne")) commit(this.draft, field, "");
   }
 
   naturalHeight(_width: number) {
@@ -141,7 +239,6 @@ export class FilterForm {
       const label = truncateToWidth(field.label.split(/ \(.+\) · /)[0], width - 5, "…") + ": ";
       if (!focused) return label + oneLine(field.value);
       const editor = this.editors[this.position]!;
-      editor.focused = true;
       return label + editor.render(width - visibleWidth(label))[0];
     }
     const prefix = field.label + ": ";
@@ -175,10 +272,9 @@ export class FilterForm {
     const first = windowStart(this.position, fields.length, count);
     for (let i = first; i < Math.min(fields.length, first + count); i++) {
       const focused = i === this.position;
-      const text = (focused ? "▌ " : "  ") + this.fieldLine(fields[i], width - 2, focused);
-      const line = truncateToWidth(text, width, "…", true);
+      const text = truncateToWidth(this.fieldLine(fields[i], width - ROW_MARGIN, focused), width - ROW_MARGIN, "…");
       fieldHits.push({ y: lines.length, index: i });
-      lines.push(focused ? this.theme.bg("selectedBg", line) : line);
+      lines.push(focused ? selectedLine(this.theme, text, width) : truncateToWidth("  " + text, width, "", true));
     }
     if (this.field.multiple && lines.length < height) lines.push(truncateToWidth("Chosen: " + chosenLabels(this.field), width, "…"));
     if (this.field.note && lines.length < height) lines.push(truncateToWidth(this.field.note(fields), width, "…"));

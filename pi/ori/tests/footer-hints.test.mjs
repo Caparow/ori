@@ -1,19 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { ArtifactService, Daemon, TaskService, input } from "ori-api";
+import { Daemon, TaskService, input } from "ori-api";
 import { readTask } from "../dist/ui/ledger.js";
 import { fixture } from "../../tests/fixture.mjs";
-import { add, back, ctrlR, down, enter, esc, f1, f2, isSelected, owner, pageDown, pageUp, registerProject, right, save, tab, ui, up } from "./ui-support.mjs";
+import { add, addFile, counted, trackedUI, back, clickCell, ctrlR, down, enter, esc, f2, isSelected, owner, pageDown, registerProject, right, save, tab, ui } from "./ui-support.mjs";
 
 const WIDE = 320;
 const FOOTER_START = -3;
 const FOOTER_END = -1;
-const SETTLE_POLLS = 3;
-const SETTLE_MS = 40;
-const SETTLE_POLL_LIMIT = 250;
 const SELECT_LIMIT = 60;
 const TIMELINE_EVENTS = 30;
 const LONG_LINES = 150;
@@ -28,28 +24,7 @@ function click(pane, label, column) {
   const y = lines.length + FOOTER_START + row;
   const x = visibleWidth(footer[row].slice(0, footer[row].indexOf(label))) + column;
   const point = { x, y, width: visibleWidth(footer[row]), height: lines.length, button: "left" };
-  pane.handleMouse({ ...point, type: "press" });
-  pane.render(WIDE);
-  pane.handleMouse({ ...point, type: "click" });
-}
-
-async function settle(view, state) {
-  let previous;
-  let stable = 0;
-  for (let poll = 0; stable < SETTLE_POLLS; poll++) {
-    assert(poll < SETTLE_POLL_LIMIT, "The screen never settled in state " + state + "\n" + view.pane.render(WIDE).join("\n"));
-    await view.ready("");
-    const now = view.pane.render(WIDE).join("\n");
-    stable = now === previous ? stable + 1 : 0;
-    previous = now;
-    await pause(SETTLE_MS);
-  }
-}
-
-async function storeBlob(fx, name) {
-  await fx.client.artifacts.artifactAddJson(input(ArtifactService.methods.artifactadd.In, {
-    project: fx.project, author: owner, name, filename: name, bytesBase64: Buffer.from("bytes").toString("base64"),
-  }));
+  clickCell(pane, point, () => pane.render(WIDE));
 }
 
 async function world(t) {
@@ -62,7 +37,7 @@ async function world(t) {
   await add(client, project, "Long", { desc: Array.from({ length: LONG_LINES }, (_, i) => "Line " + i).join("\n") });
   const stale = await add(client, project, "Buoy", { desc: "Paint" });
   for (let i = 0; i < TIMELINE_EVENTS; i++) await add(client, project, "Plain " + i, {});
-  await storeBlob(fx, "blob.bin");
+  await addFile(client, project, "blob.bin", undefined, "bytes");
   const second = await registerProject(fx, join(fx.dir, "second"), "SECOND");
   await add(client, second, "Away task", {});
   return { fx, stale };
@@ -104,7 +79,7 @@ async function expandedDecision(view) {
 }
 
 async function lost(view) {
-  await view.ready("w answer");
+  await view.ready("w write answer");
   view.send("w", ..."West", save, save);
   await view.ready("Delivery uncertain");
 }
@@ -112,14 +87,42 @@ async function lost(view) {
 async function stagedNote(view) {
   await onTask(view);
   view.send("c", "x", save);
-  await view.ready("⌃S confirm");
+  await view.ready("Ctrl+S confirm");
+}
+
+async function chooseOption(view) {
+  await expandedDecision(view);
+  view.send("1");
+  await view.ready("↑↓ move");
+}
+
+async function projects(view) {
+  await onTask(view);
+  view.send("p");
+  await view.ready("→/Enter open");
+}
+
+async function actions(view) {
+  await onTask(view);
+  view.send("a");
+  await view.ready("→/Enter choose");
+}
+
+async function palette(view) {
+  await openTasks(view);
+  view.send(":");
+  await view.ready("Enter run");
+}
+
+async function searchQuery(view) {
+  await openTasks(view);
+  view.send("/", ..."Plain");
+  await view.ready("Enter search");
 }
 
 // The bytes come from ui-support, an independent table: a footer hint must act as the key it names.
 const CASES = [
-  { state: "list", label: "↵ detail", byte: enter, setup: onTask },
-  { state: "list", label: "↑ up", byte: up, setup: onTask },
-  { state: "list", label: "↓ down", byte: down, setup: onTask },
+  { state: "list", label: "→/Enter open", byte: enter, setup: onTask },
   { state: "list", label: "d hide details", byte: "d", setup: onTask },
   { state: "list (hidden)", label: "d show details", byte: "d", async setup(view) {
     await onTask(view);
@@ -128,18 +131,16 @@ const CASES = [
   } },
   { state: "list", label: "e edit", byte: "e", setup: onTask },
   { state: "list", label: "s status", byte: "s", setup: onTask },
-  { state: "list", label: "v segment", byte: "v", setup: onTask },
   { state: "list", label: "f filter", byte: "f", setup: onTask },
   { state: "list", label: "p projects", byte: "p", setup: onTask },
   { state: "list", label: "/ search", byte: "/", setup: onTask },
   { state: "list", label: ": commands", byte: ":", setup: onTask },
-  { state: "list", label: "N new", byte: "N", setup: onTask },
-  { state: "list", label: "c note", byte: "c", setup: onTask },
-  { state: "list", label: "m move", byte: "m", setup: onTask },
+  { state: "list", label: "N new task", byte: "N", setup: onTask },
+  { state: "list", label: "c add note", byte: "c", setup: onTask },
   { state: "list", label: "r refresh", byte: "r", setup: onTask, unchanged: true },
-  { state: "list", label: "? actions", byte: f1, setup: onTask },
-  { state: "list", label: "⎋ close", byte: esc, setup: onTask },
-  { state: "files after a page", label: "⌫ back", byte: back, async setup(view) {
+  { state: "list", label: "a actions", byte: "a", setup: onTask },
+  { state: "list", label: "Esc close", byte: esc, setup: onTask },
+  { state: "files after a page", label: "Bksp back", byte: back, async setup(view) {
     await openTasks(view);
     view.send("6");
     await view.ready("[6 Files]");
@@ -151,206 +152,101 @@ const CASES = [
     view.send(enter);
     await view.ready("s save copy");
   } },
-  { state: "archived", label: "R restore branch", byte: "R", async setup(view) {
+  { state: "archived", label: "R restore", byte: "R", async setup(view) {
     await openTasks(view);
     view.send("v", "v");
     await view.ready("Harbour");
-    await view.ready("R restore branch");
+    await view.ready("R restore");
   } },
-  { state: "timeline", label: "] older", byte: "]", async setup(view) {
+  { state: "timeline", label: "] load more", byte: "]", async setup(view) {
     await view.ready("Question");
     view.send("3");
-    await view.ready("] older");
+    await view.ready("] load more");
   } },
-  { state: "timeline event", label: "→/↵ task", byte: enter, async setup(view) {
+  { state: "timeline event", label: "→/Enter open", byte: enter, async setup(view) {
     await view.ready("Question");
     view.send("3");
-    await view.ready("↵ detail");
+    await view.ready("Enter open");
     view.send(down, enter);
-    await view.ready("→/↵ task");
+    await view.ready("→/Enter open");
   } },
-  { state: "tab", label: "⇧P close tab", byte: "P", async setup(view) {
+  { state: "tab", label: "W close tab", byte: "W", async setup(view) {
     await view.ready("Question");
     view.send("p");
-    await view.ready("↵ open");
+    await view.ready("Enter open");
     view.send(down, enter);
     await view.ready("Away task");
-    await view.ready("⇧P close tab");
+    await view.ready("W close tab");
   } },
-  { state: "expanded", label: "←/⌫ back", byte: back, async setup(view) {
+  { state: "expanded", label: "←/Bksp back", byte: back, async setup(view) {
     await onTask(view);
     view.send(enter);
-    await view.ready("←/⌫ back");
+    await view.ready("←/Bksp back");
   } },
-  { state: "expanded", label: "⇟ page down", byte: pageDown, async setup(view) {
+  { state: "expanded", label: "PgUp/PgDn scroll", byte: pageDown, async setup(view) {
     await onTask(view, "Long");
     view.send(enter);
-    await view.ready("⇞ page up");
+    await view.ready("PgUp/PgDn scroll");
   } },
-  { state: "expanded", label: "⇞ page up", byte: pageUp, async setup(view) {
-    await onTask(view, "Long");
-    view.send(enter);
-    await view.ready("⇞ page up");
-    view.send(pageDown, pageDown);
-  } },
-  { state: "expanded decision", label: "1–9 choose", byte: "o", setup: expandedDecision },
-  { state: "expanded decision", label: "w answer", byte: "w", setup: expandedDecision },
-  { state: "choice", label: "↑ up", byte: up, async setup(view) {
-    await expandedDecision(view);
-    view.send("2");
-    await view.ready("↑ up");
-  } },
-  { state: "choice", label: "↓ down", byte: down, async setup(view) {
-    await expandedDecision(view);
-    view.send("1");
-    await view.ready("↑ up");
-  } },
-  { state: "choice", label: "e edit", byte: "e", async setup(view) {
-    await expandedDecision(view);
-    view.send("1");
-    await view.ready("↑ up");
-  } },
-  { state: "choice", label: "w answer", byte: "w", async setup(view) {
-    await expandedDecision(view);
-    view.send("1");
-    await view.ready("↑ up");
-  } },
-  { state: "choice", label: "⌃S review", byte: save, async setup(view) {
-    await expandedDecision(view);
-    view.send("1");
-    await view.ready("↑ up");
-  } },
-  { state: "choice", label: "⌫ cancel", byte: back, async setup(view) {
-    await expandedDecision(view);
-    view.send("1");
-    await view.ready("↑ up");
-  } },
-  { state: "choice", label: "⎋ close", byte: esc, async setup(view) {
-    await expandedDecision(view);
-    view.send("1");
-    await view.ready("↑ up");
-  } },
-  { state: "projects", label: "→/↵ open", byte: enter, async setup(view) {
-    await onTask(view);
-    view.send("p");
-    await view.ready("→/↵ open");
-  } },
-  { state: "projects", label: "↑ up", byte: up, async setup(view) {
-    await onTask(view);
-    view.send("p");
-    await view.ready("→/↵ open");
+  { state: "expanded decision", label: "1–9 choose", byte: "1", setup: expandedDecision },
+  { state: "expanded decision", label: "w write answer", byte: "w", setup: expandedDecision },
+  { state: "choice", label: "↑↓ move", byte: down, setup: chooseOption },
+  { state: "choice", label: "e edit option", byte: "e", setup: chooseOption },
+  { state: "choice", label: "w write answer", byte: "w", setup: chooseOption },
+  { state: "choice", label: "Ctrl+S review", byte: save, setup: chooseOption },
+  { state: "choice", label: "Bksp cancel", byte: back, setup: chooseOption },
+  { state: "choice", label: "Esc close", byte: esc, setup: chooseOption },
+  { state: "projects", label: "→/Enter open", byte: enter, setup: projects },
+  { state: "projects", label: "↑↓ move", byte: down, async setup(view) {
+    await projects(view);
     view.send(down);
   } },
-  { state: "projects", label: "↓ down", byte: down, async setup(view) {
-    await onTask(view);
-    view.send("p");
-    await view.ready("→/↵ open");
-    view.send(down);
-  } },
-  { state: "projects", label: "←/⌫ back", byte: back, async setup(view) {
-    await onTask(view);
-    view.send("p");
-    await view.ready("→/↵ open");
-  } },
-  { state: "menu", label: "→/↵ run", byte: enter, async setup(view) {
-    await onTask(view);
-    view.send("?");
-    await view.ready("→/↵ run");
-  } },
-  { state: "menu", label: "↑ up", byte: up, async setup(view) {
-    await onTask(view);
-    view.send("?", down);
-    await view.ready("→/↵ run");
-  } },
-  { state: "menu", label: "↓ down", byte: down, async setup(view) {
-    await onTask(view);
-    view.send("?");
-    await view.ready("→/↵ run");
-  } },
-  { state: "menu", label: "← back", byte: f1, async setup(view) {
-    await onTask(view);
-    view.send("?");
-    await view.ready("→/↵ run");
-  } },
-  { state: "menu", label: "⎋ close", byte: esc, async setup(view) {
-    await onTask(view);
-    view.send("?");
-    await view.ready("→/↵ run");
-  } },
-  { state: "palette", label: "↵ run", byte: enter, async setup(view) {
-    await openTasks(view);
-    view.send(":");
-    await view.ready("↵ run");
-  } },
-  { state: "palette", label: "↑ up", byte: up, async setup(view) {
-    await openTasks(view);
-    view.send(":", down);
-    await view.ready("↵ run");
-  } },
-  { state: "palette", label: "↓ down", byte: down, async setup(view) {
-    await openTasks(view);
-    view.send(":");
-    await view.ready("↵ run");
-  } },
-  { state: "palette", label: "F2 back", byte: f2, async setup(view) {
-    await openTasks(view);
-    view.send(":");
-    await view.ready("↵ run");
-  } },
-  { state: "palette", label: "⎋ close", byte: esc, async setup(view) {
-    await openTasks(view);
-    view.send(":");
-    await view.ready("↵ run");
-  } },
-  { state: "search", label: "↵ search", byte: enter, async setup(view) {
-    await openTasks(view);
-    view.send("/", ..."Plain");
-    await view.ready("↵ search");
-  } },
-  { state: "search", label: "F2 back", byte: f2, async setup(view) {
-    await openTasks(view);
-    view.send("/", ..."Plain");
-    await view.ready("↵ search");
-  } },
-  { state: "search", label: "⎋ close", byte: esc, async setup(view) {
-    await openTasks(view);
-    view.send("/", ..."Plain");
-    await view.ready("↵ search");
-  } },
-  { state: "filters", label: "⌃S apply", byte: save, setup: searchFilters },
-  { state: "filters", label: "⌃R reset", byte: ctrlR, async setup(view) {
+  { state: "projects", label: "←/Bksp back", byte: back, setup: projects },
+  { state: "menu", label: "→/Enter choose", byte: enter, setup: actions },
+  { state: "menu", label: "↑↓ move", byte: down, setup: actions },
+  { state: "menu", label: "←/Bksp back", byte: back, setup: actions },
+  { state: "menu", label: "Esc close", byte: esc, setup: actions },
+  { state: "palette", label: "Enter run", byte: enter, setup: palette },
+  { state: "palette", label: "↑↓ move", byte: down, setup: palette },
+  { state: "palette", label: "F2 back", byte: f2, setup: palette },
+  { state: "palette", label: "Esc close", byte: esc, setup: palette },
+  { state: "search", label: "Enter search", byte: enter, setup: searchQuery },
+  { state: "search", label: "F2 back", byte: f2, setup: searchQuery },
+  { state: "search", label: "Esc close", byte: esc, setup: searchQuery },
+  { state: "filters", label: "Ctrl+S apply", byte: save, setup: searchFilters },
+  { state: "filters", label: "Ctrl+R reset", byte: ctrlR, async setup(view) {
     await searchFilters(view);
     view.send(tab, right);
   } },
-  { state: "filters", label: "⇥ field", byte: tab, setup: searchFilters },
+  { state: "filters", label: "Tab next field", byte: tab, setup: searchFilters },
   { state: "filters", label: "F2 back", byte: f2, setup: searchFilters },
-  { state: "filters", label: "⎋ close", byte: esc, setup: searchFilters },
-  { state: "form", label: "⌃S review", byte: save, setup: editForm },
-  { state: "form", label: "⇥ field", byte: tab, setup: editForm },
+  { state: "filters", label: "Esc close", byte: esc, setup: searchFilters },
+  { state: "form", label: "Ctrl+S review", byte: save, setup: editForm },
+  { state: "form", label: "Tab next field", byte: tab, setup: editForm },
   { state: "form", label: "F2 back", byte: f2, setup: editForm },
-  { state: "form", label: "⎋ close", byte: esc, setup: editForm },
-  { state: "stale form", label: "⌃R adopt latest", byte: ctrlR, disturbed: true, async setup(view) {
+  { state: "form", label: "Esc close", byte: esc, setup: editForm },
+  { state: "stale form", label: "Ctrl+R adopt latest", byte: ctrlR, disturbed: true, async setup(view) {
     await onTask(view, "Buoy");
     view.send("e", tab, ..." red");
-    await view.ready("⌃S review");
+    await view.ready("Ctrl+S review");
   } },
-  { state: "staged", label: "←/⌫ back", byte: back, setup: stagedNote },
-  { state: "staged", label: "⎋ close", byte: esc, setup: stagedNote },
-  { state: "uncertain", label: "! retry", byte: "!", lossy: true, setup: lost },
+  { state: "staged", label: "←/Bksp back", byte: back, setup: stagedNote },
+  { state: "staged", label: "Esc close", byte: esc, setup: stagedNote },
+  { state: "uncertain", label: "! review", byte: "!", lossy: true, setup: lost },
   { state: "uncertain staged", label: "d abandon", byte: "d", lossy: true, async setup(view) {
     await lost(view);
     view.send("!");
-    await view.ready("⌃S retry");
+    await view.ready("Ctrl+S retry");
   } },
-  { state: "uncertain staged", label: "⌫ cancel", byte: back, lossy: true, async setup(view) {
+  { state: "uncertain staged", label: "←/Bksp cancel", byte: back, lossy: true, async setup(view) {
     await lost(view);
     view.send("!");
-    await view.ready("⌃S retry");
+    await view.ready("Ctrl+S retry");
   } },
-  { state: "abandoning", label: "⌫ cancel", byte: back, lossy: true, async setup(view) {
+  { state: "abandoning", label: "←/Bksp cancel", byte: back, lossy: true, async setup(view) {
     await lost(view);
     view.send("!", "d");
-    await view.ready("⌃S abandon");
+    await view.ready("Ctrl+S abandon");
   } },
 ];
 
@@ -366,8 +262,19 @@ test("Tasks and Timeline filter reset hints reset only the draft", async t => {
     const original = view.pane.render(WIDE);
     view.send(right);
     assert.notDeepEqual(view.pane.render(WIDE), original);
-    click(view.pane, "⌃R reset", COLUMN_FIRST);
+    click(view.pane, "Ctrl+R reset", COLUMN_FIRST);
     assert.deepEqual(view.pane.render(WIDE), original);
+    view.send(f2);
+    view.send("f", right, save);
+    await view.ready("X clear");
+    view.send("f");
+    const applied = view.pane.render(WIDE);
+    view.send(right);
+    click(view.pane, "Ctrl+R reset", COLUMN_FIRST);
+    view.send(f2);
+    await view.ready("X clear");
+    view.send("f");
+    assert.deepEqual(view.pane.render(WIDE), applied);
     view.send(f2);
   }
 });
@@ -377,13 +284,13 @@ async function searchFilters(view) {
   view.send("/", ..."Plain", enter);
   await view.ready("Search · Plain");
   view.send("f");
-  await view.ready("⌃S apply");
+  await view.ready("Ctrl+S apply");
 }
 
 async function editForm(view) {
   await onTask(view);
   view.send("e");
-  await view.ready("⌃S review");
+  await view.ready("Ctrl+S review");
 }
 
 test("every footer hint acts as the key it names", async t => {
@@ -393,7 +300,7 @@ test("every footer hint acts as the key it names", async t => {
     await t.test(entry.state + ": " + entry.label + (entry.column === undefined ? "" : " at column " + column), async st => {
       async function arrange() {
         const lossy = entry.lossy ? lossyAnswers(fx) : undefined;
-        const view = ui(st, fx, { done() { view.closed++; }, ...(lossy && { client: lossy.client }) });
+        const view = trackedUI(st, fx, { done() { view.closed++; }, ...(lossy && { client: lossy.client }) });
         view.closed = 0;
         await entry.setup(view);
         return view;
@@ -410,65 +317,73 @@ test("every footer hint acts as the key it names", async t => {
           await view.ready("Changed elsewhere");
         }
       }
-      await settle(clicked, entry.state + " before " + entry.label);
-      await settle(pressed, entry.state + " before " + entry.label);
+      await clicked.idle();
+      await pressed.idle();
       const observe = view => ({ screen: view.pane.render(WIDE).join("\n"), closed: view.closed });
       const before = observe(pressed);
+      clicked.reads.length = pressed.reads.length = 0;
       click(clicked.pane, entry.label, column);
       pressed.send(entry.byte);
-      await settle(clicked, entry.state + " after " + entry.label);
-      await settle(pressed, entry.state + " after " + entry.label);
+      await clicked.idle();
+      await pressed.idle();
       const after = observe(pressed);
-      if (!entry.unchanged) assert.notDeepEqual(after, before, "the key " + JSON.stringify(entry.byte) + " changed nothing\n" + before.screen);
+      if (entry.unchanged) {
+        for (const view of [clicked, pressed]) assert(view.reads.includes("taskListJson"), view.reads.join());
+      } else assert.notDeepEqual(after, before, "the key " + JSON.stringify(entry.byte) + " changed nothing\n" + before.screen);
       assert.deepEqual(observe(clicked), after);
     });
   }
 });
 
 test("a footer hint that writes writes once and leaves its record", async t => {
-  const fx = await fixture(t);
-  const question = await add(fx.client, fx.project, "Which way?", { type: "decision" });
-  const answered = async () => (await readTask(fx.client, fx.project, question.id)).task;
-  await t.test("⌃S confirm saves the staged answer", async st => {
-    const view = ui(st, fx);
-    await view.ready("w answer");
+  await t.test("Ctrl+S confirm saves the staged answer", async st => {
+    const fx = await fixture(st);
+    const question = await add(fx.client, fx.project, "Which way?", { type: "decision" });
+    const answers = counted(fx, "/taskAnswer");
+    const view = ui(st, fx, answers);
+    await view.ready("w write answer");
     view.send("w", ..."West", save);
-    await view.ready("⌃S confirm");
-    click(view.pane, "⌃S confirm", COLUMN_FIRST);
+    await view.ready("Ctrl+S confirm");
+    click(view.pane, "Ctrl+S confirm", COLUMN_FIRST);
     await view.ready("Saved " + question.id);
-    const task = await answered();
+    assert.equal(answers.bodies.length, 1);
+    assert.equal(answers.bodies[0].task, question.id);
+    const { task } = await readTask(fx.client, fx.project, question.id);
     assert.equal(task.answer, "West");
     assert.equal(task.resolution, "answered");
   });
-  const second = await add(fx.client, fx.project, "Which road?", { type: "decision" });
-  const open = async () => (await readTask(fx.client, fx.project, second.id)).task;
-  async function lostAnswer(st) {
+  await t.test("Ctrl+S retry sends the lost request again", async st => {
+    const fx = await fixture(st);
+    const second = await add(fx.client, fx.project, "Which road?", { type: "decision" });
     const lossy = lossyAnswers(fx);
     const view = ui(st, fx, { client: lossy.client });
     await view.ready("Which road?");
     view.send("w", ..."East", save, save);
     await view.ready("Delivery uncertain");
-    return { view, lossy };
-  }
-  await t.test("⌃S retry sends the lost request again", async st => {
-    const { view, lossy } = await lostAnswer(st);
+    assert.equal(lossy.attempts.length, 1);
+    assert.equal(lossy.attempts[0].task, second.id);
+    assert(lossy.attempts[0].requestKey);
     view.send("!");
-    await view.ready("⌃S retry");
-    click(view.pane, "⌃S retry", COLUMN_FIRST);
+    await view.ready("Ctrl+S retry");
+    click(view.pane, "Ctrl+S retry", COLUMN_FIRST);
     await view.ready("Saved " + second.id);
     assert.equal(lossy.attempts.length, 2);
-    assert.equal((await open()).answer, "East");
+    assert.deepEqual(lossy.attempts[1], lossy.attempts[0]);
+    assert.equal((await readTask(fx.client, fx.project, second.id)).task.answer, "East");
   });
-  const third = await add(fx.client, fx.project, "Which door?", { type: "decision" });
-  await t.test("⌃S abandon sends nothing and drops the uncertain request", async st => {
+  await t.test("Ctrl+S abandon sends nothing and drops the uncertain request", async st => {
+    const fx = await fixture(st);
+    const third = await add(fx.client, fx.project, "Which door?", { type: "decision" });
     const lossy = lossyAnswers(fx);
     const view = ui(st, fx, { client: lossy.client });
     await view.ready("Which door?");
     view.send("w", ..."Red", save, save);
     await view.ready("Delivery uncertain");
+    assert.equal(lossy.attempts.length, 1);
+    assert.equal(lossy.attempts[0].task, third.id);
     view.send("!", "d");
-    await view.ready("⌃S abandon");
-    click(view.pane, "⌃S abandon", COLUMN_FIRST);
+    await view.ready("Ctrl+S abandon");
+    click(view.pane, "Ctrl+S abandon", COLUMN_FIRST);
     await view.ready("Retry abandoned");
     assert.equal(view.session.uncertain, undefined);
     assert.equal(lossy.attempts.length, 1);

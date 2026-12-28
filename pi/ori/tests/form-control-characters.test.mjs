@@ -9,7 +9,7 @@ import { add, ctrlR, enter, isSelected, owner, tab, down, saveReviewed, ui } fro
 const POISON = "a\x1b[2Jb\tc\nd";
 // The editor turns each tab of a pre-fill into four spaces.
 const CLEANED = "ab    c\nd";
-const CONTROL = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 // Pi's editor emits its cursor and focus markers as APC sequences, and the frame resets styles when it cuts a line.
 const EDITOR_MARKER = /\x1b_pi:[^\x07]*\x07|\x1b\[[0-9;]*m/g;
 // A line the editor shows for the field.
@@ -33,10 +33,10 @@ async function world(t) {
   const task = await add(client, project, "Edit me", {
     status: "in-progress", desc: POISON, acceptance: POISON, next: new TextChange(POISON), assignee: new TextChange(POISON),
   });
-  const decision = await add(client, project, "Which?", { type: "decision", options: [POISON, "second"] });
+  await add(client, project, "Which?", { type: "decision", options: [POISON, "second"] });
   const stored = (await readTask(client, project, task.id)).task;
   for (const key of ["desc", "acceptance", "next", "assignee"]) assert.equal(stored[key], POISON, key);
-  return { fx, task, decision };
+  return { fx, task };
 }
 
 async function openEdit(t, fx) {
@@ -53,8 +53,8 @@ async function openEdit(t, fx) {
 test("the edit form renders no control character in any field", async t => {
   const { fx } = await world(t);
   const view = await openEdit(t, fx);
-  for (const [label, line] of FIELDS) {
-    await view.ready(label);
+  for (const [index, [label, line]] of FIELDS.entries()) {
+    await view.ready("Edit task  ·  " + (index + 1) + "/9  " + label);
     assertPlain(view, label);
     if (line) assert(editorLines(view).some(row => row.includes(line)), label + "\n" + view.screen());
     view.send(tab);
@@ -86,7 +86,7 @@ for (const [name, option, answer] of [["poisoned", POISON, "ab\tc\nd"], ["plain"
     const view = ui(t, fx);
     await view.ready("Which?");
     view.send("2");
-    await view.ready("[2 Decisions]");
+    await view.ready("[2 Decisions (1)]");
     view.send(enter);
     await view.ready("1–9 choose");
     view.send("1", "e");

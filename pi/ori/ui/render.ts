@@ -1,53 +1,41 @@
-import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { Markdown, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Input } from "@earendil-works/pi-tui";
-import { projectName, scopeProject, shortViewLabel, UNAVAILABLE_PROJECTS_LABEL, UNREADABLE_TAB, viewLabel, viewTabs, type Detail, type List, type Route, type Row } from "./browse.js";
-import type { Submission } from "./edit.js";
-import { FILTER_SHEETS } from "./filters.js";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Input } from "@earendil-works/pi-tui";
+import { ALL_PROJECTS_KEY, projectName, readerLinks, UNAVAILABLE_PROJECTS_LABEL, UNREADABLE_TAB, focusedSection, type Detail, type List, type Row, type Page, type ReaderPlace } from "./page.js";
+import { filterLabels, searchLabels, routeSegments, viewLabel, viewTabs, type View } from "./route.js";
+import { formatPosition, position, type ListWindow, type PageKey } from "./paging.js";
+import { type Submission } from "./session.js";
 import type { FilterForm, Form } from "./form.js";
-import { DECISION_SEGMENTS, FLOW_SEGMENTS, RETRY_KEY, oneLine, plain, TASK_SEGMENTS, chipText, chipWord, type Chip, displayStatus, fileSourceLine, flowMark, FLOW_MOTIONS, flowRole, SPIN_FRAMES, bracketed, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
-
-export interface Page {
-  route: Route;
-  list: List;
-  index: number;
-  expanded: boolean;
-  scroll: number;
-  listScroll?: number;
-  readerLink?: number;
-  selectedKey?: string;
-  pinned?: Row;
-  newActivity?: boolean;
-}
+import { fit, helpRows, keyLabel, parts, viewKeys, type Hint } from "./keys.js";
+import { listHits, stripHits, type Hit, type StripCell, type Target } from "./hits.js";
+import { cell, chipColour, framed, selectedLine } from "./paint.js";
+import { drawPreview, optionMark, previewHeading, previewOf, type Preview } from "./preview.js";
+import { contentHint, moreLine, listRows, NOTHING_NEEDS_YOU, PROJECT_LIST_ROWS, projectLabels, selectionMin } from "./rows.js";
+import { ROW_MARGIN, windowStart } from "./fit.js";
+import { oneLine, plain, chipText, cycle, displayStatus, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
 
 export interface ActionHint {
+  more?: boolean;
   key: string;
   label: string;
   group: string;
 }
 
 export type Presentation = "inline" | "maximized";
-export type Target =
-  | { kind: "tab" | "row" | "menu" | "choice" | "link" | "field" | "hint" | "scope" | "segment"; index: number }
-  | { kind: "maximize" | "list" | "reader" | "projects" };
-
-export interface Hit {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  target: Target;
-}
-
 export interface Screen {
+  now?: Date;
   detailsVisible?: boolean;
   pinnedProject?: string;
   projects: readonly (string | undefined)[];
   registered: readonly string[];
   attention: Readonly<Record<string, string>>;
+  decisions: Readonly<Record<string, string>>;
   unreadable: ReadonlySet<string>;
   presentation: Presentation;
   page: Page;
   busy: boolean;
+  // The page of the list and that of the reader whose rows are being read.
+  loading?: PageKey;
+  readerLoading?: PageKey;
   online: boolean;
   detail?: Detail;
   form?: Form;
@@ -58,395 +46,51 @@ export interface Screen {
   // Animation frame; undefined shows every state in its still form.
   frame: number | undefined;
   message: string;
-  footer: string[];
-  menu?: { items: ActionHint[]; index: number; title?: string };
+  pageFailure?: string;
+  refreshFailure?: string;
+  footer: Hint[];
+  keysHelp?: { scroll: number };
+  // The footer hints about the selected record, the first of them opens it.
+  recordHints?: readonly number[];
+  menu?: ListWindow & { items: ActionHint[]; index: number; title?: string; loading?: boolean; diagnosis?: { detail: Detail; reader: Page["reader"] } };
 }
 
-// Clip before applying theme colours. A reset inside the text breaks the row highlight.
-function cell(text: string, width: number) {
-  const value = oneLine(text);
-  return visibleWidth(value) <= width ? value : sliceByColumn(value, 0, width - 1, true) + "…";
+type Layers = Pick<Screen, "page" | "keysHelp" | "search" | "filters" | "review" | "form" | "choice"> & { menu?: { index: number } };
+
+export function activeLayer(state: Layers) {
+  if (state.keysHelp) return { kind: "keys", help: state.keysHelp } as const;
+  if (state.menu) return { kind: "menu" } as const;
+  if (state.search) return { kind: "search", editor: state.search } as const;
+  if (state.filters) return { kind: "filters", editor: state.filters } as const;
+  if (state.review) return { kind: "review" } as const;
+  if (state.form) return { kind: "form", editor: state.form } as const;
+  if (state.choice !== undefined) return { kind: "choice" } as const;
+  return { kind: state.page.expanded ? "reader" : "list" } as const;
 }
 
-function projectLabels(rows: Row[], registered: readonly string[]) {
-  return shortestSuffixes([...registered, ...rows.map(row => row.project).filter(Boolean)]);
+const NO_MATCH = "No match · " + keyLabel("filter") + " widens it: closed state, type, status, field or tag filters, or the search mode";
+
+const matchCount = (count: number, more: boolean) => count + (more ? "+" : "") + (count === 1 ? " match" : " matches");
+
+// A tab's count follows its label after a space; no count leaves the label alone.
+const countSuffix = (count: string | undefined) => count ? " " + count : "";
+
+// Cuts the name and keeps the count whole; where not even a cut name fits beside it, the count goes.
+function countedCell(name: string, suffix: string, width: number) {
+  if (visibleWidth(name + suffix) <= width) return name + suffix;
+  const room = width - visibleWidth(suffix);
+  return room > 0 ? cell(name, room) + suffix : cell(name, width);
 }
 
-export function windowStart(index: number, count: number, size: number) {
-  return Math.max(0, Math.min(index - Math.floor(size / 2), count - size));
+// On an inactive tab the count has a colour of its own; the text around it keeps the tab's.
+function paintCount(theme: Theme, text: string, suffix: string) {
+  if (!suffix || !text.endsWith(suffix)) return text;
+  const count = suffix.slice(1);
+  return text.slice(0, -count.length) + theme.fg(count === UNREADABLE_TAB ? "error" : "accent", theme.bold(count));
 }
 
-const MIN_ID_WIDTH = 4;
-const MIN_TITLE_WIDTH = 12;
-
-// Brightness of a glowing colour at each frame, as a share of the role's own colour.
-const GLOW_STEPS = [0.5, 0.65, 0.8, 1, 0.8, 0.65];
-const TRUECOLOR_FOREGROUND = /\x1b\[38;2;(\d+);(\d+);(\d+)m/;
-const FAINT_ON = "\x1b[2m";
-const FAINT_OFF = "\x1b[22m";
-const FOREGROUND_DEFAULT = "\x1b[39m";
-const BOLD_ON = "\x1b[1m";
-
-const rgbForeground = (r: number, g: number, b: number) => "\x1b[38;2;" + r + ";" + g + ";" + b + "m";
-
-// What the text around a span has: the foreground it returns to and whether it is bold.
-interface Surround {
-  foreground: string;
-  bold: boolean;
-}
-
-// A role with an RGB colour steps through GLOW_STEPS; any other role alternates faint and bold.
-// The span leaves the foreground and the weight as it found them.
-function glow(theme: Theme, role: ThemeColor, text: string, frame: number, surround: Surround | undefined) {
-  const foreground = surround?.foreground ?? FOREGROUND_DEFAULT;
-  // A truecolor terminal can still give a role an ANSI palette index or the default foreground (the host's system theme).
-  const rgb = theme.getColorMode() === "truecolor" ? TRUECOLOR_FOREGROUND.exec(theme.getFgAnsi(role)) : null;
-  if (rgb) {
-    const [r, g, b] = rgb.slice(1).map(value => Math.round(Number(value) * GLOW_STEPS[frame % GLOW_STEPS.length]));
-    return rgbForeground(r, g, b) + text + foreground;
-  }
-  const coloured = theme.fg(role, text) + foreground;
-  return (frame % 2 ? theme.bold(coloured) : FAINT_ON + coloured + FAINT_OFF) + (surround?.bold ? BOLD_ON : "");
-}
-
-// Inside a selected row (`surround` given) only a glowing span is coloured, so the selection keeps its own foreground.
-function tint(theme: Theme, role: ThemeColor, motion: Chip["motion"], text: string, frame: number | undefined, surround: Surround | undefined) {
-  if (motion === "glow" && frame !== undefined) return glow(theme, role, text, frame, surround);
-  return surround === undefined ? theme.fg(role, text) : text;
-}
-
-// The mark before a title keeps its role colour on a selected row too, and returns to the selection's foreground after it.
-function markColour(theme: Theme, role: ThemeColor, motion: Chip["motion"], mark: string, frame: number | undefined, surround: Surround | undefined) {
-  if (surround === undefined || (motion === "glow" && frame !== undefined)) return tint(theme, role, motion, mark, frame, surround);
-  const opening = theme.getFgAnsi(role);
-  // A faint role (SGR 2) is ended with SGR 22, which also ends bold.
-  const faint = opening.includes(FAINT_ON);
-  return opening + mark + (faint ? FAINT_OFF : "") + surround.foreground + (faint && surround.bold ? BOLD_ON : "");
-}
-
-function chipColour(theme: Theme, chip: Chip, text: string, frame: number | undefined, surround: Surround | undefined) {
-  return tint(theme, chip.role, chip.motion, text, frame, surround);
-}
-
-function spun(glyph: string, motion: Chip["motion"], frame: number | undefined) {
-  return motion === "spin" && frame !== undefined ? SPIN_FRAMES[frame % SPIN_FRAMES.length] : glyph;
-}
-
-// The chip as shown at a frame: a spinning glyph takes the frame's glyph.
-function framed(chip: Chip, frame: number | undefined): Chip {
-  if (frame === undefined || chip.motion !== "spin") return chip;
-  return { ...chip, glyph: chip.glyph === undefined ? undefined : spun(chip.glyph, chip.motion, frame), short: chip.short && framed(chip.short, frame) };
-}
-
-interface Placed {
-  at: number;
-  height: number;
-  index: number;
-}
-
-const RETRY_HINT = RETRY_KEY + " retry";
-const RECOMMENDED = "Recommended";
-const CHOSEN = "Chosen";
-
-// Wraps at spaces; a word wider than the line breaks after a "/" where it can, else at the width.
-function wrapAtSeparators(text: string, width: number): string[] {
-  const lines: string[] = [];
-  let line = "";
-  const place = (part: string, glue: string) => {
-    if (line && visibleWidth(line + glue + part) <= width) line += glue + part;
-    else {
-      if (line) lines.push(line);
-      line = part;
-    }
-  };
-  for (const word of text.split(" ")) {
-    if (visibleWidth(word) <= width) {
-      place(word, " ");
-      continue;
-    }
-    let chunk = "";
-    const chunks: string[] = [];
-    for (const segment of word.match(/[^/]*\/|[^/]+/g) ?? []) {
-      for (let rest = segment; rest; ) {
-        const room = width - visibleWidth(chunk);
-        if (visibleWidth(rest) <= room) {
-          chunk += rest;
-          rest = "";
-        } else if (chunk) {
-          chunks.push(chunk);
-          chunk = "";
-        } else {
-          chunks.push(rest.slice(0, width));
-          rest = rest.slice(width);
-        }
-      }
-    }
-    if (chunk) chunks.push(chunk);
-    chunks.forEach((part, i) => place(part, i ? "" : " "));
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
-const MAX_LABEL_WIDTH = 14;
-const MIN_HEAD_WIDTH = 2;
-const NOTHING_NEEDS_YOU = "Nothing needs you right now";
-const NO_MATCH = "No match · f widens it: closed state, type, status, field or tag filters, or the search mode";
-
-// A label too long for its cell shortens its leading path so the project key stays whole.
-function labelCell(label: string, room: number) {
-  if (visibleWidth(label) <= room) return cell(label, room);
-  const split = label.lastIndexOf("/");
-  const key = label.slice(split + 1);
-  const headRoom = room - visibleWidth(key) - 1;
-  return split < 0 || headRoom < MIN_HEAD_WIDTH ? cell(key, room) : cell(label.slice(0, split), headRoom) + "/" + key;
-}
-
-const matchCount = (count: number) => count + (count === 1 ? " match" : " matches");
-
-// A row line starts with the selection marker or an equally wide indent, and its columns are separated by gaps.
-const ROW_MARGIN = 2;
-const COLUMN_GAP = 2;
-const ROW_FRAME = ROW_MARGIN + COLUMN_GAP;
-const ID_WIDTH_SHARE = 2;
-const STACKED_ROW_LINES = 2;
-const STACKED_ROW_LINES_WITH_SUBTITLE = 3;
-function treeMaxLevels(inner: number, stacked: boolean, idWidth: number, labelPart: number) {
-  const budget = stacked
-    ? Math.min(Math.floor(inner / 2), inner - 2 - MIN_TITLE_WIDTH)
-    : Math.min(Math.floor(inner / 2), inner - idWidth - 1 - 2 - MIN_TITLE_WIDTH - 2 - 3 - labelPart);
-  return Math.max(0, Math.floor(budget / 2));
-}
-
-function treeGuides(depth: number, maxLevels: number) {
-  if (depth <= 0 || maxLevels <= 0) return "";
-  return depth <= maxLevels ? "│ ".repeat(depth) : "│ ".repeat(maxLevels - 1) + "… ";
-}
 // Scope bar: tabs are separated by a gap, the active one is bracketed, and the tabs left out are counted after a mark.
 const TAB_GAP = "  ";
-
-interface Placement {
-  top: number;
-  placed: Placed[];
-}
-
-// Rows that stand for a project or a set of projects, not for a record of one.
-const PROJECT_LIST_ROWS: readonly Row["target"]["kind"][] = ["project", "register", "unavailable"];
-
-// The line of unavailable projects stands above the sections and has no heading of its own.
-function startsSection(list: List, sectioned: boolean, index: number, first: boolean) {
-  const item = list.rows[index];
-  return sectioned && item.target.kind !== "unavailable" && (first || item.section !== list.rows[index - 1]?.section);
-}
-
-// The rows that fit the height, starting from the window that holds the selection. `headerLines` precede the first row.
-function placeRows(list: List, index: number, height: number, rowHeight: number, headerLines: number): Placement {
-  const sectioned = list.rows.some(row => row.section);
-  const fit = (top: number) => {
-    const placed: Placed[] = [];
-    let used = top === 0 ? headerLines : 0;
-    for (let i = top; i < list.rows.length; i++) {
-      const heading = startsSection(list, sectioned, i, i === top) ? 1 : 0;
-      const heightOfRow = list.rows[i].target.kind === "unavailable" ? 1 : rowHeight;
-      if (used + heading + heightOfRow > height) break;
-      placed.push({ at: used + heading, height: heightOfRow, index: i });
-      used += heading + heightOfRow;
-    }
-    return placed;
-  };
-  let top = windowStart(index, list.rows.length, Math.max(1, Math.floor(height / rowHeight)));
-  let placed = fit(top);
-  while (placed.length && placed[placed.length - 1].index < index && top < index) placed = fit(++top);
-  return { top: placed.length ? top : 0, placed };
-}
-
-interface Columns {
-  idWidth: number;
-  stateWidth: number;
-  labelOf(row: Row): string;
-  labelRoom(label: string): number;
-  roomFor(row: Row): number;
-}
-
-// Widths of the ID, project label and state columns of the rows in view.
-function rowColumns(rows: Row[], labels: Map<string, string>, width: number, labelled: boolean): Columns {
-  const idWidth = Math.min(Math.floor(width / ID_WIDTH_SHARE), Math.max(0, ...rows.map(row => visibleWidth(row.id))));
-  const labelOf = (row: Row) => labels.get(row.project) ?? projectName(row.project);
-  const known = [...labels.values()];
-  const keyOf = (label: string) => label.slice(label.lastIndexOf("/") + 1);
-  // A label whose key another project's label also ends in stays whole: the key alone would not name one project.
-  const shared = (label: string) => known.some(other => other !== label && keyOf(other) === keyOf(label));
-  const labelRoom = (label: string) => shared(label) ? visibleWidth(label) : Math.min(MAX_LABEL_WIDTH, visibleWidth(label));
-  const labelWidth = labelled ? Math.max(0, ...rows.map(row => labelRoom(labelOf(row)))) : 0;
-  // The least width at which the labels ending in one key still read differently and none is cut to the bare key.
-  const distinctWidth = (label: string) => {
-    const siblings = known.filter(other => keyOf(other) === keyOf(label));
-    for (let room = visibleWidth(keyOf(label)); room < visibleWidth(label); room++) {
-      const forms = siblings.map(other => labelCell(other, room));
-      if (new Set(forms).size === forms.length && !forms.includes(keyOf(label))) return room;
-    }
-    return visibleWidth(label);
-  };
-  const keyWidth = Math.max(0, ...rows.map(row => shared(labelOf(row)) ? distinctWidth(labelOf(row)) : visibleWidth(keyOf(labelOf(row)))));
-  const shortestState = Math.max(0, ...rows.map(row => visibleWidth(chipText(row.chip.short ?? row.chip))));
-  // The label gives way to the state, down to the project key.
-  const rawReserve = Math.max(Math.min(labelWidth, keyWidth), Math.min(labelWidth, width - idWidth - ROW_FRAME - COLUMN_GAP - shortestState));
-  const maxProtected = Math.max(0, ...rows.map(row => protectedStateWidth(row.chip)));
-  const labelBudget = Math.max(0, width - idWidth - ROW_FRAME - COLUMN_GAP - maxProtected);
-  const labelReserve = Math.min(rawReserve, labelBudget >= 3 ? labelBudget : 0);
-  const stateRoom = width - idWidth - ROW_FRAME - (labelReserve ? labelReserve + COLUMN_GAP : 0);
-  // A row without an ID gives its empty ID column to the state, and without a label needs no gap before it.
-  const roomFor = (row: Row) => stateRoom + (row.id ? 0 : (idWidth ? idWidth + COLUMN_GAP : 0) + (labelReserve ? 0 : COLUMN_GAP));
-  const stateWidth = Math.max(0, ...rows.map(row => Math.min(roomFor(row), visibleWidth(chipText(row.chip)))));
-  return { idWidth, stateWidth, labelOf, labelRoom, roomFor };
-}
-
-// What a status or flow state shrinks to: a status glyph is never bare, a flow glyph is.
-function bracketedGlyph(chip: Chip) {
-  if (chip.glyph === undefined) throw new Error("A status without a glyph: " + chip.word);
-  return bracketed(chip.glyph);
-}
-
-function tightForm(chip: Chip) {
-  return chip.wordOnly ? bracketedGlyph(chip) : chip.glyph;
-}
-
-function protectedStateWidth(chip: Chip) {
-  const tight = tightForm(chip);
-  return tight === undefined ? Math.min(4, visibleWidth(chipText(chip))) : visibleWidth(tight);
-}
-
-function stackedState(chip: Chip, room: number, protectedWidth: number) {
-  const full = chipText(chip);
-  if (visibleWidth(full) <= room) return full;
-  if (chip.short) {
-    const short = chipText(chip.short);
-    if (visibleWidth(short) <= room) return short;
-    if (room >= Math.max(protectedWidth, 4)) return cell(short, room);
-    return tightForm(chip) ?? cell(short, room);
-  }
-  return tightForm(chip) ?? cell(full, room);
-}
-
-// The state beside a title shortens to its word, then to its glyph, and the title gives way before the state is dropped.
-function inlineState(chip: Chip, full: string, titleRoom: number, stacked: boolean) {
-  const fits = (candidate: string | undefined) => !stacked && !!candidate && visibleWidth(full) + COLUMN_GAP + visibleWidth(candidate) <= titleRoom;
-  const tight = tightForm(chip);
-  const whole = [chipText(chip), chip.short && chipText(chip.short), chipWord(chip), tight].find(fits);
-  const squeezed = !stacked && !!tight && visibleWidth(tight) + COLUMN_GAP + Math.min(visibleWidth(full), MIN_TITLE_WIDTH) <= titleRoom ? tight : undefined;
-  return { text: whole ?? squeezed ?? "", whole: whole !== undefined };
-}
-
-// Entries are a headline, message lines and the retry hint. Short of room, only the headlines stay, one per project,
-// and when even those do not fit the last line counts the projects left out.
-function fitUnreadable(entries: string[][], height: number, retry: string): string[] {
-  const whole = entries.flat();
-  if (whole.length <= height) return whole;
-  const headlines = entries.map(entry => entry[0]);
-  if (headlines.length < height) return [...headlines, retry];
-  if (headlines.length === height) return headlines;
-  const room = Math.max(height - 1, 0);
-  return [...headlines.slice(0, room), "+" + (headlines.length - room) + " more"].slice(0, Math.max(height, 0));
-}
-
-function listRows(page: Page, theme: Theme, labels: Map<string, string>, width: number, height: number, split: boolean, unreadableRoom: number, frame: number | undefined) {
-  const { index, list } = page;
-  const stacked = split && page.route.view !== "Projects";
-  const rowHeight = stacked ? (list.rows.some(row => row.subtitle) ? STACKED_ROW_LINES_WITH_SUBTITLE : STACKED_ROW_LINES) : 1;
-  const sectioned = list.rows.some(row => row.section);
-  const scoped = scopeProject(page.route) !== undefined;
-  const unreadableEntries = (list.unreadable ?? []).map(item => [
-    ...wrapTextWithAnsi(item.headline, width - ROW_MARGIN).map(line => theme.fg("warning", line)),
-    ...wrapAtSeparators(oneLine(item.message), width - ROW_MARGIN).map(line => theme.fg("muted", line)),
-    theme.fg("muted", RETRY_HINT),
-  ]);
-  const unreadable = fitUnreadable(unreadableEntries, Math.max(height, unreadableRoom), theme.fg("muted", RETRY_HINT));
-  const { top, placed } = placeRows(list, index, height, rowHeight, unreadable.length || (list.calm ? 1 : 0));
-  const rows = placed.map(item => list.rows[item.index]);
-  const { idWidth, stateWidth, labelOf, labelRoom, roomFor } = rowColumns(rows, labels, width, stacked && !scoped);
-  const lines: string[] = [];
-  if (top === 0 && height > 0) lines.push(...unreadable);
-  if (list.calm && top === 0 && height > 0) lines.push(theme.fg("muted", cell(NOTHING_NEEDS_YOU, width - ROW_MARGIN)));
-  let titleShown = false;
-  const tree = page.route.view === "Tasks";
-  const avail = width - ROW_MARGIN;
-  rows.forEach((item, i) => {
-    const selected = placed[i].index === index;
-    const dimmed = item.context && !selected;
-    const rowFrame = dimmed ? undefined : frame;
-    const chip = framed(item.chip, rowFrame);
-    // A selected row keeps the selection's foreground; only a glowing span sets its own and then restores it.
-    const selectionForeground = selected ? theme.getFgAnsi("text") : undefined;
-    const surround = (bold: boolean): Surround | undefined => selectionForeground === undefined ? undefined : { foreground: selectionForeground, bold };
-    if (startsSection(list, sectioned, placed[i].index, i === 0)) lines.push(theme.bold(cell(item.section ?? "", avail)));
-    const paint = (text: string) => selected
-      ? theme.bg("selectedBg", theme.fg("text", truncateToWidth("▌ " + text, width, "", true)))
-      : dimmed ? theme.fg("dim", " ".repeat(ROW_MARGIN) + text) : " ".repeat(ROW_MARGIN) + text;
-    const minState = protectedStateWidth(chip);
-    const label = labelOf(item);
-    const labelBudget = tree ? Math.min(labelRoom(label), avail - MIN_ID_WIDTH - COLUMN_GAP - MIN_TITLE_WIDTH - COLUMN_GAP - minState) : labelRoom(label);
-    const labelText = !stacked && !scoped && !PROJECT_LIST_ROWS.includes(item.target.kind) && labelBudget >= 3 ? labelCell(label, labelBudget) : "";
-    const labelPart = labelText ? labelText + " ".repeat(COLUMN_GAP) : "";
-    const inlineIdWidth = item.id ? Math.min(idWidth, Math.max(MIN_ID_WIDTH, avail - visibleWidth(labelPart) - COLUMN_GAP - MIN_TITLE_WIDTH)) : 0;
-    const guides = tree ? treeGuides(item.depth, treeMaxLevels(avail, stacked, inlineIdWidth, visibleWidth(labelPart))) : "";
-    const guidesWidth = visibleWidth(guides);
-    const unavailable = item.target.kind === "unavailable";
-    if (stacked && !unavailable) {
-      const maxIdForRow = Math.max(MIN_ID_WIDTH, avail - guidesWidth - (item.id ? COLUMN_GAP : 0) - minState);
-      const rowIdWidth = item.id ? Math.min(idWidth, maxIdForRow) : 0;
-      const id = cell(item.id, rowIdWidth);
-      const prefix = item.id ? id + " ".repeat((guidesWidth ? 0 : rowIdWidth - visibleWidth(id)) + COLUMN_GAP) : "";
-      const rowMaxState = Math.max(minState, avail - guidesWidth - visibleWidth(prefix));
-      const rowState = Math.min(rowMaxState, Math.max(minState, Math.min(stateWidth, roomFor(item))));
-      const state = stackedState(chip, rowState, minState);
-      const labelSpace = avail - guidesWidth - visibleWidth(prefix + state) - COLUMN_GAP;
-      const project = labelSpace >= 3 && !scoped ? labelCell(label, labelSpace) : "";
-      const leading = guides + prefix + project;
-      const gap = " ".repeat(Math.max(0, avail - visibleWidth(leading + state)));
-      lines.push(paint(dimmed ? leading + gap + state : (selected ? leading : theme.fg("muted", leading)) + gap
-        + chipColour(theme, chip, state, rowFrame, surround(false))));
-    }
-    const id = cell(item.id, inlineIdWidth);
-    const lead = stacked ? "" : tree ? labelPart + guides + (id ? id + " " : "")
-      : (id ? id + " ".repeat(inlineIdWidth - visibleWidth(id) + COLUMN_GAP) : "") + labelPart;
-    const progress = (item.progress ? "  " + item.progress : "") + (item.assignee ? "  · " + oneLine(item.assignee) : "");
-    const titleRoom = avail - visibleWidth(lead);
-    const title = oneLine(item.target.kind === "project" ? label : item.title);
-    const flow = item.flow;
-    // The line of unavailable projects leads with its chip's glyph; a task row leads with its flow's mark.
-    const marked = unavailable ? { mark: chip.glyph ?? "", role: chip.role, motion: undefined }
-      : flow === undefined ? undefined : { mark: spun(flowMark(flow), FLOW_MOTIONS[flow], rowFrame), role: flowRole(flow), motion: FLOW_MOTIONS[flow] };
-    const mark = marked?.mark ?? "";
-    const indent = stacked ? guides : "";
-    const lead2 = indent + (mark ? mark + " " : "");
-    const full = lead2 + title + progress;
-    const titleLeadWidth = visibleWidth(lead2);
-    const fitted = (room: number) => {
-      if (visibleWidth(full) <= room) return full;
-      const roomWithProgress = room - visibleWidth(progress);
-      if (progress && roomWithProgress >= titleLeadWidth + MIN_TITLE_WIDTH) return cell(lead2 + title, roomWithProgress) + progress;
-      return cell(lead2 + title, room);
-    };
-    const { text: stateText, whole } = inlineState(chip, full, titleRoom, stacked);
-    const plainText = fitted(whole || !stateText ? titleRoom : titleRoom - visibleWidth(stateText) - COLUMN_GAP);
-    if (selected) titleShown = plainText === full;
-    const padding = stateText ? " ".repeat(Math.max(0, titleRoom - visibleWidth(plainText + stateText))) : "";
-    if (dimmed) lines.push(paint(lead + plainText + padding + stateText));
-    else {
-      const text = marked && plainText.startsWith(lead2)
-        ? indent + markColour(theme, marked.role, marked.motion, mark, rowFrame, surround(true)) + plainText.slice(indent.length + mark.length)
-        : plainText;
-      const state = stateText ? padding + chipColour(theme, chip, stateText, rowFrame, surround(false)) : "";
-      lines.push(paint(selected ? lead + theme.bold(text) + state : theme.fg("muted", lead) + text + state));
-    }
-    if (item.subtitle && stacked && !unavailable) {
-      const [author, ...source] = oneLine(item.subtitle).split("  ");
-      const text = fileSourceLine(author, source.join("  "), avail);
-      lines.push(paint(dimmed ? text : theme.fg("muted", text)));
-    }
-  });
-  return { lines, titleShown, top, size: rows.length, placed, rowHeight };
-}
 
 function prose(text: string, width: number, theme: Theme) {
   return new Markdown(text, 0, 0, {
@@ -463,14 +107,52 @@ function prose(text: string, width: number, theme: Theme) {
 const READING_WIDTH = 84;
 const PATH_INDENT = "  ";
 
-function content(screen: Screen, width: number, height: number, theme: Theme, label: string | undefined, titleShown: boolean, dryRun = false) {
-  const { page, detail, review, choice } = screen;
+// How the details stand beside the rest of the screen while browsing: rows of the pane, whether they are under the list and
+// the hints about the record that the footer has no room for.
+interface Browsing {
+  rows: number;
+  below: boolean;
+  diagnosis?: boolean;
+  hints: number[];
+}
+
+interface ReaderPlacement {
+  scroll: number;
+  // The section at the first visible line.
+  top: ReaderPlace | undefined;
+  focusVisible: boolean;
+}
+
+// Lines of the details from which the last one can hold hints.
+const MIN_HINTED_LINES = 5;
+
+export function presentDetail(detail: Detail): Detail {
+  if (!detail.sections.some(section => section.retry)) return detail;
+  const key = "Press " + keyLabel("refresh");
+  const sections = detail.sections.map(section => section.retry
+    ? { ...section, body: section.retry === "sentence" ? key + " to retry." : key }
+    : section);
+  return { ...detail, sections };
+}
+
+function content(screen: Screen, width: number, height: number, theme: Theme, label: string | undefined, titleShown: boolean, browsing: Browsing | undefined) {
+  const { page, review, choice } = screen;
+  const diagnosis = screen.menu?.diagnosis;
+  const source = diagnosis?.detail ?? screen.detail;
+  const detail = source && presentDetail(source);
   const current = page.list.rows[page.index];
   const pinned: string[] = [];
   const targets: { target: Target; start: number; end: number }[] = [];
   const lines: string[] = [];
-  if (height <= 0) return { lines, targets, offset: 0, pinned: 0, total: 0 };
-  let scroll = page.scroll;
+  const hinted = browsing && !browsing.below && browsing.hints.length > 0 && height >= MIN_HINTED_LINES;
+  if (hinted) height--;
+  const reader = diagnosis?.reader ?? page.reader;
+  const focus = focusedSection(reader, detail);
+  let focusLine: number | undefined;
+  let focusEnd: number | undefined;
+  // Where each section of the reader starts. A continuation row moves down as its section grows, so it holds no place.
+  const places = new Map<string, number>();
+  const drawnSections = new Map<string, number>();
   const wrap = (text: string) => wrapTextWithAnsi(plain(text), width);
   const wrapOne = (text: string) => wrap(oneLine(text));
   const wrapStyledPath = (value: string) => {
@@ -479,206 +161,387 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
   };
   const wrapPath = (text: string) => wrapStyledPath(plain(text));
   const heading = (text: string) => theme.bold(theme.fg("accent", text));
-  if (review) {
-    const shown = review.review.join("\n");
-    lines.push(heading("Review"));
-    if (!shown.includes(review.project)) lines.push(...wrapPath(review.project));
-    if (review.id && review.id !== review.project && !shown.includes(review.id)) lines.push(...wrapOne(review.id));
-    for (const value of review.review) lines.push(...(value.includes(review.project) ? wrapPath(value) : wrap(value)));
-  } else if (current) {
+  function showPreview(preview: Preview, sections: Detail["sections"]) {
+    (height >= 2 ? pinned : lines).push(theme.fg("accent", theme.bold(previewHeading(preview, width))));
+    const drawn = drawPreview(theme, preview, width, screen.frame);
+    targets.push(...drawn.targets.map(({ target, start, end }) => ({ target, start: start + lines.length, end: end + lines.length })));
+    lines.push(...drawn.lines);
+    const rest = sections.filter(section => section.fact === undefined || !drawn.whole.has(section.fact));
+    if (rest.length || !drawn.titleWhole) lines.push(theme.fg("borderMuted", "─".repeat(width)));
+    if (!drawn.titleWhole) lines.push(...wrapOne(preview.title).map(s => theme.bold(s)));
+    showSections(rest);
+  }
+  function showIdentity(row: Row) {
     const task = detail?.record?.task;
-    const state = chipText(task ? statusChip(displayStatus({ type: task.type_, status: task.status, resolution: task.resolution, disposition: task.disposition })) : current.chip);
-    const identity = [current.id, state, label ?? projectName(current.project)].filter(Boolean).join("  ·  ");
-    if (!PROJECT_LIST_ROWS.includes(current.target.kind)) {
+    const state = chipText(task ? statusChip(displayStatus({ type: task.type_, status: task.status, resolution: task.resolution, disposition: task.disposition })) : { ...row.chip, rounds: undefined });
+    const identity = [row.id, state, label ?? projectName(row.project)].filter(Boolean).join("  ·  ");
+    if (!PROJECT_LIST_ROWS.includes(row.target.kind)) {
       const metadata = wrapOne(identity);
       if (height >= 2) pinned.push(theme.fg("accent", metadata[0]));
       lines.push(...metadata.slice(pinned.length).map(s => theme.fg("muted", s)));
     }
-    const title = task?.title ?? current.title;
-    if (!titleShown || title !== current.title || current.target.kind === "project" || current.target.kind === "file") lines.push(...(current.target.kind === "project" ? wrapPath(title) : wrapOne(title)).map(s => theme.bold(s)));
-    if (!PROJECT_LIST_ROWS.includes(current.target.kind) && (choice !== undefined || page.expanded || label?.includes("/"))) {
-      const path = wrapPath(current.project).map(s => theme.fg("muted", s));
+    const title = task?.title ?? row.title;
+    if (!titleShown || title !== row.title || row.target.kind === "project" || row.target.kind === "file") lines.push(...(row.target.kind === "project" ? wrapPath(title) : wrapOne(title)).map(s => theme.bold(s)));
+    if (!PROJECT_LIST_ROWS.includes(row.target.kind) && (choice !== undefined || page.expanded || label?.includes("/"))) {
+      const path = wrapPath(row.project).map(s => theme.fg("muted", s));
       if (choice !== undefined && path.length + pinned.length + 1 < height) pinned.push(...path);
       else lines.push(...path);
     }
-    const sections = detail?.sections ?? [];
+  }
+  function showSections(sections: Detail["sections"]) {
     const labelWidth = Math.max(0, ...sections.filter(s => !s.markdown && !s.heading).map(s => visibleWidth(s.label)));
-    let linkIndex = 0;
+    const indices = new Map(readerLinks(detail).map((link, index) => [link, index]));
     for (const section of sections) {
+      // Extra fields of a paged record use the line offset from its keyed section.
+      if (section.open?.kind !== "more" && (!section.page || section.key !== undefined)) {
+        const name = section.key ?? JSON.stringify([section.page, section.label, section.heading ? "" : section.body]);
+        const nth = drawnSections.get(name) ?? 0;
+        drawnSections.set(name, nth + 1);
+        places.set(name + nth, lines.length);
+      }
+      const focused = page.expanded && choice === undefined && focus === section;
+      if (focused) focusLine = lines.length + Number(!!section.markdown);
+      if (section.open?.kind === "more") {
+        const start = lines.length;
+        lines.push(moreLine(theme, width, focused, screen.readerLoading === section.open.page, 0));
+        targets.push({ target: { kind: "link", index: indices.get(section.open)! }, start, end: lines.length });
+        continue;
+      }
       if (section.heading) {
         lines.push(heading(section.label + " " + section.body));
         continue;
       }
       const shownChip = section.chip && framed(section.chip, screen.frame);
-      const text = shownChip ? chipColour(theme, shownChip, chipText(shownChip), screen.frame, undefined) : section.markdown ? plain(section.body) : oneLine(section.body);
+      const text = shownChip ? chipColour(theme, shownChip, chipText(shownChip), screen.frame) : section.markdown ? plain(section.body) : oneLine(section.body);
       if (section.markdown) {
         lines.push("");
-        if (section.label) lines.push(heading(section.label));
+        if (section.label) lines.push(focused ? selectedLine(theme, section.label, width) : heading(section.label));
         lines.push(...prose(text, width, theme));
       } else {
-        const prefix = section.label ? theme.fg("muted", section.label.padEnd(labelWidth) + "  ") : "";
+        const label = section.label ? section.label.padEnd(labelWidth) + "  " : "";
+        const prefix = focused || !label ? label : theme.fg("muted", label);
         if (section.location) lines.push(...wrapStyledPath(prefix + text));
         else {
           const start = lines.length;
-          const selected = section.open && page.expanded && choice === undefined && page.readerLink === linkIndex;
-          const margin = selected ? "▌ " : "";
-          const stacked = section.open && visibleWidth(margin + prefix + section.open.id) > width;
-          const hanging = " ".repeat(margin.length + (stacked ? 0 : visibleWidth(prefix)));
-          const parts = wrapTextWithAnsi(text, Math.max(1, width - hanging.length));
+          const room = focused ? width - ROW_MARGIN : width;
+          const stacked = section.open && visibleWidth(prefix + section.open.id) > room;
+          const hanging = " ".repeat(stacked ? 0 : visibleWidth(prefix));
+          const parts = wrapTextWithAnsi(text, Math.max(1, room - hanging.length));
           if (stacked) parts.unshift("");
           for (const part of parts) {
-            const line = (lines.length === start ? margin + prefix : hanging) + part;
-            lines.push(selected ? theme.bg("selectedBg", truncateToWidth(line, width, "", true)) : line);
+            const line = (lines.length === start ? prefix : hanging) + part;
+            lines.push(focused ? selectedLine(theme, line, width) : line);
           }
           if (section.open) {
-            targets.push({ target: { kind: "link", index: linkIndex++ }, start, end: lines.length });
-            if (selected && scroll < 0) scroll = Math.max(0, start - Math.floor((height - pinned.length) / 2));
+            if (focused) focusEnd = lines.length;
+            targets.push({ target: { kind: "link", index: indices.get(section.open)! }, start, end: lines.length });
           }
         }
       }
     }
+  }
+  function showOptions() {
     const record = detail?.record?.task;
-    const open = record !== undefined && displayStatus({ type: "decision", status: record.status, resolution: record.resolution }) === "open";
     for (const [i, option] of (detail?.record?.options ?? []).entries()) {
       const selected = i === choice;
       const prefix = (selected ? "▸ " : "  ") + (i + 1) + "  ";
       const start = lines.length;
-      const mark = i === 0 && open ? RECOMMENDED : record?.chosenOption === BigInt(i + 1) ? CHOSEN : "";
+      const mark = record ? optionMark(record, i) : "";
       const text = mark ? oneLine(option) + "   " + mark : oneLine(option);
       for (const part of wrapTextWithAnsi(text, width - prefix.length)) {
         const line = (lines.length === start ? prefix : " ".repeat(prefix.length)) + part;
         lines.push(selected ? heading(line) : line);
       }
       targets.push({ target: { kind: "choice", index: i }, start, end: lines.length });
-      if (selected && scroll < 0) scroll = Math.max(0, start - Math.floor((height - pinned.length) / 2));
+      if (selected) {
+        focusLine = start;
+        focusEnd = lines.length;
+      }
+    }
+  }
+  if (diagnosis) showSections(detail!.sections);
+  else if (review) {
+    lines.push(heading("Review"));
+    if (review.draft?.action !== "Register project") lines.push(...wrapPath(review.project));
+    if (review.id && review.draft?.task) lines.push(...wrapOne(review.id));
+    for (const value of review.review) lines.push(...(value.includes(review.project) ? wrapPath(value) : wrap(value)));
+  } else if (current && current.target.kind !== "more") {
+    const open = screen.recordHints?.[0];
+    const preview = browsing && previewOf({ now: screen.now, row: current, detail, project: label ?? projectName(current.project), loading: screen.busy, rows: browsing.rows,
+      below: browsing.below, open: open === undefined ? undefined : { ...parts(screen.footer[open], true), index: open } });
+    if (preview) showPreview(preview, detail?.sections ?? []);
+    else {
+      showIdentity(current);
+      showSections(detail?.sections ?? []);
+      showOptions();
     }
     if (screen.form?.stale) lines.push(...wrap("Changed elsewhere · compare with the current record before editing"));
   }
-  if (!current && !lines.length && !page.list.unreadable?.length && !page.list.failed) lines.push(theme.fg("muted", screen.busy ? "Loading…" : page.route.view === "Search" && !page.route.query
-    ? "Press / to search" : page.route.view === "Search" ? NO_MATCH : page.route.view === "Needs you" ? NOTHING_NEEDS_YOU : "No items in this view"));
-  const room = height - pinned.length;
-  scroll = Math.max(0, Math.min(scroll, lines.length - room));
-  if (!dryRun) page.scroll = scroll;
-  const visible = lines.slice(scroll, scroll + room);
-  if (scroll + room < lines.length) {
-    visible[room - 1] = truncateToWidth(visible[room - 1], width - 2, "…") + theme.fg("dim", " ↓");
+  if (!current && !lines.length && page.list.unreadable?.length && browsing?.diagnosis) {
+    const [item] = page.list.unreadable;
+    lines.push(...wrap(item.headline), ...wrap(item.message));
+    if (item.fix) lines.push(...wrap(item.fix));
+    lines.push(keyLabel("refresh") + " retry");
   }
-  return { lines: [...pinned, ...visible], targets, offset: pinned.length - scroll, pinned: pinned.length, total: pinned.length + lines.length };
+  if (!current && !lines.length && !page.list.unreadable?.length && !page.list.failed) lines.push(theme.fg("muted", screen.busy ? "Loading…" : !screen.online && !page.list.pages ? "No data loaded yet." : page.route.view === "Search" && !page.route.query
+    ? "Press " + keyLabel("search") + " to search" : page.route.view === "Search" ? NO_MATCH : page.route.view === "Needs you" ? NOTHING_NEEDS_YOU : "No items in this view"));
+  return { total: pinned.length + lines.length, window };
+
+  function window(roomHeight: number) {
+    const available = hinted ? roomHeight - 1 : roomHeight;
+    if (available <= 0) return { lines: [], targets: [], offset: 0, pinned: 0, hinted: false };
+    // A stacked preview can shrink to one line after measurement. Its heading then scrolls with the text.
+    if (available === 1 && pinned.length) {
+      lines.unshift(pinned.pop()!);
+      for (const [key, at] of places) places.set(key, at + 1);
+      for (const range of targets) {
+        range.start++;
+        range.end++;
+      }
+    }
+    const room = available - pinned.length;
+    const held = reader.restoreTop && places.get(reader.restoreTop.section);
+    let scroll = held === undefined ? reader.scroll : held + reader.restoreTop!.offset;
+    if (reader.revealFocus && focusLine !== undefined) {
+      const end = Math.min(focusEnd ?? focusLine + 1, focusLine + room);
+      scroll = Math.min(focusLine, Math.max(scroll, end - room));
+    }
+    scroll = Math.max(0, Math.min(scroll, lines.length - room));
+    const first = [...places].filter(([, start]) => start <= scroll).at(-1);
+    const placement: ReaderPlacement = { scroll, focusVisible: focusLine !== undefined && focusLine >= scroll && focusLine < scroll + room, top: first && { section: first[0], offset: scroll - first[1] } };
+    const visible = lines.slice(scroll, scroll + room);
+    if (scroll + room < lines.length) {
+      visible[room - 1] = truncateToWidth(visible[room - 1], width - 2, "…") + theme.fg("dim", " ↓");
+    }
+    return { lines: [...pinned, ...visible], targets, offset: pinned.length - scroll, pinned: pinned.length, hinted, placement };
+  }
 }
 
-const keyLabels = new Map([
-  ["Enter", "↵"], ["Backspace", "⌫"], ["Left", "←"], ["Right", "→"],
-  ["Tab", "⇥"], ["Shift+Tab", "⇤"], ["Shift+P", "⇧P"],
-]);
+function keyHelp(state: NonNullable<Screen["keysHelp"]>, theme: Theme, columns: number, height: number) {
+  const split = columns >= 100;
+  const width = split ? Math.floor((columns - 6) / 2) : columns - 4;
+  const sides: string[][] = [[], []];
+  let previous = "";
+  for (const { group, key, label } of helpRows) {
+    const lines = sides[split && group !== "Views" && group !== "Lists" ? 1 : 0];
+    if (previous !== group) lines.push(theme.bold(group));
+    previous = group;
+    const chord = theme.fg("accent", theme.bold(key));
+    lines.push(...wrapTextWithAnsi(chord + " " + theme.fg("muted", label), width));
+  }
+  const total = Math.max(...sides.map(lines => lines.length));
+  const scroll = Math.max(0, Math.min(state.scroll, total - height + 1));
+  const lines = [theme.bold("Keys")];
+  for (let i = scroll; lines.length < height; i++) {
+    const left = sides[0][i] ?? "";
+    lines.push(split ? truncateToWidth(left, width, "", true) + "  " + (sides[1][i] ?? "") : left);
+  }
+  return { lines, scroll };
+}
 
 function actionMenu(menu: NonNullable<Screen["menu"]>, theme: Theme, width: number, height: number) {
   const { items, index } = menu;
   const title = menu.title ?? "Actions  ·  " + (index + 1) + "/" + items.length;
   const header = height > 1 ? [theme.bold(title)] : [];
-  const start = windowStart(index, items.length, height - header.length);
-  const keys = items.map(item => keyLabels.get(item.key) ?? item.key);
+  const capacity = height - header.length;
+  const anchor = capacity > 1 && items[index + 1]?.more ? index + 1 : index;
+  const start = menu.top === undefined ? windowStart(anchor, items.length, capacity)
+    : Math.max(0, anchor - capacity + 1, Math.min(menu.top, index, items.length - capacity));
+  const keys = items.map(item => item.key);
   const size = Math.max(0, ...keys.map(key => visibleWidth(key)));
   const lines = items.slice(start, start + height - header.length).map((item, i) => {
     const selected = i + start === index;
+    if (item.more) return moreLine(theme, width, selected, !!menu.loading, 0);
     const key = keys[start + i];
     const chord = key + " ".repeat(size - visibleWidth(key));
     const label = cell(item.label, width - size - 4);
     const space = width - size - visibleWidth(label) - 4;
     const group = visibleWidth(item.group) + 2 <= space ? " ".repeat(space - visibleWidth(item.group)) + item.group : "";
     return selected
-      ? theme.bg("selectedBg", theme.fg("text", theme.bold("▌ " + chord + "  " + label + group)))
-      : "  " + theme.fg("accent", chord) + "  " + label + theme.fg("muted", group);
+      ? selectedLine(theme, theme.bold(chord + "  " + label + group), width)
+      : "  " + theme.fg("accent", theme.bold(chord)) + "  " + label + theme.fg("muted", group);
   });
   return { lines: [...header, ...lines], first: start, offset: header.length };
 }
 
-function shortcuts(hints: string[], width: number, height: number, theme: Theme, browsing: boolean) {
-  const shown = hints.map((text, index) => ({ text, index }));
-  // Keep the first row under the pointer when detail actions arrive.
-  const middle = Math.ceil(hints.length / 2);
-  const split = browsing && height === 2
-    && visibleWidth(hints.slice(0, middle).join("  ")) <= width
-    && visibleWidth(hints.slice(middle).join("  ")) <= width;
-  function wrap(compact: boolean) {
-    const lines = [""];
-    const hits: Hit[] = [];
-    for (const { text, index } of shown) {
-      const hint = compact ? text.replace("adopt latest", "adopt") : text;
-      const size = visibleWidth(hint);
-      const gap = compact ? " " : "  ";
-      const line = lines[lines.length - 1];
-      if (line && ((split && index === middle) || visibleWidth(line + gap) + size > width)) lines.push("");
-      const y = lines.length - 1;
-      if (lines[y]) lines[y] += gap;
-      hits.push({ x: visibleWidth(lines[y]), y, width: size, height: 1, target: { kind: "hint", index } });
-      const [key, ...label] = hint.split(" ");
-      lines[y] += theme.fg("accent", theme.bold(key)) + " " + label.join(" ");
+function shortcuts(hints: Hint[], width: number, height: number, theme: Theme, segmentShown: boolean) {
+  const controls: StripCell[][] = [];
+  const lines = fit(hints, width, height, segmentShown).map(row => {
+    const cells: StripCell[] = [];
+    let line = "";
+    for (const { index, key, label, x } of row) {
+      if (x) line += theme.fg("borderMuted", x - visibleWidth(line) === 2 ? "  " : " · ");
+      cells.push({ x: 2 + x, width: visibleWidth(key + " " + label), target: { kind: "hint", index } });
+      line += theme.fg("accent", theme.bold(key)) + " " + theme.fg("muted", label);
     }
-    return { lines, hits };
-  }
-  const priority = [
-    /^(⇧P|v |c |m |e |s |p )/,
-    /^(f |N |d |\] |o )/,
-    /^(↑ |↓ |⇞ |⇟ |←|⌫ |⇥ |F2 )/,
-    /^(\/ |: |! |1–9 |w |R )/,
-    /^r /,
-    /^(↵|→\/↵)/,
-    /^(⌃|\? |⎋ )/,
-  ];
-  const tier = (text: string) => {
-    const rank = priority.findIndex(pattern => pattern.test(text));
-    return rank < 0 ? 1 : rank;
-  };
-  for (;;) {
-    const result = wrap(false);
-    if (result.lines.length <= height) return result;
-    const lowest = Math.min(6, ...shown.map(({ text }) => tier(text)));
-    if (lowest === 6) return wrap(true);
-    shown.splice(shown.findLastIndex(({ text }) => tier(text) === lowest), 1);
-  }
+    controls.push(cells);
+    return line;
+  });
+  return { lines, controls };
 }
 
 export function fits(columns: number, rows: number) {
   return columns >= 24 && rows >= 8;
 }
 
-const SPLIT_WIDTH = 96;
-const LIST_WIDTH = 0.50;
-const MIN_READER_WIDTH = 38;
+// From this pane width on the details stand beside the list, below it they stand under the list.
+const SPLIT_WIDTH = 100;
+const MIN_SPLIT_ROWS = 2;
+// Content rows below which the list has no room for details under it.
+const MIN_STACKED_ROWS = 5;
+const DETAIL_SHARE = 3;
+const MIN_DETAIL_WIDTH = 38;
+const MAX_DETAIL_WIDTH = 60;
 
-function scopeTabs(screen: Screen, width: number, columns: number, state: string, theme: Theme, hits: Hit[]) {
+// Columns of the details beside a list, of the `inner` columns the two share.
+export function detailColumns(inner: number): number {
+  return Math.min(MAX_DETAIL_WIDTH, Math.max(MIN_DETAIL_WIDTH, Math.round(inner / DETAIL_SHARE)));
+}
+
+// The line above the footer that reports a failure, a result or what the list leaves out.
+function noticeText({ message, page: { list } }: Pick<Screen, "message" | "page">): string {
+  const collapsed = list.rows.some(item => item.target.kind === "unavailable");
+  const unavailable = list.unavailableProjects && !collapsed ? [UNAVAILABLE_PROJECTS_LABEL + list.unavailableProjects] : [];
+  return message || [...unavailable, ...list.warnings].join(" · ");
+}
+
+const footerRows = (rows: number) => rows >= TALL_FOOTER_ROWS ? 2 : 1;
+
+interface Notice {
+  text: string;
+  key?: "refresh" | "more";
+  label?: string;
+}
+
+function noticeLine(screen: Screen, message: string, retry: boolean, activity: boolean, width: number, theme: Theme,
+  controls: StripCell[], browsing: boolean) {
+  const { list } = screen.page;
+  const failure = message && screen.pageFailure !== undefined;
+  const separator = " · ";
+  const size = (part: Notice) => visibleWidth(part.text) + (part.key ? visibleWidth(separator + keyLabel(part.key) + (part.label ? " " + part.label : "")) : 0);
+  const parts: Notice[] = [];
+  const more: Notice = { text: "Load more failed", key: "more", label: "retry" };
+  const project: Notice = { text: UNAVAILABLE_PROJECTS_LABEL + list.unavailableProjects, key: "refresh", label: "retry" };
+  const fresh: Notice = { text: "New activity", key: "refresh", label: "refresh" };
+  if (failure) parts.push(more);
+  if (retry) parts.push(project);
+  if (activity) parts.push(fresh);
+  const fits = () => parts.reduce((total, part) => total + size(part) + separator.length, -separator.length) <= width;
+  if (retry && !fits()) project.text = "Unreadable";
+  if (failure && !fits()) {
+    more.text = "Page failed";
+    more.label = "";
+  }
+  if (activity && !fits()) fresh.label = "";
+  if (retry && !fits()) project.label = "";
+  if (retry && !fits()) project.text = "!";
+  if (failure && activity && !fits()) parts.pop();
+  if (!failure && retry && activity && !fits()) project.key = undefined;
+  const tight = !fits();
+  const extra = failure ? [...new Set([screen.pageFailure, screen.refreshFailure].filter(Boolean))].join(separator)
+    : retry ? screen.message || list.warnings.join(separator) : message;
+  const dot = theme.fg("borderMuted", separator);
+  let line = "";
+  for (const part of parts) {
+    if (line) line += tight ? "  " : dot;
+    line += theme.fg(part === fresh ? "accent" : "warning", part.text);
+    if (part.key) {
+      line += part === project && tight ? " " : dot;
+      const text = contentHint(theme, part.key, part.label ?? "");
+      if (part.key === "more" || browsing) controls.push({ x: 2 + visibleWidth(line), width: visibleWidth(text), target: { kind: part.key } });
+      line += text;
+    }
+  }
+  const room = width - visibleWidth(line) - (line ? separator.length : 0);
+  if (extra && room > 0) line += (line ? dot : "") + theme.fg("warning", cell(extra, room));
+  return line;
+}
+
+type ListChrome = Pick<Screen, "message" | "page" | "pageFailure">;
+
+// The selected record and its heading come first. Notices share a line before taking space from them.
+function layoutListChrome(screen: ListChrome, columns: number, rows: number, browsing: boolean) {
+  const { page } = screen;
+  const body = rows - FRAME_ROWS - BAR_ROWS - (rows >= RULED_ROWS ? RULES : 0) - footerRows(rows);
+  const minimum = browsing ? selectionMin(page) : 0;
+  const message = screen.pageFailure || noticeText(screen);
+  const notices = Math.min(Number(!!message) + Number(!!page.newActivity), Math.max(0, body - minimum));
+  const height = body - notices;
+  const details = height >= (columns >= SPLIT_WIDTH ? MIN_SPLIT_ROWS : MIN_STACKED_ROWS);
+  function stackedHeight(available: number, natural: number) {
+    const reserve = Math.min(Math.max(1, natural), Math.max(2, Math.floor(available / 3)));
+    const calm = page.list.calm && !page.top ? 1 : 0;
+    return Math.max(minimum + calm, available - 1 - reserve);
+  }
+  return { message, notices, height, details, stackedHeight };
+}
+
+export function roomForDetails(screen: ListChrome, columns: number, rows: number): boolean {
+  return layoutListChrome(screen, columns, rows, true).details;
+}
+
+// The scope bar's targets take the border above it too, the view bar's the rule below it and the last footer row's the border below it.
+const SCOPE_BAR_TOP = 0;
+const VIEW_BAR_TOP = 2;
+const BORDERED_BAR_HEIGHT = 2;
+// From this pane height on, rules separate the header and the footer from the content.
+const RULED_ROWS = 14;
+const RULES = 2;
+// From this pane height on, the footer may take two rows.
+const TALL_FOOTER_ROWS = 12;
+// The top and bottom border, and the scope and view bars.
+const FRAME_ROWS = 2;
+const BAR_ROWS = 2;
+
+// A part of the scope bar: a project tab, or the mark that counts the tabs left out, which has no index and an empty suffix.
+interface ScopeEntry {
+  text: string;
+  suffix: string;
+  index?: number;
+}
+
+interface ScopeTab extends ScopeEntry {
+  name: string;
+}
+
+function scopeTabs(screen: Screen, width: number, columns: number, state: string, theme: Theme, hits: Hit[], modal: boolean) {
   const tabs = screen.projects;
   const active = tabs.indexOf(screen.page.route.project);
-  const modal = !!screen.review || !!screen.form || !!screen.filters || !!screen.search || !!screen.menu || screen.choice !== undefined;
   const canSwitchScope = !modal && tabs.length > 1;
   const pinnedCount = screen.pinnedProject !== undefined && tabs[1] === screen.pinnedProject ? 2 : 1;
-  const fullButton = screen.presentation === "inline" ? "[F4 Maximize]" : "[F4 Restore]";
-  const shortButton = "[F4]";
+  const maximize = keyLabel("maximize");
+  const fullButton = "[" + maximize + (screen.presentation === "inline" ? " Maximize]" : " Restore]");
+  const shortButton = "[" + maximize + "]";
   const suffixes = shortestSuffixes([...screen.registered, ...tabs.filter((path): path is string => path !== undefined)]);
   const indices = tabs.map((_, i) => i);
-  const projectHint = "⇥ project";
+  const tabKey = keyLabel("tab");
+  const projectHint = tabKey + " project";
   const hintWidth = visibleWidth(TAB_GAP + projectHint);
   const budget = (button: string) => width - visibleWidth(state + button) - 3;
   const marker = (hidden: number[]) => "+" + hidden.length + (hidden.some(i => tabs[i] !== undefined && screen.unreadable.has(tabs[i]!)) ? UNREADABLE_TAB : "");
+  const tabEntry = (i: number, allLabel: string): ScopeTab => {
+    const path = tabs[i];
+    const suffix = path === undefined ? "" : countSuffix(screen.attention[path]);
+    const name = path === undefined ? allLabel : cell(suffixes.get(path)!, 18);
+    return { text: i === active ? "[" + name + suffix + "]" : name + suffix, index: i, name, suffix };
+  };
   const cells = (shown: Set<number>, allLabel: string) => {
     const hiddenLeft = indices.filter(i => !shown.has(i) && i < active);
     const hiddenRight = indices.filter(i => !shown.has(i) && i > active);
-    const result: { text: string; index?: number }[] = [];
+    const result: ScopeEntry[] = [];
     let markLeft = hiddenLeft.length > 0;
     for (const i of indices) {
       if (!shown.has(i)) continue;
       if (markLeft && i > hiddenLeft[0]) {
-        result.push({ text: marker(hiddenLeft) });
+        result.push({ text: marker(hiddenLeft), suffix: "" });
         markLeft = false;
       }
-      const path = tabs[i];
-      const name = path === undefined ? allLabel : cell(suffixes.get(path)!, 18) + (screen.attention[path] ? " " + screen.attention[path] : "");
-      result.push({ text: i === active ? "[" + name + "]" : name, index: i });
+      result.push(tabEntry(i, allLabel));
     }
-    if (hiddenRight.length) result.push({ text: marker(hiddenRight) });
+    if (hiddenRight.length) result.push({ text: marker(hiddenRight), suffix: "" });
     return result;
   };
-  const used = (entries: ReturnType<typeof cells>) => visibleWidth(entries.map(entry => entry.text).join(TAB_GAP));
+  const used = (entries: ScopeEntry[]) => visibleWidth(entries.map(entry => entry.text).join(TAB_GAP));
   const fullHint = tabs.length > 1;
   const candidates: [string, string, string, boolean, boolean][] = [
     ["Ori   ", "All Projects", fullButton, fullHint, false],
@@ -690,26 +553,23 @@ function scopeTabs(screen: Screen, width: number, columns: number, state: string
     ["", "All", shortButton, false, true],
   ];
   const outward = indices.filter(i => i >= pinnedCount && i !== active).sort((a, b) => Math.abs(a - active) - Math.abs(b - active));
-  function paint(prefix: string, entries: ReturnType<typeof cells>, reserveHint: boolean, button: string) {
+  function paint(prefix: string, entries: ScopeEntry[], reserveHint: boolean, button: string) {
     let title = theme.bold(prefix);
-    entries.forEach(({ text, index }, i) => {
+    const controls: StripCell[] = [];
+    entries.forEach(({ text, index, suffix }, i) => {
       if (i) title += TAB_GAP;
       const x = 2 + visibleWidth(title);
       const w = visibleWidth(text);
-      if (canSwitchScope && index === undefined) {
-        const hx = w < 3 && x > 2 ? x - 1 : x;
-        hits.push({ x: hx, y: 1, width: Math.min(Math.max(3, w), columns - hx), height: 1, target: { kind: "projects" } });
-      } else if (canSwitchScope && index !== active && index !== undefined) {
-        const hx = w < 3 ? Math.max(2, x - 1) : x;
-        hits.push({ x: hx, y: 1, width: Math.max(w, 3), height: 1, target: { kind: "scope", index } });
-      }
-      title += index === active ? theme.fg("accent", theme.bold(text)) : text;
+      controls.push({ x, width: w, target: !canSwitchScope || index === active ? undefined : index === undefined ? { kind: "projects" } : { kind: "scope", index } });
+      title += index === active ? theme.fg("accent", theme.bold(text)) : paintCount(theme, text, suffix);
     });
     if (reserveHint) {
-      if (canSwitchScope) hits.push({ x: 4 + visibleWidth(title), y: 1, width: visibleWidth(projectHint), height: 1,
+      if (canSwitchScope) controls.push({ x: 2 + visibleWidth(title + TAB_GAP), width: visibleWidth(projectHint),
         target: { kind: "scope", index: (active + 1) % tabs.length } });
-      title += canSwitchScope ? theme.fg("muted", TAB_GAP + projectHint) : " ".repeat(hintWidth);
+      title += canSwitchScope ? TAB_GAP + theme.fg("accent", theme.bold(tabKey)) + theme.fg("muted", " project") : " ".repeat(hintWidth);
     }
+    controls.push({ x: columns - 2 - visibleWidth(button), width: visibleWidth(button), target: { kind: "maximize" } });
+    hits.push(...stripHits(controls, SCOPE_BAR_TOP, BORDERED_BAR_HEIGHT, columns));
     return { title, button };
   }
   for (const [prefix, allLabel, button, reserveHint, windowed] of candidates) {
@@ -735,30 +595,49 @@ function scopeTabs(screen: Screen, width: number, columns: number, state: string
   const room = Math.max(1, budget(shortButton));
   const entries = cells(new Set([active]), "All");
   if (used(entries) <= room) return paint("", entries, false, shortButton);
-  const tab = entries.find(entry => entry.index === active)!;
-  return paint("", [{ ...tab, text: cell(tab.text, room) }], false, shortButton);
+  const tab = tabEntry(active, "All");
+  const inner = room - visibleWidth("[]");
+  const text = inner > 0 ? "[" + countedCell(tab.name, tab.suffix, inner) + "]" : cell("[" + tab.name + "]", room);
+  return paint("", [{ ...tab, text }], false, shortButton);
 }
 
-function viewBar(screen: Screen, width: number, columns: number, theme: Theme, hits: Hit[], browsing: boolean) {
+function fileCounts(list: List, detail: Detail | undefined) {
+  let stored = 0, linked = 0;
+  for (const { target } of list.rows) {
+    if (target.kind !== "file") continue;
+    const file = target.file.revision === undefined ? detail?.file : target.file;
+    if (!file) return "";
+    if (file.source === "stored") stored++;
+    if (file.source === "linked") linked++;
+  }
+  const suffix = list.pages?.files?.nextCursor ? "+" : "";
+  return "Stored " + stored + suffix + " · Linked " + linked + suffix;
+}
+
+function viewBar(screen: Screen, width: number, columns: number, height: number, theme: Theme, hits: Hit[], modal: boolean) {
   const { route, list } = screen.page;
-  const { view } = route;
-  const project = scopeProject(route);
+  const { view, project } = route;
   const tabs = viewTabs(project);
-  const active = tabs.indexOf(view);
-  const label = (i: number, short: boolean) => (i + 1) + " " + (short ? shortViewLabel(tabs[i]) : viewLabel(tabs[i], project));
-  const tabCells = (short: boolean, digits: boolean) => tabs.map((_, i) => i === active ? "[" + label(i, short) + "]" : digits ? String(i + 1) : label(i, short));
-  const segments = view === "Tasks" ? TASK_SEGMENTS : view === "Decisions" ? DECISION_SEGMENTS : view === "Flows" ? FLOW_SEGMENTS : [];
-  const activeValue = view === "Tasks" ? route.tasks : view === "Decisions" ? route.decisions : route.flows;
-  const activeSegment = segments.findIndex(segment => segment.value === activeValue);
+  const active = view === "Files" && route.pinned ? -1 : tabs.indexOf(view);
+  const scope = project ?? ALL_PROJECTS_KEY;
+  const counted: Partial<Record<View, string>> = project !== undefined && screen.unreadable.has(project) ? {}
+    : { "Needs you": screen.attention[scope], Decisions: screen.decisions[scope] };
+  const suffixes = tabs.map(tab => countSuffix(counted[tab]));
+  const shortcut = (i: number) => keyLabel(viewKeys[i]);
+  const name = (i: number, short: boolean) => shortcut(i) + " " + (short ? tabs[i] : viewLabel(tabs[i], project));
+  const label = (i: number, short: boolean) => name(i, short) + suffixes[i];
+  const tabCells = (short: boolean, digits: boolean) => tabs.map((_, i) => i === active ? "[" + label(i, short) + "]" : digits ? shortcut(i) : label(i, short));
+  const { items: segments, active: activeSegment } = routeSegments(route) ?? { items: [], active: -1 };
   const counts: Partial<Record<(typeof segments)[number]["value"], number>> | undefined = view === "Tasks" ? undefined : list.counts;
-  const filters = FILTER_SHEETS[view]?.labels(route) ?? [];
+  const filters = filterLabels(route);
   const visibility = view === "Search" ? filters.find(text => /^(closed |archived )/.test(text))! : "";
-  const searchEnd = route.query ? matchCount(list.rows.length) : "";
+  const searchEnd = route.query ? matchCount(list.rows.filter(item => item.target.kind !== "more").length, list.pages?.search?.nextCursor !== undefined) : "";
   const descriptor = view === "Timeline" ? [timeZoneName(), ...filters].join(" · ") : view === "Search"
     ? ["Search", route.query, ...filters, searchEnd].filter(Boolean).join(" · ")
+    : view === "Files" ? [project ? "" : "Files", list.rows.length ? fileCounts(list, screen.detail) : ""].filter(Boolean).join(" · ")
     : view === "Projects" && active < 0 ? "All projects" : "";
   const tabSize = (cells: string[]) => visibleWidth(cells.join(TAB_GAP));
-  const cycleLabel = "v/V";
+  const cycleLabel = keyLabel("segment") + "/" + keyLabel("prevSegment");
   const cycleSuffix = TAB_GAP + cycleLabel;
   type Strip = { controls: { text: string; index: number }[]; text: string; next?: number };
   const stripText = ({ controls, text, next }: Strip) => controls.map(control => control.text).join(TAB_GAP) + text
@@ -778,6 +657,7 @@ function viewBar(screen: Screen, width: number, columns: number, theme: Theme, h
   function compactDescriptor(room: number): string | undefined {
     if (!descriptor) return "";
     if (room < 1) return undefined;
+    if (view === "Files" && visibleWidth(descriptor) > room) return "";
     if (view !== "Search" || visibleWidth(descriptor) <= room) return cell(descriptor, room);
     const required = "Search · " + visibility;
     if (visibleWidth(required) > room) return undefined;
@@ -786,34 +666,31 @@ function viewBar(screen: Screen, width: number, columns: number, theme: Theme, h
     const spare = room - visibleWidth(required) - (withCount ? visibleWidth(end) : 0) - 3;
     return "Search · " + (route.query && spare > 0 ? cell(route.query, spare) + " · " : "") + visibility + (withCount ? end : "");
   }
-  function paint(left: string[], right: Strip, digits: boolean, collapsed = false) {
+  function paint(left: string[], right: Strip, collapsed = false) {
     let navigation = "";
+    const controls: StripCell[] = [];
     left.forEach((text, i) => {
       if (i && !collapsed) navigation += TAB_GAP;
       const x = 2 + visibleWidth(navigation);
-      if (browsing && (collapsed || i !== active)) {
-        const hx = digits && !collapsed ? Math.max(1, x - 1) : x;
-        const w = digits && !collapsed ? Math.min(3, columns - hx) : visibleWidth(text);
-        const index = !collapsed ? i : i === 0 ? (active < 0 ? tabs.length - 1 : (active - 1 + tabs.length) % tabs.length)
-          : (active + 1) % tabs.length;
-        hits.push({ x: hx, y: 2, width: w, height: 1, target: { kind: "tab", index } });
-      }
-      navigation += collapsed || i === active ? theme.fg("accent", theme.bold(text)) : text;
+      const w = visibleWidth(text);
+      if (!collapsed) controls.push({ x, width: w, target: i === active ? undefined : { kind: "tab", index: i } });
+      else if (i === 0) controls.push({ x, width: w, target: { kind: "tab", index: active < 0 ? tabs.length - 1 : cycle(active, -1, tabs.length) } });
+      // The label and the arrow after it are one control.
+      else if (i === 1) controls.push({ x, width: w + visibleWidth(left[2]), target: { kind: "tab", index: cycle(active, 1, tabs.length) } });
+      navigation += collapsed || i === active ? theme.fg("accent", theme.bold(text)) : paintCount(theme, text, suffixes[i]);
     });
     const text = stripText(right);
     let rx = width - visibleWidth(text);
     const gap = " ".repeat(Math.max(0, rx - visibleWidth(navigation)));
     for (const { text, index } of right.controls) {
-      if (browsing && index !== activeSegment) {
-        hits.push({ x: 2 + rx, y: 2, width: visibleWidth(text), height: 1, target: { kind: "segment", index } });
-      }
+      controls.push({ x: 2 + rx, width: visibleWidth(text), target: index === activeSegment ? undefined : { kind: "segment", index } });
       rx += visibleWidth(text + TAB_GAP);
     }
-    if (browsing && right.next !== undefined) {
-      rx += visibleWidth(right.text);
-      hits.push({ x: 2 + rx, y: 2, width: visibleWidth(cycleLabel), height: 1, target: { kind: "segment", index: right.next } });
+    if (right.next !== undefined) {
+      controls.push({ x: 2 + rx + visibleWidth(right.text), width: visibleWidth(cycleLabel), target: { kind: "segment", index: right.next } });
     }
-    return navigation + gap + theme.fg("muted", text);
+    if (!modal) hits.push(...stripHits(controls, VIEW_BAR_TOP, height, columns));
+    return { line: navigation + gap + theme.fg("muted", text), segmentShown: right.next !== undefined };
   }
   const digitTabs = tabCells(true, true);
   const named = tabCells(false, false);
@@ -821,124 +698,172 @@ function viewBar(screen: Screen, width: number, columns: number, theme: Theme, h
   for (const left of candidates) for (const cue of [true, false]) {
     const right = strip("full", cue, Infinity);
     const rightWidth = visibleWidth(stripText(right));
-    if (tabSize(left) + (rightWidth ? 2 + rightWidth : 0) <= width) return paint(left, right, left === digitTabs);
+    if (tabSize(left) + (rightWidth ? 2 + rightWidth : 0) <= width) return paint(left, right);
   }
   const room = width - tabSize(digitTabs) - 2;
   if (segments.length) {
     for (const mode of ["noInactiveCounts", "active"] as const) for (const cue of [true, false]) {
       const right = strip(mode, cue, Infinity);
-      if (visibleWidth(stripText(right)) <= room) return paint(digitTabs, right, true);
+      if (visibleWidth(stripText(right)) <= room) return paint(digitTabs, right);
     }
     const right = strip("active", false, room);
-    if (visibleWidth(stripText(right)) <= room) return paint(digitTabs, right, true);
+    if (visibleWidth(stripText(right)) <= room) return paint(digitTabs, right);
   } else if (tabSize(digitTabs) <= width) {
     const text = compactDescriptor(room);
-    if (text !== undefined) return paint(digitTabs, { controls: [], text }, true);
+    if (text !== undefined) return paint(digitTabs, { controls: [], text });
   }
-  const collapsed = ["‹  ", cell(active < 0 ? viewLabel(view, project) : label(active, true), Math.max(1, width - 6)), "  ›"];
+  const singleRoom = Math.max(1, width - 6);
+  const collapsed = ["‹  ", active < 0 ? cell(viewLabel(view, project), singleRoom) : countedCell(name(active, true), suffixes[active], singleRoom), "  ›"];
   const remaining = width - visibleWidth(collapsed.join("")) - 2;
   let right = segments.length ? strip("active", false, remaining) : { controls: [], text: compactDescriptor(remaining) ?? "" };
   if (visibleWidth(stripText(right)) > remaining) right = { controls: [], text: "" };
-  return paint(collapsed, right, false, true);
+  return paint(collapsed, right, true);
+}
+
+function readerPosition(page: Page, detail: Detail | undefined) {
+  if (!page.expanded || !detail) return;
+  const selected = focusedSection(page.reader, detail);
+  if (!selected?.page) return;
+  const group = detail.pages?.[selected.page];
+  if (!group) return;
+  return formatPosition(selected.position ?? group.items.length, group.items.length, !!group.nextCursor);
+}
+
+// Where the drawn rows stand, which the next drawing starts from.
+interface Placement {
+  list?: { top: number; line: number | undefined };
+  reader?: ReaderPlacement;
+  menuTop?: number;
+  keysScroll?: number;
 }
 
 export function render(screen: Screen, theme: Theme, columns: number, rows: number) {
+  const placement: Placement = {};
   const hits: Hit[] = [];
-  if (!fits(columns, rows)) return { lines: [cell("Ori · enlarge terminal", columns)], hits };
+  if (!fits(columns, rows)) return { lines: [cell("Ori · enlarge terminal", columns)], hits, placement };
   const width = columns - 4;
   const muted = (text: string) => theme.fg("borderMuted", text);
-  const { page, form, filters, review, search, menu } = screen;
+  const { page, form, review, search, menu } = screen;
   const { route, list, index } = page;
-  const count = (list.rows.length ? index + 1 : 0) + "/" + list.rows.length + (list.nextCursor ? "+" : "");
+  const count = readerPosition(page, screen.detail) ?? position(list.rows.map(item => item.target.kind === "more"), index);
   const state = !screen.online ? "OFFLINE" : screen.busy ? "Loading…" : count;
-  const browsing = !page.expanded && !review && !form && !screen.filters && !search && !menu && screen.choice === undefined;
-  const filtering = !!filters && !review && !form && !search && !menu;
-  const { title, button } = scopeTabs(screen, width, columns, state, theme, hits);
+  const layer = activeLayer(screen);
+  const browsing = layer.kind === "list";
+  const filtering = layer.kind === "filters";
+  const modal = !browsing && layer.kind !== "reader";
+  const { title, button } = scopeTabs(screen, width, columns, state, theme, hits, modal);
   const header = title + " ".repeat(Math.max(0, width - visibleWidth(title) - visibleWidth(state) - 2 - visibleWidth(button)))
     + theme.fg(screen.online ? "muted" : "warning", state) + "  " + theme.fg("accent", button);
-  hits.push({ x: columns - 2 - button.length, y: 1, width: button.length, height: 1, target: { kind: "maximize" } });
   const lines = [header];
-  const collapsed = list.rows.some(item => item.target.kind === "unavailable");
-  const unavailable = list.unavailableProjects && !collapsed ? [UNAVAILABLE_PROJECTS_LABEL + list.unavailableProjects] : [];
-  const message = screen.message || [...unavailable, ...list.warnings].join(" · ");
-  const notices = [];
-  if (message) notices.push(theme.fg("warning", cell(message, width)));
-  if (page.newActivity) notices.push(theme.fg("accent", width >= 24 ? "New activity · r refresh" : "New activity · r"));
-  if (rows - notices.length >= 7 || (!form && !screen.filters && !search)) {
-    lines.push(viewBar(screen, width, columns, theme, hits, browsing));
+  const chrome = layoutListChrome(screen, columns, rows, browsing);
+  const { message, notices: noticeRows } = chrome;
+  let retry = false;
+  let segmentShown = false;
+  const showBar = rows - noticeRows >= 7 || (!form && !screen.filters && !search);
+  if (showBar) {
+    const bar = viewBar(screen, width, columns, rows >= RULED_ROWS ? BORDERED_BAR_HEIGHT : 1, theme, hits, modal);
+    segmentShown = bar.segmentShown;
+    lines.push(bar.line);
   }
   const rule = muted("─".repeat(width));
-  if (rows >= 14) {
-    lines.push(rule);
-    notices.unshift(rule);
-  }
-  const space = rows - 2 - lines.length - notices.length;
-  const hints = shortcuts(screen.footer, width, rows >= 12 ? 2 : 1, theme, browsing);
-  const height = space - hints.lines.length;
-  for (const hit of hints.hits) hits.push({ ...hit, x: hit.x + 2, y: hit.y + rows - 1 - hints.lines.length });
+  if (rows >= RULED_ROWS) lines.push(rule);
+  const hints = shortcuts(screen.footer, width, footerRows(rows), theme, segmentShown);
+  const height = chrome.height + Number(!showBar) + footerRows(rows) - hints.lines.length;
+  hints.controls.forEach((controls, i) => {
+    const last = i === hints.lines.length - 1;
+    hits.push(...stripHits(controls, rows - 1 - hints.lines.length + i, last ? BORDERED_BAR_HEIGHT : 1, columns));
+  });
+  const drawnHints = hints.controls.flat().map(({ target }) => target);
+  const recordHints = (screen.recordHints ?? []).filter(index => !drawnHints.some(target => target?.kind === "hint" && target.index === index));
   const top = lines.length + 1;
-  if (menu) {
+  if (layer.kind === "keys") {
+    hits.push({ x: 2, y: top, width, height, target: { kind: "keys" } });
+    const help = keyHelp(layer.help, theme, columns, height);
+    placement.keysScroll = help.scroll;
+    lines.push(...help.lines);
+  } else if (menu?.diagnosis) {
+    const reader = content(screen, width, height, theme, undefined, false, undefined).window(height);
+    placement.reader = reader.placement;
+    lines.push(...reader.lines);
+    while (lines.length < top - 1 + height) lines.push("");
+  } else if (menu) {
     const actions = actionMenu(menu, theme, width, height);
+    placement.menuTop = actions.first;
     for (let i = actions.offset; i < actions.lines.length; i++) {
       hits.push({ x: 2, y: top + i, width, height: 1, target: { kind: "menu", index: actions.first + i - actions.offset } });
     }
     lines.push(...actions.lines);
     while (lines.length < top - 1 + height) lines.push("");
   } else {
-    const facets = FILTER_SHEETS.Search!.labels(route);
+    const facets = searchLabels(route.search);
     const editor = search ? ["Search" + (facets.length ? "  ·  " + facets.join(" · ") : ""), ...search.render(width)] : !review && form ? form.render(width, Math.max(2, height - 1)) : [];
     const available = height - editor.length;
     const projects = projectLabels(list.rows, screen.registered);
-    const showList = (browsing || (filtering && available >= 7)) && (list.rows.length > 0 || !!list.unreadable?.length);
-    const showDetails = filtering || (screen.detailsVisible ?? true) || !showList;
-    const split = showList && showDetails && columns >= SPLIT_WIDTH && available >= 2;
+    const diagnosis = browsing && !list.rows.length && list.unreadable?.length === 1 && !chrome.details;
+    const showList = !diagnosis && (browsing || (filtering && available >= 7)) && (list.rows.length > 0 || !!list.unreadable?.length);
+    const beside = columns >= SPLIT_WIDTH && available >= MIN_SPLIT_ROWS;
+    const showDetails = filtering || !showList || ((screen.detailsVisible ?? true) && chrome.details);
+    const split = showList && showDetails && beside;
     const inner = width - 3;
-    const left = split ? Math.min(inner - MIN_READER_WIDTH, Math.max(Math.round(inner * LIST_WIDTH), inner - READING_WIDTH)) : width;
+    const left = split ? inner - detailColumns(inner) : width;
     const project = projects.get(list.rows[index]?.project);
     let unreadableRoom = split || !showDetails ? available : available - 1;
-    let size = showList && (split || !showDetails) ? available : 0;
+    let stacked: ReturnType<typeof content> | undefined;
+    let size: number | ((titleShown: boolean) => number) = showList && (split || !showDetails) ? available : 0;
     if (filtering && showList && !split) {
-      const sheetHeight = Math.min(filters.naturalHeight(width), Math.max(4, available - 4));
+      const sheetHeight = Math.min(layer.editor.naturalHeight(width), Math.max(4, available - 4));
       size = available - 1 - sheetHeight;
       unreadableRoom = size;
-    } else if (showList && showDetails && !split && available >= 5) {
-      const { titleShown } = listRows(page, theme, projects, left, available - 1, false, unreadableRoom, screen.frame);
-      const natural = content(screen, Math.min(READING_WIDTH, width), available, theme, project, titleShown, true).total;
-      const reserve = Math.min(Math.max(1, natural), Math.max(2, Math.floor(available / 3)));
-      size = available - 1 - reserve;
+    } else if (showList && showDetails && !split) {
+      size = titleShown => {
+        stacked = content(screen, Math.min(READING_WIDTH, width), available, theme, project, titleShown, { rows, below: true, hints: [] });
+        return chrome.stackedHeight(available, stacked.total);
+      };
     }
-    const items = listRows(page, theme, projects, left, size, split, unreadableRoom, screen.frame);
+    const items = listRows(page, theme, projects, left, size, unreadableRoom, screen.frame, screen.loading);
+    retry = !!(showList && list.unreadable?.length && list.unavailableProjects && !items.retry);
+    placement.list = items.placement;
     if (browsing) {
-      for (const item of items.placed) {
-        hits.push({ x: 2, y: top + item.at, width: left, height: item.height, target: { kind: "row", index: item.index } });
-      }
-      if (split || !showDetails) hits.push({ x: 2, y: top, width: left, height: available, target: { kind: "list" } });
+      if (items.retry) hits.push(...stripHits([{ x: 2 + items.retry.x, width: items.retry.width, target: { kind: "refresh" } }],
+        top + items.retry.y, 1, columns - 1));
+      // The list also takes the margin cell beside the border, on both sides when it spans the pane.
+      const listHitWidth = split ? left + 1 : left + 2;
+      hits.push(...listHits(items.placed, top, listHitWidth, split || !showDetails ? available : undefined));
     }
     if (!showDetails) {
       lines.push(...items.lines);
       while (lines.length < top - 1 + available) lines.push("");
     } else {
       const offset = split ? left + 3 : 0;
-      if (filtering && !split) while (items.lines.length < size) items.lines.push("");
+      if (filtering && !split && typeof size === "number") while (items.lines.length < size) items.lines.push("");
       const before = split || !items.lines.length ? 0 : items.lines.length + 1;
       const room = available - before;
       const x = offset + 2;
       const y = top + before;
       let panel: string[];
       if (filtering) {
-        const sheet = filters.renderPanel(width - offset, room);
+        const sheet = layer.editor.renderPanel(width - offset, room);
         panel = sheet.lines;
         for (const field of sheet.fieldHits) {
           hits.push({ x, y: y + field.y, width: width - offset, height: 1, target: { kind: "field", index: field.index } });
         }
       } else {
         const readerWidth = Math.min(READING_WIDTH, width - offset);
-        const pending = !screen.detail && screen.busy;
-        const reader = content(screen, readerWidth, room, theme, project, items.titleShown, pending || (page.selectedKey !== undefined && !list.rows.length));
+        const reader = (stacked ?? content(screen, readerWidth, room, theme, project, items.titleShown,
+          browsing ? { rows, below: !split, diagnosis, hints: recordHints } : undefined)).window(room);
         panel = reader.lines;
+        placement.reader = reader.placement;
+        if (reader.hinted) {
+          const row = shortcuts(recordHints.map(index => screen.footer[index]), readerWidth, 1, theme, false);
+          while (panel.length < room - 1) panel.push("");
+          panel.push(row.lines[0]);
+          const controls = row.controls[0].map(({ x: from, width, target }): StripCell =>
+            ({ x: from + offset, width, target: target?.kind === "hint" ? { kind: "hint", index: recordHints[target.index] } : undefined }));
+          hits.push(...stripHits(controls, y + room - 1, 1, columns));
+        }
         for (const range of reader.targets) {
           const { target } = range;
-          if (form || screen.filters || search || review || (target.kind === "link" && screen.choice !== undefined)) continue;
+          if (modal && !(layer.kind === "choice" && target.kind !== "link")) continue;
           const start = Math.max(reader.pinned, reader.offset + range.start);
           const end = Math.min(room, reader.offset + range.end);
           if (start < end) hits.push({ x, y: y + start, width: target.kind === "link" ? width - offset : readerWidth, height: end - start, target });
@@ -957,12 +882,22 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
       }
     }
   }
+  if (rows >= RULED_ROWS) lines.push(rule);
+  function notice(text: string, retry: boolean, activity: boolean) {
+    const controls: StripCell[] = [];
+    lines.push(noticeLine(screen, text, retry, activity, width, theme, controls, browsing));
+    // A content hint stops at the inner margin, one cell before the frame.
+    hits.push(...stripHits(controls, lines.length, 1, columns - 1));
+  }
+  if (noticeRows) notice(message, retry, noticeRows === 1 && !!page.newActivity);
+  if (noticeRows === 2) notice("", false, true);
   const edge = muted("│");
   return {
     hits,
+    placement,
     lines: [
       muted("╭" + "─".repeat(columns - 2) + "╮"),
-      ...[...lines, ...notices, ...hints.lines].map(line => edge + " " + truncateToWidth(line, width, "…", true) + " " + edge),
+      ...[...lines, ...hints.lines].map(line => edge + " " + truncateToWidth(line, width, "…", true) + " " + edge),
       muted("╰" + "─".repeat(columns - 2) + "╯"),
     ],
   };

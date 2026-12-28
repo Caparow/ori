@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Answer_Choice, input, ArtifactService, DecisionService, TaskService } from "ori-api";
-import { browse, hitStatus, initialRoute, DEFAULT_SEARCH } from "../dist/ui/browse.js";
+import { hitStatus, DEFAULT_SEARCH } from "../dist/ui/browse.js";
 import { FILTER_SHEETS } from "../dist/ui/filters.js";
+import { searchLabels } from "../dist/ui/route.js";
 import { KIND_LABELS } from "../dist/ui/vocabulary.js";
-import { add, counted, ctrlR, enter, listing as start, owner, right, save, search, shiftTab, ui } from "./ui-support.mjs";
-import { fixture, until } from "../../tests/fixture.mjs";
-
-async function indexed(client, route, count) {
-  await until(async () => (await browse(client, route)).rows.length >= count, "indexed");
-  return (await browse(client, route)).rows;
-}
+import { activeTask, add, browse, counted, ctrlR, indexed, listing as start, owner, right, save, search, shiftTab, ui } from "./ui-support.mjs";
+import { fixture } from "../../tests/fixture.mjs";
 
 const field = (sheet, label) => sheet.fields.find(item => item.label === label);
 
@@ -32,7 +28,7 @@ test("search rows carry a status column", async t => {
     project, task: shelved.id, author: owner, archiveDisposition: "cancelled",
   }));
   const route = { ...start, project, view: "Search", query: "Quartz", search: { ...DEFAULT_SEARCH, visibility: "archived" } };
-  const rows = await indexed(client, route, 4);
+  const rows = await indexed(client, route, ["Quartz working", "Quartz finished", "Quartz question?", "Quartz shelved"]);
   const words = Object.fromEntries(rows.map(row => [row.title, row.chip.word]));
   assert.deepEqual(words, {
     "Quartz working": "In progress", "Quartz finished": "Closed", "Quartz question?": "Open", "Quartz shelved": "Archived",
@@ -41,7 +37,19 @@ test("search rows carry a status column", async t => {
   await view.ready("Quartz question?");
   await search(view, "Quartz");
   await view.ready("Quartz working");
-  for (const word of ["In progress", "Closed", "? Open"]) assert(view.screen().includes(word), word + "\n" + view.screen());
+  for (const word of ["In progress", "Closed", "Open"]) assert(view.screen().includes(word), word + "\n" + view.screen());
+});
+
+test("search keeps a rejected task distinct from completed tasks and archived branches", async t => {
+  const fx = await fixture(t);
+  const { id } = await add(fx.client, fx.project, "Quartz proposal", { status: "closed", disposition: "rejected" });
+  await indexed(fx.client, { ...start, project: fx.project, view: "Search", query: "Quartz" }, ["Quartz proposal"]);
+  const view = ui(t, fx);
+  await view.ready("Nothing needs you right now");
+  await search(view, "Quartz");
+  await view.ready("Quartz proposal");
+  const match = view.screen().split("\n").find(line => line.includes(id) && line.includes("Quartz proposal"));
+  assert.match(match, /Rejected/);
 });
 
 test("search groups results once per task and counts matches", async t => {
@@ -52,8 +60,7 @@ test("search groups results once per task and counts matches", async t => {
   await client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In, { ...link, task: task.id, name: "anchor-task.md" }));
   await client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In, { ...link, name: "anchor-project.md" }));
   const route = { ...start, project, view: "Search", query: "anchor" };
-  await until(async () => (await browse(client, route)).rows.some(row => row.target.kind === "hit" && row.title.startsWith("anchor-project")), "files indexed");
-  const rows = (await browse(client, route)).rows;
+  const rows = await indexed(client, route, ["Anchor chain", "anchor-project.md", "anchor-task.md"]);
   const tasks = rows.filter(row => row.section.startsWith("Tasks & decisions"));
   const files = rows.filter(row => row.section.startsWith("Stored & linked files"));
   assert.equal(tasks.length, 1);
@@ -74,10 +81,10 @@ test("search groups results once per task and counts matches", async t => {
 test("the search header names the closed state", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Opal", { status: "in-progress" });
-  const route = (visibility, status) => ({ search: { ...DEFAULT_SEARCH, visibility, status: status ?? [] } });
-  assert(FILTER_SHEETS.Search.labels(route("shown")).includes("closed shown"));
-  assert(FILTER_SHEETS.Search.labels(route("hidden")).includes("closed hidden"));
-  assert(FILTER_SHEETS.Search.labels(route("archived")).includes("archived shown"));
+  const facets = visibility => ({ ...DEFAULT_SEARCH, visibility });
+  assert(searchLabels(facets("shown")).includes("closed shown"));
+  assert(searchLabels(facets("hidden")).includes("closed hidden"));
+  assert(searchLabels(facets("archived")).includes("archived shown"));
   const view = ui(t, fx);
   await view.ready("Opal");
   await search(view, "Opal");
@@ -104,20 +111,23 @@ test("hiding closed drops the Closed status and choosing it shows closed tasks",
 });
 
 test("Ctrl+R resets closed state, type, status and field but keeps the mode", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
-  const view = ui(t, fx);
+  const { fx } = await activeTask(t, "Pearl");
+  const sent = counted(fx, "/searchQuery");
+  const view = ui(t, fx, sent);
   await view.ready("Pearl");
   await search(view, "Pearl");
   view.choose("Filters");
-  view.send(right, "\t", right, save);
+  view.send(right, "\t", right, "\t", " ", "\t", " ", "\t", " ", save);
   await view.ready("Exact text");
+  const selected = sent.bodies.at(-1);
+  for (const key of ["type", "status", "field"]) assert(selected[key].length > 0, key);
   await view.ready("closed hidden");
   view.choose("Filters");
   view.send(ctrlR, save);
   await view.ready("closed shown");
   assert(view.screen().includes("Exact text"), view.screen());
   assert(!view.screen().includes("closed hidden"), view.screen());
+  for (const key of ["type", "status", "field"]) assert(sent.bodies.at(-1)[key] == null, key);
 });
 
 test("search separates the Tags field from AND tag filters and resets both", async t => {
@@ -127,7 +137,7 @@ test("search separates the Tags field from AND tag filters and resets both", asy
   await add(client, project, "Pier", { tags: ["quartz"] });
   await add(client, project, "Quartz", { tags: ["api"] });
   const route = { ...start, project, view: "Search", query: "quartz" };
-  await indexed(client, route, 3);
+  await indexed(client, route, ["Dock", "Pier", "Quartz"]);
   const sheet = FILTER_SHEETS.Search;
   const draft = sheet.open(route);
   assert(field(draft, "Field").choices.some(choice => choice.value === "Tags"));
@@ -137,7 +147,10 @@ test("search separates the Tags field from AND tag filters and resets both", asy
   field(draft, "Tags · comma-separated (AND)").value = "#Quartz, api";
   sheet.apply(route, draft);
   assert.deepEqual((await browse(client, route)).rows.map(row => row.title), ["Dock"]);
-  assert(sheet.labels(route).includes("tags:api,quartz"));
+  sheet.reset(draft);
+  assert.equal(field(draft, "Field").value, "");
+  assert.equal(field(draft, "Tags · comma-separated (AND)").value, "");
+  assert(searchLabels(route.search).includes("tags:api,quartz"));
   const view = ui(t, fx);
   await view.ready("Nothing needs you right now");
   await search(view, "quartz");
@@ -158,12 +171,14 @@ test("search filters take several values", async t => {
   await add(client, project, "Prism plain", {});
   await add(client, project, "Prism defect", { type: "defect" });
   await add(client, project, "Prism milestone", { type: "milestone" });
+  await add(client, project, "Prism complete", { type: "milestone", status: "closed", disposition: "completed" });
+  await add(client, project, "Prism paused", { type: "milestone", status: "paused" });
   const kinds = Object.keys(KIND_LABELS);
   const route = { ...start, project, view: "Search", query: "Prism" };
-  await indexed(client, route, 3);
+  await indexed(client, route, ["Prism plain", "Prism defect", "Prism milestone", "Prism complete", "Prism paused"]);
   const titles = async search => (await browse(client, { ...route, search })).rows.map(row => row.title).sort();
   assert.deepEqual(await titles({ ...DEFAULT_SEARCH, type: ["defect", "task"] }), ["Prism defect", "Prism plain"]);
-  assert.deepEqual(await titles({ ...DEFAULT_SEARCH, status: ["planned", "closed"] }), ["Prism defect", "Prism milestone", "Prism plain"]);
+  assert.deepEqual(await titles({ ...DEFAULT_SEARCH, status: ["planned", "closed"] }), ["Prism complete", "Prism defect", "Prism milestone", "Prism plain"]);
   const view = ui(t, fx);
   await view.ready("Nothing needs you right now");
   await search(view, "Prism");

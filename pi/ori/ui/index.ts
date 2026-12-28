@@ -1,27 +1,42 @@
-import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { Input, Key, matchesKey, parseKey, ScrollView, type TuiMouseEvent, type TUI } from "@earendil-works/pi-tui";
-import { input, ProjectService, READ_RETRY_MS, Refusal, transient, type Clients } from "ori-api";
-import { browse, inspect, REGISTER_ROW_TITLE, UNREADABLE_TAB, moveTargets, projectName, scopeProject, viewLabel, tabAttention, unreadableProjects, workspaceAttention, initialRoute, NO_TASK_FILTERS, viewTabs, type Detail, type ReaderLink, type Route, type Row, type View } from "./browse.js";
-import { accepts, adoptRevision, canEdit, draftKey, previousDraft, moveDraft, registerDraft, saveCopyDraft, review, stageChoice, startDraft, type Action, type Draft, type Submission, type WorkbenchSession } from "./edit.js";
-import { FilterForm, Form } from "./form.js";
-import { FILTER_SHEETS } from "./filters.js";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { ScrollView, type TuiMouseEvent, type TUI } from "@earendil-works/pi-tui";
+import { input, ProjectService, type Clients } from "ori-api";
+import { browseView } from "./browse.js";
+import { inspect } from "./inspect.js";
+import { matchesOnly, routeSegments, viewLabel, initialRoute, viewTabs, type View } from "./route.js";
+import { REGISTER_ROW_TITLE, isFileHit, UNAVAILABLE_ROW_KEY, row, parentIndex, visibleIndex, focusedSection, readerLinks, type Detail, type ReaderLink, type Row, type List, type Page } from "./page.js";
+import { accepts, adoptRevision, canEdit, moveDraft, registerDraft, saveCopyDraft, review, stageChoice, startDraft } from "./edit.js";
+import { draftKey, previousDraft, type Action, type Draft, type Submission, type WorkbenchSession } from "./session.js";
+import { FilterForm, Form, inputCursor, SingleLineInput } from "./form.js";
+import { activeHints, bound, recordHints, hint, HINTS, inputFor, isLeave, KEYS, keyLabel, normalizeKey, optionKeys, viewKeys, type Binding, type Hint } from "./keys.js";
+import { FILTER_SHEETS, toggleLogs } from "./filters.js";
 import { join } from "node:path";
+import { createPalette, type Palette, type PaletteItem, type Entry } from "./palette.js";
+import { continuation, PAGE_STEP, PagedRead, readPages, selectionAfter, windowAfter, type More, type PageKey, type PageReader, type Paging, type PageRequest, type ReadFailure, type ReadKind } from "./paging.js";
 import { describe } from "./ledger.js";
 import { registrationDefault } from "./register.js";
-import { clampIndex, cycle, EMPTY_CHIP, FLOW_MOTIONS, DECISION_SEGMENTS, FLOW_SEGMENTS, TASK_SEGMENTS, editable, nextSegment, previousSegment, revisionLabel, shortestSuffixes } from "./vocabulary.js";
-import { fits, render, type ActionHint, type Page, type Hit, type Target, type Presentation } from "./render.js";
+import { clampIndex, cycle, EMPTY_CHIP, FLOW_MOTIONS, editable, shortestSuffixes } from "./vocabulary.js";
+import { hitIndex, type Hit, type Target } from "./hits.js";
+import { activeLayer, fits, render, roomForDetails, type ActionHint, type Presentation } from "./render.js";
+import { createNavigation, emptyPage, firstRecord, placeKey, onUnlisted, unlisted, type Place } from "./navigation.js";
+import { createAttention } from "./counts.js";
+import { workspaceAttention } from "./attention.js";
+import { createSubmit, DELIVERY_UNCERTAIN } from "./submit.js";
 
-export { createWorkbenchSession, type WorkbenchSession } from "./edit.js";
+export type { Presentation } from "./render.js";
+export { createWorkbenchSession, type WorkbenchSession } from "./session.js";
 
 export interface WorkbenchOptions {
   client(signal: AbortSignal): Clients;
   currentProject(): string | undefined;
+  // Whether the working directory has been resolved, so that currentProject() is known. The value at
+  // construction; setProjectResolved() tells each change.
+  projectResolved: boolean;
   // The change stream's latest project paths, read without a request.
   registeredProjects(): readonly string[];
   workingDirectory(): string;
   tui: TUI;
   theme: Theme;
-  keybindings: KeybindingsManager;
   done(): void;
   workspaceAttention(): ReturnType<typeof workspaceAttention>;
   toggleSize(): void;
@@ -39,84 +54,77 @@ export interface Clock {
 
 export const ANIMATION_INTERVAL_MS = 250;
 
-function emptyPage(route: Route): Page {
-  return { route, list: { rows: [], warnings: [] }, index: 0, scroll: 0, expanded: false };
-}
-
-const edits: readonly (readonly [string, Action])[] = [
-  ["e", "Edit task"], ["s", "Change status"], ["c", "Add note"], ["n", "New child"], ["", "New decision"],
+const edits: readonly (readonly [Binding | undefined, Action])[] = [
+  ["edit", "Edit task"], ["status", "Change status"], ["note", "Add note"], ["child", "New child"], [undefined, "New decision"],
 ];
 
-type Read = "list" | "follow" | "detail" | "older";
-type Command = ActionHint & { run(): void };
-
-type PlaceRoute = Pick<Route, "tasks" | "decisions" | "flows" | "filters" | "timeline" | "search" | "query">;
-type SavedPlace = Pick<Page, "selectedKey" | "index" | "scroll" | "listScroll" | "expanded"> & { route: PlaceRoute };
-
-const MAX_HISTORY = 50;
-const placeKey = (project: string | undefined, view: View) => JSON.stringify([project ?? "", view]);
-
-function placeRoute({ tasks, decisions, flows, filters, timeline, search, query }: PlaceRoute): PlaceRoute {
-  return { tasks, decisions, flows, filters: { ...filters, tags: filters.tags.slice() }, timeline: { ...timeline, groups: timeline.groups?.slice() },
-    search: { ...search, type: search.type.slice(), status: search.status.slice(), field: search.field.slice(), tags: search.tags.slice() }, query };
+function actionLabel(action: Action) {
+  if (action === "Edit task") return "Edit fields";
+  if (action === "New child") return "Add a subtask";
+  return action;
 }
 
-const unlisted = (project: string | undefined, listed: readonly string[]) => !!project && !listed.includes(project);
+type Command = ActionHint & { binding?: Binding; display?: Hint | false; run(): void };
 
-function onUnlisted({ route, pinned }: Page, listed: readonly string[]) {
-  return unlisted(route.project, listed) || unlisted(route.fileProject, listed) || unlisted(pinned?.project, listed);
-}
-
-function samePlace(a: Page, b: Page) {
-  return JSON.stringify(a.route) === JSON.stringify(b.route) && a.expanded === b.expanded && !!a.pinned === !!b.pinned;
-}
-
-const PALETTE_TASKS = 30;
 const PAGE_SCROLL_DIVISOR = 3;
-const UNREADABLE_CODES = ["unregistered_project", "project_unavailable"];
 const DRAFT_RESTORED = "Draft restored";
 const CHANGED_ELSEWHERE = "Changed elsewhere · draft kept";
+const READING = "Reading · try again when it finishes";
+const OFFLINE_SAVE = "Offline · cannot save until the daemon is reachable";
+const OFFLINE_PAGE = "Offline · retry Load more when connected";
 const PROJECT_REMOVED = "Project removed from Ori";
-const DELIVERY_UNCERTAIN = "Delivery uncertain · check before retrying";
-
-// The bytes a terminal sends for the keys a footer hint or a mouse action stands for.
-const INPUT = {
-  enter: "\r", ctrlS: "\x13", ctrlR: "\x12", backspace: "\x7f", f1: "\x1bOP", f2: "\x1bOQ",
-  up: "\x1b[A", down: "\x1b[B", pageUp: "\x1b[5~", pageDown: "\x1b[6~", tab: "\t", escape: "\x1b",
-} as const;
 
 export function createWorkbench(host: WorkbenchOptions) {
   const { session, tui, theme } = host;
-  const history: Page[] = [];
-  const places = new Map<string, SavedPlace>();
   let pinned = pinCurrentProject();
-  let initialized = host.online;
+  let initialized = host.projectResolved;
   let page = emptyPage(initialRoute(pinned));
   let online = host.online;
   let disposed = false;
-  let read: { controller: AbortController; kind: Read } | undefined;
-  let retry: NodeJS.Timeout | undefined;
-  let write: AbortController | undefined;
+  let registration: AbortController | undefined;
+  let restoring: Pick<Place, "selectedKey" | "firstKey"> | undefined;
+  // The read of the newest page of the Timeline: the first one, or one that follows a change notice.
+  let head: "first" | "follow" | undefined;
+  // Whether the details are those of the last read of the selection.
+  let readerCurrent = false;
   let detail: Detail | undefined;
   let form: Form | undefined;
   let choice: number | undefined;
   let filters: FilterForm | undefined;
-  let search: Input | undefined;
-  let palette: { input: Input; tasks: Command[]; index: number } | undefined;
+  let search: SingleLineInput | undefined;
   let staged: Submission | undefined;
   let abandoning = false;
+  const interrupted = session.lastClosedDraft;
+  delete session.lastClosedDraft;
+  let resumeNotice = "";
+  if (interrupted) {
+    const { project, view, kind } = interrupted;
+    const same = project === pinned;
+    const label = () => project ? shortestSuffixes([...host.registeredProjects(), project]).get(project)! : "All Projects";
+    if (kind === "search" && session.searchDrafts.has(project ?? "")) {
+      resumeNotice = "Search draft kept" + (same ? "" : " in " + label()) + " · " + keyLabel("search") + " to resume";
+    } else if (kind === "filters" && session.filterDrafts.has(placeKey(project, view))) {
+      resumeNotice = "Filter draft kept for " + (same ? view + " · " + keyLabel("filter") + " to resume" : label() + " " + view);
+    }
+  }
   let message = "";
-  let stale = false;
-  let menu: { index: number; items: Command[]; target?: string } | undefined;
+  let keysHelp: { scroll: number } | undefined;
+  let menu: {
+    index: number;
+    items: Command[];
+    target?: string;
+    missing?: { command: Pick<Command, "key" | "label">; refused: boolean };
+  } | undefined;
   let lastWidth = 0;
   let lastHeight = 0;
   let invalidated = true;
 
   const current = () => page.list.rows[page.index];
   const task = () => detail?.record?.task;
-  const readerLinks = () => detail?.sections.flatMap(section => section.open ? [section.open] : []) ?? [];
+  const focusedLink = () => focusedSection(page.reader, detail)?.open;
   let hits: Hit[] = [];
   let hints: Hint[] = [];
+  let settled: { view: View; kind: Row["target"]["kind"]; details: boolean; writes: Pick<Command, "binding" | "display">[] } | undefined;
   let pressed: number | undefined;
   function clearHits() {
     hits = [];
@@ -124,16 +132,55 @@ export function createWorkbench(host: WorkbenchOptions) {
   }
   const redraw = () => {
     clearHits();
+    syncPaletteLayout();
+    syncActions();
     if (!disposed) tui.requestRender();
   };
   const saveDraft = () => {
     if (form?.draft.dirty) session.drafts.set(draftKey(form.draft), form.draft);
   };
 
+  function navigateReader(target: number | { focusKey: string | undefined }) {
+    const reader = page.reader;
+    reader.restoreTop = reader.top = undefined;
+    reader.focusVisible = false;
+    reader.revealFocus = typeof target !== "number";
+    if (typeof target === "number") reader.scroll = Math.max(0, target);
+    else if (reader.focusKey !== target.focusKey) {
+      readerRead.selectionMoved();
+      reader.focusKey = target.focusKey;
+    }
+  }
+
+  function restoreReaderWindow(reason: "reply" | "return" | "resize") {
+    const reader = page.reader;
+    reader.restoreTop = reader.scroll > 0 ? reader.top : undefined;
+    if (reader.focusVisible || reason === "resize") reader.revealFocus = true;
+  }
+
+  function restoreReader(next: Detail, pending: PageRequest | undefined) {
+    const reader = page.reader;
+    const key = selectionAfter(reader.focusKey, !!pending?.selectAdded, () => ({
+      previousKeys: new Set(detail?.sections.flatMap(section => section.key === undefined ? [] : [section.key])),
+      nextRows: next.sections.flatMap(section => section.key === undefined || section.page !== pending?.key ? []
+        : [{ key: section.key, more: section.open?.kind === "more" }]),
+    }));
+    let focused = key === undefined ? undefined : next.sections.find(section => section.key === key);
+    if (!focused && pending?.selectAdded) {
+      focused = next.sections.findLast(section => section.key !== undefined && section.page === pending.key)
+        ?? next.sections.findLast(section => section.key !== undefined);
+    }
+    restoreReaderWindow("reply");
+    if (reader.focusKey !== focused?.key) {
+      reader.focusKey = focused?.key;
+      reader.revealFocus = !!focused;
+    }
+    reconcile(next);
+  }
+
   function reconcile(next: Detail | undefined) {
     const prior = task();
     detail = next;
-    if (page.readerLink !== undefined && page.readerLink >= readerLinks().length) page.readerLink = undefined;
     const latest = task();
     if (prior && (!latest || prior.revision !== latest.revision || !(form ? accepts(form.draft.action, latest) : canEdit(latest)))) {
       if (form?.draft.task) {
@@ -145,174 +192,310 @@ export function createWorkbench(host: WorkbenchOptions) {
     }
   }
 
-  function stopReading() {
-    clearTimeout(retry);
-    if (read?.kind === "follow") page.newActivity = true;
-    read?.controller.abort();
-    read = undefined;
+  // Reading on in the rows shown gives up a read that would replace them with the newest page.
+  function leaveHead() {
+    if (!head) return;
+    head = undefined;
+    page.newActivity = true;
+    listRead.cancel();
+    detailGate.open();
   }
 
   function following() {
-    return !page.list.older && !page.expanded && !page.index && !page.scroll && !menu && !filters && !search;
+    return (listRead.pages?.timeline?.loaded ?? 0) <= 1 && !page.expanded && !page.index && !page.reader.scroll && !menu && !filters && !search;
   }
 
+  let listedProjects = false;
   let registered: string[] = [];
-  let attention: Record<string, string> = {};
-  let unreadable: ReadonlySet<string> = new Set();
+  const submission = createSubmit(session, {
+    client: signal => host.client(signal),
+    get disposed() { return disposed; },
+    writable: canSubmit, redraw, saveDraft,
+    message(text) { message = text; },
+    clearEditor() { form = undefined; choice = undefined; },
+    conflict() {
+      choice = undefined;
+      if (form) form.stale = true;
+    },
+    saved(project) {
+      navigateReader(0);
+      if (project) {
+        addProjectTab(project);
+        open(emptyPage({ ...nextRoute(page.route.view), project }));
+      }
+    },
+    finish() { staged = undefined; refresh(); },
+  });
+  const { submit } = submission;
+  const available = () => online && !disposed && !submission.write;
+  // Whether the working directory is resolved, as last told. Reads wait and the actions that resolve or write
+  // are not offered while it is not, on first open or after a reconnect.
+  let resolved = host.projectResolved;
+  const unresolved = () => !resolved;
+  const offersWrites = () => writeRefusal("registry") === undefined;
+  function createGate() {
+    let release: () => void;
+    const closed = () => new Promise<void>(resolve => { release = resolve; });
+    let waiting = closed();
+    return {
+      wait: () => unresolved() ? waiting : undefined,
+      open() {
+        if (unresolved()) return;
+        release();
+        waiting = closed();
+      },
+    };
+  }
+  // A read asked for while unresolved is in flight: it waits at one of these two gates.
+  // The list and palette reads go as soon as the resolution ends.
+  const listGate = createGate();
+  // Details go after a list read that waited with them: its completion reads them again in their place.
+  const detailGate = createGate();
+  const listRead = new PagedRead<List>({
+    available, beforeRead: listGate.wait, redraw, selected: () => current()?.key, read: readList, apply: showList, failed: listFailed,
+  });
+  const readerRead = new PagedRead<Detail>({
+    available, beforeRead: detailGate.wait, redraw, selected: () => page.reader.focusKey,
+    read: (signal, paging) => inspect(host.client(signal), current(), page.expanded, paging),
+    apply(next, pending) {
+      restoreReader(next, pending);
+      readerCurrent = true;
+    },
+    failed(_error, kind) {
+      settled = undefined;
+      if (kind === "read") readerCurrent = false;
+    },
+  });
+  const reading = () => listRead.running || readerRead.running;
 
-  // The badge's read covers the working project, or every project when there is none; only other opened tabs need a read of their own.
-  function attentionCounts(client: Clients) {
-    const scope = host.currentProject();
-    const own = host.workspaceAttention();
-    const others = scope !== undefined && projectTabs().some(path => path !== undefined && path !== scope);
-    return (others ? workspaceAttention(client) : own).then(read => ({ marks: tabAttention(read), unreadable: unreadableProjects(read) }));
+  const { isTree, readFolds, foldList, toggleFold, stepTree, savePlace, restorePage, pushHistory, collapseHistory,
+    hasHistory, popHistory, pruneUnlisted, forgetProject, markTimelineActivity, replaceProject } =
+    createNavigation(session, {
+      get page() { return page; },
+      get restoring() { return restoring; },
+      get readerPages() { return readerRead.pages; },
+      listRead, move, clearMessage() { message = ""; },
+    });
+
+  const pickers = createPalette(session, {
+    client: signal => host.client(signal),
+    get registered() { return registered; },
+    available, beforeRead: listGate.wait, redraw, detailsVisible: () => page.expanded || canShowDetails(),
+    paletteEntries, selectEntry, moveDraft, pageAction,
+    opened(restored) {
+      menu = undefined;
+      message = restored ? DRAFT_RESTORED : "";
+    },
+    clearMessage() { message = ""; },
+    queryChanged() { if (message !== DRAFT_RESTORED) message = ""; },
+  });
+  const { openPicker, closePalette, paletteMatches, syncPaletteLayout, syncPaletteCommands, choiceKey, moreChoices, choices, paletteMenu, moveChoice, paletteInput } = pickers;
+
+  const counts = createAttention({
+    client: signal => host.client(signal),
+    currentProject: () => host.currentProject(),
+    workspaceAttention: () => host.workspaceAttention(),
+    activeProject: () => page.route.project, projectTabs, syncPaletteCommands, redraw,
+  });
+  const { attentionReads, applyCounts, markRefused, stopCounting, readCounts } = counts;
+
+  function readList(signal: AbortSignal, paging: Paging): Promise<List> {
+    stopCounting();
+    const previous = head && !restoring ? undefined : paging.previous;
+    return readPages({ ...paging, previous }, reader => readListAttempt(signal, reader));
   }
 
-  async function load(kind: Read, attempt: number) {
-    if (!online || disposed || write) return;
-    stopReading();
-    if (stale) message = "";
-    const controller = new AbortController();
-    const { signal } = controller;
-    read = { controller, kind };
+  function registryChanged(paths: readonly string[]) {
+    return registered.length !== paths.length || registered.some((path, i) => paths[i] !== path);
+  }
+
+  async function readListAttempt(signal: AbortSignal, reader: PageReader): Promise<List> {
+    signal.throwIfAborted();
     const client = host.client(signal);
-    const prior = current();
-    const targetKey = prior?.key ?? page.selectedKey;
-    const timeline = page.route.view === "Timeline";
-    const firstPage = timeline && kind === "list";
-    if (timeline && (kind === "list" || kind === "follow")) page.newActivity = false;
-    redraw();
-    try {
-      if (kind !== "detail") {
-        const projects = await client.projects.projectListJson(input(ProjectService.methods.projectlist.In, {}));
-        if (signal.aborted || leaveRemoved(projects.projects)) return;
-        registered = projects.projects;
-      }
-      if (kind !== "detail" && !page.pinned) {
-        const cursor = kind === "older" ? page.list.nextCursor : undefined;
-        const shared = page.route.project === host.currentProject() ? host.workspaceAttention : undefined;
-        const [result, tabs] = await Promise.all([browse(client, page.route, cursor, shared), attentionCounts(client)]);
-        if (signal.aborted) return;
-        attention = tabs.marks;
-        unreadable = tabs.unreadable;
-        if (kind === "follow" && !following()) {
-          page.newActivity = true;
-          return;
-        }
-        const jumpNewest = timeline && (kind === "list" || kind === "follow") && !page.selectedKey;
-        let index = jumpNewest ? 0 : result.rows.findIndex(item => item.key === targetKey);
-        if (cursor) {
-          index = result.rows.length ? page.list.rows.length : page.index;
-          result.rows = page.list.rows.concat(result.rows);
-          result.warnings = [...new Set([...page.list.warnings, ...result.warnings])];
-        }
-        if (page.route.view === "Projects" && !targetKey) {
-          index = result.rows.findIndex(item => item.target.kind === "project" && item.project === page.route.project);
-        }
-        if (index < 0 && prior && (form?.draft.task || choice !== undefined)) {
-          result.rows.unshift(prior);
-          index = 0;
-        }
-        page.index = index >= 0 ? index : clampIndex(page.index, result.rows.length);
-        page.list = result;
-        if (current()?.key !== targetKey) {
-          detail = undefined;
-          page.readerLink = undefined;
-          page.scroll = 0;
-        }
-        page.selectedKey = undefined;
-        redraw();
-      }
-      kind = "detail";
-      read.kind = kind;
-      const item = current();
-      const next = item && await inspect(client, item, page.expanded);
-      if (signal.aborted) return;
-      reconcile(next);
-      stale = false;
-    } catch (error) {
-      if (signal.aborted) return;
-      if (kind === "older" && error instanceof Refusal && error.failure.code === "cursor_stale") {
-        message = "Timeline changed · restarting from newest";
-        return load("list", 0);
-      }
-      stale = true;
-      message = describe(error);
-      if (kind !== "detail" && page.route.view === "Search") {
-        page.list = { rows: [], warnings: [], failed: true };
-      } else if (kind !== "detail" && !page.list.rows.length) {
-        const broken = page.route.project;
-        const refused = broken !== undefined && error instanceof Refusal && UNREADABLE_CODES.includes(error.failure.code);
-        const headline = refused ? projectName(broken) + " could not be read" : viewLabel(page.route.view, broken) + " could not be loaded";
-        page.list = { rows: [], warnings: [], unreadable: [{ headline, message }] };
-        if (refused) {
-          attention = { ...attention, [broken]: UNREADABLE_TAB };
-          unreadable = new Set([...unreadable, broken]);
-        }
-        message = "";
-      }
-      if (transient(error) && attempt < READ_RETRY_MS.length) {
-        retry = setTimeout(() => void load(kind, attempt + 1), READ_RETRY_MS[attempt]);
-      }
-    } finally {
-      if (read?.controller === controller) {
-        read = undefined;
-        redraw();
-        if (!stale && firstPage && page.newActivity && following()) void load("follow", 0);
-      }
+    const projects = await client.projects.projectListJson(input(ProjectService.methods.projectlist.In, {}));
+    if (signal.aborted || leaveRemoved(projects.projects)) return page.list;
+    const changed = registryChanged(projects.projects);
+    syncPaletteCommands(() => { registered = projects.projects; }, changed);
+    if (changed && filters && page.route.view === "Timeline" && !page.route.project) {
+      const saved = filters.snapshot();
+      filters = new FilterForm(theme, FILTER_SHEETS.Timeline!.open(page.route, registered));
+      filters.restore(saved);
     }
+    listedProjects = true;
+    if (page.route.pinned?.kind === "record") {
+      void readCounts(0);
+      return page.list;
+    }
+    const order = projectTabs().filter(path => path !== undefined);
+    const folds = readFolds(listRead.pending?.unfold);
+    const route = page.route;
+    const status = attentionReads(client, reader.restart);
+    const shared = route.view === "Projects" || route.project === undefined ? status.all
+      : route.project === host.currentProject() ? status.working : undefined;
+    const [result, tabs] = await Promise.allSettled([browseView(client, route, reader, registered, order, shared, folds), status.tabs()]);
+    if (!signal.aborted && tabs.status === "fulfilled") applyCounts(tabs.value, result.status === "fulfilled" ? result.value : undefined);
+    if (result.status === "rejected") throw result.reason;
+    if (tabs.status === "rejected") throw tabs.reason;
+    if (signal.aborted) return result.value;
+    if (head === "follow" && !following()) {
+      leaveHead();
+      redraw();
+    }
+    return result.value;
+  }
+
+  function showList(result: List, pending: PageRequest | undefined, kind: ReadKind) {
+    const first = head === "first";
+    const jumpNewest = head !== undefined && !restoring;
+    head = undefined;
+    const prior = current();
+    const targetKey = prior?.key ?? restoring?.selectedKey;
+    foldList(result, pending?.unfold);
+    const key = selectionAfter(targetKey, !!pending?.selectAdded, () => ({
+      previousKeys: new Set(page.list.rows.map(item => item.key)),
+      nextRows: result.rows.filter(item => item.page === pending?.key).map(item => ({ key: item.key, more: item.target.kind === "more" })),
+    }));
+    let index = jumpNewest ? 0 : visibleIndex(result, key);
+    if (targetKey === UNAVAILABLE_ROW_KEY && index < 0) page.expanded = false;
+    if (page.route.view === "Projects" && !targetKey) {
+      index = result.rows.findIndex(item => item.target.kind === "project" && item.project === page.route.project);
+    }
+    if (index < 0 && prior && (form?.draft.task || choice !== undefined)) {
+      result.rows.unshift(prior);
+      result.all?.unshift(prior);
+      index = 0;
+    }
+    const top = firstRecord(page) ?? restoring?.firstKey;
+    const remapped = top === undefined ? -1 : result.rows.findIndex(row => row.key === top);
+    windowAfter(page, remapped, result.rows.length);
+    page.index = index >= 0 ? index : clampIndex(page.index, result.rows.length);
+    page.list = result;
+    if (pending?.unfold && page.top && remapped < 0 && current()?.key === targetKey) page.heldLine = page.line;
+    if (current()?.key !== targetKey) {
+      const open = pickers.current;
+      if (open && open.picker.kind !== "commands") closePalette(open);
+      reconcile(undefined);
+      clearReader();
+    }
+    restoring = undefined;
+    if (kind === "read") {
+      settled = undefined;
+      readerCurrent = false;
+      readDetail();
+    } else completeReader();
+    // Changes during the first read are followed once; the next ones wait for a refresh.
+    if (first && page.newActivity && following()) followTimeline();
+    detailGate.open();
+  }
+
+  function listFailed(error: unknown, kind: ReadKind) {
+    detailGate.open();
+    settled = undefined;
+    if (kind === "page") return completeReader();
+    readerCurrent = false;
+    const project = page.route.pinned?.project ?? page.route.project;
+    const refused = markRefused(error, project);
+    if (page.list.rows.length) return;
+    if (page.route.view === "Search") page.list = { rows: [], warnings: [], failed: true };
+    else {
+      const headline = refused && project !== undefined
+        ? shortestSuffixes([...registered, project]).get(project)! + " could not be read"
+        : viewLabel(page.route.view, project) + " could not be loaded";
+      page.list = { rows: [], warnings: [], unreadable: [{ headline, message: describe(error) }] };
+    }
+  }
+
+  function clearReader() {
+    readerRead.open();
+    readerCurrent = false;
+    detail = undefined;
+    page.reader = { scroll: 0 };
+    page.preview = undefined;
+  }
+
+  function readDetail() {
+    leaveHead();
+    const item = current();
+    if (item && item.target.kind !== "more") return readerRead.refresh();
+    readerRead.open();
+    reconcile(undefined);
+    readerCurrent = true;
+  }
+
+  // A page of the list leaves the details of the selection as they are, unless their last read failed.
+  function completeReader() {
+    if (!readerCurrent && !readerRead.running) readDetail();
+  }
+
+  function followTimeline() {
+    head = "follow";
+    page.newActivity = false;
+    listRead.refresh();
+  }
+
+  function readPage() {
+    if (!available()) return;
+    head = page.route.view === "Timeline" ? "first" : undefined;
+    if (head) page.newActivity = false;
+    listRead.refresh();
+  }
+
+  function restart() {
+    page.list = { rows: [], warnings: [] };
+    page.index = 0;
+    page.top = undefined;
+    restoring = undefined;
+    listRead.open();
+    clearReader();
+    refresh();
   }
 
   function refresh() {
     if (page.route.view === "Timeline") {
+      // Refresh returns the Timeline to its newest page.
       page.expanded = false;
-      page.selectedKey = undefined;
+      restoring = undefined;
+      listRead.cancel();
     }
-    void load("list", 0);
+    readPage();
   }
 
-  function changed() {
-    for (const prior of history) if (prior.route.view === "Timeline") prior.newActivity = true;
+  function changed(reason: "reconnect" | "live") {
+    markTimelineActivity();
     // The stream can lag a registration made here, so it only prompts the read that decides what was removed.
-    if (page.route.view !== "Timeline" || onUnlisted(page, host.registeredProjects())) return refresh();
-    if (read || page.newActivity || !following()) {
+    const paths = host.registeredProjects();
+    if (page.route.view !== "Timeline" || onUnlisted(page, paths)
+      || ((filters || pickers.current) && registryChanged(paths))) return refresh();
+    if (reason === "reconnect" && !page.list.pages) return readPage();
+    if (listRead.running || page.newActivity || !following()) {
       page.newActivity = true;
       redraw();
-    } else void load("follow", 0);
+    } else followTimeline();
   }
 
-  function show(next: Page) {
-    stopReading();
+  // Pins the working project when it is first known.
+  function pin() {
+    if (initialized || unresolved()) return;
+    const project = pinCurrentProject();
+    replaceProject(pinned, project);
+    pinned = project;
+    initialized = true;
+  }
+
+  function show(next: Place) {
+    leaveHead();
+    stopCounting();
+    settled = undefined;
     page = next;
+    restoring = next.selectedKey ? { selectedKey: next.selectedKey, firstKey: next.firstKey } : undefined;
+    listRead.open(next.listPages);
+    readerRead.open(next.readerPages);
+    readerCurrent = false;
     detail = undefined;
     message = "";
-    if (page.route.view === "Timeline" && page.list.rows.length) void load("detail", 0);
-    else void load("list", 0);
-  }
-
-  function savePlace(p: Page) {
-    if (p.pinned) return;
-    places.set(placeKey(p.route.project, p.route.view), {
-      selectedKey: p.list.rows[p.index]?.key ?? p.selectedKey, index: p.index, scroll: p.scroll,
-      listScroll: p.listScroll, expanded: p.expanded, route: placeRoute(p.route),
-    });
-  }
-
-  function restorePage(project: string | undefined, view: View, fallbackQuery?: string) {
-    const saved = places.get(placeKey(project, view));
-    const route = { ...initialRoute(project), view, ...(saved ? placeRoute(saved.route) : {}) };
-    if (view === "Search" && !route.query && fallbackQuery) route.query = fallbackQuery;
-    const restored = emptyPage(route);
-    if (!saved) return restored;
-    const { selectedKey, index, scroll, listScroll, expanded } = saved;
-    return { ...restored, selectedKey, index, scroll, listScroll, expanded };
-  }
-
-  function pushHistory(prior: Page) {
-    const last = history.at(-1);
-    if (last && samePlace(last, prior)) return;
-    history.push(prior);
-    while (history.length > MAX_HISTORY) history.shift();
+    counts.clearFailure();
+    if (page.route.view === "Timeline" && page.list.rows.length) readDetail();
+    else readPage();
   }
 
   function open(next: Page) {
@@ -322,27 +505,21 @@ export function createWorkbench(host: WorkbenchOptions) {
   }
 
   function back() {
-    if (page.expanded && !page.pinned) {
+    if (page.expanded && page.route.pinned?.kind !== "record") {
       page.expanded = false;
-      page.readerLink = undefined;
-      page.scroll = page.listScroll ?? 0;
+      page.reader = page.preview ?? { scroll: 0 };
+      page.preview = undefined;
+      restoreReaderWindow("return");
       if (current()?.target.kind === "event") {
         message = "";
-        void load("detail", 0);
+        readDetail();
       }
       return;
     }
-    if (!history.length) return;
+    const prior = popHistory();
+    if (!prior) return;
     savePlace(page);
-    show(history.pop()!);
-  }
-
-  function collapseHistory() {
-    for (let i = history.length - 1; i > 0; i--) {
-      if (samePlace(history[i - 1], history[i])) history.splice(i - 1, 1);
-    }
-    const previous = history.at(-1);
-    if (previous && samePlace(previous, page)) history.pop();
+    show(prior);
   }
 
   // Drops everything held for projects the ledger no longer lists. A page on such a project moves to All Projects.
@@ -350,11 +527,23 @@ export function createWorkbench(host: WorkbenchOptions) {
     const removed = (project: string | undefined) => unlisted(project, listed);
     if (removed(pinned)) pinned = undefined;
     session.projects = session.projects.filter(path => !removed(path));
-    for (const key of places.keys()) if (removed(JSON.parse(key)[0])) places.delete(key);
-    const visited = history.length;
-    for (let i = history.length - 1; i >= 0; i--) if (onUnlisted(history[i], listed)) history.splice(i, 1);
+    for (const project of session.searchDrafts.keys()) if (removed(project)) session.searchDrafts.delete(project);
+    if (removed(interrupted?.project)) resumeNotice = "";
+    if (removed(session.lastClosedDraft?.project)) delete session.lastClosedDraft;
+    for (const key of session.filterDrafts.keys()) if (removed(JSON.parse(key)[0])) session.filterDrafts.delete(key);
+    const pruned = pruneUnlisted(listed);
     let closed = false;
     let kept = false;
+    const open = pickers.current;
+    if (open && open.picker.kind !== "commands" && removed(open.picker.task.project)) {
+      closed = true;
+      kept = open.picker.kind === "parent" && !!open.input.getValue();
+      closePalette(open);
+    }
+    if (staged && staged !== session.uncertain && staged.draft?.task && removed(staged.project)) {
+      closed = true;
+      staged = undefined;
+    }
     if (removed(form?.draft.project)) {
       closed = true;
       kept = form!.draft.dirty;
@@ -370,39 +559,55 @@ export function createWorkbench(host: WorkbenchOptions) {
     // An uncertain delivery stays reported; show() below clears the message.
     const reported = message;
     const moved = onUnlisted(page, listed);
+    if (moved || closed || pruned) keysHelp = undefined;
     if (moved) {
-      menu = palette = filters = search = undefined;
+      pickers.discardPalette();
+      menu = filters = search = undefined;
       const { view, query } = page.route;
       registered = [...listed];
       show(restorePage(undefined, view === "Files" ? "Projects" : view, view === "Search" ? query : undefined));
     }
     if (moved || closed) message = session.uncertain && (staged || reported === DELIVERY_UNCERTAIN) ? reported : kept ? PROJECT_REMOVED + " · draft kept" : PROJECT_REMOVED;
-    if (moved || history.length < visited) collapseHistory();
+    if (moved || pruned) collapseHistory();
     return moved;
   }
 
   function move(delta: number) {
     const next = clampIndex(page.index + delta, page.list.rows.length);
-    if (delta === 1 && next === page.index && page.list.nextCursor) return older();
+    page.heldLine = undefined;
     if (next === page.index) return;
+    listRead.selectionMoved();
     page.index = next;
-    page.readerLink = undefined;
-    page.scroll = 0;
-    detail = undefined;
+    clearReader();
     message = "";
-    void load("detail", 0);
+    readDetail();
   }
 
-  function older() {
-    if (!read || read.kind === "detail" || read.kind === "follow") void load("older", 0);
+  function nextPage(retry: PageKey | undefined): PageKey | undefined {
+    if (pickers.current) return pickers.current.picker.kind === "links" && moreChoices(pickers.current) ? choiceKey(pickers.current) : undefined;
+    if (page.expanded) {
+      const sections = detail?.sections ?? [];
+      const focused = focusedSection(page.reader, detail);
+      return continuation(sections.map(s => s.open?.kind === "more" ? s.page : undefined),
+        focused ? sections.indexOf(focused) : -1, focused?.page, retry);
+    }
+    return continuation(page.list.rows.map(row => row.target.kind === "more" ? row.page : undefined), page.index, current()?.page, retry);
+  }
+
+  const loadingPage = () => pickers.current ? choices.loading : listRead.loading ?? readerRead.loading;
+
+  function loadMore(key: PageKey, selectAdded: boolean, reader: boolean) {
+    if (loadingPage()) return;
+    message = "";
+    leaveHead();
+    (reader ? readerRead : listRead).request(key, selectAdded);
   }
 
   function choose(index: number) {
     const options = detail?.record?.options;
     if (!options || index < 0 || index >= options.length) return;
     choice = index;
-    page.readerLink = undefined;
-    page.scroll = -1;
+    navigateReader({ focusKey: undefined });
     message = "";
   }
 
@@ -410,7 +615,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const record = action === "New task" ? undefined : task();
     const project = record?.project ?? page.route.project;
     if (!project) {
-      message = "Select a project with p first";
+      message = "Select a project with " + keyLabel("projects") + " first";
       return;
     }
     const draft = startDraft(action, project, record, detail?.record?.links ?? []);
@@ -433,24 +638,55 @@ export function createWorkbench(host: WorkbenchOptions) {
     return { opened, restored: saved !== undefined };
   }
 
+  function readMessage(failure: ReadFailure | undefined) {
+    if (!failure) return "";
+    if (failure.error === undefined) return failure.kind === "page" ? (online ? "Could not load more" : OFFLINE_PAGE) : "";
+    return (failure.kind === "page" ? "Could not load more · " : "") + describe(failure.error);
+  }
+
+  // A picker that could not read its first page offers Load more, so its message is that of a page.
+  const shownMessage = () => menu?.missing?.refused ? (online ? READING : OFFLINE_SAVE) : message
+    || (choices.hasFailure ? readMessage(choices.readFailure ?? choices.pageFailure) || OFFLINE_PAGE : "")
+    || pickers.current?.warning
+    || (!page.list.unreadable?.length || page.list.rows.length ? readMessage(listRead.readFailure ?? listRead.pageFailure) : "")
+    || readMessage(readerRead.readFailure ?? readerRead.pageFailure) || resumeNotice || counts.failure || (session.uncertain ? "Delivery uncertain · " + keyLabel("review") + " review" : "");
+
+  const activeRead = () => pickers.current ? choices : page.expanded ? readerRead : listRead;
+
+  const layer = () => activeLayer({ page, keysHelp, menu: pickers.current ?? menu, search, filters, review: staged, form, choice });
+
+  function pageAction() {
+    const active = layer();
+    if (submission.write || loadingPage() || (active.kind !== "list" && active.kind !== "reader" && active.kind !== "menu")) return;
+    const failure = activeRead().pageFailure;
+    const key = nextPage(failure?.key);
+    if (!key) return;
+    if (failure?.key !== key) return { key };
+    // Actions exposes Load more, but retry belongs to the view that failed.
+    if (menu) return;
+    return { key, failure: failure.error === undefined ? (online ? "" : OFFLINE_PAGE) : describe(failure.error) };
+  }
+
+  const listChrome = () => ({ page, message: shownMessage(), pageFailure: pageAction()?.failure,
+    refreshFailure: readMessage(activeRead().readFailure) });
+
+  // A pane too short for them shows no details whatever the setting.
+  const canShowDetails = () => !page.expanded && roomForDetails(listChrome(), lastWidth, lastHeight);
+
   function toggleDetails() {
     session.detailsVisible = !session.detailsVisible;
   }
 
-  function paletteEntries(): Command[] {
-    const route = page.route;
-    const project = scopeProject(route);
-    const items: Command[] = [];
-    const add = (group: string, key: string, label: string, run: () => void) => items.push({ group, key, label, run });
-    viewTabs(project).forEach((view, i) => add("View", String(i + 1), viewLabel(view, project), () => openView(view)));
-    add("View", "/", "Search", () => {
-      search = new Input();
-      search.setValue(route.query);
-      search.focused = true;
-    });
-    add("View", "d", session.detailsVisible ? "Hide details pane" : "Show details pane", toggleDetails);
-    if (online) {
-      if (!project || !unreadable.has(project)) add("Write", "", "New task", () => start("New task"));
+  function paletteEntries(open: Palette): PaletteItem[] {
+    const { project } = page.route;
+    const items: PaletteItem[] = [];
+    const add = (group: string, key: string, label: string, run: () => void, identity?: string) =>
+      items.push({ group, key, label, run, identity: identity ?? group + label });
+    viewTabs(project).forEach((view, i) => add("View", keyLabel(viewKeys[i]), viewLabel(view, project), () => openView(view)));
+    add("View", keyLabel("search"), "Search", openSearch);
+    if (open.details) add("View", keyLabel("details"), session.detailsVisible ? "Hide details pane" : "Show details pane", toggleDetails);
+    if (offersWrites()) {
+      if (!project || !counts.tabs.unreadable.has(project)) add("Write", "", "New task", () => start("New task"));
       add("Project", "", "Register project", startRegister);
     }
     const labels = shortestSuffixes(registered);
@@ -458,93 +694,97 @@ export function createWorkbench(host: WorkbenchOptions) {
       add("Project", "", "Project  " + labels.get(path)! + "  " + path, () => {
         addProjectTab(path);
         switchProject(path);
-      });
+      }, path);
     }
     return items;
   }
 
-  function paletteMatches() {
-    const words = palette!.input.getValue().toLowerCase().split(/\s+/).filter(Boolean);
-    return [...paletteEntries(), ...palette!.tasks].filter(item => words.every(word => (item.label + " " + item.group).toLowerCase().includes(word)));
+  const filterKey = () => placeKey(page.route.project, page.route.view);
+  const searchKey = () => page.route.project ?? "";
+
+  function saveInputs() {
+    if (pickers.current) closePalette(pickers.current);
+    const { project, view, query } = page.route;
+    if (search) {
+      const text = search.getValue();
+      if (text && text !== query) {
+        session.searchDrafts.set(searchKey(), { text, cursor: inputCursor(search) });
+        session.lastClosedDraft = { project, view, kind: "search" };
+      } else session.searchDrafts.delete(searchKey());
+    }
+    if (filters) {
+      const { dirty, fields } = filters.draft;
+      const applied = FILTER_SHEETS[view]!.open(page.route, registered);
+      const values = new Map(applied.fields.map(field => [field.label, field.value]));
+      if (dirty && fields.some(field => field.value !== values.get(field.label))) {
+        session.filterDrafts.set(filterKey(), filters.snapshot());
+        session.lastClosedDraft = { project, view, kind: "filters" };
+      } else session.filterDrafts.delete(filterKey());
+    }
+  }
+
+  function openSearch() {
+    menu = undefined;
+    search = new SingleLineInput();
+    const saved = session.searchDrafts.get(searchKey());
+    search.setValue(saved?.text ?? page.route.query);
+    if (saved) {
+      inputCursor(search, saved.cursor);
+      message = DRAFT_RESTORED;
+    }
+    search.focused = true;
+  }
+
+  function openFilters() {
+    menu = undefined;
+    filters = new FilterForm(theme, FILTER_SHEETS[page.route.view]!.open(page.route, registered));
+    const saved = session.filterDrafts.get(filterKey());
+    if (saved) {
+      filters.restore(saved);
+      message = DRAFT_RESTORED;
+    }
   }
 
   function openPalette() {
-    const opened = { input: new Input(), tasks: [] as Command[], index: 0 };
-    opened.input.focused = true;
-    palette = opened;
-    const controller = new AbortController();
-    const route = { ...page.route, view: "Tasks" as const, tasks: "current" as const, filters: NO_TASK_FILTERS, task: undefined };
-    void browse(host.client(controller.signal), route).then(list => {
-      if (palette !== opened || disposed) return;
-      const labels = shortestSuffixes([...registered, ...list.rows.map(row => row.project)]);
-      opened.tasks = list.rows.slice(0, PALETTE_TASKS).map(row => ({
-        group: "Task", key: "", label: row.id + "  " + row.title + "  ·  " + (labels.get(row.project) ?? projectName(row.project)),
-        run: () => inspectTask(row),
-      }));
-      redraw();
-    }).catch(error => {
-      if (palette === opened) message = describe(error);
-      redraw();
-    });
+    openPicker({ kind: "commands" });
   }
 
-  function paletteMenu() {
-    const open = palette!;
-    const matches = paletteMatches();
-    return { items: matches, index: Math.min(open.index, Math.max(0, matches.length - 1)),
-      title: ":" + open.input.getValue() + "  ·  " + (matches.length ? open.index + 1 : 0) + "/" + matches.length };
-  }
-
-  function paletteInput(data: string) {
-    const open = palette!;
-    const matches = paletteMatches();
-    if (matchesKey(data, Key.f2)) palette = undefined;
-    else if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
-      open.index = clampIndex(open.index + (matchesKey(data, Key.up) ? -1 : 1), matches.length);
-    } else if (matchesKey(data, Key.enter)) {
-      const chosen = matches[open.index];
-      if (!chosen) return;
-      palette = undefined;
-      chosen.run();
-    } else {
-      open.input.handleInput(data);
-      open.index = 0;
+  function selectEntry(open: Palette, entry: Entry) {
+    const { picker, input } = open;
+    closePalette(open);
+    message = "";
+    if (entry.kind === "task") return openReaderLink(entry.item);
+    if (picker.kind === "commands") throw new Error("Missing task for picker");
+    if (!writable() || task()?.project !== picker.task.project || task()?.id !== picker.task.id || task()?.revision !== picker.task.revision) {
+      message = "Task changed · review actions again";
+      return;
     }
+    const draft = entry.kind === "parent" ? moveDraft(picker.task, input.getValue(), entry.choice)
+      : startDraft("Remove a link…", picker.task.project, picker.task, [entry.link]);
+    staged = review(draft, host.workingDirectory());
+    navigateReader(0);
   }
 
-  function startRegister() {
-    const suggestion = registrationDefault(host.workingDirectory(), registered);
-    const { restored } = openDraft(registerDraft(suggestion.path));
-    choice = undefined;
-    message = restored ? DRAFT_RESTORED : suggestion.note;
-  }
-
-  async function startMove() {
-    const record = task();
-    if (!record) return;
-    const controller = new AbortController();
-    message = "Loading tasks…";
-    redraw();
+  async function startRegister() {
+    registration?.abort();
+    registration = new AbortController();
+    const { signal } = registration;
     try {
-      const targets = await moveTargets(host.client(controller.signal), record.project, record);
-      if (disposed) return;
-      if (!targets.length) {
-        message = "No other task to move this under";
-        return;
-      }
-      const { opened, restored } = openDraft(moveDraft(record.project, record, targets));
-      opened.stale = opened.draft.task?.revision !== record.revision;
-      message = opened.stale ? CHANGED_ELSEWHERE : restored ? DRAFT_RESTORED : "";
+      const suggestion = await registrationDefault(host.client(signal), host.workingDirectory());
+      if (signal.aborted) return;
+      const { restored } = openDraft(registerDraft(suggestion.path));
+      choice = undefined;
+      message = restored ? DRAFT_RESTORED : suggestion.note;
     } catch (error) {
+      if (signal.aborted) return;
       message = describe(error);
     }
+    registration = undefined;
     redraw();
   }
 
   function storedFile() {
-    const item = current();
-    return page.route.view === "Files" && page.expanded && item?.target.kind === "file" && item.target.file.source === "stored"
-      ? item.target.file : undefined;
+    return page.route.view === "Files" && page.expanded && detail?.file?.source === "stored" ? detail.file : undefined;
   }
 
   function startSave() {
@@ -556,60 +796,33 @@ export function createWorkbench(host: WorkbenchOptions) {
     message = openDraft(saveCopyDraft(file, join(host.workingDirectory(), file.name))).restored ? DRAFT_RESTORED : "";
   }
 
-  function writable() {
-    return online && !stale && !read && !write;
+  function writeRefusal(scope: "registry" | "record") {
+    if (!available()) return submission.write ? "Saving…" : OFFLINE_SAVE;
+    if (unresolved() || (scope === "record" && reading())) return READING;
+    if (scope === "record" && !readerCurrent) {
+      const failure = readMessage(listRead.readFailure ?? readerRead.readFailure);
+      const reason = failure || viewLabel(page.route.view, page.route.project) + " could not be loaded";
+      const retry = form && !staged ? keyLabel("leave") + " leave to retry"
+        : keyLabel("back") + (form ? " back to form" : " back");
+      return reason + " · " + retry;
+    }
   }
 
-  async function submit(request: Submission) {
-    if (!writable()) return;
-    if (session.uncertain && session.uncertain !== request) {
-      message = "Check the previous submission first";
-      return;
-    }
-    const controller = new AbortController();
-    write = controller;
-    if (!request.local) session.uncertain = request;
-    message = "Saving…";
-    redraw();
-    try {
-      const response = await request.send(host.client(controller.signal));
-      if (disposed) return;
-      session.uncertain = undefined;
-      if (request.draft) session.drafts.delete(draftKey(request.draft));
-      form = undefined;
-      choice = undefined;
-      message = "Saved " + response.id + (response.revision === undefined ? "" : " · " + revisionLabel(response.revision));
-      page.scroll = 0;
-      if (response.opens) {
-        addProjectTab(response.opens);
-        open(emptyPage({ ...page.route, project: response.opens, fileProject: undefined, task: undefined }));
-      }
-    } catch (error) {
-      if (disposed) return;
-      if (request.local) {
-        message = describe(error);
-      } else if (error instanceof Refusal) {
-        session.uncertain = undefined;
-        message = describe(error);
-        if (error.failure.code === "conflict") {
-          choice = undefined;
-          if (form) form.stale = true;
-        }
-      } else {
-        saveDraft();
-        message = DELIVERY_UNCERTAIN;
-        form = undefined;
-        choice = undefined;
-      }
-    } finally {
-      staged = undefined;
-      write = undefined;
-      refresh();
-    }
+  function writable() {
+    return writeRefusal("record") === undefined;
+  }
+
+  function submitRefusal() {
+    const draft = staged ? staged.draft : form?.draft;
+    return writeRefusal(draft?.action === "Register project" ? "registry" : "record");
+  }
+
+  function canSubmit() {
+    return submitRefusal() === undefined;
   }
 
   function editInput(data: string) {
-    if (matchesKey(data, form && !staged ? Key.f2 : Key.backspace) || (staged && matchesKey(data, Key.left))) {
+    if ((form && !staged ? isLeave(data) : bound(data, "back")) || (staged && bound(data, "left"))) {
       if (staged) {
         staged = undefined;
         abandoning = false;
@@ -623,29 +836,32 @@ export function createWorkbench(host: WorkbenchOptions) {
       }
       return;
     }
-    if (staged && staged === session.uncertain && parseKey(data) === "d") {
+    if (staged && staged === session.uncertain && normalizeKey(data) === KEYS.abandon) {
       abandoning = true;
       message = "Abandon retry? No request will be sent. This cannot undo a saved change.";
       return;
     }
-    if (matchesKey(data, Key.ctrl("s"))) {
-      if (!writable()) {
-        message = !online ? "Offline · cannot save until the daemon is reachable" : write ? "Saving…" : "Reading · try again when it finishes";
-        return;
-      }
+    if (bound(data, "submit")) {
       if (abandoning) {
         session.uncertain = undefined;
         staged = undefined;
         abandoning = false;
         message = "Retry abandoned · check the record before submitting again";
-      } else if (staged) void submit(staged);
+        return;
+      }
+      const refused = submitRefusal();
+      if (refused !== undefined) {
+        message = refused;
+        return;
+      }
+      if (staged) void submit(staged);
       else if (choice !== undefined) {
         staged = stageChoice(task()!, choice, detail!.record!.options[choice]);
-        page.scroll = 0;
+        navigateReader(0);
         message = "";
       } else if (form && !form.stale) {
-        staged = review(form.draft);
-        page.scroll = 0;
+        staged = review(form.draft, host.workingDirectory());
+        navigateReader(0);
         message = "";
       }
       return;
@@ -653,9 +869,9 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (staged) return;
     if (form) {
       const latest = task();
-      if (form.stale && matchesKey(data, Key.ctrl("r")) && latest && accepts(form.draft.action, latest)
+      if (form.stale && bound(data, "reset") && latest && accepts(form.draft.action, latest)
         && (latest.type_ !== "decision" || latest.resolution === form.draft.task?.resolution)) {
-        adoptRevision(session, form.draft, latest);
+        adoptRevision(form.draft, latest);
         form = new Form(tui, theme, form.draft);
         message = "Revision updated · review your draft";
       } else {
@@ -664,24 +880,31 @@ export function createWorkbench(host: WorkbenchOptions) {
       }
       saveDraft();
     } else if (choice !== undefined) {
-      const key = parseKey(data);
-      if (key === "up" || key === "left") choose(choice - 1);
-      else if (key === "down" || key === "right") choose(choice + 1);
-      else if (key === "e") start("Write answer", choice);
-      else if (key === "w") start("Write answer");
-      else if (key && /^[1-9]$/.test(key)) choose(Number(key) - 1);
+      const key = normalizeKey(data);
+      if (key === KEYS.up || key === KEYS.left) choose(choice - 1);
+      else if (key === KEYS.down || key === KEYS.right) choose(choice + 1);
+      else if (key === KEYS.editOption) start("Write answer", choice);
+      else if (key === KEYS.answer) start("Write answer");
+      else if (key) choose(optionKeys.findIndex(id => KEYS[id] === key));
     }
   }
 
-  function inspectTask(item: Row) {
-    const next = emptyPage({ ...page.route, view: "Tasks", task: item.id });
-    next.pinned = { ...item, target: { kind: "task" } };
-    next.list.rows = [next.pinned];
+  function nextRoute(view: View): Page["route"] {
+    return { ...page.route, view, pinned: undefined };
+  }
+
+  function openPinned(view: "Tasks" | "Files", item: Row) {
+    const next = emptyPage({ ...page.route, view, pinned: { kind: "record", key: item.key, project: item.project } });
+    next.list.rows = [item];
     next.expanded = true;
     open(next);
   }
 
-  function openReaderLink({ project, id, title }: ReaderLink) {
+  function inspectTask(item: Row) {
+    openPinned("Tasks", { ...item, target: { kind: "task" } });
+  }
+
+  function openReaderLink({ project, id, title }: Pick<ReaderLink, "project" | "id" | "title">) {
     inspectTask({ project, id, title, key: JSON.stringify([project, id]), target: { kind: "task" },
       depth: 0, context: false, state: "", chip: EMPTY_CHIP, flow: undefined });
   }
@@ -695,28 +918,37 @@ export function createWorkbench(host: WorkbenchOptions) {
     return page.expanded && !!item.id && item.target.kind !== "task";
   }
 
+  function activateLink(link: ReaderLink | More) {
+    if (link.kind === "more") loadMore(link.page, true, true);
+    else openReaderLink(link);
+  }
+
   function activate(item: Row) {
-    if (item.target.kind === "register") startRegister();
-    else if (page.route.view === "Projects") {
+    const link = focusedLink();
+    if (item.target.kind === "more") loadMore(item.target.page, true, false);
+    else if (item.target.kind === "register") startRegister();
+    else if (item.target.kind === "hit" && isFileHit(item.target.hit)) {
+      const { artifact: name, taskId } = item.target.hit;
+      openPinned("Files", row(item.project, taskId ?? "", "", name, { kind: "file", file: { name, taskId } }));
+    } else if (page.route.view === "Projects") {
       addProjectTab(item.project);
       savePlace(page);
       pushHistory(page);
       show(restorePage(item.project, "Tasks"));
     } else if (!page.expanded) {
-      page.listScroll = page.scroll;
+      page.preview = page.reader;
       page.expanded = true;
-      page.readerLink = undefined;
-      page.scroll = 0;
-      if (item.target.kind === "event") void load("detail", 0);
-    } else if (page.readerLink !== undefined) openReaderLink(readerLinks()[page.readerLink]);
+      page.reader = { scroll: 0 };
+      if (item.target.kind === "event") readDetail();
+    } else if (link) activateLink(link);
     else if (opensTask(item)) inspectTask(item);
-    else back();
+    // A loaded section that is no link has nothing to open.
+    else if (page.reader.focusKey === undefined) back();
   }
 
   function openView(view: View) {
     const route = page.route;
-    if (view === route.view) return;
-    if (view === "Files") return open(emptyPage({ ...initialRoute(route.project), view, fileProject: route.project, task: undefined }));
+    if (view === route.view && !route.pinned) return;
     savePlace(page);
     pushHistory(page);
     show(restorePage(route.project, view));
@@ -747,192 +979,244 @@ export function createWorkbench(host: WorkbenchOptions) {
     show(restorePage(project, kept, kept === "Search" ? query : undefined));
   }
 
-  function neighbourSegment(step: typeof nextSegment) {
-    const { view, tasks, decisions, flows } = page.route;
-    return view === "Tasks" ? step(TASK_SEGMENTS, tasks) : view === "Decisions" ? step(DECISION_SEGMENTS, decisions)
-      : step(FLOW_SEGMENTS, flows);
-  }
-
-  function filter(step: typeof nextSegment) {
-    const route = page.route;
-    if (route.view === "Tasks") route.tasks = step(TASK_SEGMENTS, route.tasks).value;
-    else if (route.view === "Decisions") route.decisions = step(DECISION_SEGMENTS, route.decisions).value;
-    else route.flows = step(FLOW_SEGMENTS, route.flows).value;
-    page.scroll = 0;
-    refresh();
-  }
-
   function selectSegment(index: number) {
-    const route = page.route;
-    if (route.view === "Tasks" && TASK_SEGMENTS[index] && TASK_SEGMENTS[index].value !== route.tasks) route.tasks = TASK_SEGMENTS[index].value;
-    else if (route.view === "Decisions" && DECISION_SEGMENTS[index] && DECISION_SEGMENTS[index].value !== route.decisions) route.decisions = DECISION_SEGMENTS[index].value;
-    else if (route.view === "Flows" && FLOW_SEGMENTS[index] && FLOW_SEGMENTS[index].value !== route.flows) route.flows = FLOW_SEGMENTS[index].value;
-    else return;
-    page.scroll = 0;
-    refresh();
+    if (!routeSegments(page.route)?.select(index)) return;
+    page.route.pinned = undefined;
+    page.expanded = false;
+    restart();
+  }
+
+  function canChoose() {
+    const record = detail?.record;
+    return page.expanded && record?.task.type_ === "decision" && record.task.resolution !== "answered"
+      && canEdit(record.task) && record.options.length > 0 && writable() && !session.uncertain;
+  }
+
+  function ownerId(item: Row) {
+    if (item.target.kind === "flow" && (page.expanded || page.route.view === "Flows")) return item.target.flow.budgetRoot;
+    if (item.target.kind === "event" || item.target.kind === "file") return item.id || undefined;
+    if (!page.expanded) return;
+    const record = task();
+    if (record?.type_ === "decision") return record.parent;
+    if (record && detail?.flow?.budget && record.root.id !== record.id) return record.root.id;
+  }
+
+  // Menu-only entries have no key, so identify a command by key and label together.
+  function sameCommand(item: Command, chosen: Pick<Command, "key" | "label">) {
+    return item.key === chosen.key && item.label === chosen.label;
+  }
+
+  function selectAction(index: number) {
+    if (!menu) return;
+    menu.index = clampIndex(index, menu.items.length);
+    menu.missing = undefined;
+  }
+
+  function syncActions() {
+    if (!menu) return;
+    const sameTarget = menu.target === current()?.key;
+    const remembered = sameTarget ? menu.missing : undefined;
+    const chosen = remembered?.command ?? menu.items[menu.index];
+    menu.items = actions();
+    const index = menu.items.findIndex(item => sameCommand(item, chosen));
+    menu.index = index >= 0 ? index : clampIndex(menu.index, menu.items.length);
+    menu.missing = index < 0 && sameTarget && (!online || reading() || unresolved())
+      ? remembered ?? { command: { key: chosen.key, label: chosen.label }, refused: false }
+      : undefined;
   }
 
   function actions() {
     const items: Command[] = [];
-    function add(group: string, key: string, label: string, run: () => void) {
-      items.push({ group, key, label, run });
+    function add(group: string, binding: Binding | undefined, label: string, run: () => void, display?: Hint | false) {
+      const key = binding ? keyLabel(binding) : "";
+      items.push({ group, binding, key, label, run, display });
     }
     const item = current();
     const route = page.route;
     const picker = route.view === "Projects";
-    if (picker && item?.target.kind !== "register") add("Project", "", "Register project…", startRegister);
-    if (item && (page.readerLink === undefined || detail)) {
-      const label = picker ? (item.target.kind === "register" ? REGISTER_ROW_TITLE : "Use project") : !page.expanded ? "Open detail"
-        : page.readerLink !== undefined ? "Open link" : opensTask(item) ? "Open task" : "Back to list";
-      add("Open", "Enter", label, () => activate(item));
+    if (listedProjects && offersWrites() && (picker || !registered.length)) add("Project", "register", "Register project…", startRegister);
+    const link = focusedLink();
+    const eventOrFile = item?.target.kind === "event" || item?.target.kind === "file";
+    function addOwner() {
+      const owner = item && ownerId(item);
+      if (owner) add("Open", "owner", "Open " + owner, () => openReaderLink({ project: item.project, id: owner, title: owner }),
+        !eventOrFile || (page.expanded && link) ? hint("owner", "open " + owner) : false);
     }
+    const detailFirst = !page.expanded && eventOrFile;
+    if (!detailFirst) addOwner();
+    const more = item?.target.kind === "more" || link?.kind === "more";
+    if (item && !(more && loadingPage()) && !(item.target.kind === "register" && !offersWrites()) && (!page.expanded || page.reader.focusKey === undefined || link || opensTask(item))) {
+      const label = item.target.kind === "more" ? "Load more" : picker ? (item.target.kind === "register" ? REGISTER_ROW_TITLE : "Use project") : !page.expanded ? "Open detail"
+        : link ? "Open link" : opensTask(item) ? "Open task" : "Back to list";
+      const action = more ? HINTS.more.label : page.expanded && !link ? "open " + item.id : undefined;
+      const display = !page.expanded || link || opensTask(item)
+        ? hint(!page.expanded && isTree() && item.hasChildren ? "enter" : "open", action) : false;
+      add("Open", "enter", label, () => activate(item), display);
+    }
+    if (detailFirst) addOwner();
+    if (session.uncertain) add("Write", "review", "Review uncertain request", () => {
+      staged = session.uncertain;
+      message = "Uncertain result · retry identical request?";
+    });
     if (!picker) {
-      if (storedFile() && writable() && !session.uncertain) add("File", "s", "Save copy…", startSave);
-      if (supportsWrites() && writable()) {
+      if (storedFile() && writable() && !session.uncertain) add("File", "status", "Save copy…", startSave, hint("save-copy"));
+      if (supportsWrites() && writable() && !session.uncertain) {
         const record = task();
-        if (session.uncertain) add("Write", "!", "Review uncertain request", () => {
-          staged = session.uncertain;
-          message = "Uncertain result · retry identical request?";
-        });
-        else {
-          if (record && canEdit(record)) {
-            if (record.type_ !== "decision") {
-              for (const [key, action] of edits) add("Task", key, action, () => start(action));
-              if (record.parent === undefined) add("Task", "x", "Archive branch", () => start("Archive branch"));
-              add("Task", "m", "Move task…", () => void startMove());
-              add("Task", "l", "Link to another task", () => start("Link to another task"));
-              if (detail!.record!.links.length > 0) add("Task", "u", "Remove a link…", () => start("Remove a link…"));
-              if (record.parent === undefined) add("Task", "L", "Append root log", () => start("Append root log"));
-            } else if (record.resolution === "answered") add("Decision", "R", "Reopen", () => start("Reopen"));
-            else {
-              if (page.expanded && detail?.record?.options.length) add("Decision", "o", "Choose option (1–9)", () => choose(0));
-              add("Decision", "w", "Write answer", () => start("Write answer"));
-              add("Decision", "e", "Edit task", () => start("Edit task"));
-            }
-          } else if (record && accepts("Restore branch", record)) add("Task", "R", "Restore branch", () => start("Restore branch"));
-          if (!route.project || !unreadable.has(route.project)) add("Task", "N", "New task", () => start("New task"));
-        }
+        if (record && canEdit(record)) {
+          if (record.type_ !== "decision") {
+            for (const [id, action] of edits) add("Task", id, actionLabel(action), () => start(action));
+            if (accepts("Archive branch", record)) add("Task", "archive", "Archive branch", () => start("Archive branch"));
+            add("Task", "move", "Move task…", () => openPicker({ kind: "parent", task: record }));
+            add("Task", "link", "Link to another task", () => start("Link to another task"));
+            if (detail!.record!.links.length > 0) add("Task", "unlink", "Remove a link…", () => openPicker({ kind: "links", task: record }));
+            if (accepts("Append root log", record)) add("Task", "log", "Append root log", () => start("Append root log"));
+          } else if (record.resolution === "answered") add("Decision", "reopen", "Reopen", () => start("Reopen"));
+          else {
+            if (canChoose()) items.push({ group: "Decision", key: HINTS.choose.key, label: "Choose option", run: () => choose(0) });
+            add("Decision", "answer", "Write answer", () => start("Write answer"));
+            add("Decision", "edit", actionLabel("Edit task"), () => start("Edit task"));
+          }
+        } else if (record && accepts("Restore branch", record)) add("Task", "reopen", "Restore branch", () => start("Restore branch"), hint("restore"));
+        if (!route.project || !counts.tabs.unreadable.has(route.project)) add("Task", "new", "New task", () => start("New task"));
+      }
+      const segments = routeSegments(route);
+      if (segments) for (const step of [1, -1]) {
+        const index = cycle(segments.active, step, segments.items.length);
+        add("Filter", step === 1 ? "segment" : "prevSegment", "Segment: " + segments.items[index].label, () => selectSegment(index));
       }
       if (!page.expanded) {
-        if (route.view === "Tasks" || route.view === "Decisions" || route.view === "Flows") {
-          add("Filter", "v", "Segment: " + neighbourSegment(nextSegment).label, () => filter(nextSegment));
-          add("Filter", "V", "Segment: " + neighbourSegment(previousSegment).label, () => filter(previousSegment));
-        }
         const sheet = FILTER_SHEETS[route.view];
         if (sheet) {
-          add("Filter", "f", sheet.heading, () => {
-            filters = new FilterForm(theme, sheet.open(route));
+          add("Filter", "filter", sheet.heading, openFilters);
+          if (route.view === "Timeline") add("Filter", "logs", "Toggle logs", () => {
+            session.filterDrafts.delete(filterKey());
+            toggleLogs(route);
+            restart();
           });
-          if (sheet.resettable(route)) {
-            add("Filter", "", "Clear filters", () => {
+          // A kept draft is cleared too, also over a view without an applied filter.
+          if (sheet.resettable(route) || session.filterDrafts.has(filterKey())) {
+            add("Filter", "clear", "Clear filters", () => {
+              session.filterDrafts.delete(filterKey());
+              if (!sheet.resettable(route)) return;
               sheet.clear(route);
-              page.index = 0;
-              page.scroll = 0;
-              refresh();
+              restart();
             });
           }
         }
         if (route.project && route.project !== pinned) {
           const closed = route.project;
           const tabs = projectTabs();
-          add("View", "Shift+P", "Close project tab", () => {
+          add("View", "closeTab", "Close project tab", () => {
             session.projects.splice(session.projects.indexOf(closed), 1);
-            for (const key of places.keys()) if (JSON.parse(key)[0] === closed) places.delete(key);
-            for (let i = history.length - 1; i >= 0; i--) if (history[i].route.project === closed) history.splice(i, 1);
+            forgetProject(closed);
             switchProject(tabs[tabs.indexOf(closed) - 1], { recordHistory: false });
             collapseHistory();
           });
         }
-        if (page.list.nextCursor) add("Timeline", "]", "Older events", older);
       }
-      add("View", "p", "Open project", () => openView("Projects"));
-      add("View", ":", "Commands", openPalette);
-      add("View", "/", "Search", () => {
-        search = new Input();
-        search.setValue(route.query);
-        search.focused = true;
-      });
-      if (route.view !== "Files" && (item || route.project)) {
+      add("View", "projects", "Open project", () => openView("Projects"));
+      const project = route.project ?? item?.project;
+      if (route.view !== "Files" && project) {
         const task = page.expanded ? item?.id : undefined;
-        add("View", "", task ? "Task files" : "Project files", () =>
-          open(emptyPage({ ...route, view: "Files", fileProject: item?.project, task })));
+        add("View", undefined, task ? "Task files" : "Project files", () => {
+          if (route.project && !task) return openView("Files");
+          open(emptyPage({ ...route, view: "Files", pinned: { kind: "files", project, task } }));
+        });
       }
+    }
+    add("View", "commands", "Commands", openPalette);
+    add("View", "search", "Search", openSearch);
+    const next = pageAction();
+    if (next) {
+      const target = page.expanded ? focusedLink() : item?.target;
+      add(page.expanded ? "Reader" : "List", "more", "Load more",
+        () => loadMore(next.key, target?.kind === "more", page.expanded));
     }
     const tabs = projectTabs();
     if (tabs.length > 1) {
       const active = tabs.indexOf(route.project);
-      add("View", "Tab", "Next project", () => switchProject(tabs[cycle(active, 1, tabs.length)]));
-      add("View", "Shift+Tab", "Previous project", () => switchProject(tabs[cycle(active, -1, tabs.length)]));
+      add("View", "tab", "Next project", () => switchProject(tabs[cycle(active, 1, tabs.length)]));
+      add("View", "prevTab", "Previous project", () => switchProject(tabs[cycle(active, -1, tabs.length)]));
     }
-    if (!page.expanded) add("View", "d", session.detailsVisible ? "Hide details" : "Show details", toggleDetails);
-    add("View", "r", "Refresh", refresh);
-    if (page.expanded || history.length) add("View", "Backspace", "Back", back);
-    add("Keys", "1–6", "Open view", () => {});
-    add("Keys", "←/→", "Back / open", () => {});
-    add("Keys", "↑/↓", "Select or scroll (k/j)", () => {});
-    add("Keys", "g/G", "First / last", () => {});
-    add("Keys", "⇞/⇟", "Scroll reader", () => {});
-    add("Keys", "F4", "Maximize or restore", () => host.toggleSize());
-    add("Keys", "⎋", "Close", () => host.done());
+    if (canShowDetails()) {
+      const label = session.detailsVisible ? "Hide details" : "Show details";
+      add("View", "details", label, toggleDetails, { ...hint("details", label.toLowerCase()), short: "details" });
+    }
+    add("View", "refresh", "Refresh", refresh);
+    if (page.expanded || hasHistory()) add("View", "back", "Back", back);
     return items;
   }
 
   function navigate(data: string) {
-    let key = parseKey(data);
-    if (key === "g") key = "home";
-    if (key === "G" || key === "shift+g") key = "end";
+    let key = normalizeKey(data);
+    if (key === KEYS.first) key = KEYS.home;
+    if (key === KEYS.last) key = KEYS.end;
     const selection = current();
     if (menu || page.route.view === "Projects") {
-      if (key === "left") key = "backspace";
-      if (key === "right") key = "enter";
+      if (key === KEYS.left) key = KEYS.back;
+      if (key === KEYS.right) key = KEYS.enter;
     } else if (page.expanded) {
-      if (key === "[" || key === "]") {
-        const count = readerLinks().length;
-        if (count) {
-          const step = key === "]" ? 1 : -1;
-          page.readerLink = cycle(page.readerLink ?? (step === 1 ? -1 : 0), step, count);
-          page.scroll = -1;
+      if (key === KEYS.prevLink || key === KEYS.nextLink) {
+        const sections = detail?.sections ?? [];
+        const focused = focusedSection(page.reader, detail);
+        const step = key === KEYS.nextLink ? 1 : -1;
+        let index = focused ? sections.indexOf(focused) : step === 1 ? -1 : 0;
+        for (let i = 0; i < sections.length; i++) {
+          index = cycle(index, step, sections.length);
+          if (sections[index].open) {
+            navigateReader({ focusKey: sections[index].key });
+            break;
+          }
         }
         return;
       }
-      if (key === "left") key = "backspace";
-      if (key === "right") {
-        if (!selection || (page.readerLink === undefined && !opensTask(selection))) return;
-        key = "enter";
+      if (key === KEYS.left) key = KEYS.back;
+      if (key === KEYS.right) {
+        if (!selection || (!focusedLink() && !opensTask(selection))) return;
+        key = KEYS.enter;
       }
-    } else if (key === "left" || key === "right") {
-      if (key === "right" && !selection) return;
-      if (key === "left" && !history.length) return;
-      key = key === "left" ? "backspace" : "enter";
+    } else if (key === KEYS.left || key === KEYS.right) {
+      if (key === KEYS.right && !selection) return;
+      if (selection && isTree() && stepTree(key)) return;
+      if (key === KEYS.left && !hasHistory()) return;
+      key = key === KEYS.left ? KEYS.back : KEYS.enter;
     }
-    if (key && /^[1-9]$/.test(key) && !menu) {
-      const record = task();
-      if (page.expanded && record?.type_ === "decision" && record.resolution !== "answered" && Number(key) <= (detail?.record?.options.length ?? 0)) {
-        choose(Number(key) - 1);
-        return;
+    const option = optionKeys.findIndex(id => KEYS[id] === key);
+    if (option >= 0 && !menu) {
+      if (canChoose() && option < detail!.record!.options.length) choose(option);
+      else {
+        const view = viewTabs(page.route.project)[option];
+        if (view) openView(view);
       }
-      const tabs = viewTabs(scopeProject(page.route));
-      if (Number(key) <= tabs.length) openView(tabs[Number(key) - 1]);
       return;
     }
-    if (key === ":") {
+    if (key === KEYS.commands || key === KEYS.commandsAlt) {
       openPalette();
       return;
     }
-    if (key === "f1" || key === "?" || key === "a") {
-      menu = menu ? undefined : { index: 0, items: actions(), target: current()?.key };
+    if (key === KEYS.keys) {
+      menu = undefined;
+      keysHelp = { scroll: 0 };
       return;
     }
-    if (key === "backspace") {
+    if (key === KEYS.actionsAlt || key === KEYS.actions) {
+      if (menu) menu = undefined;
+      else {
+        menu = { index: 0, items: [], target: current()?.key };
+        menu.items = actions();
+      }
+      return;
+    }
+    if (key === KEYS.back) {
       if (menu) menu = undefined;
       else back();
       return;
     }
-    const delta = key === "up" || key === "k" ? -1 : key === "down" || key === "j" ? 1 : 0;
-    if (delta || key === "home" || key === "end") {
-      const index = (position: number, count: number) => key === "home" ? 0 : key === "end" ? count - 1 : position + delta;
-      if (menu) menu.index = clampIndex(index(menu.index, menu.items.length), menu.items.length);
-      else if (page.expanded) page.scroll = Math.max(0, index(page.scroll, Number.MAX_SAFE_INTEGER));
+    const delta = key === KEYS.up || key === KEYS.upAlt ? -1 : key === KEYS.down || key === KEYS.downAlt ? 1 : 0;
+    if (delta || key === KEYS.home || key === KEYS.end) {
+      const index = (position: number, count: number) => key === KEYS.home ? 0 : key === KEYS.end ? count - 1 : position + delta;
+      if (menu) selectAction(index(menu.index, menu.items.length));
+      else if (page.expanded || (!current() && page.list.unreadable?.length)) navigateReader(index(page.reader.scroll, Number.MAX_SAFE_INTEGER));
       else move(index(page.index, page.list.rows.length) - page.index);
       return;
     }
@@ -941,118 +1225,193 @@ export function createWorkbench(host: WorkbenchOptions) {
       message = "Selection changed · review actions again";
       return;
     }
-    // Menu-only entries have no key, so a chosen entry is found by key and label together.
-    const chosen = menu && key === "enter" ? menu.items[menu.index] : undefined;
-    const named = key === "P" ? "shift+p" : key;
-    const action = chosen ? actions().find(item => item.key === chosen.key && item.label === chosen.label)
-      : actions().find(item => item.key === named || (item.key.length > 1 && item.key.toLowerCase() === named));
+    if (menu?.missing && key === KEYS.enter) {
+      menu.missing.refused = true;
+      return;
+    }
+    const named = key === KEYS.projectsAlt ? KEYS.projects : key;
+    const action = menu && key === KEYS.enter ? menu.items[menu.index]
+      : actions().find(item => item.binding && KEYS[item.binding] === named);
     if (action) {
       menu = undefined;
       action.run();
     }
   }
 
-  type Hint = [label: string, input: string];
-  function footer(): Hint[] {
-    const close: Hint = ["⎋ close", INPUT.escape];
-    const cancel: Hint = ["⌫ cancel", INPUT.backspace];
-    const leave: Hint = ["F2 back", INPUT.f2];
-    const upHint: Hint = ["↑ up", INPUT.up];
-    const downHint: Hint = ["↓ down", INPUT.down];
-    const pageUpHint: Hint = ["⇞ page up", INPUT.pageUp];
-    const pageDownHint: Hint = ["⇟ page down", INPUT.pageDown];
-    if (write) return [close];
-    if (palette) return [["↵ run", INPUT.enter], upHint, downHint, leave, close];
-    if (menu) return [upHint, downHint, ["→/↵ run", INPUT.enter], ["← back", INPUT.f1], close];
-    if (search) return [["↵ search", INPUT.enter], leave, close];
-    if (filters) return [["⌃S apply", INPUT.ctrlS], ["⌃R reset", INPUT.ctrlR], ["⇥ field", INPUT.tab], leave, close];
-    if (abandoning) return [["⌃S abandon", INPUT.ctrlS], cancel, close];
-    if (staged === session.uncertain && staged) return [["⌃S retry", INPUT.ctrlS], ["d abandon", "d"], cancel, close];
-    if (staged) return [["⌃S confirm", INPUT.ctrlS], ["←/⌫ back", INPUT.backspace], close];
-    if (form) {
-      const hints: Hint[] = [form.stale ? ["⌃R adopt latest", INPUT.ctrlR] : ["⌃S review", INPUT.ctrlS]];
-      if (form.multiple) hints.push(["⇥ field", INPUT.tab]);
-      return [...hints, leave, close];
+  function footer(active: ReturnType<typeof layer>, painting: boolean): Hint[] {
+    const close = hint("close-pi");
+    const back = hint("back-bksp");
+    const leave = hint("leave-f2");
+    const move = hint("move");
+    const keys = hint("keys");
+    const submit = (label: string) => hint("submit", label);
+    const enter = (label: string) => hint("enter", label);
+    const next = hint("next-field");
+    const change = hint("change");
+    if (submission.write) return [close];
+    if (active.kind === "keys") return [{ ...move, label: "scroll" }, back, close];
+    if (pickers.current?.diagnosis) return [{ ...move, label: "scroll" }, hint("refresh", "retry"), back, close];
+    if (pickers.current) {
+      const continuation = paletteMatches(pickers.current)[pickers.current.index]?.more;
+      if (continuation && loadingPage()) return [move, leave, close];
+      const label = continuation ? HINTS.more.label : pickers.current.picker.kind === "commands" ? "run" : "review";
+      const more: Hint[] = pageAction() ? [hint("more")] : [];
+      return [enter(label), move, ...more, leave, close];
     }
-    if (choice !== undefined) return [upHint, downHint, ["e edit", "e"], ["w answer", "w"], ["⌃S review", INPUT.ctrlS], cancel, close];
-    const hints: Hint[] = [];
-    const available = actions();
-    function add(key: string, label: string) {
-      if (available.some(item => item.key === key)) hints.push([label, key]);
+    if (active.kind === "menu") return [hint("open", "choose"), move, back, keys, close];
+    if (active.kind === "search") return [enter("search"), leave, close];
+    if (active.kind === "filters") {
+      const field = active.editor.field;
+      const result: Hint[] = [submit("apply"), hint("reset"), next];
+      if (field.multiple) result.push({ ...change, label: "value" }, hint("toggle"), hint("clear-one"));
+      else if (field.choices) result.push(change);
+      return [...result, leave, close];
     }
-    if (page.route.view === "Projects") hints.push(["→/↵ open", INPUT.enter], upHint, downHint);
-    else {
-      if (page.expanded) {
-        const item = current();
-        if (readerLinks().length) {
-          hints.push(["] next link", "]"], ["[ prev link", "["]);
-          if (page.readerLink !== undefined) hints.push(["→/↵ open", INPUT.enter]);
-        } else if (item && opensTask(item)) hints.push(["→/↵ task", INPUT.enter]);
-        hints.push(pageUpHint, pageDownHint);
-      } else {
-        if (current()) hints.push(["↵ detail", INPUT.enter]);
-        hints.push(upHint, downHint);
+    if (abandoning) return [submit("abandon"), { ...back, label: "cancel" }, close];
+    if (staged && staged === session.uncertain) return [submit("retry"), hint("abandon"), { ...back, label: "cancel" }, close];
+    if (active.kind === "review") return [submit("confirm"), back, close];
+    if (active.kind === "form") {
+      const editor = active.editor;
+      const result: Hint[] = [editor.stale ? hint("adopt") : submit("review")];
+      if (editor.multiple) result.push(next);
+      if (editor.multiline) result.push(hint("newline"));
+      if (editor.field.choices) result.push(change);
+      return [...result, leave, close];
+    }
+    if (active.kind === "choice") return [submit("review"), hint("answer"), hint("edit-option"),
+      move, hint("bksp", "cancel"), close];
+
+    const commands = actions();
+    const kind = current()?.target.kind;
+    const { view } = page.route;
+    let displayed: Pick<Command, "binding" | "display">[] = commands;
+    if (painting && kind && offersWrites() && !listRead.hasFailure && !readerRead.hasFailure && active.kind === "list") {
+      // Hold only write hints while the next record loads. List actions always follow the current page.
+      const details = canShowDetails();
+      if (!reading()) {
+        const writes = commands.filter(item => ["Task", "Decision", "Write", "Project"].includes(item.group))
+          .map(({ binding, display }) => ({ binding, display }));
+        settled = { view, kind, details, writes };
+      } else if (readerRead.running && !loadingPage() && settled?.view === view && settled.kind === kind && settled.details === details) {
+        displayed = [...settled.writes, ...commands];
       }
-      add("!", "! retry");
-      add("o", "1–9 choose");
-      add("w", "w answer");
-      const restore = available.find(item => item.key === "R");
-      if (restore) hints.push(["R " + restore.label.toLowerCase(), "R"]);
-      add("]", "] older");
-      add("e", "e edit");
-      if (available.some(item => item.key === "s")) hints.push([storedFile() ? "s save copy" : "s status", "s"]);
-      add("v", "v segment");
-      add("f", "f filter");
-      add("p", "p projects");
-      if (available.some(item => item.key === "Shift+P")) hints.push(["⇧P close tab", "P"]);
-      add("/", "/ search");
-      add(":", ": commands");
-      if (page.route.project) add("N", "N new");
-      add("c", "c note");
-      add("m", "m move");
     }
-    if (!page.expanded) {
-      if (current() && session.detailsVisible) hints.push(pageUpHint, pageDownHint);
-      hints.push([session.detailsVisible ? "d hide details" : "d show details", "d"]);
+    const { has, get } = activeHints(displayed);
+    const result: Hint[] = [];
+    function add(id: Hint["id"]) {
+      const display = get(id);
+      if (display) result.push(display);
     }
-    if (page.expanded || history.length) hints.push([page.expanded || page.route.view === "Projects" ? "←/⌫ back" : "⌫ back", INPUT.backspace]);
-    return [...hints, ["r refresh", "r"], ["? actions", INPUT.f1], close];
+    const item = current();
+    const picker = view === "Projects";
+    const tree = item && !page.expanded && isTree();
+    const branch = tree && item.hasChildren;
+    const parent = tree && parentIndex(page.list.rows, page.index) >= 0;
+    if (listedProjects && !registered.length && has("register")) return [hint("register-here"), hint("refresh"), keys, close];
+    add("open");
+    add("more");
+    if (canChoose()) result.push(hint("choose"));
+    add("answer");
+    add(picker ? "register" : "reopen");
+    add("review");
+    if (branch && !matchesOnly(page.route.filters)) result.push(item.folded ? hint("fold") : { id: "fold", input: inputFor("left") });
+    else if (parent) result.push(hint("parent"));
+    if (page.expanded && readerLinks(detail).length) {
+      result.push(hint("next-link"), hint("prev-link"));
+    }
+    add("status");
+    add("owner");
+    const taskActions = has("edit") || has("review") || get("reopen")?.id === "reopen";
+    if (taskActions) result.push(hint("actions"));
+    add("filter");
+    if (view === "Timeline") add("logs");
+    add("clear");
+    add("edit");
+    add("note");
+    if (view === "Tasks" && !page.expanded && page.route.project) add("new");
+    add("projects");
+    add("close-tab");
+    if (!page.expanded || page.route.pinned?.kind === "record") add("segment");
+    if (picker) result.push(move);
+    if (page.expanded) result.push(hint("scroll"));
+    if (item) add("details");
+    add("search");
+    add("commands");
+    add("refresh");
+    if (has("back")) result.push(tree && (parent || branch || matchesOnly(page.route.filters)) ? hint("bksp") : back);
+    return [...result, keys, close];
   }
 
   function handleInput(data: string) {
+    registration?.abort();
     if (disposed) return;
-    if (matchesKey(data, Key.escape)) return host.done();
-    if (matchesKey(data, Key.f4)) return host.toggleSize();
-    if (write || invalidated || !fits(lastWidth, Math.min(lastHeight, tui.terminal.rows))) return;
+    const pasting = [form, filters, search, pickers.current?.input].find(editor => editor?.pasting);
+    if (pasting) {
+      if (pickers.current) paletteInput(data);
+      else pasting.handleInput(data);
+      redraw();
+      return;
+    }
+    if (bound(data, "close")) return host.done();
+    if (bound(data, "maximize")) return host.toggleSize();
+    if (submission.write || invalidated || !fits(lastWidth, Math.min(lastHeight, tui.terminal.rows))) return;
     try {
-      if (menu) navigate(data);
-      else if (search) {
-        if (matchesKey(data, Key.f2)) search = undefined;
-        else if (matchesKey(data, Key.enter)) {
-          const query = search.getValue().trim();
+      resumeNotice = "";
+      const active = layer();
+      if (active.kind === "search" || active.kind === "filters") message = "";
+      if (active.kind === "keys") {
+        const { help } = active;
+        const key = normalizeKey(data);
+        const step = Math.max(1, lastHeight - 8);
+        if (key === KEYS.keys || key === KEYS.back || key === KEYS.left) keysHelp = undefined;
+        else if (key === KEYS.first || key === KEYS.home) help.scroll = 0;
+        else if (key === KEYS.last || key === KEYS.end) help.scroll = Number.MAX_SAFE_INTEGER;
+        else if (key === KEYS.downAlt || key === KEYS.down) help.scroll++;
+        else if (key === KEYS.upAlt || key === KEYS.up) help.scroll--;
+        else if (key === KEYS.pageUp) help.scroll -= step;
+        else if (key === KEYS.pageDown) help.scroll += step;
+      } else if (active.kind === "search") {
+        if (isLeave(data)) {
+          session.searchDrafts.delete(searchKey());
           search = undefined;
-          if (query) open(emptyPage({ ...page.route, view: "Search", query, task: undefined }));
-        } else search.handleInput(data);
-      } else if (palette) paletteInput(data);
-      else if (filters) {
+        } else if (bound(data, "enter")) {
+          session.searchDrafts.delete(searchKey());
+          const query = active.editor.getValue().trim();
+          search = undefined;
+          if (query) open(emptyPage({ ...nextRoute("Search"), query }));
+        } else active.editor.handleInput(data);
+      } else if (pickers.current) paletteInput(data);
+      else if (active.kind === "filters") {
+        const { editor } = active;
         const sheet = FILTER_SHEETS[page.route.view]!;
-        if (matchesKey(data, Key.f2)) filters = undefined;
-        else if (matchesKey(data, Key.ctrl("r"))) {
-          sheet.reset(filters.draft);
-          filters.syncEditors();
-        } else if (matchesKey(data, Key.ctrl("s"))) {
-          sheet.apply(page.route, filters.draft);
+        if (isLeave(data)) {
+          session.filterDrafts.delete(filterKey());
           filters = undefined;
-          page.index = 0;
-          page.scroll = 0;
-          refresh();
-        } else filters.handleInput(data);
-      } else if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
-        const delta = Math.max(1, Math.floor(lastHeight / PAGE_SCROLL_DIVISOR));
-        const step = matchesKey(data, Key.pageUp) ? -delta : delta;
-        if (!session.detailsVisible && !page.expanded && !form && !staged && choice === undefined) move(step);
-        else page.scroll = Math.max(0, page.scroll + step);
-      } else if (form || staged || choice !== undefined) editInput(data);
+        } else if (bound(data, "reset")) {
+          sheet.reset(editor.draft);
+          editor.syncEditors();
+        } else if (bound(data, "submit")) {
+          const next = { ...page.route };
+          sheet.apply(next, editor.draft);
+          session.filterDrafts.delete(filterKey());
+          filters = undefined;
+          if (next.project && next.project !== page.route.project) {
+            addProjectTab(next.project);
+            open(emptyPage(next));
+          } else {
+            page.route = next;
+            restart();
+          }
+        } else editor.handleInput(data);
+      } else if (bound(data, "pageUp") || bound(data, "pageDown")) {
+        const direction = bound(data, "pageUp") ? -1 : 1;
+        if (menu) selectAction(menu.index + direction * PAGE_STEP);
+        else if (active.kind === "list") move(direction * PAGE_STEP);
+        else {
+          const lines = Math.max(1, Math.floor(lastHeight / PAGE_SCROLL_DIVISOR));
+          navigateReader(page.reader.scroll + direction * lines);
+        }
+      } else if (active.kind === "review" || active.kind === "form" || active.kind === "choice") editInput(data);
       else navigate(data);
     } catch (error) {
       message = describe(error);
@@ -1061,47 +1420,67 @@ export function createWorkbench(host: WorkbenchOptions) {
   }
 
   function click(target: Target) {
-    if (target.kind === "maximize") return host.toggleSize();
+    registration?.abort();
+    if (target.kind === "refresh" || target.kind === "more") return handleInput(inputFor(target.kind));
     if (target.kind === "hint") {
-      const [, input] = hints[target.index];
-      return handleInput(input);
+      const hint = hints[target.index];
+      if (reading() && !footer(layer(), false).some(item => item.id === hint.id && item.input === hint.input && item.label === hint.label)) return;
+      return handleInput(hint.input);
     }
-    if (write) return;
+    if (target.kind === "maximize") return host.toggleSize();
+    if (submission.write) return;
     if (target.kind === "projects") openView("Projects");
     if (target.kind === "segment") selectSegment(target.index);
-    if (target.kind === "scope") return switchProject(projectTabs()[target.index]);
-    if (target.kind === "menu" && palette) {
-      palette.index = target.index;
-      return handleInput(INPUT.enter);
+    if (target.kind === "scope") switchProject(projectTabs()[target.index]);
+    if (target.kind === "menu" && pickers.current) {
+      moveChoice(pickers.current, target.index);
+      return handleInput(inputFor("enter"));
     }
     if (target.kind === "menu" && menu) {
-      menu.index = target.index;
-      return handleInput(INPUT.enter);
+      selectAction(target.index);
+      return handleInput(inputFor("enter"));
     }
-    if (target.kind === "choice" && (choice !== undefined || actions().some(item => item.key === "o"))) choose(target.index);
-    if (target.kind === "link" && !staged && choice === undefined) openReaderLink(readerLinks()[target.index]);
-    if (target.kind === "tab") openView(viewTabs(scopeProject(page.route))[target.index]);
+    if (target.kind === "choice") {
+      if (!page.expanded && choice === undefined) return handleInput(inputFor("enter"));
+      if (choice !== undefined || canChoose()) choose(target.index);
+    }
+    if (target.kind === "link") activateLink(readerLinks(detail)[target.index]);
+    if (target.kind === "tab") openView(viewTabs(page.route.project)[target.index]);
     if (target.kind === "field" && filters) filters.activateField(target.index);
-    if (target.kind === "row" && !filters) {
-      if (target.index === page.index) return handleInput(INPUT.enter);
+    if (target.kind === "toggle") {
+      move(target.index - page.index);
+      toggleFold();
+    }
+    if (target.kind === "row") {
+      const row = page.list.rows[target.index];
+      if (row.target.kind === "more") {
+        loadMore(row.target.page, true, false);
+        return redraw();
+      }
+      if (target.index === page.index) return handleInput(inputFor("enter"));
       move(target.index - page.index);
     }
     redraw();
   }
 
   function wheel(target: Target, delta: number) {
-    if (write) return;
-    if (menu || choice !== undefined) return handleInput(delta > 0 ? INPUT.down : INPUT.up);
-    if (filters && target.kind === "field") return handleInput(delta > 0 ? INPUT.down : INPUT.up);
-    if (!filters && (target.kind === "row" || target.kind === "list")) move(Math.sign(delta));
-    else if (target.kind === "reader" || target.kind === "choice" || target.kind === "link") page.scroll = Math.max(0, page.scroll + delta);
+    registration?.abort();
+    if (submission.write) return;
+    const active = layer();
+    if (active.kind === "keys") {
+      active.help.scroll += delta;
+      return redraw();
+    }
+    if (active.kind === "menu" || active.kind === "choice") return handleInput(delta > 0 ? inputFor("down") : inputFor("up"));
+    if (active.kind === "filters" && target.kind === "field") return handleInput(delta > 0 ? inputFor("down") : inputFor("up"));
+    if (active.kind === "list" && (target.kind === "row" || target.kind === "toggle" || target.kind === "list")) move(Math.sign(delta));
+    else if (target.kind === "reader" || target.kind === "choice" || target.kind === "link") navigateReader(page.reader.scroll + delta);
     redraw();
   }
 
   // The frame clock runs only while a mounted view shows a state that moves.
   let frame = 0;
   let stopClock: (() => void) | undefined;
-  let invalidateView: (() => void) | undefined;
   const moves = () => page.list.rows.some(row => (row.flow !== undefined && FLOW_MOTIONS[row.flow] !== undefined) || row.chip.motion !== undefined)
     || !!detail?.sections.some(section => section.chip?.motion);
   function syncClock(visible: boolean) {
@@ -1109,7 +1488,6 @@ export function createWorkbench(host: WorkbenchOptions) {
     if (wanted && !stopClock) {
       stopClock = host.clock.every(() => {
         frame++;
-        invalidateView?.();
         tui.requestRender();
       }, ANIMATION_INTERVAL_MS);
     } else if (!wanted && stopClock) {
@@ -1133,19 +1511,35 @@ export function createWorkbench(host: WorkbenchOptions) {
     function paint(width: number, rows: number) {
       if (!mounted || disposed) return [];
       if (lastWidth !== width || lastHeight !== rows) {
+        lastWidth = width;
+        lastHeight = rows;
+        syncPaletteLayout();
+        syncActions();
         pressed = undefined;
-        if (choice !== undefined || page.readerLink !== undefined) page.scroll = -1;
+        restoreReaderWindow("resize");
       }
-      lastWidth = width;
-      lastHeight = rows;
       invalidated = false;
-      hints = footer();
-      invalidateView = invalidate;
+      const active = layer();
+      hints = footer(active, true);
       syncClock(true);
-      const drawn = render({ frame: host.animate ? frame : undefined, presentation, detailsVisible: session.detailsVisible, pinnedProject: pinned, projects: projectTabs(), registered, attention, unreadable, page, detail, form, filters, choice, review: staged, online, busy: !!read && read.kind !== "follow",
-        menu: palette ? paletteMenu() : menu, search, message: message || (supportsWrites() && session.uncertain ? "Delivery uncertain · ! review" : ""),
-        footer: hints.map(([label]) => label) }, theme, width, rows);
+      const drawn = render({ now: new Date(),
+        frame: host.animate ? frame : undefined, presentation, detailsVisible: session.detailsVisible, pinnedProject: pinned, projects: projectTabs(), registered, ...counts.tabs, detail, form, filters, choice, review: staged, online, busy: (online && unresolved()) || readerRead.running || (listRead.running && head !== "follow"), loading: listRead.loading, readerLoading: readerRead.loading,
+        menu: pickers.current ? paletteMenu() : menu, search, ...listChrome(),
+        keysHelp, footer: hints, recordHints: recordHints(hints) }, theme, width, rows);
       hits = drawn.hits;
+      const { list, reader, menuTop, keysScroll } = drawn.placement;
+      if (list) {
+        page.top = list.top;
+        page.line = list.line;
+        page.heldLine = undefined;
+      }
+      // A failed or interrupted first read leaves the saved window for the next detail reply.
+      if (reader && pickers.current?.diagnosis) pickers.current.diagnosis.reader.scroll = reader.scroll;
+      else if (reader && (detail || staged || page.list.unreadable?.length)) {
+        Object.assign(page.reader, reader, { restoreTop: undefined, revealFocus: false });
+      }
+      pickers.place(menuTop);
+      if (keysHelp && keysScroll !== undefined) keysHelp.scroll = keysScroll;
       return drawn.lines;
     }
 
@@ -1157,17 +1551,21 @@ export function createWorkbench(host: WorkbenchOptions) {
       handleMouse(event: TuiMouseEvent): ReturnType<ScrollView["handleMouse"]> {
         if (!mounted || disposed) return;
         const { x, y, screenX, screenY, width, height } = event;
-        const index = hits.findIndex(cell => x >= cell.x && x < cell.x + cell.width && y >= cell.y && y < cell.y + cell.height);
+        const index = hitIndex(hits, x, y);
         const hit = hits[index];
         if (event.type === "wheel" && event.wheelDelta) {
-          if (hit) wheel(hit.target, event.wheelDelta);
+          // A hint in the details scrolls them as the text around it does.
+          const under = hits.filter(({ target }) => target.kind !== "hint");
+          const scrolled = under[hitIndex(under, x, y)];
+          if (scrolled) wheel(scrolled.target, event.wheelDelta);
         } else if (event.type === "press" && event.button === "left") pressed = index;
-        else if (event.type === "click" && event.button === "left") {
+        else if (event.type === "release" && event.button === "left") {
           const valid = hit && index === pressed;
           pressed = undefined;
           if (valid) click(hit.target);
-        } else {
-          if (event.type === "drag") pressed = undefined;
+        } else if (event.type !== "click" || event.button !== "left") {
+          // The release has already acted, so the click the host sends after it does nothing.
+          if (event.type === "drag" && index !== pressed) pressed = undefined;
           return;
         }
         return { handled: true, render: false, focus: event.type === "press",
@@ -1178,7 +1576,6 @@ export function createWorkbench(host: WorkbenchOptions) {
       }
       dispose() {
         mounted = false;
-        if (invalidateView === invalidate) invalidateView = undefined;
         syncClock(false);
         invalidate();
       }
@@ -1205,28 +1602,47 @@ export function createWorkbench(host: WorkbenchOptions) {
     view,
     setOnline(value: boolean) {
       if (online === value) return;
-      online = value;
+      syncPaletteCommands(() => { online = value; });
       if (value) {
-        if (!initialized) {
-          const project = pinCurrentProject();
-          for (const prior of [...history, page]) {
-            if (prior.route.project === pinned) prior.route.project = project;
-          }
-          pinned = project;
-          initialized = true;
-        }
-        changed();
-        if (!read && current()?.target.kind === "event") void load("detail", 0);
-      } else stopReading();
+        if (message === OFFLINE_SAVE) message = "";
+        pin();
+        changed("reconnect");
+        if (!reading() && current()?.target.kind === "event") readDetail();
+      } else {
+        if (head === "follow") leaveHead();
+        registration?.abort();
+        listRead.goOffline();
+        readerRead.goOffline();
+        choices.goOffline();
+        settled = undefined;
+        stopCounting();
+      }
       redraw();
     },
-    refresh: changed,
+    // Returns whether reads were waiting for this.
+    setProjectResolved(value: boolean) {
+      if (resolved === value) return false;
+      syncPaletteCommands(() => { resolved = value; });
+      if (value) {
+        pin();
+        listGate.open();
+        if (!listRead.running) detailGate.open();
+      }
+      redraw();
+      return value;
+    },
+    refresh: () => changed("live"),
     dispose() {
+      if (disposed) return;
       disposed = true;
+      registration?.abort();
+      saveInputs();
       syncClock(false);
       saveDraft();
-      stopReading();
-      write?.abort();
+      listRead.cancel();
+      readerRead.cancel();
+      stopCounting();
+      submission.write?.abort();
     },
   };
 }

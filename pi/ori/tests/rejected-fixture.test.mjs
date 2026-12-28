@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { input, ActivityService, TaskService } from "ori-api";
-import { browse, eventSentence } from "../dist/ui/browse.js";
-import { add, listing, owner } from "./ui-support.mjs";
+import { eventSentence } from "../dist/ui/browse.js";
+import { add, browse, listing, owner } from "./ui-support.mjs";
 import { fixture as daemon } from "../../tests/fixture.mjs";
 
 const fixture = JSON.parse(await readFile(new URL("../../../tests/fixtures/rejected-task.json", import.meta.url), "utf8"));

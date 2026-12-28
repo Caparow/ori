@@ -1,12 +1,11 @@
-import { ActivityService, TaskService, Refusal, type Clients, type TaskDetail } from "ori-api";
+import { ActivityService, input, TaskService, Refusal, type Clients, type TaskDetail } from "ori-api";
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
-import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { object, type Watch, type Delivery } from "./journal.js";
 
 export const CREATE = "mcp__ori__task_add";
 
-export function creation(session: string, event: ToolResultEvent): Watch {
+export function creation(session: string, event: ToolResultEvent): { directory: string; origin: Watch } {
   const { project, author } = event.input;
   const receipt = object(event.structuredContent) && event.structuredContent.structuredContent;
   if (
@@ -21,7 +20,8 @@ export function creation(session: string, event: ToolResultEvent): Watch {
     typeof author.agent !== "string" ||
     !author.agent ||
     !object(receipt) ||
-    receipt.project !== realpathSync(project) ||
+    typeof receipt.project !== "string" ||
+    !isAbsolute(receipt.project) ||
     receipt.type !== "decision" ||
     typeof receipt.id !== "string" ||
     !receipt.id ||
@@ -31,11 +31,11 @@ export function creation(session: string, event: ToolResultEvent): Watch {
   ) {
     throw new Error("Cannot verify Ori decision creation and session. No watch added.");
   }
-  return { project: receipt.project, id: receipt.id, session, agent: author.agent, revision: receipt.revision };
+  return { directory: project, origin: { project: receipt.project, id: receipt.id, session, agent: author.agent, revision: receipt.revision } };
 }
 
-export async function verify(client: Clients, origin: Watch): Promise<TaskDetail> {
-  const { task } = await client.tasks.taskShowJson(new TaskService.methods.taskshow.In(origin.project, origin.id));
+export async function verify(client: Clients, origin: Watch, directory: string): Promise<TaskDetail> {
+  const { task } = await client.tasks.taskShowJson(new TaskService.methods.taskshow.In(directory, origin.id));
   if (
     task.type_ !== "decision" ||
     task.id !== origin.id ||
@@ -65,22 +65,12 @@ export async function answer(
 ): Promise<{ delivery: Delivery; recordedAt: string | undefined } | undefined> {
   const { project, id, session } = origin;
   try {
-    const current = await verify(client, origin);
+    const current = await verify(client, origin, project);
     if (!eligible(current)) return;
     let cursor: string | undefined;
     do {
       const page = await client.activity.timelineJson(
-        new ActivityService.methods.timeline.In(
-          undefined,
-          cursor,
-          undefined,
-          ["task_answer"],
-          undefined,
-          project,
-          undefined,
-          id,
-          undefined,
-        ),
+        input(ActivityService.methods.timeline.In, { project, task: id, cursor, event: ["task_answer"] }),
       );
       const latest = page.items[0];
       if (latest) {
@@ -96,7 +86,7 @@ export async function answer(
           latest.revision > current.revision
         )
           return;
-        const confirmed = await verify(client, origin);
+        const confirmed = await verify(client, origin, project);
         if (!eligible(confirmed) || confirmed.revision !== current.revision) return;
         return { delivery: { project, id, session, eventId: latest.eventId }, recordedAt: latest.recordedAt };
       }

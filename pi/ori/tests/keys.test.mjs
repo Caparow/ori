@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { input, DecisionService, TaskService, Answer_Choice } from "ori-api";
+import { input, DecisionService, Answer_Choice } from "ori-api";
 import { join } from "node:path";
 import { createWorkbenchSession } from "../dist/ui/index.js";
-import { add, back, enter, f1, f2, isSelected, left, owner, registerProject, right, shiftTab, startFlow, tab, ui } from "./ui-support.mjs";
+import { openAlpha, add, back, enter, f1, f2, isSelected, left, owner, registerProject, right, shiftTab, startFlow, tab, ui } from "./ui-support.mjs";
 import { fixture } from "../../tests/fixture.mjs";
 
 
@@ -42,15 +42,13 @@ test("arrows go back and open in lists", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Alpha", { status: "in-progress", desc: "Detail text" });
   const view = ui(t, fx);
-  await view.ready("Alpha");
-  view.send("4");
-  await view.ready("[4 Tasks]");
+  await openAlpha(view);
   await view.ready("e edit");
   view.send(right);
-  await view.ready("←/⌫ back");
+  await view.ready("←/Bksp back");
   assert(view.screen().includes("Detail text"), view.screen());
   view.send(left);
-  await view.ready("↵ detail");
+  await view.ready("Enter open");
   await view.ready("[4 Tasks]");
   view.send(left);
   await view.ready("[1 Needs you]");
@@ -74,7 +72,7 @@ test("Right does nothing on a row without a target", async t => {
   view.send("r");
   await view.ready("Alpha");
   view.send(right);
-  await view.ready("←/⌫ back");
+  await view.ready("←/Bksp back");
   const reader = view.screen();
   view.send(right);
   assert.equal(view.screen(), reader);
@@ -162,6 +160,7 @@ test("task keys match the web and the TUI", async t => {
   view.send("a");
   assert(view.screen().includes("Actions"), view.screen());
   view.send(f1);
+  assert.doesNotMatch(view.screen(), /Actions/);
   const reader = ui(t, fx);
   await reader.ready("Which?");
   reader.send(enter);
@@ -174,7 +173,8 @@ test("task keys match the web and the TUI", async t => {
   await client.decisions.taskAnswerJson(input(DecisionService.methods.taskanswer.In, {
     project, task: decision.id, author: owner, answer: new Answer_Choice(1n), ifRevision: undefined, requestKey: undefined,
   }));
-  assert(TaskService);
+  view.send("2", "v");
+  await view.ready("R reopen");
 });
 
 test("tab names follow the scope", async t => {
@@ -208,7 +208,7 @@ test("Tab cycles scope in Projects and the reader; g and G jump through lists, a
   await ready("1/2");
   send("\x1b[103;2u");
   await ready("2/2");
-  send("?", "G");
+  send("a", "G");
   assert.match(screen(), /Actions  ·  (\d+)\/\1/);
   send("g");
   await ready("Actions  ·  1/");
@@ -220,29 +220,23 @@ test("Tab cycles scope in Projects and the reader; g and G jump through lists, a
   await ready("[All Projects]");
   send(tab);
   await ready("[project");
-  assert(screen().includes("←/⌫ back"));
+  assert(screen().includes("←/Bksp back"));
 });
 
-test("actions list segments and key references, and palette shows view, Search and details keys", async t => {
+test("Actions lists segments, Keys lists bindings and the palette shows command keys", async t => {
   const fx = await fixture(t);
   await add(fx.client, fx.project, "Alpha", { status: "in-progress" });
   const view = ui(t, fx);
-  const { choose, pane, ready, screen, send } = view;
+  const { pane, ready, screen, send } = view;
   await ready("Alpha");
   send("4");
   await ready("e edit");
-  send("?");
+  send("a");
   await ready("Segment: All");
-  send("G");
-  await ready("Maximize or restore");
-  const keys = pane.render(140).filter(line => line.trimEnd().endsWith("Keys │"));
-  assert.equal(keys.length, 7);
-  assert.match(keys.find(line => line.includes("Select or scroll")), /↑\/↓ {2}Select or scroll \(k\/j\)/);
+  assert(!screen().includes("Select or scroll"));
+  send("?");
+  await ready("1 2 3 4 5 6");
   send(back);
-  choose("Maximize or restore");
-  await ready("F4 Maximize");
-  choose("Select or scroll (k/j)");
-  assert(!screen().includes("Actions  ·"));
   send(":");
   const palette = pane.render(140).join("\n");
   for (const [key, label] of [["1", "Needs you"], ["2", "Decisions"], ["3", "Timeline"], ["4", "Tasks"], ["5", "Flows"], ["6", "Files"], ["/", "Search"], ["d", "Hide details pane"]]) {

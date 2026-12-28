@@ -76,13 +76,13 @@ export class Wake {
   }
 
   async observe(event: ToolResultEvent) {
-    const origin = creation(this.journal.session, event);
+    const { origin, directory } = creation(this.journal.session, event);
     const signal = this.readSignal(this.ctx.signal);
     const client = this.connect(signal);
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       try {
-        await verify(client, origin);
+        await verify(client, origin, directory);
         break;
       } catch (error) {
         if (!transient(error) || attempt >= READ_RETRY_MS.length) throw error;

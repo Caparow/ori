@@ -1,3 +1,5 @@
+import { activeFields, choices, choiceLabel, TOP_LEVEL, type Choice, type EditKey, type Field } from "./fields.js";
+import type { Action, Draft, Receipt, Submission } from "./session.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { chmod, copyFile, link, open, realpath, rename, rm, stat } from "node:fs/promises";
@@ -15,38 +17,12 @@ import {
   TextChange,
   type Clients,
   type TaskDetail,
-  type TaskLink,
+  type ListedLink,
   type TaskReceipt,
 } from "ori-api";
 import {
-  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, KIND_LABELS, capitalised, LINK_TYPES, STATUS_LABELS, yesNoLabel, linkLabel, linkPeer, editable, formatTagList, parseTags,
+  ARCHIVE_DISPOSITIONS, CLOSE_DISPOSITIONS, FINDING_SEVERITIES, KIND_LABELS, capitalised, LINK_TYPES, STATUS_LABELS, yesNoLabel, linkLabel, editable, formatTagList, parseTags,
 } from "./vocabulary.js";
-
-export type Action = "New task" | "New child" | "New decision" | "Edit task" | "Change status"
-  | "Add note" | "Write answer" | "Reopen" | "Archive branch" | "Restore branch" | "Link to another task"
-  | "Remove a link…" | "Append root log" | "Register project" | "Move task" | "Save copy";
-
-export interface Choice {
-  value: string;
-  label: string;
-}
-
-export type EditKey = "title" | "desc" | "next" | "assignee" | "tags" | "acceptance" | "severity" | "evidence" | "blocking"
-  | "prUrl" | "position" | "workingRevision";
-
-export interface Field {
-  label: string;
-  value: string;
-  key?: EditKey;
-  choices?: readonly Choice[];
-  // A multiple field holds the chosen values joined by VALUE_SEPARATOR; cursor marks the choice Space toggles.
-  multiple?: boolean;
-  cursor?: number;
-  // Called with the new text of a text field, so it can update other fields.
-  derive?: (text: string, fields: Field[]) => void;
-  // A line shown under a choice field, computed from the current values.
-  note?: (fields: Field[]) => string;
-}
 
 interface EditArguments {
   title?: string;
@@ -64,6 +40,7 @@ interface EditArguments {
 }
 
 interface EditSpec {
+  multiline?: boolean;
   key: EditKey;
   label: string;
   finding?: boolean;
@@ -77,14 +54,14 @@ const change = (value: string) => new TextChange(value || undefined);
 // Order and labels follow the TUI edit form, with Title and Description first.
 const EDIT_SPECS: readonly EditSpec[] = [
   { key: "title", label: "Title", argument: title => ({ title }) },
-  { key: "desc", label: "Description", emptyAllowed: true, argument: desc => ({ desc }) },
+  { key: "desc", label: "Description", multiline: true, emptyAllowed: true, argument: desc => ({ desc }) },
   { key: "next", label: "Next step", emptyAllowed: true, argument: value => ({ next: change(value) }) },
   { key: "assignee", label: "Assignee", emptyAllowed: true, argument: value => ({ assignee: change(value) }) },
   { key: "tags", label: "Tags", emptyAllowed: true, argument: value => ({ tags: parseTags(value) }) },
-  { key: "acceptance", label: "Acceptance", emptyAllowed: true, argument: acceptance => ({ acceptance }) },
+  { key: "acceptance", label: "Acceptance", multiline: true, emptyAllowed: true, argument: acceptance => ({ acceptance }) },
   { key: "severity", label: "Severity", finding: true, choices: choices(FINDING_SEVERITIES, capitalised),
     argument: severity => ({ severity }) },
-  { key: "evidence", label: "Evidence", finding: true, argument: evidence => ({ evidence }) },
+  { key: "evidence", label: "Evidence", multiline: true, finding: true, argument: evidence => ({ evidence }) },
   { key: "blocking", label: "Blocking", finding: true, choices: choices(["true", "false"], value => yesNoLabel(value === "true")),
     argument: value => ({ blocking: value === "true" }) },
   { key: "prUrl", label: "PR URL", emptyAllowed: true, argument: value => ({ prUrl: change(value) }) },
@@ -104,74 +81,8 @@ function isFinding(task: TaskDetail): boolean {
   return task.type_ === "defect" || task.type_ === "backlog_item" || task.findingStatus !== undefined || task.findingKind !== undefined;
 }
 
-export interface Receipt {
-  id: string;
-  revision: bigint | undefined;
-  // The project whose tab opens once the write succeeds.
-  opens?: string;
-}
-
 function receipt({ task }: { task: TaskReceipt }): Receipt {
   return { id: task.id, revision: task.revision };
-}
-
-export function choices(values: Iterable<string>, label: (value: string) => string): Choice[] {
-  return [...values].map(value => ({ value, label: label(value) }));
-}
-
-export const VALUE_SEPARATOR = ",";
-
-export function chosenValues(field: Field): string[] {
-  return field.value ? field.value.split(VALUE_SEPARATOR) : [];
-}
-
-export function chosenLabels(field: Field): string {
-  const chosen = chosenValues(field);
-  return chosen.length ? field.choices!.filter(choice => chosen.includes(choice.value)).map(choice => choice.label).join(", ") : "Any";
-}
-
-export function choiceLabel(field: Field): string {
-  return field.choices?.find(choice => choice.value === field.value)?.label ?? field.value;
-}
-
-export interface FieldSet {
-  action: string;
-  fields: Field[];
-  dirty: boolean;
-}
-
-export interface Draft extends FieldSet {
-  action: Action;
-  editedOption?: number;
-  project: string;
-  task?: TaskDetail;
-  artifact?: Artifact;
-  links: readonly TaskLink[];
-}
-
-export interface Submission {
-  project: string;
-  // The write touches only the local disk, so a failure is never an uncertain delivery.
-  local?: boolean;
-  id?: string;
-  review: string[];
-  draft?: Draft;
-  send(client: Clients): Promise<Receipt>;
-}
-
-export interface WorkbenchSession {
-  detailsVisible: boolean;
-  projects: string[];
-  drafts: Map<string, Draft>;
-  uncertain?: Submission;
-}
-
-export function createWorkbenchSession(): WorkbenchSession {
-  return { detailsVisible: true, projects: [], drafts: new Map() };
-}
-
-export function draftKey(draft: Draft): string {
-  return JSON.stringify([draft.project, draft.task?.id, draft.artifact?.name, draft.action, draft.editedOption, draft.task?.revision.toString()]);
 }
 
 export function canEdit(task: TaskDetail): boolean {
@@ -179,13 +90,15 @@ export function canEdit(task: TaskDetail): boolean {
 }
 
 export function accepts(action: Action, task: TaskDetail): boolean {
-  return action === "Restore branch" ? task.archived && task.parent === undefined : canEdit(task);
+  if (action === "Restore branch") return task.archive !== undefined;
+  if (action === "Append root log" || action === "Archive branch") return !task.parent && task.type_ !== "decision" && canEdit(task);
+  return canEdit(task);
 }
 
-export function startDraft(action: Action, project: string, task: TaskDetail | undefined, links: readonly TaskLink[]): Draft {
+export function startDraft(action: Action, project: string, task: TaskDetail | undefined, links: readonly ListedLink[]): Draft {
   const reason = { label: "Reason (optional)", value: "" };
   const title = { label: "Title", value: "" };
-  const desc = { label: "Description", value: "" };
+  const desc = { label: "Description", multiline: true, value: "" };
   const tags: Field = { key: "tags", label: "Tags · comma-separated, optional", value: "" };
   const fields: Field[] = [];
   switch (action) {
@@ -197,12 +110,12 @@ export function startDraft(action: Action, project: string, task: TaskDetail | u
         { label: "Status", value: "planned", choices: choices(Object.keys(STATUS_LABELS), key => STATUS_LABELS[key]) }, tags);
       break;
     case "New decision":
-      fields.push({ label: "Question", value: "" }, { label: "Options · one per line, blank for free text", value: "" }, desc, tags);
+      fields.push({ label: "Question", value: "" }, { label: "Options · one per line, blank for free text", multiline: true, value: "" }, desc, tags);
       break;
     case "Edit task":
       for (const spec of EDIT_SPECS) {
         if (spec.finding && !isFinding(task!)) continue;
-        fields.push({ label: spec.label, key: spec.key, value: recordValue(task!, spec.key), choices: spec.choices });
+        fields.push({ label: spec.label, key: spec.key, multiline: spec.multiline, value: recordValue(task!, spec.key), choices: spec.choices });
       }
       break;
     case "Change status":
@@ -210,10 +123,10 @@ export function startDraft(action: Action, project: string, task: TaskDetail | u
         reason, { label: "Close as", value: "completed", choices: choices(CLOSE_DISPOSITIONS, capitalised) });
       break;
     case "Add note":
-      fields.push({ label: "Note", value: "" });
+      fields.push({ label: "Note", multiline: true, value: "" });
       break;
     case "Write answer":
-      fields.push({ label: "Written answer", value: "" }, reason);
+      fields.push({ label: "Written answer", multiline: true, value: "" }, reason);
       break;
     case "Reopen":
     case "Restore branch":
@@ -224,12 +137,12 @@ export function startDraft(action: Action, project: string, task: TaskDetail | u
         { label: "Tasks · IDs, comma-separated", value: "" });
       break;
     case "Remove a link…": {
-      const labels = links.map(edge => linkLabel(edge, task!.id) + " " + linkPeer(edge, task!.id));
+      const labels = links.map(({ edge, peer }) => linkLabel(edge, task!.id) + " " + peer.id);
       fields.push({ label: "Link", value: "0", choices: choices(Array.from(labels.keys(), String), position => labels[Number(position)]) });
       break;
     }
     case "Append root log":
-      fields.push({ label: "Text", value: "" });
+      fields.push({ label: "Text", multiline: true, value: "" });
       break;
     case "Archive branch":
       fields.push({ label: "Archived as", value: "completed", choices: choices(ARCHIVE_DISPOSITIONS, capitalised) }, reason);
@@ -278,7 +191,11 @@ async function copyStored(client: Clients, file: Artifact, path: string, replace
           { project: file.project, name: file.name, task: file.taskId, revision: file.revision, offset, length: COPY_CHUNK_BYTES }));
         const bytes = Buffer.from(part.bytesBase64, "base64");
         digest.update(bytes);
-        await handle.write(bytes);
+        for (let written = 0; written < bytes.length;) {
+          const { bytesWritten } = await handle.write(bytes.subarray(written));
+          if (!bytesWritten) throw new Error("Could not write the saved copy");
+          written += bytesWritten;
+        }
         if (part.eof) break;
         offset = part.nextOffset;
       }
@@ -296,31 +213,11 @@ async function copyStored(client: Clients, file: Artifact, path: string, replace
   return { id: path, revision: undefined };
 }
 
-export const TOP_LEVEL = "(top level)";
-
-const MAX_PARENT_CHOICES = 50;
-
-// The parent field lists the targets matching the filter text.
-export function moveDraft(project: string, task: TaskDetail, parents: readonly Choice[]): Draft {
-  const matching = (text: string) => {
-    const needle = text.trim().toLowerCase();
-    const found = parents.filter(parent => !needle || parent.label.toLowerCase().includes(needle));
-    return found.length ? found.slice(0, MAX_PARENT_CHOICES) : [{ value: "", label: "No task matches" }];
-  };
-  const initial = matching("");
-  return { project, task, action: "Move task", links: [], dirty: false, fields: [
-    { label: "Find a parent", value: "", derive: (text, fields) => {
-      const choices = matching(text);
-      fields[1].choices = choices;
-      if (!choices.some(choice => choice.value === fields[1].value)) fields[1].value = choices[0].value;
-    } },
-    { label: "New parent", value: initial[0].value, choices: initial },
+export function moveDraft(task: TaskDetail, text: string, parent?: Choice): Draft {
+  return { project: task.project, task, action: "Move task", links: [], dirty: text.length > 0, fields: [
+    { label: "Find a parent", value: text },
+    { label: "New parent", value: parent?.value ?? "", choices: parent ? [parent] : [] },
   ] };
-}
-
-export function activeFields(draft: FieldSet) {
-  return draft.action === "Change status" && draft.fields[0].value !== "closed"
-    ? draft.fields.slice(0, 2) : draft.fields;
 }
 
 export function stageChoice(task: TaskDetail, index: number, label: string): Submission {
@@ -347,8 +244,8 @@ interface Reviewing {
 type TaskAction = Exclude<Action, "Save copy" | "Register project" | "New task" | "New child" | "New decision">;
 type Guarded = Reviewing["base"] & { task: string; ifRevision: bigint };
 
-function reviewSaveCopy({ draft, action, project, values: [first] }: Reviewing): Submission {
-  const path = resolve(first.trim());
+function reviewSaveCopy({ draft, action, project, values: [first] }: Reviewing, directory: string): Submission {
+  const path = resolve(directory, first.trim());
   const file = draft.artifact!;
   const replace = existsSync(path);
   return { project, id: path, draft, review: [action, "File  " + file.name, "To  " + path, ...(replace ? ["Replaces the existing file at this path"] : [])],
@@ -390,7 +287,7 @@ function reviewLink({ base, result, values: [first, second] }: Reviewing, task: 
 }
 
 function reviewUnlink({ draft, base, result, values: [first] }: Reviewing, task: TaskDetail): Submission {
-  const edge = draft.links[Number(first)];
+  const { edge } = draft.links[Number(first)];
   // Reading the source revision inside send() would change the retried arguments; the receipt check refuses a reused key with different arguments.
   const request = input(TaskService.methods.taskunlink.In, { ...base, task: edge.source, targets: [edge.target], relation: edge.relation,
     ifRevision: edge.source === task.id ? task.revision : undefined });
@@ -454,16 +351,16 @@ function reviewOnTask(reviewing: Reviewing, task: TaskDetail, action: TaskAction
 
 const reviewField = (field: Field) => field.label + "  " + (choiceLabel(field) || "—");
 
-export function review(draft: Draft): Submission {
+export function review(draft: Draft, directory: string): Submission {
   const { project, task, action } = draft;
   const fields = activeFields(draft);
   const values = fields.map(field => field.value);
   if (action !== "Reopen" && action !== "Restore branch" && action !== "Move task" && !values[0].trim()) throw new Error(fields[0].label + " is required");
-  const summary = action === "Remove a link…" ? [action, "Remove link  " + values[0]]
+  const summary = action === "Remove a link…" ? [action, "Remove link  " + choiceLabel(fields[0])]
     : action === "Edit task" ? [action] : [action, ...fields.filter(field => field.key !== "tags").map(reviewField)];
   const base = { project, author: new Author("owner", undefined, undefined), requestKey: randomUUID() };
   const reviewing: Reviewing = { draft, action, project, fields, values, base, result: { project, id: task?.id, draft, review: summary } };
-  if (action === "Save copy") return reviewSaveCopy(reviewing);
+  if (action === "Save copy") return reviewSaveCopy(reviewing, directory);
   if (action === "Register project") return reviewRegistration(reviewing);
   if (action === "New task" || action === "New child" || action === "New decision") return reviewCreation(reviewing);
   if (action === "Move task" && !values[1]) throw new Error("No task matches the filter");
@@ -471,18 +368,10 @@ export function review(draft: Draft): Submission {
   return reviewOnTask(reviewing, task, action);
 }
 
-export function previousDraft(session: WorkbenchSession, draft: Draft) {
-  const same = session.drafts.get(draftKey(draft));
-  if (same) return same;
-  return [...session.drafts.values()].reverse().find(old =>
-    old.editedOption === draft.editedOption && old.project === draft.project &&
-    old.action === draft.action && old.task?.id === draft.task?.id);
-}
-
-export function adoptRevision(session: WorkbenchSession, draft: Draft, latest: TaskDetail) {
+export function adoptRevision(draft: Draft, latest: TaskDetail) {
   const previous = draft.task;
   if (!previous || previous.project !== latest.project || previous.id !== latest.id) throw new Error("Different task");
-  session.drafts.delete(draftKey(draft));
+  if (draft.action === "Change status" && !draft.fields[0].edited) draft.fields[0].value = latest.status;
   if (draft.action === "Edit task") {
     for (const field of draft.fields) {
       let value = field.value;
@@ -498,5 +387,4 @@ export function adoptRevision(session: WorkbenchSession, draft: Draft, latest: T
     }
   }
   draft.task = latest;
-  session.drafts.set(draftKey(draft), draft);
 }

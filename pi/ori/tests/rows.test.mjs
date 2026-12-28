@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { join } from "node:path";
-import { Answer_Choice, input, ArtifactService, DecisionService, FlowService, TaskService } from "ori-api";
-import { browse, inspect, initialRoute, NO_TASK_FILTERS } from "../dist/ui/browse.js";
+import { Answer_Choice, input, ArtifactService, DecisionService, FlowService, TaskService, TextChange } from "ori-api";
+import { NO_TASK_FILTERS } from "../dist/ui/browse.js";
+import { inspect } from "../dist/ui/inspect.js";
 import { chipText, shortestSuffixes } from "../dist/ui/vocabulary.js";
-import { add, listPane, listing as start, owner, registerProject, startFlow, ui } from "./ui-support.mjs";
+import { add, browse, listPane, listing as start, owner, registerProject, startFlow, ui } from "./ui-support.mjs";
 import { fixture } from "../../tests/fixture.mjs";
 
 const sectionBody = (detail, label) => detail.sections.find(section => section.label === label)?.body;
@@ -20,11 +21,11 @@ test("rows show status as glyph and word and parents show child progress", async
   const rows = (await browse(client, { ...start, project, tasks: "all" })).rows;
   const byTitle = title => rows.find(row => row.title === title);
   assert.equal(byTitle("Parent").chip.word, "In progress");
-  assert.equal(byTitle("Parent").progress, "[1/2]");
+  assert.deepEqual(byTitle("Parent").children, { done: 1n, total: 2n });
   assert.equal(byTitle("Done child").chip.word, "Rejected");
   assert.equal(byTitle("Open child").chip.word, "Planned");
   assert.equal(byTitle("Stuck").chip.word, "Blocked");
-  assert.equal(byTitle("Open child").progress, undefined);
+  assert.equal(byTitle("Open child").children, undefined);
   const view = ui(t, fx);
   await view.ready("Parent");
   view.send("4");
@@ -38,8 +39,8 @@ test("rows show status as glyph and word and parents show child progress", async
 test("flows sort by state, carry counts and name the wait key", async t => {
   const fx = await fixture(t);
   const { project, client } = fx;
-  await startFlow(client, project, "Running one");
   await startFlow(client, project, "Waiting one", "crew");
+  await startFlow(client, project, "Running one");
   const list = await browse(client, { ...start, project, view: "Flows" });
   assert.deepEqual(list.rows.map(row => row.title), ["Waiting one", "Running one"]);
   assert.equal(list.rows[0].chip.word, "Waiting");
@@ -69,7 +70,7 @@ test("Needs you has section headings", async t => {
   assert.deepEqual(list.rows.map(row => row.title), ["Which port?", "Stuck", "Waiting one", "Busy"]);
   const view = ui(t, fx);
   await view.ready("Which port?");
-  for (const heading of ["Decisions", "Blocked", "Waiting on a reply", "In progress"]) assert(view.screen().includes(heading), view.screen());
+  for (const heading of ["── DECISIONS (1) ──", "── BLOCKED (1) ──", "── WAITING ON A REPLY (1) ──", "── IN PROGRESS ──"]) assert(view.screen().includes(heading), view.screen());
 });
 
 test("the task reader carries the flow's wait, checkpoint and budget", async t => {
@@ -81,6 +82,8 @@ test("the task reader carries the flow's wait, checkpoint and budget", async t =
   assert.equal(sectionBody(detail, "Flow"), "◐ Waiting  await: crew");
   assert.match(sectionBody(detail, "Waiting for"), /await: crew  Need crew/);
   assert.equal(sectionBody(detail, "Checkpoint"), "x");
+  await client.flows.flowBudgetAdoptJson(input(FlowService.methods.flowbudgetadopt.In, { project, task: task.id, author: owner, cap: 8n, used: 3n }));
+  assert.equal(sectionBody(await inspect(client, row, false), "Budget"), "3 of 8 rounds used");
 });
 
 test("the details of a link event show relation, source and target", async t => {
@@ -120,8 +123,8 @@ test("task rows carry one flow mark and no flow words; flow rows keep their word
   const fx = await fixture(t);
   const { project, client } = fx;
   await add(client, project, "Plain task", { status: "in-progress" });
-  await startFlow(client, project, "Running task");
-  await startFlow(client, project, "Waiting task", "crew");
+  const running = await startFlow(client, project, "Running task");
+  const waitingTask = await startFlow(client, project, "Waiting task", "crew");
   const tasks = (await browse(client, { ...start, project, view: "Tasks" })).rows;
   const flowOf = title => tasks.find(item => item.title === title).flow;
   assert.deepEqual(["Plain task", "Running task", "Waiting task"].map(flowOf), ["absent", "running", "waiting"]);
@@ -133,31 +136,33 @@ test("task rows carry one flow mark and no flow words; flow rows keep their word
   assert.equal(waiting.chip.detail, "await: crew");
   assert.equal(needs.find(item => item.title === "Plain task" && item.section === "In progress").flow, "absent");
   const flows = (await browse(client, { ...start, project, view: "Flows" })).rows;
+  assert.deepEqual(flows.map(row => [row.id, row.title, row.chip.word]),
+    [[waitingTask.task.id, "Waiting task", "Waiting"], [running.task.id, "Running task", "Running"]]);
   assert(flows.every(item => item.flow === undefined && item.chip.word));
   const view = ui(t, fx);
   await view.ready("Plain task");
   view.send("4");
   await view.ready("[4 Tasks]");
   const lines = listPane(view, 106);
-  assert(lines.some(line => /^\s*[▌ ]*\s*◌ Plain task/.test(line)), lines.join("\n"));
+  assert(lines.some(line => /^ {3}· \S+ ◌ Plain task/.test(line)), lines.join("\n"));
   assert(lines.some(line => line.includes("● Running task")), lines.join("\n"));
   assert(lines.some(line => line.includes("◐ Waiting task")), lines.join("\n"));
   assert(!lines.some(line => line.includes("await: crew")), lines.join("\n"));
+  for (const line of lines) assert.doesNotMatch(line.replace(/(Running|Waiting) task/, ""), /Running|Waiting/);
 });
 
 test("paused and closed flows give task rows their marks", async t => {
   const fx = await fixture(t);
   const { project, client } = fx;
   const finish = async (title, end) => {
-    const task = await add(client, project, title, { status: "in-progress" });
-    const started = await client.flows.flowStartJson(input(FlowService.methods.flowstart.In, { project, task: task.id, author: owner }));
+    const { task, revision } = await startFlow(client, project, title);
     if (end === "paused") {
       await client.flows.flowPauseJson(input(FlowService.methods.flowpause.In, {
-        project, task: task.id, author: owner, ifRevision: started.flow.revision, checkpoint: "x",
+        project, task: task.id, author: owner, ifRevision: revision, checkpoint: "x",
       }));
     } else {
       await client.flows.flowCloseJson(input(FlowService.methods.flowclose.In, {
-        project, task: task.id, author: owner, ifRevision: started.flow.revision, outcome: "done",
+        project, task: task.id, author: owner, ifRevision: revision, outcome: "done",
       }));
     }
   };
@@ -237,6 +242,9 @@ test("labels are the shortest unique suffix", () => {
   assert.equal(labels.get("/w/y/beacon"), "y/beacon");
   assert.equal(labels.get("/w/z/harbour"), "harbour");
   assert.equal(shortestSuffixes(["/a/b/c"]).get("/a/b/c"), "c");
+  const paths = ["/one/api", "/two/api", "/one/web", "/api", "/"];
+  const distinct = shortestSuffixes(paths);
+  assert.deepEqual(paths.map(path => distinct.get(path)), ["one/api", "two/api", "web", "/api", "/"]);
 });
 
 test("narrow rows keep the project label", async t => {
@@ -250,7 +258,7 @@ test("narrow rows keep the project label", async t => {
   assert(rowLine.includes("harbour"), view.pane.render(60).join("\n"));
 });
 
-test("timeline rows show clock, actor and sentence", async t => {
+test("timeline rows read as actor, action and record", async t => {
   const fx = await fixture(t);
   const { project, client } = fx;
   const question = await add(client, project, "Which?", { type: "decision", options: ["a", "b"] });
@@ -259,7 +267,23 @@ test("timeline rows show clock, actor and sentence", async t => {
     { project, task: task.id, author: owner, name: "report.md", location: "https://example.org/r" }));
   const rows = (await browse(client, { ...start, project, view: "Timeline" })).rows;
   const sentences = rows.map(row => row.title);
-  assert(sentences.some(text => text.includes("You asked " + question.id + "  ·  Which?")), sentences.join("\n"));
+  assert(sentences.some(text => text.includes("You asked " + question.id)), sentences.join("\n"));
   assert(sentences.some(text => text.includes("You linked report.md on " + task.id)), sentences.join("\n"));
-  for (const row of rows) assert.match(row.title, /^\d\d:\d\d  You /);
+  for (const row of rows) assert.match(row.title, /^You /);
+});
+
+test("a flow row shows the rounds used of its cap, or of no cap", async t => {
+  const fx = await fixture(t);
+  const { project, client } = fx;
+  for (const [title, cap, deadline] of [["Capped", 8n, undefined], ["Uncapped", undefined, new TextChange("2030-01-01T00:00:00Z")]]) {
+    const { task } = await startFlow(client, project, title);
+    await client.flows.flowBudgetAdoptJson(input(FlowService.methods.flowbudgetadopt.In, { project, task: task.id, author: owner, cap, used: 3n, deadline }));
+  }
+  const { rows } = await browse(client, { ...start, project, view: "Flows" });
+  assert.deepEqual(rows.map(row => [row.title, chipText(row.chip)]).sort(), [["Capped", "● Running  3/8r"], ["Uncapped", "● Running  3r"]]);
+  const view = ui(t, fx);
+  await view.ready("Nothing needs you right now");
+  view.send("5");
+  await view.ready("● Running 3r");
+  assert(view.screen().includes("● Running 3/8r"), view.screen());
 });

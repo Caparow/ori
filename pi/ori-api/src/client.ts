@@ -10,8 +10,6 @@ import {
   decodeFailure,
   type Failure,
 } from "../contract/index.js";
-import { lstatSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
 
 export const READ_RETRY_MS = [500, 1000, 2000, 5000] as const;
 const DEFAULT_PORT = 7319;
@@ -37,25 +35,6 @@ export class Refusal extends Error {
     readonly status: number,
   ) {
     super(failure.message);
-  }
-}
-
-export type ContainingProject = { project: string } | { unregistered: string };
-
-const LEDGER_MARKER = join(".ori", "ledger.db");
-
-// The server's rule (containing_project): the nearest ancestor that is registered or holds a ledger decides.
-export function suggestedProject(cwd: string, projects: readonly string[]): ContainingProject | undefined {
-  for (let dir = realpathSync(cwd); ; dir = dirname(dir)) {
-    if (projects.includes(dir)) return { project: dir };
-    try {
-      lstatSync(join(dir, LEDGER_MARKER));
-      return { unregistered: dir };
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-    }
-    if (dirname(dir) === dir) return undefined;
   }
 }
 

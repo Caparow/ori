@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { setTimeout as pause } from "node:timers/promises";
+import { setImmediate as settle } from "node:timers/promises";
 import { Journal } from "../dist/journal.js";
-import { creation, verify } from "../dist/watches.js";
+import { answer, creation, verify } from "../dist/watches.js";
 import { Wake } from "../dist/wake.js";
 
+const timeline = items => ({ items, unavailable: [] });
 const session = "fixture";
 const decision = id => ({
   project: "/fixture",
@@ -19,7 +20,16 @@ const decision = id => ({
   author: { kind: "agent", agent: "pi", session },
 });
 
-function watcher(idle, read) {
+test("a watch requests only answer events for its project and decision", async () => {
+  const requests = [];
+  await answer({
+    tasks: { taskShowJson: async () => ({ task: decision("A") }) },
+    activity: { timelineJson: async request => { requests.push(request); return timeline([]); } },
+  }, { project: "/fixture", id: "A", session, agent: "pi", revision: 1 });
+  assert.deepEqual(requests.map(r => [r.project, r.task, r.event, r.groups]), [["/fixture", "A", ["task_answer"], undefined]]);
+});
+
+function watcher(t, idle, read) {
   const journal = ["A", "B"].map(id => ({
     type: "custom",
     customType: "ori-watch-v1",
@@ -37,21 +47,20 @@ function watcher(idle, read) {
     ui: { notify: message => warnings.push(message) },
   };
   const client = {
-    tasks: { taskShowJson: async ({ task }) => ({ task: read(task) }) },
-    activity: { timelineJson: async ({ task }) => ({
-      items: [
-        {
-          type_: "task_answer",
-          project: "/fixture",
-          taskId: task,
-          eventId: "answer-" + task,
-          revision: 2n,
-          author: { kind: "owner" },
-        },
-      ],
-    }) },
+    tasks: { taskShowJson: async ({ task }) => ({ task: await read(task) }) },
+    activity: { timelineJson: async ({ task }) => timeline([
+      {
+        type_: "task_answer",
+        project: "/fixture",
+        taskId: task,
+        eventId: "answer-" + task,
+        revision: 2n,
+        author: { kind: "owner" },
+      },
+    ]) },
   };
   const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
   const wake = new Wake(pi, ctx, () => client, lifetime.signal);
   return { wake, sent, warnings, journal, ctx, lifetime };
 }
@@ -59,25 +68,34 @@ function watcher(idle, read) {
 const boundary = { outcome: "completed", entries: [] };
 
 for (const idle of [true, false]) {
-  test("reopening A while B is read cancels stale " + (idle ? "idle" : "busy") + " wake", async () => {
+  test("reopening A while B is read cancels stale " + (idle ? "idle" : "busy") + " wake", async t => {
+    const held = Promise.withResolvers();
+    t.after(() => held.resolve(decision("B")));
+    const reads = [];
     let reopened = false;
-    const { wake, sent } = watcher(idle, id => {
-      if (id === "B" && !reopened) {
-        reopened = true;
-        wake.changed();
-      }
-      return reopened ? { ...decision(id), resolution: "open" } : decision(id);
+    const { wake, sent, journal } = watcher(t, idle, id => {
+      reads.push(id);
+      if (reopened) return { ...decision(id), resolution: "open" };
+      return id === "B" ? held.promise : decision(id);
     });
     wake.changed();
-    if (idle) await new Promise(resolve => setImmediate(resolve));
-    else assert.equal(await wake.boundary(boundary), undefined);
-    assert(reopened);
+    const pending = idle ? undefined : wake.boundary(boundary);
+    await settle();
+    assert.deepEqual(reads, ["A", "B", "A"]);
+    reopened = true;
+    wake.changed();
+    held.resolve({ ...decision("B"), resolution: "open" });
+    assert.equal(await pending, undefined);
+    if (!idle) assert.equal(await wake.boundary(boundary), undefined);
+    await settle();
+    assert.deepEqual(reads.slice(3), ["A", "B"]);
     assert.deepEqual(sent, []);
+    assert.equal(journal.length, 2);
   });
 }
 
-test("unavailable A does not block a valid answer for B", async () => {
-  const { wake, warnings } = watcher(false, id => {
+test("unavailable A does not block a valid answer for B", async t => {
+  const { wake, warnings } = watcher(t, false, id => {
     if (id === "A") throw new Error("unavailable project");
     return decision(id);
   });
@@ -90,9 +108,9 @@ test("unavailable A does not block a valid answer for B", async () => {
   assert.equal(warnings.length, 1);
 });
 
-test("an event during the last busy check is reconsidered once the run settles", async () => {
+test("an event during the last busy check is reconsidered once the run settles", async t => {
   let changed = false;
-  const { wake, sent, ctx } = watcher(false, id => {
+  const { wake, sent, ctx } = watcher(t, false, id => {
     if (!changed && id === "B") {
       changed = true;
       wake.changed();
@@ -107,8 +125,8 @@ test("an event during the last busy check is reconsidered once the run settles",
   assert.equal(sent.length, 1);
 });
 
-test("a changed session identity invalidates a pending boundary", async () => {
-  const { wake, ctx, journal } = watcher(false, id => {
+test("a changed session identity invalidates a pending boundary", async t => {
+  const { wake, ctx, journal } = watcher(t, false, id => {
     ctx.sessionManager.getSessionId = () => "another";
     return decision(id);
   });
@@ -117,8 +135,8 @@ test("a changed session identity invalidates a pending boundary", async () => {
   assert.equal(journal.length, 2);
 });
 
-test("forks ignore inherited bindings, receipts and switch settings", () => {
-  const { journal } = watcher(false, decision);
+test("forks ignore inherited bindings, receipts and switch settings", t => {
+  const { journal } = watcher(t, false, decision);
   journal.push({ type: "custom", customType: "ori-switch-v1", data: { session, enabled: false } });
   journal.push({
     type: "custom_message",
@@ -139,7 +157,7 @@ test("malformed and cross-session MCP creation receipts cannot bind", async () =
     input: { type: "decision", project: "/", author: { kind: "agent", agent: "pi", session } },
     structuredContent: { structuredContent: { project: "/", type: "decision", id: "A", revision: 1 } },
   };
-  const origin = creation(session, event);
+  const { origin, directory } = creation(session, event);
   assert.throws(
     () => creation(session, { ...event, structuredContent: event.structuredContent.structuredContent }),
     /Cannot verify/,
@@ -150,25 +168,25 @@ test("malformed and cross-session MCP creation receipts cannot bind", async () =
     { kind: "agent", agent: "other", session },
   ]) {
     await assert.rejects(
-      verify({ tasks: { taskShowJson: async () => ({ task: { ...decision("A"), project: "/", author } }) } }, origin),
+      verify({ tasks: { taskShowJson: async () => ({ task: { ...decision("A"), project: "/", author } }) } }, origin, directory),
       /identity/,
     );
   }
 });
 
-test("archived, moved and historical-parent decisions and staged notices stay silent", async () => {
+test("archived, moved and historical-parent decisions and staged notices stay silent", async t => {
   for (const patch of [
     { archived: true },
     { ancestorHistorical: true },
     { project: "/other" },
     { resolution: "open" },
   ]) {
-    const { wake, journal } = watcher(false, id => ({ ...decision(id), ...patch }));
+    const { wake, journal } = watcher(t, false, id => ({ ...decision(id), ...patch }));
     wake.changed();
     assert.equal(await wake.boundary(boundary), undefined);
     assert.equal(journal.length, 2);
   }
-  const { wake, journal } = watcher(false, decision);
+  const { wake, journal } = watcher(t, false, decision);
   const details = ["A", "B"].map(id => ({ session, id, project: "/fixture", eventId: "answer-" + id }));
   wake.changed();
   assert.equal(
@@ -178,18 +196,22 @@ test("archived, moved and historical-parent decisions and staged notices stay si
   assert.equal(journal.length, 2);
 });
 
-test("a missing journal receipt surfaces once even without any further events", async () => {
-  const { wake, sent, warnings } = watcher(true, decision);
+test("a missing journal receipt surfaces once even without any further events", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { wake, sent, warnings } = watcher(t, true, decision);
   wake.changed();
-  await pause(1400);
+  await settle();
+  t.mock.timers.tick(999);
+  assert.equal(warnings.length, 0);
+  t.mock.timers.tick(1);
   assert.equal(sent.length, 1);
   assert.equal(warnings.length, 1);
   wake.settled(false);
   assert.equal(warnings.length, 1);
 });
 for (const aborted of [true, false])
-  test("settle reconciles missing receipts on " + (aborted ? "abort" : "success"), async () => {
-    const { wake, warnings } = watcher(false, decision);
+  test("settle reconciles missing receipts on " + (aborted ? "abort" : "success"), async t => {
+    const { wake, warnings } = watcher(t, false, decision);
     wake.changed();
     const result = await wake.boundary(boundary);
     assert(result.continue);
@@ -197,9 +219,9 @@ for (const aborted of [true, false])
     assert.equal(warnings.length, 1);
   });
 
-test("a later successful notice does not repeat a previous warning", async () => {
+test("a later successful notice does not repeat a previous warning", async t => {
   let second = false;
-  const { wake, warnings, journal } = watcher(false, id =>
+  const { wake, warnings, journal } = watcher(t, false, id =>
     id === "B" && !second ? { ...decision(id), resolution: "open" } : decision(id),
   );
   wake.changed();
@@ -214,22 +236,26 @@ test("a later successful notice does not repeat a previous warning", async () =>
   assert.equal(warnings.length, 1);
 });
 
-test("off, abort and shutdown each cancel pending read backoff", async () => {
-  let reads = 0;
-  for (const mode of ["off", "abort", "shutdown"]) {
-    const { wake, lifetime } = watcher(true, () => {
-      reads++;
+for (const mode of ["off", "abort", "shutdown"]) {
+  test(mode + " cancels pending read backoff", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const reads = [];
+    const { wake, lifetime } = watcher(t, true, id => {
+      reads.push(id);
       throw new DOMException("slow", "TimeoutError");
     });
     wake.changed();
-    await new Promise(resolve => setImmediate(resolve));
+    await settle();
+    t.mock.timers.tick(499);
+    assert.deepEqual(reads, ["A", "B"]);
     if (mode === "off") wake.toggle(false);
     else if (mode === "abort") wake.settled(true);
     else lifetime.abort();
-  }
-  await pause(650);
-  assert.equal(reads, 6);
-});
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(reads, ["A", "B"]);
+  });
+}
 
 function attempt(id) {
   return {
@@ -244,14 +270,13 @@ for (const reset of ["interruption", "explicit retry", "successful read"]) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let fail = true;
     let reads = 0;
-    const { wake, journal, warnings, lifetime } = watcher(false, id => {
+    const { wake, journal, warnings } = watcher(t, false, id => {
       if (id === "A") {
         reads++;
         if (fail) throw new DOMException("slow", "TimeoutError");
       }
       return { ...decision(id), resolution: "open" };
     });
-    t.after(() => lifetime.abort());
     wake.changed();
     await wake.boundary(boundary);
     assert.match(warnings[0], /^Ori watch unavailable/);
@@ -280,8 +305,8 @@ for (const reset of ["interruption", "explicit retry", "successful read"]) {
   });
 }
 
-test("permission is limited to uncertain keys known before confirmation and consumed once", async () => {
-  const { wake, journal } = watcher(false, decision);
+test("permission is limited to uncertain keys known before confirmation and consumed once", async t => {
+  const { wake, journal } = watcher(t, false, decision);
   journal.push(attempt("A"));
   const approved = wake.uncertain;
   journal.push(attempt("B"));
@@ -295,8 +320,8 @@ test("permission is limited to uncertain keys known before confirmation and cons
   assert.equal(await wake.boundary(boundary), undefined);
 });
 
-test("an explicit retry overrides the interrupted run cutoff only for the approved event", async () => {
-  const { wake, journal } = watcher(false, decision);
+test("an explicit retry overrides the interrupted run cutoff only for the approved event", async t => {
+  const { wake, journal } = watcher(t, false, decision);
   journal.push(attempt("A"));
   wake.settled(true);
   wake.retryUncertain(wake.uncertain);
@@ -312,7 +337,7 @@ test("retry permission expires on read exhaustion, interruption, off or shutdown
   for (const mode of ["exhaustion", "abort", "off", "shutdown"]) {
     let fail = true;
     let reads = 0;
-    const { wake, journal, lifetime } = watcher(false, id => {
+    const { wake, journal, lifetime } = watcher(t, false, id => {
       if (id === "B") return { ...decision(id), resolution: "open" };
       reads++;
       if (fail) throw new DOMException("slow", "TimeoutError");
@@ -327,7 +352,12 @@ test("retry permission expires on read exhaustion, interruption, off or shutdown
         assert.equal(await wake.boundary(boundary), undefined);
       }
       assert.equal(reads, 5);
-    } else if (mode === "shutdown") lifetime.abort();
+    } else if (mode === "shutdown") {
+      assert.equal(wake.authorized.size, 1);
+      lifetime.abort();
+      assert.equal(wake.authorized.size, 0);
+      assert.equal(wake.active, false);
+    }
     else if (mode === "abort") wake.settled(true);
     else wake.toggle(false);
     fail = false;

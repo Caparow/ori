@@ -1,41 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chmod, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { input, ArtifactService, Refusal } from "ori-api";
-import { add, beaconProject, enter, listPane, right, save, owner, projectTab, registerProject, startFlow, saveReviewed, ui } from "./ui-support.mjs";
+import { input, ArtifactService, FlowService, Refusal } from "ori-api";
+import { savePath, openFiles, activeTask, add, addFile, moveLedger, beaconProject, counted, enter, listPane, right, save, owner, projectTab, registerProject, startFlow, saveReviewed, ui } from "./ui-support.mjs";
 import { fixture, until } from "../../tests/fixture.mjs";
 
-const addFile = (client, project, name, task) => client.artifacts.artifactAddJson(input(ArtifactService.methods.artifactadd.In, {
-  project, task, author: owner, name, filename: name, bytesBase64: Buffer.from("twelve bytes").toString("base64"),
-}));
-
 test("the Files preview names the selected file", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx } = await activeTask(t, "Pearl");
   await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
     { project: fx.project, author: owner, name: "Pier map", location: "https://example.invalid/map.pdf" }));
   const view = ui(t, fx);
   await view.ready("Pearl");
-  view.send("6");
-  await view.ready("Pier map");
+  await openFiles(view, "Pier map");
   const reader = view.screen().split("\n").map(line => line.split(" │ ")[1] ?? "").join("\n");
   assert(reader.includes("Pier map"), view.screen());
 });
 
 // Project-level file rows keep their size at split widths.
 test("project-level file rows keep their size at split widths", async t => {
-  const fx = await fixture(t);
-  const task = await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
-  await addFile(fx.client, fx.project, "project-spec.bin", undefined);
-  await addFile(fx.client, fx.project, "task-notes.bin", task.id);
+  const { fx, task } = await activeTask(t, "Pearl");
+  await addFile(fx.client, fx.project, "project-spec.bin", undefined, "twelve bytes");
+  await addFile(fx.client, fx.project, "task-notes.bin", task.id, "twelve bytes");
   await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
     { project: fx.project, author: owner, name: "outside-spec", location: "https://example.invalid/spec.pdf" }));
   const view = ui(t, fx);
   await view.ready("Pearl");
-  view.send("6");
-  await view.ready("task-notes.bin");
+  await openFiles(view, "task-notes.bin");
   for (const width of [130, 100]) {
     const lines = listPane(view, width);
     const stored = lines.find(line => line.includes("Project") && line.includes("stored"));
@@ -48,21 +39,23 @@ test("project-level file rows keep their size at split widths", async t => {
 
 // A linked file has no size and shows a dash; every field of a file row starts at the same cell as in the other rows.
 test("file rows keep their columns when a size is missing", async t => {
-  const fx = await fixture(t);
-  const task = await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
-  await addFile(fx.client, fx.project, "project-spec.bin", undefined);
-  await addFile(fx.client, fx.project, "task-notes.bin", task.id);
+  const { fx, task } = await activeTask(t, "Pearl");
+  await addFile(fx.client, fx.project, "project-spec.bin", undefined, "twelve bytes");
+  await addFile(fx.client, fx.project, "task-notes.bin", task.id, "twelve bytes");
   await fx.client.artifacts.artifactLinkJson(input(ArtifactService.methods.artifactlink.In,
     { project: fx.project, author: owner, name: "outside-spec", location: "https://example.invalid/spec.pdf" }));
   const view = ui(t, fx);
   await view.ready("Pearl");
-  view.send("6");
-  await view.ready("task-notes.bin");
+  await openFiles(view, "task-notes.bin");
   for (const width of [106, 130]) {
     const lines = listPane(view, width).filter(line => /(stored|linked)\s+r\d+/.test(line));
     assert.equal(lines.length, 3, width + "\n" + listPane(view, width).join("\n"));
-    const columns = lines.map(line => line.search(/ r\d+ /));
-    assert.equal(new Set(columns).size, 1, width + "\n" + lines.join("\n"));
+    const columns = lines.map(line => {
+      const fields = /(stored|linked) +(r\d+) +(just now|\d+ \w+ ago) +(12 B|—)$/d.exec(line);
+      assert(fields, line);
+      return [1, 2, 3].map(i => visibleWidth(line.slice(0, fields.indices[i][0]))).concat(visibleWidth(line));
+    });
+    for (const cells of columns) assert.deepEqual(cells, columns[0], lines.join("\n"));
     assert(lines.some(line => line.includes("linked") && line.trimEnd().endsWith("—")), width + "\n" + lines.join("\n"));
   }
 });
@@ -76,7 +69,7 @@ test("wait keys stay whole in a 117-column pane", async t => {
   const view = ui(t, fx, { currentProject: () => undefined });
   await view.ready("Survey run");
   view.send("5");
-  await view.ready("◐ await");
+  await view.ready("await: access");
   // The two labels share the key "beacon", so each stays whole; the wait key gives way at 117 columns.
   for (const width of [117, 124]) {
     const lines = listPane(view, width);
@@ -84,7 +77,7 @@ test("wait keys stay whole in a 117-column pane", async t => {
     assert(lines.some(line => line.includes("y/beacon") && line.includes("await: access-c")), width + "\n" + lines.join("\n"));
   }
   const wide = listPane(view, 124);
-  assert(wide.some(line => line.includes("await: access-code")) && wide.some(line => line.includes("await: access-card")), wide.join("\n"));
+  assert(wide.some(line => line.includes("x/beacon") && line.includes("await: access-code")) && wide.some(line => line.includes("y/beacon") && line.includes("await: access-card")), wide.join("\n"));
 });
 
 // A failed list read says what failed. The client is stubbed with the error the daemon returns.
@@ -126,14 +119,12 @@ test("any other failed read reads as a view that could not be loaded", async t =
 
 // Narrow rows keep the owner and the kind of a project-level file.
 test("narrow project-level file rows keep owner and kind", async t => {
-  const fx = await fixture(t);
-  const task = await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
-  await addFile(fx.client, fx.project, "project-spec.bin", undefined);
-  await addFile(fx.client, fx.project, "task-notes.bin", task.id);
+  const { fx, task } = await activeTask(t, "Pearl");
+  await addFile(fx.client, fx.project, "project-spec.bin", undefined, "twelve bytes");
+  await addFile(fx.client, fx.project, "task-notes.bin", task.id, "twelve bytes");
   const view = ui(t, fx);
   await view.ready("Pearl");
-  view.send("6");
-  await view.ready("task-notes.bin");
+  await openFiles(view, "task-notes.bin");
   const lines = view.pane.render(60);
   const project = lines.find(line => line.includes("project-spec.bin"));
   assert(project && project.includes("Project") && project.includes("stored"), lines.join("\n"));
@@ -141,7 +132,7 @@ test("narrow project-level file rows keep owner and kind", async t => {
   assert(task_ && task_.includes("stored"), lines.join("\n"));
 });
 
-// The projects page shows each label once.
+// The path after the label ends in the same folder name.
 test("the projects page shows each label once", async t => {
   const fx = await fixture(t);
   await beaconProject(fx, "x", "XB");
@@ -152,40 +143,31 @@ test("the projects page shows each label once", async t => {
   await view.ready("Register project…");
   const lines = listPane(view, 106).filter(line => line.includes("beacon"));
   assert.equal(lines.length, 2, lines.join("\n"));
-  for (const line of lines) assert.equal(line.split("beacon").length - 1, 1, line);
+  assert(lines.some(line => /^[^/]*\[XB\] x\/beacon \/[^ ]+ /.test(line)), lines.join("\n"));
+  assert(lines.some(line => /^[^/]*\[YB\] y\/beacon \/[^ ]+ /.test(line)), lines.join("\n"));
 });
 
 // A local write error names the path the user typed.
 test("a local copy error names the typed path, not the partial file", async t => {
   const fx = await fixture(t);
-  const root = await mkdtemp(join(tmpdir(), "o-"));
-  const out = join(root, "ro");
-  await mkdir(out);
-  t.after(async () => {
-    await chmod(out, 0o755);
-    await rm(root, { recursive: true });
-  });
-  await addFile(fx.client, fx.project, "blob", undefined);
-  await chmod(out, 0o555);
+  const out = join(fx.dir, "missing");
+  await addFile(fx.client, fx.project, "blob", undefined, "twelve bytes");
   const view = ui(t, fx, { workingDirectory: () => out });
   await view.ready("Nothing needs you right now");
-  view.send("6");
-  await view.ready("blob");
+  await openFiles(view, "blob");
   view.send(enter);
   await view.ready("Location");
-  view.send("s");
-  await view.ready("Save to local path");
+  await savePath(view);
   await saveReviewed(view);
-  await until(() => /EACCES|permission denied/i.test(view.screen()), "local error shown");
-  const message = view.screen().split("\n").find(line => /EACCES|permission denied/i.test(line));
+  await view.ready("ENOENT");
+  const message = view.pane.render(106 + out.length).find(line => line.includes("ENOENT"));
   assert(message.includes(join(out, "blob")), message);
   assert(!message.includes(".partial"), message);
 });
 
 // An invalid search pattern shows its refusal and no "No match" advice.
 test("an invalid search pattern shows its refusal without the no-match advice", async t => {
-  const fx = await fixture(t);
-  await add(fx.client, fx.project, "Pearl", { status: "in-progress" });
+  const { fx } = await activeTask(t, "Pearl");
   const view = ui(t, fx);
   await view.ready("Pearl");
   view.send("/", ..."Pearl", enter);
@@ -202,7 +184,7 @@ async function longPathLedgerMoved(fx) {
   const lost = join(fx.dir, "a".repeat(40), "b".repeat(40), "ledgerless");
   await registerProject(fx, lost, "LEDG");
   await add(fx.client, lost, "Hidden", { status: "in-progress" });
-  await rename(join(lost, ".ori"), join(lost, ".ori-away"));
+  await moveLedger(lost);
   return lost;
 }
 
@@ -234,4 +216,22 @@ test("failure block of another error keeps r retry on its own line", async t => 
   const view = ui(t, fx, { client: failing(fx, failure, 400) });
   await until(() => view.screen().includes("could not be loaded"), "view failure");
   assertRetryOnItsOwnLine(view, "other error");
+});
+
+test("the projects list counts the flows that are not closed and reads no flow list", async t => {
+  const fx = await fixture(t);
+  const paused = await startFlow(fx.client, fx.project, "Sound the channel");
+  await startFlow(fx.client, fx.project, "Dredge");
+  const closed = await startFlow(fx.client, fx.project, "Survey");
+  await fx.client.flows.flowPauseJson(input(FlowService.methods.flowpause.In,
+    { project: fx.project, task: paused.task.id, author: owner, ifRevision: paused.revision, checkpoint: "Later" }));
+  await fx.client.flows.flowCloseJson(input(FlowService.methods.flowclose.In,
+    { project: fx.project, task: closed.task.id, author: owner, ifRevision: closed.revision, outcome: "Done" }));
+  const requests = counted(fx, "/flowList");
+  const view = ui(t, fx, { client: requests.client, currentProject: () => undefined });
+  await view.ready("Nothing needs you right now");
+  requests.bodies.length = 0;
+  view.send("6");
+  await view.ready("dec ·  2 flows");
+  assert.deepEqual(requests.bodies, []);
 });

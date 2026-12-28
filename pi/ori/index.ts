@@ -1,9 +1,8 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { mixColors, parseColor, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
-import { Changes, Daemon, suggestedProject } from "ori-api";
-import { UNREADABLE_TAB, workspaceAttention } from "./ui/browse.js";
-import { createWorkbench, createWorkbenchSession, type Clock } from "./ui/index.js";
-import type { Presentation } from "./ui/render.js";
+import { Changes, Daemon, input, ProjectService } from "ori-api";
+import { UNREADABLE_TAB, workspaceAttention } from "./ui/attention.js";
+import { createWorkbench, createWorkbenchSession, type Clock, type Presentation } from "./ui/index.js";
 import { Wake } from "./wake.js";
 import { CREATE } from "./watches.js";
 
@@ -90,6 +89,8 @@ class Session {
   private readonly drafts = createWorkbenchSession();
   private readonly lifetime = new AbortController();
   private readonly badge: ReturnType<typeof launcher>;
+  private resolving?: AbortController;
+  private resolved = false;
   private reading?: AbortController;
   private attention?: ReturnType<typeof workspaceAttention>;
   private pending?: Promise<void>;
@@ -114,25 +115,28 @@ class Session {
     this.changes = new Changes(daemon, {
       invalidate: () => {
         this.wake?.invalidate();
+        this.resolving?.abort();
         // Invalidate immediately, but wait for the stream's coalesced change before reading again.
         if (this.reading && !this.release) this.pending = new Promise(resolve => { this.release = resolve; });
       },
       online: (online, error) => {
         if (online) {
           this.wake?.changed();
-          this.refreshAttention();
+          void this.refreshAttention();
         } else {
+          this.resolving?.abort();
+          this.resolved = false;
           this.cancelAttention();
           this.badge.update();
           if (this.offline !== error) ctx.ui.notify("Ori offline: " + error, "warning");
         }
         this.pane?.setOnline(online);
+        if (!online) this.pane?.setProjectResolved(false);
         this.offline = error;
       },
       changed: () => {
         this.wake?.changed();
-        this.refreshAttention();
-        this.pane?.refresh();
+        void this.refreshAttention();
       },
     });
     this.badge = launcher(ctx.ui, () => this.close ? this.close() : void this.open());
@@ -148,18 +152,25 @@ class Session {
     this.attention = undefined;
   }
 
-  private refreshAttention() {
+  private async refreshAttention() {
+    this.resolving?.abort();
+    this.resolving = new AbortController();
+    const { signal } = this.resolving;
     let project: string | undefined;
     try {
-      const found = suggestedProject(this.ctx.cwd, this.changes.projects);
-      project = found && "project" in found ? found.project : undefined;
+      const { root, registered } = await this.daemon.client(signal).projects.projectResolveJson(
+        input(ProjectService.methods.projectresolve.In, { directory: this.ctx.cwd }));
+      if (signal.aborted) return;
+      project = registered ? root : undefined;
       this.directoryError = undefined;
     } catch (error) {
+      if (signal.aborted) return;
       const message = String(error);
       if (this.directoryError !== message)
         this.ctx.ui.notify("Ori could not resolve the working directory. Using All Projects. " + message, "warning");
       this.directoryError = message;
     }
+    this.resolving = undefined;
     if (project !== this.project) this.cancelAttention();
     this.project = project;
     this.release?.();
@@ -167,6 +178,9 @@ class Session {
     if (!this.reading) void this.readAttention().catch(error => {
       if (this.changes.online && project === this.project) this.ctx.ui.notify("Ori attention: " + String(error), "warning");
     });
+    this.resolved = true;
+    // A pane that was waiting reads now; any other is told of the change.
+    if (!this.pane?.setProjectResolved(true)) this.pane?.refresh();
   }
 
   private readAttention() {
@@ -202,6 +216,7 @@ class Session {
 
   dispose() {
     this.lifetime.abort();
+    this.resolving?.abort();
     this.cancelAttention();
     this.badge.dispose();
     this.close?.();
@@ -226,7 +241,7 @@ class Session {
         ctx.ui.notify("New answer watches require a decision created here using Ori MCP.", "info");
       while (this.close === close && presentation) {
         const mode: Presentation = presentation;
-        presentation = await ctx.ui.custom<Presentation | undefined>((tui, theme, keybindings, done) => {
+        presentation = await ctx.ui.custom<Presentation | undefined>((tui, theme, _keybindings, done) => {
           if (this.close !== close) {
             done(undefined);
             return { render: () => [], invalidate() {} };
@@ -235,8 +250,9 @@ class Session {
           this.pane ??= createWorkbench({
             tui,
             theme,
-            keybindings,
             currentProject: () => this.project,
+            // A pane opened during a resolution waits for it, so that it pins the project it returns.
+            projectResolved: this.resolved && !this.resolving,
             registeredProjects: () => this.changes.projects,
             workingDirectory: () => this.ctx.cwd,
             session: this.drafts,

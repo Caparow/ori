@@ -1,34 +1,45 @@
 import assert from "node:assert/strict";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { Changes, Daemon, TaskService, suggestedProject, Refusal } from "ori-api";
+import { Changes, Daemon, TaskService, ProjectService, input, Refusal } from "ori-api";
 import { fixture, until } from "../../tests/fixture.mjs";
 
+async function resolveProject(client, directory) {
+  const { root, registered } = await client.projects.projectResolveJson(input(ProjectService.methods.projectresolve.In, { directory }));
+  return { root, registered };
+}
+
 test("deepest registered ancestor uses path boundaries and the actual working tree", async t => {
-  const { project } = await fixture(t);
+  const { client, project, dir } = await fixture(t);
   const nested = join(project, "nested");
   const here = join(nested, "inside");
   const link = join(project, "link");
   await mkdir(here, { recursive: true });
   await symlink(here, link);
-  assert.deepEqual(suggestedProject(link, [nested, project]), { project: nested });
-  assert.deepEqual(suggestedProject(link, [join(project, "nest")]), { unregistered: project });
-  assert.deepEqual(suggestedProject(link, [join(project, "other-tree")]), { unregistered: project });
+  const prefix = join(project, "nest");
+  await mkdir(prefix);
+  await client.projects.projectAddJson(new ProjectService.methods.projectadd.In("PREFIX", prefix));
+  assert.deepEqual(await resolveProject(client, link), { root: project, registered: true });
+  await client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NESTED", nested));
+  assert.deepEqual(await resolveProject(client, link), { root: nested, registered: true });
+  assert.deepEqual(await resolveProject(client, dir), { root: undefined, registered: false });
+  await assert.rejects(resolveProject(client, join(dir, "missing")), error => error.failure.code === "unregistered_project");
 });
 
 test("the nearest directory that is registered or holds a ledger decides the project", async t => {
-  const { project } = await fixture(t);
+  const { client, project } = await fixture(t);
   const nested = join(project, "nested");
   const here = join(nested, "inside");
-  await mkdir(join(nested, ".ori"), { recursive: true });
-  await writeFile(join(nested, ".ori", "ledger.db"), "");
   await mkdir(here, { recursive: true });
-  assert.deepEqual(suggestedProject(here, [project]), { unregistered: nested });
-  assert.deepEqual(suggestedProject(here, [project, nested]), { project: nested });
-  assert.deepEqual(suggestedProject(nested, [project]), { unregistered: nested });
-  assert.deepEqual(suggestedProject(project, [project]), { project });
-  assert.deepEqual(suggestedProject(here, []), { unregistered: nested });
+  await client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NESTED", nested));
+  assert.deepEqual(await resolveProject(client, here), { root: nested, registered: true });
+  await client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(nested));
+  assert.deepEqual(await resolveProject(client, here), { root: nested, registered: false });
+  assert.deepEqual(await resolveProject(client, nested), { root: nested, registered: false });
+  assert.deepEqual(await resolveProject(client, project), { root: project, registered: true });
+  await client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(project));
+  assert.deepEqual(await resolveProject(client, here), { root: nested, registered: false });
 });
 
 test("HTTP failures preserve typed refusals and distinguish protocol errors", async t => {

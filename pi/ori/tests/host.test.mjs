@@ -1,11 +1,11 @@
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as settle, setTimeout as delay } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createAgentSession,
@@ -21,7 +21,7 @@ import { ActivityService, DecisionService, ProjectService, TaskService, Author, 
 import { workspaceAttention } from "../dist/ui/browse.js";
 import { fixture, until } from "../../tests/fixture.mjs";
 import ori from "../dist/index.js";
-import { enter, esc, f4, fakeTheme, owner, save } from "./ui-support.mjs";
+import { registerProject, projectStatus, servedPage, enter, esc, f4, fakeTheme, owner, save } from "./ui-support.mjs";
 
 const CREATE = "mcp__ori__task_add";
 const model = {
@@ -37,6 +37,64 @@ const model = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 
+function hostEnvironment(t, port, directory) {
+  const previous = { ORI_PORT: process.env.ORI_PORT, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.ORI_PORT = port;
+  process.env.PI_CODING_AGENT_DIR = directory;
+}
+
+function gateFor(t) {
+  const gate = Promise.withResolvers();
+  t.after(gate.resolve);
+  return gate;
+}
+
+async function observed(promise, label) {
+  const timer = new AbortController();
+  try {
+    return await Promise.race([promise, delay(10000, undefined, { signal: timer.signal }).then(() => assert.fail(label))]);
+  } finally {
+    timer.abort();
+  }
+}
+
+function observeChanges(response, changed) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pending = "";
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(bytes, controller) {
+      controller.enqueue(bytes);
+      pending += decoder.decode(bytes, { stream: true });
+      const frames = pending.split(/\r?\n\r?\n/);
+      pending = frames.pop();
+      for (const frame of frames) {
+        const lines = frame.split(/\r?\n/);
+        if (!lines.some(line => /^event:\s*change$/.test(line))) continue;
+        const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n");
+        changed(JSON.parse(data).project);
+      }
+    },
+  }));
+  return new Response(body, { headers: response.headers });
+}
+
+test("change observations use complete stream events across chunk boundaries", async () => {
+  const bytes = Buffer.from('event: snapshot\ndata: {"projects":["/change"]}\n\nevent: change\r\ndata: {"project":"/café"}\r\n\r\nevent: change\ndata: {"project":"/B"}\n\n');
+  for (let cut = 0; cut <= bytes.length; cut++) {
+    const projects = [];
+    const response = new Response(ReadableStream.from([bytes.subarray(0, cut), bytes.subarray(cut)]));
+    const through = observeChanges(response, project => projects.push(project));
+    assert.deepEqual(Buffer.from(await through.arrayBuffer()), bytes);
+    assert.deepEqual(projects, ["/café", "/B"]);
+  }
+});
+
 async function setup(
   t,
   { mcp = true, hooks = [], exposure = "direct", mode = "tui", tokens = 0, cold = false, earlier, later, border = false,
@@ -47,8 +105,7 @@ async function setup(
   await mkdir(cwd, { recursive: true });
   const agentDir = join(f.dir, "agent");
   await mkdir(agentDir);
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  process.env.ORI_PORT = f.port;
+  hostEnvironment(t, f.port, agentDir);
   await writeFile(
     join(agentDir, "mcp.json"),
     JSON.stringify({
@@ -133,8 +190,11 @@ async function setup(
     return stream;
   };
   t.after(async () => {
-    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    session.dispose();
+    try {
+      await observed(session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }), "session shutdown");
+    } finally {
+      session.dispose();
+    }
   });
   let pane;
   const warnings = [];
@@ -209,6 +269,18 @@ async function setup(
     views, get pane() { return pane; }, get badge() { return badge; } };
 }
 
+test("a creation from a symlink into a registered subdirectory watches the verified root", async t => {
+  const f = await setup(t);
+  const nested = join(f.project, "nested");
+  await mkdir(join(nested, "src"), { recursive: true });
+  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NEST", nested));
+  const alias = join(f.dir, "linked-source");
+  await symlink(join(nested, "src"), alias);
+  await f.ask({ project: alias });
+  assert.deepEqual(f.entries("ori-watch-v1").map(entry => entry.data.project), [nested]);
+  assert.deepEqual(f.errors, []);
+});
+
 test("stock Pi binds a local MCP decision and wakes on an owner answer", async t => {
   const f = await setup(t);
   await f.ask();
@@ -237,12 +309,12 @@ test("stock pane saves a choice and CLI answers after reopening and toggling wak
   const f = await setup(t);
   await f.ask({ options: ["ship", "hold"] });
   const id = f.entries("ori-watch-v1")[0].data.id;
-  const { pane, close } = await f.open("w answer");
+  const { pane, close } = await f.open("w write answer");
   pane.handleInput(enter);
   await until(() => pane.render(140).join("\n").includes("1–9 choose"), "decision reader");
   pane.handleInput("2");
   pane.handleInput(save);
-  await until(() => pane.render(140).join("\n").includes("⌃S confirm"), "answer review");
+  await until(() => pane.render(140).join("\n").includes("Ctrl+S confirm"), "answer review");
   pane.handleInput(save);
   await until(() => f.entries("ori-answer-v1").length === 1, "pane answer");
   await f.session.waitForIdle();
@@ -252,6 +324,7 @@ test("stock pane saves a choice and CLI answers after reopening and toggling wak
   await f.client.tasks.taskReopenJson(
     new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "again", undefined, id),
   );
+  await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "reopened question while wake is disabled");
   execFileSync(process.env.ORI_BIN, [
     "--port",
     f.port,
@@ -262,7 +335,9 @@ test("stock pane saves a choice and CLI answers after reopening and toggling wak
     f.project,
     "--answer-index",
     "1",
-  ]);
+  ], { timeout: 10000, killSignal: "SIGKILL" });
+  await until(() => f.statuses.at(-1)[1] === "🧙 /ori", "CLI answer observed while wake is disabled");
+  assert.equal(f.entries("ori-answer-v1").length, 1);
   assert.equal(f.requests.length, 3);
   await f.session.prompt("/ori wake on");
   await until(() => f.requests.length === 4, "CLI answer after enable");
@@ -291,8 +366,7 @@ test("manual inline pane without MCP makes no provider call", async t => {
 for (const local of [true, false]) test("opening scope and badge in " + (local ? "a registered subtree" : "an unregistered directory"), async t => {
   const f = await setup(t, { border: true, mcp: false, directory: f => local ? join(f.project, "src") : f.dir });
   const other = join(f.dir, "second");
-  await mkdir(other);
-  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SECOND", other));
+  await registerProject(f, other, "SECOND");
   for (const project of [other, f.project]) {
     await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
       { project, author: owner, type: "decision", title: project === other ? "Other question" : "Local question" }));
@@ -301,10 +375,10 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
   const screen = () => pane.render(140).join("\n");
   const badge = () => f.badge.renderCompact(8);
   await until(() => badge() === (local ? "🧙 1" : "🧙 2"), "scoped counter");
-  assert(screen().includes("[1 Needs you]"));
+  assert(screen().includes(local ? "[1 Needs you (1)]" : "[1 Needs you (2)]"), screen());
   assert.equal(screen().includes("Other question"), !local);
   assert(screen().includes(local ? "All Projects  [project" : "[All Projects]"));
-  assert.equal(screen().includes("⇥ project"), local);
+  assert.equal(screen().includes("Tab project"), local);
   pane.handleInput("4");
   await until(() => screen().includes(local ? "[4 Tasks]" : "[4 All tasks]") && !screen().includes("Loading…"), "tasks");
   pane.handleInput("\t");
@@ -313,6 +387,12 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
     pane.handleInput("2");
     await until(() => screen().includes("Other question"), "workspace decisions");
     assert.equal(badge(), "🧙 1");
+    // The pane reads all projects here; the badge follows the change stream on its own.
+    const { task: late } = await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+      { project: f.project, author: owner, type: "decision", title: "Late question" }));
+    await until(() => badge() === "🧙 2" && screen().includes("Late question"), "badge after a change in All Projects");
+    await answer(f, late.id);
+    await until(() => badge() === "🧙 1", "badge after an answer in All Projects");
     pane.handleInput("\t");
     await until(() => screen().includes("Local question") && !screen().includes("Other question"), "local decisions");
   } else {
@@ -326,8 +406,7 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
 test("the badge marks an unreadable project in an unregistered directory", async t => {
   const f = await setup(t, { border: true, mcp: false, directory: f => f.dir });
   const lost = join(f.dir, "lost");
-  await mkdir(lost);
-  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("LOST", lost));
+  await registerProject(f, lost, "LOST");
   await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title: "Local question" }));
   await rename(lost, lost + "-moved");
@@ -338,31 +417,26 @@ test("the badge marks an unreadable project in an unregistered directory", async
 
 test("registering a deeper project during refresh keeps parent rows out of the new scope", async t => {
   const request = fetch;
-  const gate = Promise.withResolvers();
-  t.after(gate.resolve);
+  const gate = gateFor(t);
+  const completed = Promise.withResolvers();
   let held;
   let refresh;
   let hold = false;
-  let lists = 0;
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    if (String(url).endsWith("/taskList")) lists++;
     const response = await request(url, options);
     if (url instanceof URL && options.method === undefined) {
-      const body = response.body.pipeThrough(new TransformStream({
-        transform(bytes, controller) {
-          controller.enqueue(bytes);
-          if (refresh && Buffer.from(bytes).toString().includes("/nested")) {
-            setImmediate(refresh);
-            refresh = undefined;
-          }
-        },
-      }));
-      return new Response(body, { headers: response.headers });
+      return observeChanges(response, project => {
+        if (refresh && project === join(f.project, "nested")) {
+          setImmediate(refresh);
+          refresh = undefined;
+        }
+      });
     }
     if (hold && String(url).endsWith("/projectStatus")) {
       hold = false;
       held = JSON.parse(options.body).project;
       await gate.promise;
+      setImmediate(completed.resolve);
     }
     return response;
   });
@@ -372,7 +446,6 @@ test("registering a deeper project during refresh keeps parent rows out of the n
     { project: f.project, author: owner, type: "decision", title: "Parent question" }));
   await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori" && view.pane.render(140).join("\n").includes("Parent question"),
     "parent scope");
-  const before = lists;
   refresh = () => {
     hold = true;
     view.pane.handleInput("r");
@@ -380,11 +453,12 @@ test("registering a deeper project during refresh keeps parent rows out of the n
   await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NEST", join(f.project, "nested")));
   await until(() => held !== undefined, "held project status");
   assert.equal(held, f.project);
-  await until(() => lists >= before + 2, "manual and coalesced refresh");
+  await until(() => f.statuses.at(-1)[1] === "🧙 /ori", "scope moved to the nested project");
   assert(view.pane.render(140).join("\n").includes("[project"));
   await view.close();
   const fresh = await f.open("[nested");
   gate.resolve();
+  await observed(completed.promise, "released status reply");
   const screen = () => fresh.pane.render(140).join("\n");
   await until(() => !screen().includes("Loading…"), "nested scope");
   assert(!screen().includes("Parent question"), screen());
@@ -414,14 +488,14 @@ test("a nested unregistered ledger is not scoped to the outer project", async t 
 test("a registered project with an unreadable ledger stays scoped", async t => {
   const f = await setup(t, { mcp: false, directory: f => join(f.project, "src") });
   const data = join(f.project, ".ori");
-  await chmod(data, 0o000);
+  await rename(data, data + "-away");
   try {
     const view = await f.open("could not be read");
     const screen = view.pane.render(140).join("\n");
-    assert(screen.includes("All Projects  [project (!)]  ⇥ project"), screen);
+    assert(screen.includes("All Projects  [project (!)]  Tab project"), screen);
     await view.close();
   } finally {
-    await chmod(data, 0o700);
+    await rename(data + "-away", data);
   }
 });
 
@@ -429,8 +503,7 @@ test("renaming the working directory keeps the pane open and warns once while us
   const directory = f => join(f.project, "src");
   const f = await setup(t, { border: true, mcp: false, directory });
   const other = join(f.dir, "second");
-  await mkdir(other);
-  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SECOND", other));
+  await registerProject(f, other, "SECOND");
   const ask = (project, title) => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project, author: owner, type: "decision", title }));
   const badge = () => f.badge.renderCompact(8);
@@ -461,8 +534,7 @@ test("renaming the working directory keeps the pane open and warns once while us
 test("removing the working project moves the badge to workspace counts without warnings", async t => {
   const f = await setup(t, { border: true, mcp: false });
   const other = join(f.dir, "second");
-  await mkdir(other);
-  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("SECOND", other));
+  await registerProject(f, other, "SECOND");
   const ask = (project, title) => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project, author: owner, type: "decision", title }));
   const badge = () => f.badge.renderCompact(8);
@@ -478,10 +550,70 @@ test("removing the working project moves the badge to workspace counts without w
   assert.deepEqual(f.warnings, []);
 });
 
+test("opening during project resolution waits for the working project and shares the badge lookup", async t => {
+  const request = fetch;
+  const gate = gateFor(t);
+  const directories = [];
+  const scopes = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/projectResolve")) {
+      directories.push(JSON.parse(options.body).directory);
+      await gate.promise;
+    }
+    if (String(url).endsWith("/projectStatus")) scopes.push(JSON.parse(options.body).project);
+    return request(url, options);
+  });
+  const f = await setup(t, { border: true, mcp: false });
+  await until(() => directories.length, "resolving");
+  const opening = f.open("All Projects  [project");
+  await until(() => f.pane, "open while resolving");
+  assert.deepEqual(scopes, []);
+  const held = f.pane.render(140).join("\n");
+  assert(!held.includes("OFFLINE"), held);
+  assert(!held.includes("Nothing needs you right now"), held);
+  assert.equal(held.split("Loading…").length - 1, 2, held);
+  gate.resolve();
+  const view = await opening;
+  const screen = () => view.pane.render(140).join("\n");
+  await until(() => screen().includes("Nothing needs you right now") && !screen().includes("Loading…"), "settled");
+  assert(screen().includes("All Projects  [project"));
+  assert.deepEqual(directories, [f.project]);
+  assert.deepEqual(scopes, [f.project]);
+  await view.close();
+});
+
+test("a pane opened while the working project is resolved again pins what that resolution returns", async t => {
+  const request = fetch;
+  let gate;
+  let held = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (gate && String(url).endsWith("/projectResolve")) {
+      held++;
+      await gate.promise;
+    }
+    return request(url, options);
+  });
+  const directory = f => join(f.project, "nested");
+  const f = await setup(t, { border: true, mcp: false, directory });
+  const first = await f.open("All Projects  [project");
+  await first.close();
+  gate = gateFor(t);
+  await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NESTED", directory(f)));
+  await until(() => held, "resolving again");
+  const opening = f.open("All Projects  [nested");
+  await until(() => f.pane, "open while resolving");
+  gate.resolve();
+  const view = await opening;
+  const screen = () => view.pane.render(140).join("\n");
+  await until(() => screen().includes("Nothing needs you right now") && !screen().includes("Loading…"), "settled");
+  assert(!screen().includes("[project"), screen());
+  await view.close();
+});
+
 test("the live badge shares project reads, toggles inline and preserves editing across resizing", async t => {
   const request = fetch;
   let reads = 0;
-  const gate = Promise.withResolvers();
+  const gate = gateFor(t);
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (String(url).endsWith("/projectStatus") && ++reads === 1) await gate.promise;
     return request(url, options);
@@ -498,7 +630,7 @@ test("the live badge shares project reads, toggles inline and preserves editing 
   assert.equal(f.badge.renderCompact(4), "🧙");
   const { task } = await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title: "Which bridge?" }));
-  await until(() => f.badge.renderCompact(4) === "🧙 1" && shows("w answer"), "decision count");
+  await until(() => f.badge.renderCompact(4) === "🧙 1" && shows("w write answer"), "decision count");
   assert.equal(f.badge.renderCompact(2), "🧙");
   assert.equal(reads, 2);
   for (const key of "wWest") f.pane.handleInput(key);
@@ -519,13 +651,14 @@ test("the live badge shares project reads, toggles inline and preserves editing 
 
 test("changes during a workspace read coalesce without publishing the stale count", async t => {
   const request = fetch;
-  const gate = Promise.withResolvers();
+  const gate = gateFor(t);
   const held = Promise.withResolvers();
-  let roots = 0;
+  // The pane asks for the projects as soon as it is told of a change, once for each.
+  let refreshes = 0;
   let reads = 0;
   let hold = false;
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    if (String(url).endsWith("/taskList")) roots++;
+    if (String(url).endsWith("/projectList")) refreshes++;
     const response = await request(url, options);
     if (String(url).endsWith("/projectStatus")) {
       reads++;
@@ -543,12 +676,11 @@ test("changes during a workspace read coalesce without publishing the stale coun
     { project: f.project, author: owner, type: "decision", title }));
   const initial = reads;
   hold = true;
-  await add("First");
-  await held.promise;
-  for (const title of ["Second", "Third"]) {
-    const before = roots;
+  for (const title of ["First", "Second", "Third"]) {
+    const before = refreshes;
     await add(title);
-    await until(() => roots > before, "pane saw " + title);
+    await until(() => refreshes > before, "pane saw " + title);
+    await observed(held.promise, "held workspace status");
   }
   assert.equal(reads, initial + 1);
   gate.resolve();
@@ -559,14 +691,16 @@ test("changes during a workspace read coalesce without publishing the stale coun
 });
 
 test("the badge shows the attention total of the server whatever the flow pages hold", async () => {
-  const status = { counts: { openDecisions: 15n, blocked: 2n, attention: 19n }, countsComplete: true, projects: [] };
-  const second = { items: [{}] };
+  const status = projectStatus({ counts: { openDecisions: 15n, blocked: 2n, attention: 19n }, projects: [] });
+  const second = servedPage([{}]);
+  let flowReads = 0;
   const client = {
     projects: { projectStatusJson: async () => status },
     flows: { flowListJson: async ({ state, all, cursor }) => {
+      flowReads++;
       assert.equal(state, "waiting");
       assert.equal(all, true);
-      return cursor ? second : { items: [{}], nextCursor: "next" };
+      return cursor ? second : servedPage([{}], "next");
     } },
   };
   const count = async () => (await workspaceAttention(client)).count;
@@ -576,24 +710,21 @@ test("the badge shows the attention total of the server whatever the flow pages 
   status.countsComplete = true;
   second.unavailable = [{ project: "/missing" }];
   assert.equal(await count(), 19n);
+  assert.equal(flowReads, 0);
 });
 
 test("a change frame invalidates a delayed badge before the coalesced refresh", async t => {
   const request = fetch;
   const held = Promise.withResolvers();
-  const gate = Promise.withResolvers();
+  const gate = gateFor(t);
   let hold = false;
   let release = false;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const response = await request(url, options);
     if (url instanceof URL && options.method === undefined) {
-      const body = response.body.pipeThrough(new TransformStream({
-        transform(bytes, controller) {
-          controller.enqueue(bytes);
-          if (release && Buffer.from(bytes).toString().includes("change")) setImmediate(gate.resolve);
-        },
-      }));
-      return new Response(body, { headers: response.headers });
+      return observeChanges(response, project => {
+        if (release && project === f.project) setImmediate(gate.resolve);
+      });
     }
     if (hold && String(url).endsWith("/projectStatus")) {
       hold = false;
@@ -608,7 +739,7 @@ test("a change frame invalidates a delayed badge before the coalesced refresh", 
   const add = title => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title }));
   await add("First");
-  await held.promise;
+  await observed(held.promise, "held badge response");
   release = true;
   await add("Second");
   await until(() => f.statuses.at(-1)[1] === "🧙 2 /ori", "current workspace count");
@@ -617,6 +748,8 @@ test("a change frame invalidates a delayed badge before the coalesced refresh", 
 });
 
 test("ordered editor launcher shares one pane and retires its callbacks with the session", async t => {
+  const isolated = await fixture(t);
+  hostEnvironment(t, isolated.port, isolated.dir);
   const hooks = new Map();
   const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
   const { getThemeByName } = await import(new URL("./modes/interactive/theme/theme.js", sdk));
@@ -632,7 +765,7 @@ test("ordered editor launcher shares one pane and retires its callbacks with the
       widgets.push({ key, widget: factory?.({}, getThemeByName("light")), options });
     },
     custom(factory) {
-      const gate = Promise.withResolvers();
+      const gate = gateFor(t);
       pending.push({ ...gate, factory });
       return gate.promise;
     },
@@ -699,14 +832,14 @@ test("answer during a busy turn appends one visible message and preserves hook o
   const f = await setup(t, { hooks });
   await f.ask();
   const id = f.entries("ori-watch-v1")[0].data.id;
-  const hold = Promise.withResolvers();
+  const hold = gateFor(t);
   f.steps.push(async () => {
     await hold.promise;
     return [{ type: "text", text: "work" }];
   });
   const run = f.session.prompt("independent work");
   await until(() => f.requests.length === 3, "busy provider");
-  const view = await f.open("w answer");
+  const view = await f.open("w write answer");
   await f.client.decisions.taskAnswerJson(
     new DecisionService.methods.taskanswer.In(new Answer_Literal("ship"), owner, undefined, f.project, undefined, undefined, id),
   );
@@ -749,7 +882,7 @@ async function answer(f, id, author = owner) {
 
 test("an answer at pre-settlement continues a completed run despite empty initial continuation context", async t => {
   const blocked = Promise.withResolvers();
-  const resume = Promise.withResolvers();
+  const resume = gateFor(t);
   let armed = false;
   const f = await setup(t, {
     hooks: [
@@ -765,7 +898,7 @@ test("an answer at pre-settlement continues a completed run despite empty initia
   await f.ask();
   armed = true;
   const run = f.session.prompt("Another task");
-  assert.equal(await blocked.promise, false);
+  assert.equal(await observed(blocked.promise, "pre-settlement hook"), false);
   await answer(f, f.entries("ori-watch-v1")[0].data.id);
   await f.session.prompt("/ori wake on");
   resume.resolve();
@@ -828,15 +961,23 @@ test("mismatched agent session cannot bind another session's creation", async t 
 for (const mode of ["abort", "error"]) {
   test(mode + " does not request a continuation at a busy boundary", async t => {
     let slow = false;
+    const request = fetch;
+    let statuses = 0;
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const response = await request(url, init);
+      if (String(url).endsWith("/projectStatus")) statuses++;
+      return response;
+    });
     const f = await setup(t, {
       earlier: pi =>
         pi.on("agent_settled", async () => {
-          if (slow) await delay(550);
+          if (slow) await until(() => f.statuses.at(-1)[1] === "🧙 /ori", "answer processed during settlement");
         }),
     });
     await f.ask();
+    await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "open question before settlement");
     slow = true;
-    const release = Promise.withResolvers();
+    const release = gateFor(t);
     f.steps.push(async signal => {
       signal.addEventListener("abort", () => release.resolve(), { once: true });
       await release.promise;
@@ -850,15 +991,19 @@ for (const mode of ["abort", "error"]) {
     await run;
     await f.session.waitForIdle();
     slow = false;
-    await delay(650);
+    await settle();
     assert.equal(f.requests.length, 3);
     assert.equal(f.entries("ori-answer-v1").length, 0);
     const id = f.entries("ori-watch-v1")[0].data.id;
+    const prior = statuses;
     await f.session.reload();
+    await until(() => statuses > prior, "post-reload status");
+    const before = statuses;
     await f.client.tasks.taskAddJson(
       TaskService.methods.taskadd.In.fromPlain({ author: owner, type: "task", project: f.project, title: "Unrelated" }),
     );
-    await delay(350);
+    await until(() => statuses > before, "refresh after unrelated change");
+    await settle();
     assert.equal(f.requests.length, 3);
     await f.client.tasks.taskReopenJson(
       new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "new decision", undefined, id),
@@ -873,7 +1018,7 @@ for (const mode of ["abort", "error"]) {
 
 test("a prompt preparation race never forces duplicate submission", async t => {
   const preparing = Promise.withResolvers();
-  const resume = Promise.withResolvers();
+  const resume = gateFor(t);
   const f = await setup(t, {
     hooks: [
       pi =>
@@ -887,8 +1032,8 @@ test("a prompt preparation race never forces duplicate submission", async t => {
   });
   await f.ask();
   const pending = f.session.prompt("contested", { streamingBehavior: "steer" });
-  await preparing.promise;
-  const release = Promise.withResolvers();
+  await observed(preparing.promise, "prompt input hook");
+  const release = gateFor(t);
   f.steps.push(async () => {
     await release.promise;
     return [{ type: "text", text: "noted" }];
@@ -896,8 +1041,8 @@ test("a prompt preparation race never forces duplicate submission", async t => {
   await answer(f, f.entries("ori-watch-v1")[0].data.id);
   await until(() => f.requests.length === 3, "answer submitted while prompt still preparing");
   resume.resolve();
-  await pending;
   release.resolve();
+  await observed(pending, "contested prompt completion");
   await f.session.waitForIdle();
   assert.equal(f.entries("ori-answer-v1").length, 1);
   assert.equal(f.entries("ori-attempt-v1").length, 1);
@@ -911,7 +1056,7 @@ test("an interrupted attempt after reservation stays uncertain until confirmed r
   const id = f.entries("ori-watch-v1")[0].data.id;
   await answer(f, id);
   const page = await f.client.activity.timelineJson(
-    new ActivityService.methods.timeline.In(undefined, undefined, undefined, ["task_answer"], 1n, f.project, undefined, id, undefined),
+    input(ActivityService.methods.timeline.In, { project: f.project, task: id, event: ["task_answer"], limit: 1n }),
   );
   const delivery = { project: f.project, id, session: f.sessionManager.getSessionId(), eventId: page.items[0].eventId };
   f.sessionManager.appendCustomEntry("ori-attempt-v1", [delivery]);
@@ -962,11 +1107,16 @@ test("one stream per session survives repeated opens and closes on shutdown", as
   await third.close();
   assert.equal(count(), 1);
   assert.equal(streams.length, 1);
+  const original = streams[0];
   await f.ask();
+  assert.equal(f.entries("ori-watch-v1").length, 1);
+  assert.deepEqual(streams, [original]);
   await until(() => count() === 1, "watch stream");
   const watched = await f.open("Needs you");
   await watched.close();
   assert.equal(count(), 1);
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0], original);
   await f.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   assert.equal(count(), 0);
   assert.deepEqual(f.errors, []);
@@ -990,7 +1140,8 @@ test("manual compaction reconciles an answer received during the summary", async
       pi =>
         pi.on("session_before_compact", async event => {
           await answer(f, f.entries("ori-watch-v1")[0].data.id);
-          await delay(250);
+          await until(() => f.statuses.at(-1)[1] === "🧙 /ori", "answer received before summary");
+          assert.equal(f.entries("ori-answer-v1").length, 0);
           return {
             compaction: {
               summary: "Fixture",
@@ -1002,10 +1153,12 @@ test("manual compaction reconciles an answer received during the summary", async
     ],
   });
   await f.ask();
+  await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "open question before summary");
   await f.session.prompt("a".repeat(90000));
   await f.session.prompt("b".repeat(90000));
   await f.session.compact();
-  await delay(500);
+  await until(() => f.entries("ori-answer-v1").length === 1, "answer after compaction");
+  await f.session.waitForIdle();
   assert.equal(f.entries("ori-answer-v1").length, 1);
   assert.equal(f.requests.length, 5);
   assert.deepEqual(f.errors, []);
@@ -1014,7 +1167,9 @@ test("manual compaction reconciles an answer received during the summary", async
 test("a transient taskShow failure retries reads on a healthy subscription", async t => {
   const request = fetch;
   let fail = false;
+  const streams = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url instanceof URL && init.method === undefined) streams.push(init.signal);
     if (fail && String(url).endsWith("/taskShow")) {
       fail = false;
       return new Response("busy", { status: 503 });
@@ -1023,11 +1178,17 @@ test("a transient taskShow failure retries reads on a healthy subscription", asy
   });
   const f = await setup(t);
   await f.ask();
-  await delay(300);
+  await until(() => f.entries("ori-watch-v1").length === 1, "decision watch registered");
+  await f.session.waitForIdle();
+  assert.equal(streams.length, 1);
+  const original = streams[0];
   fail = true;
   await answer(f, f.entries("ori-watch-v1")[0].data.id);
-  await delay(3500);
+  await until(() => f.entries("ori-answer-v1").length > 0, "answer delivered after read retry");
+  await f.session.waitForIdle();
   assert.equal(fail, false);
+  assert.equal(streams.length, 1);
+  assert.equal(original.aborted, false);
   assert.equal(f.entries("ori-answer-v1").length, 1);
   assert.equal(f.entries("ori-attempt-v1").length, 1);
   assert.equal(f.requests.length, 3);
@@ -1038,21 +1199,15 @@ test("change frame invalidates an idle read immediately, before a coalesced refr
   let armed = false;
   let checkReopen = false;
   const counts = new Map();
-  const hold = Promise.withResolvers();
+  const hold = gateFor(t);
   let observed = false;
   let a, b;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const response = await request(url, init);
     if (url instanceof URL && init.method === undefined) {
-      const body = response.body.pipeThrough(
-        new TransformStream({
-          transform(bytes, controller) {
-            controller.enqueue(bytes);
-            if (checkReopen && Buffer.from(bytes).toString().includes("change")) observed = true;
-          },
-        }),
-      );
-      return new Response(body, { headers: response.headers });
+      return observeChanges(response, project => {
+        if (checkReopen && project === f.project) observed = true;
+      });
     }
     if (armed && String(url).endsWith("/taskShow")) {
       const id = JSON.parse(init.body).task;
@@ -1071,13 +1226,12 @@ test("change frame invalidates an idle read immediately, before a coalesced refr
   armed = true;
   await f.session.prompt("/ori wake on");
   await until(() => counts.get(a) === 2 && counts.get(b) === 2, "both answers verified");
-  await delay(10);
   checkReopen = true;
   await f.client.tasks.taskReopenJson(
     new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "again", undefined, a),
   );
   await until(() => observed, "SSE change");
-  await delay(5);
+  await settle();
   hold.resolve();
   await until(() => f.entries("ori-answer-v1").length > 0, "fresh notice");
   assert.deepEqual(
@@ -1103,17 +1257,7 @@ async function interruptedAnswers(t, count, uncertain, intercept) {
     await answer(f, id);
     if (index >= uncertain) continue;
     const page = await f.client.activity.timelineJson(
-      new ActivityService.methods.timeline.In(
-        undefined,
-        undefined,
-        undefined,
-        ["task_answer"],
-        1n,
-        f.project,
-        undefined,
-        id,
-        undefined,
-      ),
+      input(ActivityService.methods.timeline.In, { project: f.project, task: id, event: ["task_answer"], limit: 1n }),
     );
     const delivery = {
       project: f.project,
@@ -1127,7 +1271,7 @@ async function interruptedAnswers(t, count, uncertain, intercept) {
 }
 
 test("retrying an interrupted notice preserves concurrent fresh answers", async t => {
-  const held = Promise.withResolvers();
+  const held = gateFor(t);
   let block = false;
   let reads = 0;
   const f = await interruptedAnswers(t, 2, 1, async () => {
@@ -1162,10 +1306,11 @@ test("confirmed retry survives a transient read failure without replaying commit
   assert.deepEqual(f.notices(), [f.ids[1]]);
   fail = true;
   await f.session.prompt("/ori wake retry");
-  await delay(1700);
+  await until(() => f.notices().includes(f.ids[0]), "confirmed answer delivered after read retry");
   await f.session.waitForIdle();
   assert.equal(fail, false);
   assert.deepEqual(f.notices(), [f.ids[1], f.ids[0]]);
+  assert.deepEqual(f.entries("ori-attempt-v1").flatMap(e => e.data.map(d => d.id)), [f.ids[0], f.ids[1], f.ids[0]]);
   assert.deepEqual(f.errors, []);
 });
 
@@ -1205,7 +1350,7 @@ for (const during of [false, true])
           if (!armed) return;
           armed = false;
           await answer(f, f.entries("ori-watch-v1")[0].data.id);
-          await delay(150);
+          await until(() => f.statuses.at(-1)[1] === "🧙 /ori", "answer received before abort");
           active = ctx;
           if (!during) {
             ctx.abort();
@@ -1214,6 +1359,7 @@ for (const during of [false, true])
         }),
     });
     await f.ask();
+    await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "open question before abort");
     armed = true;
     await f.session.prompt("Independent work");
     await f.session.waitForIdle();
@@ -1225,15 +1371,23 @@ for (const during of [false, true])
   });
 
 test("transient verification of a creation retries only the read", async t => {
+  const creates = [];
   let reads = 0;
   const request = fetch;
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/mcp") && init.body) {
+      const message = JSON.parse(init.body);
+      if (message.method === "tools/call" && message.params.name === "task_add") creates.push(message.params.arguments);
+    }
     if (String(url).endsWith("/taskShow") && ++reads === 1) return new Response("busy", { status: 503 });
     return request(url, init);
   });
   const f = await setup(t);
   await f.ask();
   assert.equal(f.entries("ori-watch-v1").length, 1);
+  assert.deepEqual(creates.map(item => [item.project, item.title]), [[f.project, "Ship?"]]);
+  const { items } = await f.client.decisions.taskDecisionsJson(input(DecisionService.methods.taskdecisions.In, { project: f.project }));
+  assert.deepEqual(items.map(item => item.id), [f.entries("ori-watch-v1")[0].data.id]);
   assert(reads >= 2);
   assert.equal(f.requests.length, 2);
   await answer(f, "ORI-Q-1");
@@ -1244,7 +1398,7 @@ test("transient verification of a creation retries only the read", async t => {
 
 for (const exposure of ["direct", "deferred"])
   test("cold " + exposure + " prompt identifies the session before MCP registration", async t => {
-    const connected = Promise.withResolvers();
+    const connected = gateFor(t);
     const request = fetch;
     t.mock.method(globalThis, "fetch", async (url, options) => {
       if (String(url).endsWith("/mcp")) await connected.promise;
@@ -1292,8 +1446,12 @@ for (const earlier of [true, false])
 test("abort cancels verification backoff and leaves no unverified watch", async t => {
   const request = fetch;
   let reads = 0;
+  let verification;
   t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (String(url).endsWith("/taskShow") && ++reads === 1) return new Response("busy", { status: 503 });
+    if (String(url).endsWith("/taskShow") && ++reads === 1) {
+      verification = init.signal;
+      return new Response("busy", { status: 503 });
+    }
     return request(url, init);
   });
   const f = await setup(t);
@@ -1301,7 +1459,8 @@ test("abort cancels verification backoff and leaves no unverified watch", async 
   await until(() => reads === 1, "origin verification failed");
   await f.session.abort();
   await run;
-  await delay(650);
+  assert(verification.aborted, "origin verification canceled");
+  await f.session.waitForIdle();
   assert.equal(reads, 1);
   assert.equal(f.entries("ori-watch-v1").length, 0);
   assert.deepEqual(f.errors, []);

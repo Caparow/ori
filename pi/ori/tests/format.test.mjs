@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  actorLabel, ageLabel, budgetList, clockLabel, displayStatus, flowChip, hashLabel, revisionLabel,
+  actorLabel, ageLabel, budgetDetail, budgetList, clockLabel, displayStatus, flowChip, hashLabel, revisionLabel,
   sizeLabel, statusChip,
 } from "../dist/ui/vocabulary.js";
 
@@ -40,8 +40,10 @@ test("age reads just now, minutes, hours and days", () => {
 
 test("sizes use decimal steps with at most one decimal", () => {
   assert.equal(sizeLabel(999n), "999 B");
-  assert.equal(sizeLabel(1500n), "1.5 KB");
   assert.equal(sizeLabel(1000n), "1 KB");
+  assert.equal(sizeLabel(1500n), "1.5 KB");
+  assert.deepEqual([999_949n, 999_950n, 999_999n, 1_000_000n].map(sizeLabel),
+    ["999.9 KB", "1 MB", "1 MB", "1 MB"]);
   assert.equal(sizeLabel(2300000n), "2.3 MB");
   assert.equal(sizeLabel(undefined), "—");
 });
@@ -53,6 +55,8 @@ test("revision and hash labels", () => {
 });
 
 test("budget reads consumption in lists and in detail", () => {
-  assert.equal(budgetList(3n, 8n), "3/8 rounds");
-  assert.equal(budgetList(3n, undefined), "3 rounds");
+  assert.equal(budgetList(3n, 8n), "3/8r");
+  assert.equal(budgetList(3n, undefined), "3r");
+  assert.equal(budgetDetail(3n, 8n, 1n), "2 of 8 rounds used, 1 in progress");
+  assert.equal(budgetDetail(3n, undefined, 0n), "3 rounds used");
 });
