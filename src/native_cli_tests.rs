@@ -344,6 +344,8 @@ fn task_tags_flags_clear_conflicts_and_search() -> Result<()> {
         "--tree-context",
     ])?;
     assert_eq!(list.args["tag"], json!(["blue", "red"]));
+    let history = command(&["task", "list", "--include-status-history"])?;
+    assert_eq!(history.args["include_status_history"], true);
     let tags = command(&[
         "task",
         "tags",

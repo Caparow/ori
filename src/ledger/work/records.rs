@@ -557,12 +557,14 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
     let progress = child_progress("n.id");
     let severity = severity("n.data");
     let summary = summary_columns("n");
+    let include_history = args["include_status_history"] == true;
+    let history = status::history_columns(include_history);
     let sql=format!("WITH RECURSIVE {roots}{cte}{scope_ctes}{text_ctes}{context_ctes} SELECT {sort_key},i.public_id,n.archived,n.revision,json_extract(n.data,'$.title'),
         n.id,
         {children},s.status,substr(json_extract(n.data,'$.desc'),1,512),
         CASE WHEN n.kind<>'decision' AND EXISTS(SELECT 1 FROM task_questions WHERE answer IS NULL)
              THEN n.id IN (SELECT id FROM {pending_entries}) ELSE 0 END,p.public_id,n.kind,
-        {severity},{summary},{is_context},{progress}
+        {severity},{summary},{is_context},{progress}{history}
         FROM {source} JOIN task_ids i ON i.owner=n.id LEFT JOIN task_ids p ON p.owner={parent}
         JOIN entry_status s ON s.entry_id=n.id {CURRENT_FLOW_JOIN} WHERE {scope_filter} AND {selection}
         ORDER BY {order} LIMIT ?8");
@@ -602,6 +604,9 @@ pub(super) fn list(db: &Connection, project: &str, args: &Value, root: i64) -> R
             .into();
         let owner = r.get(5)?;
         let mut item = bounded_as(project, owner, value, "summary", r.get(3)?)?;
+        if include_history {
+            item["status_history"] = status::read_history(r)?;
+        }
         if args["attention"] == "blocked" && item["context"] == false {
             item["root"] = task_root(db, owner)?;
             blocked_context(db, owner, &mut item)?;

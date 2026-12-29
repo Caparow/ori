@@ -1,4 +1,27 @@
 use super::*;
+use crate::limits::LISTED_STATUS_CHANGES;
+
+pub(in crate::ledger) fn history_columns(include: bool) -> String {
+    if !include {
+        return String::new();
+    }
+    format!(
+        ",n.id IN (SELECT id FROM active_work_entries) AS history_current,
+        (SELECT json_group_array(json_object('status',new_status,'recorded_at',recorded_at))
+         FROM (SELECT new_status,recorded_at FROM entry_status_history
+               WHERE entry_id=n.id ORDER BY id DESC LIMIT {})) AS history_changes",
+        LISTED_STATUS_CHANGES + 1
+    )
+}
+
+pub(in crate::ledger) fn read_history(row: &rusqlite::Row<'_>) -> Result<Value> {
+    let mut changes: Vec<Value> = serde_json::from_str(row.get_ref("history_changes")?.as_str()?)?;
+    let truncated = changes.len() > LISTED_STATUS_CHANGES;
+    changes.truncate(LISTED_STATUS_CHANGES);
+    changes.reverse();
+    let current: bool = row.get("history_current")?;
+    Ok(json!({"changes":changes,"current":current,"truncated":truncated}))
+}
 
 pub(super) fn check(status: &str) -> Result<()> {
     ensure!(

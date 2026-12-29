@@ -26,6 +26,7 @@ pub struct In {
     pub unassigned: Option<bool>,
     pub view: Option<String>,
     pub words: Option<String>,
+    pub include_status_history: Option<bool>,
 }
 
 
@@ -173,6 +174,10 @@ impl In {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
+        obj.insert("includeStatusHistory".to_string(), match &self.include_status_history {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -288,13 +293,17 @@ impl In {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("In: {}", e)))?),
             },
+            include_status_history: match obj.get("includeStatusHistory") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<bool>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("In: {}", e)))?),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for In {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        24
+        25
     }
 }
 
@@ -694,6 +703,22 @@ impl crate::baboon_runtime::BaboonBinEncode for In {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.include_status_history {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !([2, 1].contains(&length)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
@@ -871,6 +896,13 @@ impl crate::baboon_runtime::BaboonBinEncode for In {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
+            match &value.include_status_history {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
         }
         Ok(())
     }
@@ -984,6 +1016,10 @@ impl crate::baboon_runtime::BaboonBinDecode for In {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
+        let include_status_history = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_bool(reader)?) }
+        };
         Ok(In {
             active,
             all,
@@ -1009,6 +1045,7 @@ impl crate::baboon_runtime::BaboonBinDecode for In {
             unassigned,
             view,
             words,
+            include_status_history,
         })
     }
 }

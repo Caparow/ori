@@ -48,6 +48,8 @@ import { TaskNote, TaskNote_JsonCodec, TaskNote_UEBACodec } from './TaskNote';
 import { TaskPatch, TaskPatch_JsonCodec, TaskPatch_UEBACodec } from './TaskPatch';
 import { TaskReceipt, TaskReceipt_JsonCodec, TaskReceipt_UEBACodec } from './TaskReceipt';
 import { TaskRef, TaskRef_JsonCodec, TaskRef_UEBACodec } from './TaskRef';
+import { TaskStatusChange, TaskStatusChange_JsonCodec, TaskStatusChange_UEBACodec } from './TaskStatusChange';
+import { TaskStatusHistory, TaskStatusHistory_JsonCodec, TaskStatusHistory_UEBACodec } from './TaskStatusHistory';
 import { TaskSummary, TaskSummary_JsonCodec, TaskSummary_UEBACodec } from './TaskSummary';
 import { TaskTarget, TaskTarget_JsonCodec, TaskTarget_UEBACodec } from './TaskTarget';
 import { TextChange, TextChange_JsonCodec, TextChange_UEBACodec } from './TextChange';
@@ -269,6 +271,8 @@ class DomainOriApiV1_0_0JsonCodecs extends AbstractBaboonJsonCodecs {
         this.register(TaskPatch_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskPatch_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskReceipt_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskReceipt_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskRef_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskRef_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskStatusChange_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskStatusChange_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
+        this.register(TaskStatusHistory_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskStatusHistory_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskSummary_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskSummary_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TaskTarget_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TaskTarget_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
         this.register(TextChange_JsonCodec.BaboonTypeIdentifier, new Lazy<BaboonJsonCodec<unknown>>(() => TextChange_JsonCodec.instance as unknown as BaboonJsonCodec<unknown>));
@@ -492,6 +496,8 @@ class DomainOriApiV1_0_0UebaCodecs extends AbstractBaboonUebaCodecs {
         this.register(TaskPatch_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskPatch_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskReceipt_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskReceipt_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskRef_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskRef_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskStatusChange_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskStatusChange_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
+        this.register(TaskStatusHistory_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskStatusHistory_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskSummary_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskSummary_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TaskTarget_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TaskTarget_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
         this.register(TextChange_UEBACodec.BaboonTypeIdentifier, new Lazy<BaboonBinCodec<unknown>>(() => TextChange_UEBACodec.instance as unknown as BaboonBinCodec<unknown>));
@@ -727,6 +733,8 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#TaskReceipt": ['1.0.0'],
         "ori.api/:#TaskRef": ['1.0.0'],
         "ori.api/:#TaskService": ['1.0.0'],
+        "ori.api/:#TaskStatusChange": ['1.0.0'],
+        "ori.api/:#TaskStatusHistory": ['1.0.0'],
         "ori.api/:#TaskSummary": ['1.0.0'],
         "ori.api/:#TaskTarget": ['1.0.0'],
         "ori.api/:#TextChange": ['1.0.0'],
@@ -970,6 +978,8 @@ class DomainOriApiV1_0_0Meta implements BaboonMeta {
         "ori.api/:#TaskReceipt": { '1.0.0': 'identical' },
         "ori.api/:#TaskRef": { '1.0.0': 'identical' },
         "ori.api/:#TaskService": { '1.0.0': 'identical' },
+        "ori.api/:#TaskStatusChange": { '1.0.0': 'identical' },
+        "ori.api/:#TaskStatusHistory": { '1.0.0': 'identical' },
         "ori.api/:#TaskSummary": { '1.0.0': 'identical' },
         "ori.api/:#TaskTarget": { '1.0.0': 'identical' },
         "ori.api/:#TextChange": { '1.0.0': 'identical' },

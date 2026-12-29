@@ -4441,6 +4441,49 @@
           }
         }
       },
+      "ori_api_TaskStatusChange" : {
+        "type" : "object",
+        "required" : [
+          "status"
+        ],
+        "properties" : {
+          "status" : {
+            "type" : "string"
+          },
+          "recordedAt" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
+      "ori_api_TaskStatusHistory" : {
+        "type" : "object",
+        "required" : [
+          "changes",
+          "current",
+          "truncated"
+        ],
+        "properties" : {
+          "changes" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_TaskStatusChange"
+            }
+          },
+          "current" : {
+            "type" : "boolean"
+          },
+          "truncated" : {
+            "type" : "boolean"
+          }
+        }
+      },
       "ori_api_TaskSummary" : {
         "type" : "object",
         "required" : [
@@ -4729,6 +4772,16 @@
             "oneOf" : [
               {
                 "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "statusHistory" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TaskStatusHistory"
               },
               {
                 "type" : "null"
@@ -9282,6 +9335,16 @@
             "oneOf" : [
               {
                 "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "includeStatusHistory" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
               },
               {
                 "type" : "null"

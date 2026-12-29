@@ -46,6 +46,8 @@ export * from './TaskNote';
 export * from './TaskPatch';
 export * from './TaskReceipt';
 export * from './TaskRef';
+export * from './TaskStatusChange';
+export * from './TaskStatusHistory';
 export * from './TaskSummary';
 export * from './TaskTarget';
 export * from './TextChange';

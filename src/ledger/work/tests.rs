@@ -151,6 +151,70 @@ fn summary_columns_select_the_number_the_reader_consumes() -> Result<()> {
 }
 
 #[test]
+fn task_list_history_projection_uses_the_latest_status_index() -> Result<()> {
+    let db = fixture()?;
+    for enabled in [false, true] {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT n.id{} FROM work_nodes n",
+            status::history_columns(enabled)
+        );
+        let plan = db
+            .prepare(&sql)?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            plan.iter().any(|step| step.contains("entry_status_latest")),
+            enabled,
+            "{plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn task_list_status_history_keeps_the_latest_changes_in_record_order() -> Result<()> {
+    let mut db = fixture()?;
+    let task = add(&mut db, "task", None, "History")?;
+    let child = add(&mut db, "sub_task", Some(&task), "Child")?;
+    for index in 1..=32 {
+        let status = if index % 2 == 1 { "paused" } else { "planned" };
+        invoke(
+            &mut db,
+            "task_update",
+            json!({"task":child,"author":{"kind":"owner"},"status":status}),
+        )?;
+    }
+    let time = "2026-01-02T03:04:05.123456789Z";
+    db.execute("UPDATE entry_status_history SET recorded_at=?", [time])?;
+    db.execute(
+        "UPDATE entry_status_history SET recorded_at=NULL WHERE id=(SELECT MAX(id) FROM entry_status_history)",
+        [],
+    )?;
+    let args = json!({"task":task});
+    let plain = invoke(&mut db, "task_list", args.clone())?;
+    assert!(plain["items"][1].get("status_history").is_none());
+    let mut query = args;
+    query["include_status_history"] = true.into();
+    let page = invoke(&mut db, "task_list", query)?;
+    assert_eq!(
+        page["items"][0]["status_history"],
+        json!({"changes":[{"status":"planned","recorded_at":time}],"current":true,"truncated":false})
+    );
+    let history = &page["items"][1]["status_history"];
+    assert_eq!(history["current"], true);
+    assert_eq!(history["truncated"], true);
+    let changes = history["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 32);
+    assert_eq!(changes[0], json!({"status":"paused","recorded_at":time}));
+    assert_eq!(changes[31], json!({"status":"planned","recorded_at":null}));
+    Ok(())
+}
+
+#[test]
 fn stale_wait_cannot_resume_the_replacement_task() -> Result<()> {
     let mut db = fixture()?;
     let root = add(&mut db, "task", None, "Task")?;

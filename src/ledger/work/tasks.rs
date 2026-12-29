@@ -271,8 +271,10 @@ pub(in crate::ledger) fn normalize_filters(
     args: &mut serde_json::Map<String, Value>,
 ) -> Result<()> {
     crate::vocabulary::task_filters(args)?;
-    if args.get("exclude_decisions") == Some(&Value::Bool(false)) {
-        args.remove("exclude_decisions");
+    for key in ["exclude_decisions", "include_status_history"] {
+        if args.get(key) == Some(&Value::Bool(false)) {
+            args.remove(key);
+        }
     }
     if let Some(tags) = crate::vocabulary::tag_argument(args, "tag")? {
         args.insert("tag".into(), tags.into());

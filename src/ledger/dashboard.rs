@@ -345,6 +345,7 @@ struct WorkFilter<'a> {
     kind: &'a str,
     view: &'a str,
     exclude_decisions: bool,
+    include_status_history: bool,
     status: &'a str,
     flow_state: &'a str,
 }
@@ -424,6 +425,7 @@ fn matches(
     let progress = super::work::child_progress("p.id");
     let severity = super::work::severity("data");
     let summary = super::work::summary_columns("n");
+    let history = work::status::history_columns(filter.include_status_history);
     let flow_join = work::CURRENT_FLOW_JOIN;
     let mut stmt=db.prepare_cached(&format!("WITH RECURSIVE {cte} {text_ctes} page AS MATERIALIZED (
        SELECT id,kind,substr(json_extract(data,'$.title'),1,512) title,archived,revision,{parent},label,
@@ -435,7 +437,7 @@ fn matches(
        AND (NOT ?10 OR (kind<>'decision' AND ({active}) AND status='in-progress' AND {no_waiting_flow}))
        ORDER BY sort_key LIMIT ?4)
        SELECT p.id,p.kind,p.title,p.archived,p.revision,p.parent,p.label,p.has_children,p.description,p.status,p.needs_input,p.sort_key,
-       task_ids.public_id,parent_id.public_id,p.next,p.severity,{progress},{context},{summary} FROM page p JOIN task_ids ON task_ids.owner=p.id
+       task_ids.public_id,parent_id.public_id,p.next,p.severity,{progress},{context},{summary}{history} FROM page p JOIN task_ids ON task_ids.owner=p.id
        JOIN work_nodes n ON n.id=p.id {flow_join}
        LEFT JOIN task_ids parent_id ON parent_id.owner=p.parent
        ORDER BY p.sort_key"))?;
@@ -463,7 +465,11 @@ fn matches(
     ])?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
-        found.push(read_match(project, r)?);
+        let mut entry = read_match(project, r)?;
+        if filter.include_status_history {
+            entry.item["status_history"] = work::status::read_history(r)?;
+        }
+        found.push(entry);
     }
     Ok(found)
 }
@@ -584,6 +590,7 @@ impl Ledger {
                 .map(serde_json::from_value)
                 .transpose()?,
             exclude_decisions: args.get("exclude_decisions") == Some(&Value::Bool(true)),
+            include_status_history: args.get("include_status_history") == Some(&Value::Bool(true)),
             status: args.get("status").and_then(Value::as_str).unwrap_or(""),
             flow_state: args.get("flow_state").and_then(Value::as_str).unwrap_or(""),
         };

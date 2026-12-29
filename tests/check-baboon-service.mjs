@@ -474,6 +474,14 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const [stuck] = (await run("task_list", { project, attention: "blocked" })).items;
     assert.equal(stuck.reason, "Needs keys");
     assert.deepEqual([stuck.root.id, stuck.ancestors.map(row => row.id)], [task, [task]]);
+    assert.equal(stuck.status_history, peer ? null : undefined);
+    const withHistory = { project, attention: "blocked", include_status_history: true };
+    const [dated] = (await run("task_list", withHistory)).items;
+    assert.equal(dated.id, otherTask.id);
+    assert.equal(dated.status_history.current, true);
+    assert.equal(dated.status_history.truncated, false);
+    assert.deepEqual(dated.status_history.changes.map(change => change.status), [otherTask.status, "blocked"]);
+    assert.deepEqual(dated.status_history, (await mcp.call("task_list", withHistory)).items[0].status_history);
     const counts = (await run("task_show", scope)).counts;
     assert.equal(Number(counts.child_total), 1);
     assert.equal(Number(counts.child_done), 0);

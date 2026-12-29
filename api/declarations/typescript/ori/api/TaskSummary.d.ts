@@ -2,6 +2,7 @@ import { type BaboonGeneratedLatest } from '../../BaboonSharedRuntime';
 import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, Lazy } from '../../BaboonSharedRuntime';
 import { Continuation } from './Continuation';
 import { TaskRef } from './TaskRef';
+import { TaskStatusHistory } from './TaskStatusHistory';
 export declare class TaskSummary implements BaboonGeneratedLatest {
     private readonly _lens;
     private readonly _verdict;
@@ -38,7 +39,8 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     private readonly _continuations;
     private readonly _flowState;
     private readonly _waitKey;
-    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, reason: string | undefined, recordedAt: string | undefined, root: TaskRef | undefined, ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined);
+    private readonly _statusHistory;
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, hasChildren: boolean, childDone: bigint, childTotal: bigint, desc: string | undefined, needsInput: boolean, next: string | undefined, reason: string | undefined, recordedAt: string | undefined, root: TaskRef | undefined, ancestors: Array<TaskRef> | undefined, ancestorsOmitted: bigint | undefined, findingKind: string | undefined, blocking: boolean | undefined, affected: string | undefined, severity: string | undefined, assignee: string | undefined, blocks: Array<string> | undefined, blocksCount: bigint | undefined, disposition: string | undefined, context: boolean, continuations: Array<Continuation> | undefined, flowState: string | undefined, waitKey: string | undefined, statusHistory: TaskStatusHistory | undefined);
     get lens(): string | undefined;
     get verdict(): string | undefined;
     get revisionReviewed(): string | undefined;
@@ -74,6 +76,7 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
     get continuations(): Array<Continuation> | undefined;
     get flowState(): string | undefined;
     get waitKey(): string | undefined;
+    get statusHistory(): TaskStatusHistory | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         lens?: string | undefined;
@@ -111,6 +114,7 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         continuations?: Array<Continuation> | undefined;
         flowState?: string | undefined;
         waitKey?: string | undefined;
+        statusHistory?: TaskStatusHistory | undefined;
     }): TaskSummary;
     static fromPlain(obj: {
         lens: string | undefined;
@@ -148,6 +152,7 @@ export declare class TaskSummary implements BaboonGeneratedLatest {
         continuations: Array<Continuation> | undefined;
         flowState: string | undefined;
         waitKey: string | undefined;
+        statusHistory: TaskStatusHistory | undefined;
     }): TaskSummary;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

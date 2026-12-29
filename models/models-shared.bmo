@@ -207,6 +207,18 @@ data TaskSummary {
   continuations: opt[lst[Continuation]]
   flowState: opt[str]
   waitKey: opt[str]
+  statusHistory: opt[TaskStatusHistory]
+}
+
+data TaskStatusHistory {
+  changes: lst[TaskStatusChange]
+  current: bit
+  truncated: bit
+}
+
+data TaskStatusChange {
+  status: str
+  recordedAt: opt[str]
 }
 
 data OptionPreview {

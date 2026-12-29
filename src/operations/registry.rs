@@ -52,7 +52,7 @@ operations! {
         TYPE.optional(), STATUS.optional(), LIST_TEXT.optional(), LIST_WORDS.optional(), LIST_TITLE.optional(), LIST_DESC.optional(),
         VIEW.optional(), TAG_FILTER.filter(), ATTENTION.optional(), FLOW_STATE.optional(), CHILDREN.optional(),
         ACTIVE.optional(), UNASSIGNED.optional(), BLOCKING.optional(), TREE_CONTEXT.optional(), EXCLUDE_DECISIONS.optional(),
-        TASK_LIMIT.optional(), CURSOR.optional()
+        INCLUDE_STATUS_HISTORY.optional(), TASK_LIMIT.optional(), CURSOR.optional()
     ]),
     (task projects, TaskProjects, Read, Projects, "Find projects containing an exact task ID.", [
         PROJECT.optional(), ALL.optional(), TASK.form(Form::Positional)

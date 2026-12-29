@@ -3826,6 +3826,10 @@ fn merged_pages_stop_at_the_byte_limit() -> Result<()> {
         ("task_list", json!({"all":true,"root":true,"type":"task"})),
         (
             "task_list",
+            json!({"all":true,"root":true,"type":"task","include_status_history":true}),
+        ),
+        (
+            "task_list",
             json!({"all":true,"root":true,"type":"task","exclude_decisions":true}),
         ),
     ] {
@@ -3838,6 +3842,14 @@ fn merged_pages_stop_at_the_byte_limit() -> Result<()> {
             assert!(pages < MAX_WALK_PAGES, "{tool}");
             let page = exec(&store, tool, args.clone())?;
             let rows = page["items"].as_array().unwrap();
+            if args["include_status_history"] == true {
+                for row in rows {
+                    let history = &row["status_history"];
+                    assert_eq!(history["changes"][0]["status"], row["status"]);
+                    assert_eq!(history["current"], true);
+                    assert_eq!(history["truncated"], false);
+                }
+            }
             let bytes: usize = rows.iter().map(|row| row.to_string().len()).sum();
             assert!(bytes <= native::PAGE_BYTES, "{tool}: {bytes}");
             seen.extend(rows.iter().map(|row| workspace_id(tool, row)));

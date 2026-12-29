@@ -357,6 +357,7 @@ impl Ledger {
                             | "tag"
                             | "type"
                             | "exclude_decisions"
+                            | "include_status_history"
                     )
                 })
             {

@@ -71,13 +71,14 @@ def schema(binary, tools):
     child_progress = 195  # Task summaries in task_list, project_status and priority_items.
     task_read_fields = 111  # Project, task ID and byte positions.
     cleanup = 8_264  # Four batch operations and artifact_list.retired.
+    status_history = 509  # task_list input and optional bounded history on each summary.
     assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
                             + flow_outputs + artifact_outputs + navigation_and_detail
                             + portal_read_fields + recap_tool + branch_counts
                             + search_hit_flow_fields + search_hit_disposition + task_tags + ergonomics
                             + status_and_file_contract + paged_lists + attention_and_words + daemon_read_fields
                             + flow_list_unavailable + answer_truncated
-                            + task_receipts + child_progress + task_read_fields + cleanup), len(encoded)
+                            + task_receipts + child_progress + task_read_fields + cleanup + status_history), len(encoded)
     assert tools["artifact_list"]["inputSchema"]["properties"]["retired"]["type"] == "boolean"
     for name in ("task_update_bulk", "task_delete", "artifact_update", "artifact_delete"):
         tool = tools[name]
@@ -134,6 +135,7 @@ def schema(binary, tools):
     for name in ("task_list", "project_status"):
         for collection in (["items", "priority_items"] if name == "project_status" else ["items"]):
             row = tools[name]["outputSchema"]["properties"][collection]["items"]["properties"]
+            assert ("status_history" in row) == (name == "task_list"), (name, collection)
             for field in ("child_done", "child_total"):
                 assert row[field]["type"] == "integer", row
     for name in ("task_add", "task_update", "task_note", "task_answer", "task_move", "task_archive", "task_reopen"):
@@ -154,6 +156,21 @@ def schema(binary, tools):
     assert tools["timeline"]["inputSchema"]["properties"]["descendants"]["type"] == "boolean"
     task_list = tools["task_list"]["inputSchema"]
     assert task_list["properties"]["exclude_decisions"]["type"] == "boolean"
+    assert [name for name, tool in tools.items() if "include_status_history" in tool["inputSchema"]["properties"]] == ["task_list"]
+    assert task_list["properties"]["include_status_history"]["type"] == "boolean"
+    assert "include_status_history" not in task_list.get("required", [])
+    summary = tools["task_list"]["outputSchema"]["properties"]["items"]["items"]
+    assert "status_history" not in summary["required"]
+    history = summary["properties"]["status_history"]
+    assert history["type"] == "object" and set(history["required"]) == {"changes", "current", "truncated"}
+    for field in ("current", "truncated"):
+        assert history["properties"][field]["type"] == "boolean"
+    changes = history["properties"]["changes"]
+    assert changes["type"] == "array" and changes["maxItems"] == 32
+    change = changes["items"]
+    assert change["type"] == "object" and set(change["required"]) == {"status", "recorded_at"}
+    assert change["properties"]["status"]["enum"] == ["planned", "in-progress", "blocked", "paused", "closed"]
+    assert set(change["properties"]["recorded_at"]["type"]) == {"string", "null"}
     for name in ("task_list", "search_query"):
         assert tools[name]["inputSchema"]["properties"]["tag"]["minItems"] == 1
     assert set(tools["task_tags"]["outputSchema"]["required"]) == {"items", "unavailable"}
@@ -404,6 +421,8 @@ def verify(binary,root):
             assert "unavailable" not in reply, reply
         invalid("task_list", "invalid_argument", project=p, blocking="yes")
         invalid("task_list", "invalid_argument", project=p, exclude_decisions="true")
+        invalid("task_list", "invalid_argument", project=p, include_status_history="true")
+        assert note("task_list", include_status_history=True)["items"][0]["status_history"]["current"]
         invalid("task_archive", "invalid_argument", project=p, task=rid, author=owner, disposition="cancelled")
         for field in ("archived","history","blocking"):
             for value in ("yes","no"):

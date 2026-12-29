@@ -1,5 +1,6 @@
 use crate::ori::api::continuation::Continuation;
 use crate::ori::api::task_ref::TaskRef;
+use crate::ori::api::task_status_history::TaskStatusHistory;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TaskSummary {
@@ -38,6 +39,7 @@ pub struct TaskSummary {
     pub continuations: Option<Vec<Continuation>>,
     pub flow_state: Option<String>,
     pub wait_key: Option<String>,
+    pub status_history: Option<TaskStatusHistory>,
 }
 
 
@@ -202,6 +204,10 @@ impl TaskSummary {
             None => serde_json::Value::Null,
             Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
         });
+        obj.insert("statusHistory".to_string(), match &self.status_history {
+            None => serde_json::Value::Null,
+            Some(v) => (*v).encode_json(ctx)?,
+        });
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -334,13 +340,17 @@ impl TaskSummary {
                 None | Some(serde_json::Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("TaskSummary: {}", e)))?),
             },
+            status_history: match obj.get("statusHistory") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(TaskStatusHistory::decode_json(ctx, v)?),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for TaskSummary {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        28
+        29
     }
 }
 
@@ -837,6 +847,22 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskSummary {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.status_history {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
@@ -1019,6 +1045,13 @@ impl crate::baboon_runtime::BaboonBinEncode for TaskSummary {
                     v.encode_ueba(ctx, writer)?;
                 }
             }
+            match &value.status_history {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
         }
         Ok(())
     }
@@ -1143,6 +1176,10 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskSummary {
             let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
             if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
         };
+        let status_history = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(TaskStatusHistory::decode_ueba(ctx, reader)?) }
+        };
         Ok(TaskSummary {
             lens,
             verdict,
@@ -1179,6 +1216,7 @@ impl crate::baboon_runtime::BaboonBinDecode for TaskSummary {
             continuations,
             flow_state,
             wait_key,
+            status_history,
         })
     }
 }

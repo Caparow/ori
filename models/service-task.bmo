@@ -73,6 +73,7 @@ root service TaskService {
       unassigned: opt[bit]
       view: opt[str]
       words: opt[str]
+      includeStatusHistory: opt[bit]
     }
     data out {
       project: opt[str]

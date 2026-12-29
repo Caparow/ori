@@ -408,8 +408,16 @@ impl Output {
                 "properties":{"label":{"type":"string","maxLength":crate::limits::PREVIEW_CHARS},"truncated":{"type":"boolean"}}}}}});
         }
         if matches!(name, "task_list" | "project_status") {
-            let summary = json!({"type":"object","required":["tags","context"],"properties":{
+            let mut summary = json!({"type":"object","required":["tags","context"],"properties":{
                 "tags":tags,"context":{"type":"boolean"},"child_done":{"type":"integer"},"child_total":{"type":"integer"}}});
+            if name == "task_list" {
+                summary["properties"]["status_history"] = json!({"type":"object",
+                    "required":["changes","current","truncated"],"properties":{
+                    "changes":{"type":"array","maxItems":crate::limits::LISTED_STATUS_CHANGES,
+                        "items":{"type":"object","required":["status","recorded_at"],"properties":{
+                            "status":{"enum":crate::vocabulary::STATUS_VALUES},"recorded_at":{"type":["string","null"]}}}},
+                    "current":{"type":"boolean"},"truncated":{"type":"boolean"}}});
+            }
             props.get_mut("items").unwrap()["items"] = summary.clone();
             if name == "project_status" {
                 props.get_mut("priority_items").unwrap()["items"] = summary;

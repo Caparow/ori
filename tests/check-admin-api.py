@@ -724,12 +724,13 @@ def check(binary, root):
             return projects.projectStatus_json(ProjectStatus(
                 all=True if project is None else None, project=project, cursor=None, limit=None, priorities=None))
 
-        def search(*, project=None, attention=None, flowState=None, text=None, limit=None, cursor=None):
+        def search(*, project=None, attention=None, flowState=None, text=None, limit=None, cursor=None,
+                   includeStatusHistory=None):
             return tasks.taskList_json(TaskList(
                 all=True if project is None else None, project=project, projectOrder=None, attention=attention, flowState=flowState,
                 text=text, limit=limit, cursor=cursor, active=None, blocking=None, children=None, desc=None,
                 excludeDecisions=None, parent=None, root=None, status=None, tag=None, task=None, title=None,
-                treeContext=None, type=None, unassigned=None, view=None, words=None))
+                treeContext=None, type=None, unassigned=None, view=None, words=None, includeStatusHistory=includeStatusHistory))
 
         assert status().counts.projects == 0
         a, b = [root / name for name in ("alpha", "beta")]
@@ -772,12 +773,21 @@ def check(binary, root):
         query = dict(project=str(a), text="ängström", limit=1)
         needle = search(**query)
         assert len(needle.items) == 1 and needle.nextCursor
+        assert needle.items[0].statusHistory is None
+        dated = search(**query, includeStatusHistory=True)
+        assert dated.nextCursor and dated.items[0].id == needle.items[0].id
+        history = dated.items[0].statusHistory
+        assert history.current and not history.truncated
+        assert [change.status for change in history.changes] == ["in-progress"]
+        assert history.changes[0].recordedAt == tasks.taskShow_json(TaskShow(**first)).task.createdAt
         second = search(**query, cursor=needle.nextCursor)
         assert len(second.items) == 1
         assert second.nextCursor is None
         assert [v.id for v in (*needle.items, *second.items)] == [ids["FIRST-01"], ids["SECOND-01"]]
         rpc("TaskService/taskLog", dict(first, author=owner, text="changed"))
         stale = rpc("TaskService/taskList", dict(query, cursor=needle.nextCursor), status=409)
+        assert stale["code"] == "cursor_stale", stale
+        stale = rpc("TaskService/taskList", dict(query, includeStatusHistory=True, cursor=dated.nextCursor), status=409)
         assert stale["code"] == "cursor_stale", stale
         req = dict(third, author=owner, title="unauthorized")
         for origin in ("null", "https://other.example"):

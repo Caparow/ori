@@ -94,6 +94,7 @@ fields! {
     CHILDREN => ("children", Bool, "Direct children of task or top level. parent implies direct. task alone includes descendants."),
     EXCLUDE_DECISIONS => ("exclude_decisions", Bool, "Exclude decisions and promote their non-decision descendants."),
     TREE_CONTEXT => ("tree_context", Bool, "Include ancestors of rows matching type, status, tag, text, words or flow_state, marked context."),
+    INCLUDE_STATUS_HISTORY => ("include_status_history", Bool, "Include up to 32 recent status changes per task, oldest first."),
     ACTIVE => ("active", Bool, "Require active work."),
     ARCHIVED => ("archived", Bool, "Archived work."),
     UNASSIGNED => ("unassigned", Bool, "Findings without a parent, regardless of assignee."),
