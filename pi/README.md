@@ -1,6 +1,6 @@
 # Ori in Pi
 
-Use `/ori` in the interactive terminal to inspect projects and write as the owner. The [ori extension](ori/index.ts) uses [ori-api](ori-api/README.md) for loopback Baboon RPC. MCP is optional for the interface. Only the extension registers a Pi command.
+Use `/ori` in the interactive terminal to inspect projects and write as the owner. The [ori extension](ori/index.ts) uses [ori-api](ori-api/README.md) for loopback Baboon RPC. MCP is optional for the interface.
 
 Ori opens inline. Stock Pi shows 🧙 and `/ori` in the status line. On hosts with ordered editor borders, click 🧙 on the lower left border to open or close Ori. The number counts open decisions, blocked tasks and waiting flows in the deepest registered project containing your working directory, or across all projects if none matches. Switching tabs leaves that scope unchanged. The count covers readable projects. `(!)` marks incomplete totals, even at zero. The number disappears at zero, while offline or when space runs out. The badge and workbench share one change stream while the interactive session runs.
 
@@ -46,6 +46,82 @@ in {
 Run `ori serve` or use `${packages.ori}/bin/ori` in your service definition with the `serve` argument. The flake keeps a separate nixpkgs pin for Intel macOS. For another plugin, link `${packages.ori-api}` as `node_modules/ori-api` during build and at runtime. Only `ori-pi` registers `/ori`.
 
 For a direct import use `import ./pi/package.nix { inherit pkgs; }`.
+
+## Ponygirls
+
+Start interactive Pi in a registered Ori project with the matching daemon running. The adapters use the working directory, independent of the selected `/ori` tab. None falls back to All Projects.
+
+* **`ori-pony-cuckoo`** adds a read-only `ori` row before the checkpoints in `/cuckoo`. Press Enter to see open decisions at any depth followed by current top-level tasks. When the table is empty, look in the introduction. A `stale` label marks cached results. Checkpoint history and comments stay separate.
+* **`ori-pony-inbox`** publishes open Ori decisions as questions in `/inbox`, with the decision ID first. Choose with `1`–`9`, optionally edit with `e`, or write an answer with `a`. Press Ctrl+S to save. Ori records the text as an owner answer, even a literal digit. A verified owner answer in Ori also resolves a matching pending question. Use `/ori` for decisions exceeding Inbox limits.
+* **`ori-pony-campaign`** adds [`/ori-campaign`](#campaign) to link a coordinator session to one task and record evidence from available native extensions.
+
+When the Inbox tool is active, the adapter tells the agent to ask once. For decisions on an Ori task, use `mcp__ori__task_add` with `type=decision` and the task as parent when available. Use `inbox ask` for other user decisions and `inbox request` for actions only the user can perform.
+
+Inbox sync starts automatically. The first sync imports pending and blocked questions as top-level decisions. It skips previously resolved questions, then tracks new questions even if answered between syncs. Model answers (`A`), operator actions (`OA`) and follow-ups stay in Inbox. Ori offers numbered choices only when Inbox recommends the first option alone. Otherwise the description lists the options and recommendations for a written reply.
+
+Dismissing a question in Inbox leaves the Ori decision open. Sync does not republish the unchanged question. Reopening a question in Inbox leaves any answer already recorded in Ori intact. To request a fresh answer, reopen the decision in Ori. If answers conflict or a question changes, compare both records before answering again.
+
+Inbox shares one project across Git worktrees. Sync requires a single Ori registration for the repository, at the worktree root. After changing the Git repository or worktree layout, run `/reload` in each affected Pi session. Sync caches repository identities for other Ori roots while registrations stay unchanged. Outside Git, start Pi at the project root.
+
+Sync uses Inbox’s SQLite store or its configured PostgreSQL database (`PI_INBOX_POSTGRES_CONFIG`). Keep `ori-pony-inbox/links.sqlite` in Pi’s agent directory across restarts. It holds link metadata without question or answer text. To stop sync, remove the adapter and restart Pi. `/inbox off` controls Inbox’s own automation.
+
+### Campaign
+
+Use `ori task list` or the `/ori` workbench to find an active top-level task in the working project. In the interactive coordinator, replace the example ID with that task’s public ID. Decisions and subtasks cannot serve as the campaign task.
+
+| Command | Effect |
+| --- | --- |
+| `/ori-campaign ORI-T-1` | Link this session to the task and associate the current Pi goal, if present. |
+| `/ori-campaign` | Check the full project path, task, flow, goal and retryable or held writes by project and task. While linked, check which sources are available and whether `verify_review` has a receipt. |
+| `/ori-campaign off` | Stop collection and submission. Hold pending writes for their original task. Already submitted writes may have committed. |
+| `/ori-campaign retry` | Retry pending writes for the selected task, including unconfirmed submissions. |
+
+Before selection, guidance in a registered project helps the coordinator search for and reuse a task. After selection, prompts include the task, available flow checkpoint, next step or wait condition and open passes. Configure [Ori MCP](#answer-notifications) on the same daemon for full recap, history, decisions and logs. Use direct tools or discover deferred tools with `tool_search`. Give workers explicit briefs under the same parent task. Workers receive no campaign hooks.
+
+Pi can defer saving a new session until conversation starts. An unsaved link cannot survive restart. When resuming or navigating the session tree, check status before dispatch. A fork needs its own explicit link. To continue in a different session, select the same task and check its latest goal evidence and current flow checkpoint. The link grants no budget or permission to dispatch work.
+
+The adapter appends guarded task logs through `ori-api`. It never claims or creates tasks, advances flows, changes verdicts or dispatches work. Each native source is optional.
+
+* **Runs and gates.** `ponygirls-subagents:runs-v1` supplies committed assignments, follow-ups, checks, reviews, repairs and outcomes. A review vote does not establish the terminal outcome. Individual approval reruns lack separate receipts. Collection starts at selection. Late evidence for a proven run stays with its original task after a switch. Turning collection off interrupts coverage. Re-enabling skips the disabled interval.
+* **Goals.** `ponygirls-codex-goals:state-v1` supplies committed goal changes. Logs include the objective text and status with the existing flow and checkpoint when available. After interruption the latest snapshot may omit intermediate edits. Switching tasks with a linked live goal leaves the original link intact. To move the goal deliberately, use `/ori-campaign off` before selecting the other task.
+* **Verification.** `ponygirls-verify-review` supplies historical `verify_review` receipts for a specific revision, including matching follow-ups in the same agent run. Set `plan.worktree` to the registered project root. It defaults to Pi’s working directory and relative paths resolve there. The adapter trusts installed extensions and uses structured results. It runs no extra commands. Edits, shell activity, concurrent writers, newer revisions or lost observation can make the receipt stale. Verify again before relying on the current checkout.
+
+Goal objectives and bounded reviewer findings can contain sensitive text. They enter the project log. Raw check output and transcripts stay out of the log. Keep `ori-pony-campaign/delivery.sqlite` private in Pi’s agent directory. It stores pending evidence, request arguments, associations and cursors.
+
+After a lost reply or restart, use the original profile, Pi session, daemon and project. Select the original task and run `/ori-campaign retry`. The adapter reuses the original request key and arguments for unconfirmed writes. A deferred write holds later evidence for that task until retry. The coordinator can still see a locally recorded stale revision in its prompt while the warning awaits delivery.
+
+A confirmed change in project or task identity stops collection. Inspect the current task with `ori task list` or `/ori` and select it explicitly. Evidence for the old task stays held even if a new task reuses the ID.
+
+### Installation
+
+Use Node 24 and a matching Pi and [Ponygirls](https://github.com/Caparow/ponygirls) build. The standalone campaign adapter targets stock Pi 1.10.0. For all campaign sources, use patched Pi 1.11.0 with the three native extensions and interfaces listed above. Inbox must provide `ponygirls-inbox:questions:v1` and Cuckoo must request `ponygirls-cuckoo:project:v1` for their respective adapters.
+
+If Ponygirls supplies the extension list, add this Home Manager module alongside the [Nix setup](#nix). All switches default to false. Enable only the adapters you want. Inbox and Cuckoo each require exactly one matching native extension in the list. Campaign can run alone.
+
+```nix
+{ inputs, lib, pkgs, ... }:
+{
+  options.programs.pi.settings = lib.mkOption {
+    apply = settings: settings // {
+      extensions = inputs.ori.lib.ponyExtensions {
+        system = pkgs.stdenv.hostPlatform.system;
+        inherit (settings) extensions;
+        inbox = true;
+        cuckoo = true;
+        campaign = true;
+      };
+    };
+  };
+}
+```
+
+The helper appends the selected adapters once and preserves the native extensions and their order. It rejects a selected adapter entry already in the list. To build campaign separately, run `nix build .#ori-pony-campaign` and load `result/dist/index.js`.
+
+For a [local build](#start), use absolute paths in Pi’s user settings or pass each with `-e`.
+
+* Load `ponygirls-inbox/index.ts` and `pi/ori-pony-inbox/dist/index.js`.
+* Load `ponygirls-cuckoo/index.ts` and `pi/ori-pony-cuckoo/dist/index.js`.
+* Load `pi/ori-pony-campaign/dist/index.js` with any of `ponygirls-subagents/index.ts`, `ponygirls-codex-goals/index.ts` and `ponygirls-verify-review/index.ts`. To try the adapter alone, run `pi -e "$PWD/pi/ori-pony-campaign/dist/index.js"` from the Ori checkout.
 
 ## Navigate
 
@@ -181,6 +257,23 @@ Set `ORI_BIN` to an absolute path to the matching executable. Tests use private 
 export ORI_BIN="$PWD/result/bin/ori"
 npm --prefix pi test
 node --test pi/ori/tests/ui-terminal.mjs
+```
+
+For the optional Ponygirls checks, keep `ORI_BIN` set and supply the packaged extension tree with both interfaces and the matching Pi SDK containing `dist/index.js`. Run from the repository root after building the Pi workspace, with Git on PATH.
+
+```sh
+PONYGIRLS_EXTENSIONS=/absolute/path/to/pi-extensions \
+PONY_PI_ROOT=/absolute/path/to/pi-monorepo \
+node --test pi/tests/ponygirls.mjs
+```
+
+For the campaign integration check, keep `ORI_BIN` set and supply the packaged patched Pi 1.11.0 SDK, native extensions and built adapter as absolute paths.
+
+```sh
+PI_SDK_ROOT=/absolute/path/to/pi-monorepo \
+PI_PONY_EXTENSIONS=/absolute/path/to/pi-extensions \
+ORI_PONY_CAMPAIGN="$PWD/pi/ori-pony-campaign/dist/index.js" \
+node --test pi/tests/campaign.mjs
 ```
 
 The terminal check uses `tmux` and stock Pi. Set `TUI_TMUX` to select a different tmux executable. It runs fullscreen without MCP and regular mode with Ori MCP. Set `ORI_TEST_CAPTURES` to a directory for text and ANSI snapshots. Set `ORI_PI_EXTENSION` to the absolute packaged entry point to exercise a Nix build.

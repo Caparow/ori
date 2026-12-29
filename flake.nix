@@ -33,11 +33,15 @@
         meta.mainProgram = "ori";
       };
     in {
+      lib.ponyExtensions = import ./pi/pony-extensions.nix { inherit packagesFor; inherit (self) packages; };
       packages = forSystems (system: let pkgs = packagesFor system; in rec {
         ori = package pkgs;
         default = ori;
         ori-api = import ./pi/ori-api/package.nix { inherit pkgs; };
         ori-pi = import ./pi/package.nix { inherit pkgs; };
+        ori-pony-inbox = import ./pi/package.nix { inherit pkgs; extension = ./pi/ori-pony-inbox; };
+        ori-pony-cuckoo = import ./pi/package.nix { inherit pkgs; extension = ./pi/ori-pony-cuckoo; };
+        ori-pony-campaign = import ./pi/package.nix { inherit pkgs; extension = ./pi/ori-pony-campaign; };
       });
       devShells = forSystems (system: let pkgs = packagesFor system; in {
         default = pkgs.mkShell {

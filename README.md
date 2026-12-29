@@ -231,6 +231,10 @@ Press `Enter` to expand a decision, then choose an answer by number or write one
 
 The flake exports `ori` (also `default`), `ori-pi` and `ori-api` on Linux and macOS for x86_64 and aarch64. [Use one flake input](pi/README.md#nix) for the daemon and extension.
 
+Enable [Ponygirls adapters](pi/README.md#ponygirls) independently. `ori-pony-cuckoo` shows top-level tasks and open decisions in `/cuckoo`. `ori-pony-inbox` syncs questions and owner answers between `/inbox` and Ori.
+
+With [`ori-pony-campaign`](pi/README.md#campaign), use `/ori-campaign ORI-T-1` to link the coordinator session to an existing task. Pi can then resume from its flow checkpoint and record subagent runs, gate outcomes, goal changes and `verify_review` evidence in the task log. This leaves task verdicts and flow transitions under your control.
+
 For your own Node.js plugin, use [ori-api](pi/ori-api/README.md). It packages the generated Baboon clients, loopback transport and change subscriptions independently of Pi. Use the lower-level [`@ori/api`](api/README.md#consumers) package to supply your own transport.
 
 ## Baboon services
