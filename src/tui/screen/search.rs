@@ -532,8 +532,7 @@ pub(super) fn render(
                     search.ranked(),
                 ));
                 let row = Rect::new(row.x, list.y + y, row.width, 1);
-                frame.render_widget(Paragraph::new(Line::from(spans)), row);
-                output.targets.push((row, Hit::SearchResult(index)));
+                draw_result(frame, output, row, spans, index, current, p);
                 y += 1;
             }
             y = y.saturating_add(gap as u16);

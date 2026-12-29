@@ -487,10 +487,65 @@ def check_layout(view, grid, width, theme):
         assert any("No data loaded yet." in line for line in lines),lines
 
 
-def check_timeline_fill(view, grid, is_fill, where):
-    if view.startswith("timeline") or view == "search":
-        fill_rows = [y for y, row in enumerate(grid) if y >= TOP_ROWS and any(is_fill(style) for _, style in row)]
-        assert len(fill_rows) <= 1, f"{where}: selection fill on rows {fill_rows}"
+TASK_TIMELINES = {"task-timeline", "task-timeline-note", "task-timeline-note-details"}
+WORK_RECORDS = {"task-link", "task-note"}
+TIMELINES = TASK_TIMELINES | {"timeline", "timeline-details", "timeline-flow", "timeline-filter-logs-applied"}
+
+
+def check_record_fill(view, grid, is_fill, where):
+    """T8. Locate the record by its content, independently of the selection marks."""
+    if view in ("timeline-filter", "timeline-filter-logs"):
+        assert not any(is_fill(style) for row in grid[TOP_ROWS:] for _, style in row), where
+        return
+    if view not in TIMELINES | WORK_RECORDS | {"search", "tags-search", "decision-history-details", "file-revision"}:
+        return
+    lines = ["".join(ch for ch, _ in row) for row in grid]
+    width = len(lines[0])
+    left, right = 2, width - 2
+    if view in TIMELINES:
+        if view not in TASK_TIMELINES:
+            left, right = 0, len(lines[TOP_ROWS].split("│", 1)[0])
+        first = next(y for y, line in enumerate(lines) if re.match(r"(?:\d\d:\d\d|—) ", line[left + 1:]))
+    elif view == "decision-history-details":
+        first = next(y for y, line in enumerate(lines) if "Technical details" in line) - 1
+    elif view in ("search", "tags-search"):
+        border = next(line for line in lines if "┌ Search" in line)
+        left, right = border.index("┌ Search") + 4, border.index("┐", border.index("┌ Search")) - 2
+        first = next(y for y, line in enumerate(lines) if "── Tasks & decisions (" in line) + 1
+        assert re.match(r"[A-Z]+-[A-Z]+-\d+ ", lines[first][left + 1:]), (where, lines[first])
+    elif view == "file-revision":
+        left = 1
+        first = next(y for y, line in enumerate(lines) if re.match(r"  r\d+ · sha256:", line[left + 1:]))
+    else:
+        left = 1
+        heading = "Links  1" if view == "task-link" else "Notes  1"
+        first = next(y for y, line in enumerate(lines) if line[2:].startswith(heading)) + 1
+        if "│" in lines[first]:
+            right = lines[first].index("│") - 2
+
+    end = first + 1
+    if view == "file-revision":
+        while lines[end][left + 1:right].strip() and not re.match(r"  r\d+ · ", lines[end][left + 1:right]):
+            end += 1
+    else:
+        # An empty paragraph belongs to the entry only if another indented line follows.
+        while end < len(lines) - 1:
+            text = lines[end][left + 1:right]
+            if not text.strip():
+                text = lines[end + 1][left + 1:right]
+            if not text.startswith("  ") or not text.strip():
+                break
+            end += 1
+    if view.endswith("details"):
+        assert any("Recorded " in line[left:right] for line in lines[first + 1:end]), (where, lines)
+    if view in WORK_RECORDS | {"tags-search", "task-timeline-note"}:
+        assert end > first + 1, (where, lines)
+    for y, row in enumerate(grid[TOP_ROWS:], TOP_ROWS):
+        selected = first <= y < end
+        bars = [x for x, (glyph, _) in enumerate(row) if glyph == SELECTION_BAR]
+        fill = [x for x, (_, style) in enumerate(row) if is_fill(style)]
+        assert bars == ([left] if selected else []), (where, y, bars, first, end, lines[y])
+        assert fill == (list(range(left + 1, right)) if selected else []), (where, y, fill, left, right)
 
 
 def scrimmed(theme):
@@ -502,6 +557,7 @@ def scrimmed(theme):
 def check_contrast(theme, view, grid, where, observed):
     """Every cell of an RGB capture maps to a palette role, meets its ratio, and the scrimmed backdrop carries scrimmed colours; returns the selection bars."""
     palette = PALETTES[theme]
+    check_record_fill(view, grid, lambda style: style["bg"] == palette["selection"], where)
     dimmed = scrimmed(theme)
     scrim_fgs = {dimmed(palette[name]) for name in FOREGROUND_ROLES}
     scrim_bgs = {dimmed(palette[name]) for name in BACKGROUND_ROLES}
@@ -572,7 +628,6 @@ def check_rgb(theme, view, size, capture, observed):
         assert code in capture, (where, code)
     if view == "decisions":
         check_decision_segments(grid, where, palette["accent"])
-    check_timeline_fill(view, grid, lambda style: style["bg"] == palette["selection"], where)
     bars = check_contrast(theme, view, grid, where, observed)
     check_selection(view, bars, grid, where)
     if view == "tree-filter":
@@ -594,7 +649,7 @@ def check_selection(view, bars, grid, where):
     if view in T4_LISTS or two_lines:
         expected = 2 if two_lines else 1
         assert bars == sum(glyph == SELECTION_BAR for row in grid for glyph, _ in row) == expected, where
-    elif view.startswith("task"):
+    elif view.startswith("task") and view not in TASK_TIMELINES | WORK_RECORDS:
         assert bars <= 1, f"{where}: more than one selected row"
     if view in INPUT_VIEWS:
         assert not bars, f"{where}: focused field received the selection fill"
@@ -609,7 +664,7 @@ def check_terminal(view, size, capture, exact):
     grid = cells(capture)
     if view == "decisions":
         check_decision_segments(grid, where)
-    check_timeline_fill(view, grid, lambda style: style["reverse"], where)
+    check_record_fill(view, grid, lambda style: style["reverse"], where)
     bars = 0
     for y, row in enumerate(grid):
         for x, (glyph, style) in enumerate(row):

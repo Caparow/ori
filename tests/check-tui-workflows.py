@@ -41,20 +41,21 @@ def inspector(terminal, admin, project, first, peer):
     terminal.wait_row(peer, "Peer inspection")
     terminal.keys("C-s")
     terminal.wait("Link added.")
-    terminal.wait("Blocked by " + peer)
-    terminal.open_row("Blocked by " + peer)
+    terminal.wait(f"{peer} · Blocked by")
+    terminal.open_row("Peer inspection")
     terminal.wait("Review peer evidence")
     listed, = admin.call("task_links", project=project, task=first)["items"]
     assert listed["edge"] == {"source": peer, "target": first, "relation": "block"}
     assert listed["peer"]["id"] == peer
-    terminal.wait("Blocks " + first)
+    terminal.wait(f"{first} · Blocks")
     terminal.keys("Home")
-    terminal.wait_row("▌", "Blocks " + first)
+    terminal.wait_row("▌", f"{first} · Blocks")
+    terminal.wait_row("▌", "Verify transport")
     terminal.keys("u")
     terminal.wait("Remove this link?")
     terminal.keys("Enter")
     terminal.wait("Removed the link")
-    terminal.gone("Blocks " + first)
+    terminal.gone(f"{first} · Blocks")
     assert admin.call("task_links", project=project, task=peer)["items"] == []
     terminal.click("Log")
     terminal.wait("Transport transcript begins")
@@ -695,7 +696,7 @@ def tags(terminal, admin, cli, directory):
     wait_event(updated, selected=True)
     terminal.keys("i")
     screen = terminal.wait_row("Tags added", "#web", full_screen=True)
-    assert any(line.split()[:3] == ["Tags", "removed", "#auth"] for line in screen.splitlines()), screen
+    assert any(line.split()[:4] == ["▌", "Tags", "removed", "#auth"] for line in screen.splitlines()), screen
     terminal.keys("i")
 
     def title_styles(ansi, title):

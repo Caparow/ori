@@ -82,7 +82,7 @@ impl Row {
             parts,
             section: None,
             index: None,
-            selection_limit: Some(1),
+            selection_limit: None,
             wrap: true,
             indent: 0,
             chip: Vec::new(),
@@ -113,6 +113,74 @@ impl Row {
         let mut row = Self::parts(vec![part(format!("{label:<12} "), Role::Muted)]);
         row.hanging = Some(tags);
         row
+    }
+
+    fn work_entry(label: Part, metadata: String, body: &str, width: u16) -> Self {
+        let indent = 1 + widgets::record_indent(width);
+        let body_width = width.saturating_sub(indent).max(1);
+        let body = clean(body).replace('\t', " ");
+        let mut lines = String::new();
+        if !body.is_empty() {
+            let prefix = format!("\n{}", " ".repeat(usize::from(indent)));
+            for range in crate::tui::form::visual_lines(&body, body_width) {
+                lines.push_str(&prefix);
+                lines.push_str(&body[range]);
+            }
+        }
+        Self::parts(vec![
+            label,
+            part(metadata, Role::Muted),
+            part(lines, Role::Text),
+        ])
+    }
+
+    fn note(note: &Value, now: Timestamp, width: u16) -> Self {
+        let narrow = widgets::record_indent(width) == 1;
+        let age = crate::tui::time::relative_age(text(&note["recorded_at"]), now, narrow);
+        let author = &note["author"];
+        let room = width.saturating_sub(age.width() as u16 + 4);
+        let name = widgets::summary_line(&author_label(author), room);
+        let gap = if narrow {
+            widgets::SEPARATOR.to_owned()
+        } else {
+            " ".repeat(usize::from(width).saturating_sub(1 + name.width() + age.width()))
+        };
+        let mut body = text(note["note"].get("text").unwrap_or(&note["text"]));
+        let preview;
+        if note["truncated"] == true {
+            let prefix = body
+                .rsplit_once(char::is_whitespace)
+                .map(|(prefix, _)| prefix.trim_end())
+                .filter(|prefix| !prefix.is_empty())
+                .unwrap_or(body);
+            preview = format!("{}…", prefix.trim_end_matches('…'));
+            body = &preview;
+        }
+        Self::work_entry(
+            actor_part(format!(" {name}"), author),
+            format!("{gap}{age}"),
+            body,
+            width,
+        )
+    }
+
+    fn link(link: &Value, owner: &Value, width: u16) -> Self {
+        let peer = &link["peer"];
+        let id = peer["id"].as_str().expect("link peer");
+        let relation = crate::tui::form::link_relation(&link["edge"], owner);
+        let separator = if 1 + id.width() + widgets::SEPARATOR.width() + relation.width()
+            <= usize::from(width)
+        {
+            widgets::SEPARATOR
+        } else {
+            "\n "
+        };
+        Self::work_entry(
+            Part(format!(" {id}"), id_role(text(&peer["type"])).0, true),
+            format!("{separator}{relation}"),
+            peer["title"].as_str().expect("link peer title"),
+            width,
+        )
     }
 
     fn hanging_field(&self, value: &str, width: u16, p: &DrawContext<'_>) -> Paragraph<'static> {
@@ -608,7 +676,7 @@ impl History {
 fn work_columns(
     task: &Inspector,
     now: Timestamp,
-    width: u16,
+    (left_width, width): (u16, u16),
     app: &App,
     p: &Palette,
     animated: &mut bool,
@@ -679,7 +747,11 @@ fn work_columns(
                 heading.parts.extend(progress);
             }
         }
-        rows.extend(entries.into_iter().map(|entry| {
+        for (position, entry) in entries.into_iter().enumerate() {
+            if position > 0 && matches!(entry, InspectorAction::Note(_) | InspectorAction::Link(_))
+            {
+                rows.push(Row::plain(""));
+            }
             let mut row = match entry {
                 InspectorAction::History(event) => history.row(&event, &task.record, now, width),
                 InspectorAction::OpenPeer(child) => Row::subtask(&child, app, animated, p),
@@ -691,33 +763,14 @@ fn work_columns(
                     Role::Accent,
                 )]),
                 InspectorAction::More(list, _) => Row::more(index, loading == Some(list)),
-                InspectorAction::Note(note) => Row::plain(format!(
-                    "{} {}\n{}",
-                    author_label(&note["author"]),
-                    age(&note["recorded_at"], now),
-                    text(note["note"].get("text").unwrap_or(&note["text"]))
-                )),
-                InspectorAction::Link(edge) => {
-                    let text = format!(
-                        "{} {}",
-                        crate::tui::form::link_text(&edge, &task.record["id"]),
-                        edge["peer"]["title"].as_str().expect("link peer title")
-                    );
-                    let mut parts = parts_with_ids(text.trim_end(), Role::Text);
-                    for relation in parts
-                        .iter_mut()
-                        .take_while(|Part(_, role, _)| *role != Role::Ident)
-                    {
-                        relation.1 = Role::Muted;
-                    }
-                    Row::parts(parts)
-                }
+                InspectorAction::Note(note) => Row::note(&note, now, left_width),
+                InspectorAction::Link(edge) => Row::link(&edge, &task.record["id"], left_width),
                 _ => unreachable!("work section"),
             };
             row.index = Some(index);
             index += 1;
-            row
-        }));
+            rows.push(row);
+        }
     }
     if let Some(heading) = right.first_mut() {
         heading.parts.push(part("  ", Role::Muted));
@@ -1393,7 +1446,6 @@ fn log(
         }
         rows.push(Row {
             index: Some(index),
-            selection_limit: None,
             ..Row::parts(parts)
         });
     }
@@ -1519,29 +1571,31 @@ fn draw_scrolling(
     let selected = Some(task.index);
     let mut scroll = task.scroll;
     let mut anchor = task.anchor;
-    if task.tab == TaskTab::Log {
-        let height = usize::from(columns[0].area.height);
-        if let Some(row) = layouts[0]
-            .iter()
-            .find(|row| row.index == selected && row.height > height)
-        {
-            let first = row.start.min(u16::MAX as usize) as u16;
-            let last = (row.start + row.height - height).min(u16::MAX as usize) as u16;
-            if reveal {
-                scroll = scroll.clamp(first, last);
-            }
-            output.outcome.log_scroll = Some(first..=last);
-        }
+    if matches!(task.tab, TaskTab::Work | TaskTab::Log)
+        && let Some((row, height)) = columns.iter().zip(&layouts).find_map(|(column, rows)| {
+            let height = usize::from(column.area.height);
+            rows.iter()
+                .find(|row| row.index == selected && row.height > height)
+                .map(|row| (row, height))
+        })
+    {
+        let first = row.start.min(u16::MAX as usize) as u16;
+        let last = (row.start + row.height - height).min(u16::MAX as usize) as u16;
+        scroll = task.record_top(first, last, reveal, &mut anchor);
+        output.outcome.record_scroll = Some(first..=last);
     }
+    let tall = output.outcome.record_scroll.is_some();
+    let restore = anchor.restored().is_some();
     let max_scroll = scroll_columns(
         columns,
         &layouts,
         &mut scroll,
         &mut anchor,
-        selected.filter(|_| reveal && output.outcome.log_scroll.is_none()),
+        selected.filter(|_| reveal && (!tall || restore)),
         |row, restored_visible| match task.tab {
+            _ if tall => (!restored_visible).then_some(1),
             TaskTab::Log => (!restored_visible).then_some(row.height),
-            TaskTab::Work => Some(2),
+            TaskTab::Work => Some(row.height.max(2)),
             _ => Some(1),
         },
     );
@@ -1806,10 +1860,15 @@ pub(super) fn render(
         } else {
             area.width
         };
+        let left_width = if wide {
+            area.width.saturating_sub(width + 4)
+        } else {
+            width
+        };
         let (mut left, mut right) = work_columns(
             task,
             now,
-            width,
+            (left_width, width),
             app,
             p,
             &mut work_output.outcome.animated,
@@ -1823,7 +1882,7 @@ pub(super) fn render(
         let reveal = task.reveal || inline_remove;
         let mut last = footer_row(&mut area, required);
         let more = if wide {
-            let split = area.width.saturating_sub(width + 2);
+            let split = left_width + 2;
             let rule = Rect::new(area.x + split, area.y - 1, 1, area.height + 2);
             let mut side = widgets::columns(area, split + 2, width);
             if !right.is_empty() && side.height > 1 {
@@ -1834,7 +1893,7 @@ pub(super) fn render(
                 write(frame, take_rows(&mut side, 1), heading, p);
             }
             let left_column = Column {
-                area: Rect::new(area.x, area.y, split.saturating_sub(2), area.height),
+                area: Rect::new(area.x, area.y, left_width, area.height),
                 rows: &left,
             };
             if left_column
@@ -1884,6 +1943,7 @@ pub(super) fn render(
         };
         if status_panel {
             output.outcome.task_scroll = ignored_output.outcome.task_scroll;
+            output.outcome.record_scroll = ignored_output.outcome.record_scroll;
         }
         continuation_message(frame, last, loading, more, p);
         return;

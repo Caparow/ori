@@ -79,6 +79,12 @@ pub(super) struct SectionTarget {
     pub restarted: bool,
 }
 
+pub(super) enum RecordScroll {
+    Start,
+    End,
+    Lines(std::ops::RangeInclusive<u16>),
+}
+
 pub(in crate::tui) struct Inspector {
     pub(super) id: super::InspectorId,
     pub(super) read_epoch: u64,
@@ -99,7 +105,7 @@ pub(in crate::tui) struct Inspector {
     pub(super) requested: Option<SectionPage>,
     pub index: usize,
     pub scroll: u16,
-    pub(super) log_scroll: Option<std::ops::RangeInclusive<u16>>,
+    pub(super) record_scroll: Option<RecordScroll>,
     pub reveal: bool,
     pub loaded: bool,
     pub error: String,
@@ -281,7 +287,7 @@ impl Inspector {
     }
 
     fn restore_position(&mut self, selected: Option<Value>, first: Option<Value>, follow: bool) {
-        self.log_scroll = None;
+        self.record_scroll = None;
         let index = first
             .filter(|_| !follow)
             .and_then(|key| self.actions().position(|action| action.identity() == key));
@@ -310,7 +316,7 @@ impl Inspector {
         self.missing_selection = None;
         self.timeline_details = false;
         self.scroll = 0;
-        self.log_scroll = None;
+        self.record_scroll = None;
         self.anchor = Default::default();
         self.loaded = false;
         self.questions.clear();
@@ -556,24 +562,54 @@ impl Inspector {
     pub fn select(&mut self, index: usize) {
         if index != self.index {
             self.timeline_details = false;
-            self.log_scroll = None;
+            self.record_scroll = None;
         }
         self.missing_selection = None;
         self.index = index;
     }
 
+    pub fn record_top(
+        &self,
+        first: u16,
+        last: u16,
+        reveal: bool,
+        anchor: &mut super::ColumnAnchor,
+    ) -> u16 {
+        match self.record_scroll {
+            Some(RecordScroll::Lines(ref previous))
+                if self.tab == TaskTab::Work && previous.contains(&self.scroll) =>
+            {
+                anchor.cancel_restore();
+                first
+                    .saturating_add(self.scroll - previous.start())
+                    .min(last)
+            }
+            _ if !reveal => self.scroll,
+            Some(RecordScroll::Start) => first,
+            Some(RecordScroll::End) => last,
+            _ => self.scroll.clamp(first, last),
+        }
+    }
+
     pub fn step(&mut self, delta: isize) {
         let next = self.navigation_index(delta);
-        let within_log = self.log_scroll.as_ref().is_some_and(|lines| match delta {
-            -1 => self.scroll > *lines.start(),
-            1 => self.scroll < *lines.end(),
+        let within_record = match (&self.record_scroll, delta) {
+            (Some(RecordScroll::Lines(lines)), -1) => self.scroll > *lines.start(),
+            (Some(RecordScroll::Lines(lines)), 1) => self.scroll < *lines.end(),
             _ => false,
-        });
-        if within_log || (next == self.index && delta != 0) {
+        };
+        if within_record || (next == self.index && delta != 0) {
             self.scroll = self.scroll.saturating_add_signed(delta.signum() as i16);
-            self.reveal = false;
+            self.reveal = matches!(&self.record_scroll, Some(RecordScroll::Lines(lines)) if lines.contains(&self.scroll));
         } else {
             self.select(next);
+            if delta != 0 {
+                self.record_scroll = Some(if delta > 0 {
+                    RecordScroll::Start
+                } else {
+                    RecordScroll::End
+                });
+            }
             self.reveal = true;
         }
     }
@@ -900,7 +936,7 @@ impl App {
             requested: None,
             index: 0,
             scroll: 0,
-            log_scroll: None,
+            record_scroll: None,
             reveal: false,
             loaded: false,
             error: String::new(),

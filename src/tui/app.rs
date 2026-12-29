@@ -405,7 +405,7 @@ pub(super) struct FrameOutcome {
     pub scroll: Option<u16>,
     pub detail_scroll: Option<u16>,
     pub task_scroll: Option<(u16, ColumnAnchor)>,
-    pub log_scroll: Option<std::ops::RangeInclusive<u16>>,
+    pub record_scroll: Option<std::ops::RangeInclusive<u16>>,
     pub file_scroll: Option<(u16, ColumnAnchor)>,
     first: Option<usize>,
 }
@@ -470,7 +470,7 @@ impl App {
             if let Some((scroll, anchor)) = outcome.task_scroll {
                 task.scroll = scroll;
                 task.anchor = anchor;
-                task.log_scroll = outcome.log_scroll;
+                task.record_scroll = outcome.record_scroll.map(inspector::RecordScroll::Lines);
             }
         }
         if let Some(first) = outcome.projects {

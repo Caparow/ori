@@ -380,7 +380,7 @@ def select_link(terminal, peer):
     if "▌" not in screen:
         terminal.keys("Home")
         screen = terminal.wait("▌")
-    target = re.compile(rf"▌ *(?:blocked by|blocks|relates to|duplicates) {re.escape(peer)}\b", re.I)
+    target = re.compile(rf"▌ {re.escape(peer)} · (?:Blocked by|Blocks|Relates to|Duplicates|Duplicated by)\b")
     for _ in range(55):
         if target.search(screen):
             return

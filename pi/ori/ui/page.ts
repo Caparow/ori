@@ -127,7 +127,7 @@ export interface Detail {
   tabs?: { label: TaskTab; count?: bigint; sections: Detail["sections"] }[];
   pages?: Pages;
   // `key` identifies a section that can hold the selection across reads; `fact` names the fact of the preview that says the same.
-  sections: { label: string; body: string; retry?: "key" | "sentence"; markdown?: boolean; location?: boolean; chip?: Chip; heading?: boolean; open?: ReaderLink | More; key?: string; page?: PageKey; position?: number; fact?: FactKey; file?: Row; log?: Event }[];
+  sections: { label: string; body: string; retry?: "key" | "sentence"; markdown?: boolean; location?: boolean; chip?: Chip; heading?: boolean; open?: ReaderLink | More; key?: string; page?: PageKey; position?: number; fact?: FactKey; file?: Row; log?: Event; note?: Event }[];
   record?: RecordDetail;
   file?: Artifact;
   // The flow of a task that has one, or the flow of a row about a flow.
@@ -194,7 +194,7 @@ export function selectTab(reader: ReaderState, tab: TaskTab): ReaderState {
   const next = saved?.[tab];
   return { ...next ?? { scroll: 0 }, tab, saved: { ...saved, [current ?? "Work"]: position },
     restoreTop: next?.scroll ? next.top : undefined,
-    revealFocus: tab === "Files" || tab === "Log" ? "keep" : next?.focusVisible };
+    revealFocus: tab === "Files" || tab === "Log" || next?.focusVisible ? "keep" : false };
 }
 
 export function readerLinks(detail: Detail | undefined) {

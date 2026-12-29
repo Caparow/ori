@@ -118,19 +118,32 @@ impl LocalTime {
 }
 
 pub(super) fn age(at: Timestamp, now: Timestamp) -> String {
+    format_age(at, now, false)
+}
+
+fn format_age(at: Timestamp, now: Timestamp, compact: bool) -> String {
     let seconds = now.duration_since(at).as_secs();
-    match seconds {
-        ..SECONDS_PER_MINUTE => "just now".into(),
-        SECONDS_PER_MINUTE..SECONDS_PER_HOUR => format!("{} min ago", seconds / SECONDS_PER_MINUTE),
-        SECONDS_PER_HOUR..SECONDS_PER_DAY => format!("{} h ago", seconds / SECONDS_PER_HOUR),
-        _ => format!("{} d ago", seconds / SECONDS_PER_DAY),
+    let (amount, unit, suffix) = match seconds {
+        ..SECONDS_PER_MINUTE => return if compact { "now" } else { "just now" }.into(),
+        SECONDS_PER_MINUTE..SECONDS_PER_HOUR => (seconds / SECONDS_PER_MINUTE, "min", "m"),
+        SECONDS_PER_HOUR..SECONDS_PER_DAY => (seconds / SECONDS_PER_HOUR, "h", "h"),
+        _ => (seconds / SECONDS_PER_DAY, "d", "d"),
+    };
+    if compact {
+        format!("{amount}{suffix}")
+    } else {
+        format!("{amount} {unit} ago")
     }
 }
 
 pub(super) fn relative(instant: &str, now: Timestamp) -> String {
+    relative_age(instant, now, false)
+}
+
+pub(super) fn relative_age(instant: &str, now: Timestamp, compact: bool) -> String {
     instant
         .parse()
-        .map(|at| age(at, now))
+        .map(|at| format_age(at, now, compact))
         .unwrap_or_else(|_| "—".into())
 }
 
@@ -187,13 +200,15 @@ mod tests {
     #[test]
     fn compact_age() {
         let at = "2026-12-06T22:23:00Z";
-        for (end, expected) in [
-            ("2026-12-06T22:23:30Z", "just now"),
-            ("2026-12-06T22:29:00Z", "6 min ago"),
-            ("2026-12-07T01:23:00Z", "3 h ago"),
-            ("2026-12-08T22:23:00Z", "2 d ago"),
+        for (end, expected, compact) in [
+            ("2026-12-06T22:23:30Z", "just now", "now"),
+            ("2026-12-06T22:29:00Z", "6 min ago", "6m"),
+            ("2026-12-07T01:23:00Z", "3 h ago", "3h"),
+            ("2026-12-08T22:23:00Z", "2 d ago", "2d"),
         ] {
-            assert_eq!(relative(at, end.parse().unwrap()), expected);
+            let end = end.parse().unwrap();
+            assert_eq!(relative(at, end), expected);
+            assert_eq!(relative_age(at, end, true), compact);
         }
     }
 }

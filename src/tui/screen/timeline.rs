@@ -2,7 +2,7 @@ use super::chrome::TimelineControls;
 use super::{
     App, DrawContext, Frame, Hit, Line, Output, PROJECT_OWNER, Paragraph, Rect, Role, SEPARATOR,
     Span, Stylize, Timestamp, Wrap, clean, row_within, styled,
-    widgets::{middle, summary_line},
+    widgets::{columns, middle, record_indent, summary_line},
 };
 use crate::presentation::{status_glyph, status_label};
 use crate::tui::bindings::{BACK, CLOSE, SCROLL_DETAILS};
@@ -16,6 +16,7 @@ use unicode_width::UnicodeWidthStr;
 
 const CATEGORY_MAX_SHARE: u16 = 4;
 const EXTRA_COLUMN: u16 = 10;
+const TASK_DETAIL_WIDTH: u16 = 90;
 const MIN_ACTOR_WIDTH: usize = 4;
 
 fn timestamp(item: &Value) -> &str {
@@ -643,11 +644,13 @@ impl Events<'_> {
         let first = self
             .task
             .map_or(app.viewport.first, |task| task.viewport.first);
+        let indent = super::SELECTION_BAR_WIDTH + record_indent(area.width);
         let extra_width = if self.task.is_some() {
-            (width - EXTRA_COLUMN).min(90)
+            (width - indent).min(TASK_DETAIL_WIDTH)
         } else {
-            width - EXTRA_COLUMN
+            width - indent
         };
+        let extras = columns(area, indent, extra_width);
         let window = usize::from(end);
         let selected = self.index.min(self.items.len() - 1);
         let offset = selected.saturating_sub(window);
@@ -759,36 +762,27 @@ impl Events<'_> {
                 );
             }
 
-            p.select(frame.buffer_mut(), line, current);
-            output.placement.row(offset + index, line);
-            output.targets.push((line, self.hit(offset + index)));
             first_row += 1;
             if let Some(extra) = &row.extra
                 && first_row < event_end
             {
-                let line = row_within(area, first_row);
+                let line = row_within(extras, first_row);
                 let height = row.extra_height.min(event_end.saturating_sub(first_row));
-                frame.render_widget(
-                    extra,
-                    Rect::new(line.x + EXTRA_COLUMN, line.y, extra_width, height),
-                );
+                frame.render_widget(extra, Rect { height, ..line });
                 if height > 0 && extra.line_count(extra_width) > usize::from(height) {
                     let y = line.y + height - 1;
-                    let end = line.x + EXTRA_COLUMN + extra_width;
-                    let right = (line.x + EXTRA_COLUMN..end)
+                    let buffer = frame.buffer_mut();
+                    let x = (line.left()..line.right())
                         .rev()
-                        .find(|&x| frame.buffer_mut()[(x, y)].symbol() != " ")
-                        .unwrap_or(line.x + EXTRA_COLUMN);
-                    let x = (right + 1).min(end - 1);
-                    frame.buffer_mut()[(x, y)]
+                        .find(|&x| buffer[(x, y)].symbol() != " ")
+                        .map_or(line.x, |last| {
+                            let after = last + buffer[(last, y)].symbol().width() as u16;
+                            if after < line.right() { after } else { last }
+                        });
+                    buffer[(x, y)]
                         .set_symbol("…")
                         .set_style(p.style(Role::Text));
                 }
-                output.placement.bottom = output.placement.bottom.max(line.y + height);
-                output.targets.extend(
-                    (0..height)
-                        .map(|dy| (row_within(area, first_row + dy), self.hit(offset + index))),
-                );
                 first_row += height;
             }
             if current
@@ -799,9 +793,9 @@ impl Events<'_> {
                 if detail_lines > usize::from(height) && height > 1 {
                     super::widgets::text(
                         frame,
-                        row_within(area, first_row),
+                        row_within(extras, first_row),
                         &format!(
-                            "          {}{SEPARATOR}{}",
+                            "{}{SEPARATOR}{}",
                             SCROLL_DETAILS.caption(),
                             if self.task.is_some() { CLOSE } else { BACK }.caption()
                         ),
@@ -810,7 +804,7 @@ impl Events<'_> {
                     first_row += 1;
                     height -= 1;
                 }
-                let line = row_within(area, first_row);
+                let line = row_within(extras, first_row);
                 viewport.height = height;
                 viewport.max_scroll =
                     u16::try_from(detail_lines.saturating_sub(usize::from(height)))
@@ -819,18 +813,13 @@ impl Events<'_> {
                     .task
                     .map_or(app.scroll, |task| task.detail_scroll)
                     .min(viewport.max_scroll);
-                frame.render_widget(
-                    technical.scroll((scroll, 0)),
-                    Rect::new(line.x + EXTRA_COLUMN, line.y, extra_width, height),
-                );
-                output
-                    .placement
-                    .row(offset + index, Rect { height, ..line });
-                output
-                    .targets
-                    .push((Rect { height, ..line }, self.hit(offset + index)));
+                frame.render_widget(technical.scroll((scroll, 0)), Rect { height, ..line });
                 first_row += height;
             }
+            let record = line.union(row_within(area, first_row - 1));
+            p.select(frame.buffer_mut(), record, current);
+            output.placement.row(offset + index, record);
+            output.targets.push((record, self.hit(offset + index)));
             if self.more && offset + index + 1 == self.items.len() && first_row < end {
                 let cell = row_within(area, first_row);
                 if self.task.is_none() {

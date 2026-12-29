@@ -234,7 +234,7 @@ pub(in crate::tui) fn draw(
         // Keep the backdrop's scroll clamps and motion, but discard its list placement.
         output.outcome.animated = backdrop.outcome.animated;
         output.outcome.task_scroll = backdrop.outcome.task_scroll;
-        output.outcome.log_scroll = backdrop.outcome.log_scroll;
+        output.outcome.record_scroll = backdrop.outcome.record_scroll;
         output.outcome.file_scroll = backdrop.outcome.file_scroll;
         output.outcome.detail_scroll = backdrop.outcome.detail_scroll;
         output.outcome.scroll = backdrop.outcome.scroll;
@@ -917,7 +917,8 @@ fn browse(
     }
     if !app.rows.is_empty() && app.loc.view == View::History {
         let history = task::History::measure(&app.rows, &app.loc.owner, now);
-        let extras = widgets::columns(list, 3, list.width);
+        let indent = SELECTION_BAR_WIDTH + widgets::record_indent(list.width);
+        let extras = widgets::columns(list, indent, list.width);
         let extra_text = |index: usize| {
             let row = &app.rows[index];
             let event = row.get("event").unwrap_or(row);
@@ -959,18 +960,18 @@ fn browse(
                 history.paragraph(data, &app.loc.owner, now, body.width, p),
                 body,
             );
-            p.select(frame.buffer_mut(), r, index == app.loc.index);
-            output.placement.row(index, r);
-            output.targets.push((r, Hit::Open(index)));
+            let mut record = r;
             if let Some((paragraph, height)) = &paragraphs[index]
                 && y + 1 < list.height
             {
                 let mut extra = below(extras, y + 1);
                 extra.height = extra.height.min(*height);
                 frame.render_widget(paragraph, extra);
-                output.placement.row(index, extra);
-                output.targets.push((extra, Hit::Open(index)));
+                record.height += extra.height;
             }
+            p.select(frame.buffer_mut(), record, index == app.loc.index);
+            output.placement.row(index, record);
+            output.targets.push((record, Hit::Open(index)));
         }
         return None;
     } else {

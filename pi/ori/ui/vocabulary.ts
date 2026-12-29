@@ -319,13 +319,13 @@ const SECONDS_PER_MINUTE = 60;
 const MINUTES_PER_HOUR = 60;
 const HOURS_PER_DAY = 24;
 
-export function ageLabel(instant: string, now: Date): string {
+export function ageLabel(instant: string, now: Date, style?: "compact"): string {
   const minutes = Math.floor((now.getTime() - new Date(instant).getTime()) / MILLISECONDS_PER_SECOND / SECONDS_PER_MINUTE);
-  if (minutes < 1) return "just now";
-  if (minutes < MINUTES_PER_HOUR) return minutes + " min ago";
+  if (minutes < 1) return style === "compact" ? "now" : "just now";
+  if (minutes < MINUTES_PER_HOUR) return minutes + (style === "compact" ? "m" : " min ago");
   const hours = Math.floor(minutes / MINUTES_PER_HOUR);
-  if (hours < HOURS_PER_DAY) return hours + " h ago";
-  return Math.floor(hours / HOURS_PER_DAY) + " d ago";
+  if (hours < HOURS_PER_DAY) return hours + (style === "compact" ? "h" : " h ago");
+  return Math.floor(hours / HOURS_PER_DAY) + (style === "compact" ? "d" : " d ago");
 }
 
 const SIZE_STEP = 1000;

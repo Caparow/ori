@@ -36,6 +36,10 @@ test("age reads just now, minutes, hours and days", () => {
   assert.equal(ageLabel(ago(5 * 60), now), "5 min ago");
   assert.equal(ageLabel(ago(3 * 3600), now), "3 h ago");
   assert.equal(ageLabel(ago(2 * 86400), now), "2 d ago");
+  assert.equal(ageLabel(ago(59), now, "compact"), "now");
+  assert.equal(ageLabel(ago(60), now, "compact"), "1m");
+  assert.equal(ageLabel(ago(3600), now, "compact"), "1h");
+  assert.equal(ageLabel(ago(86400), now, "compact"), "1d");
 });
 
 test("sizes use decimal steps with at most one decimal", () => {

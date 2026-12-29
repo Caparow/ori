@@ -193,7 +193,8 @@ fn search_ranked_markdown_preserves_unicode_highlights_and_literal_modes() {
     let mut app = ready();
     find(&mut app, "Lighthouseaudit");
     let raw = "## **Résumé** and `Lighthouseaudit`";
-    let hits = json!({"items":[{"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"note","snippet":raw,
+    let hits = json!({"items":[{"project":PROJECT,"task_id":"T2","task_title":"Other","field":"title","snippet":"Lighthouseaudit"},
+        {"project":PROJECT,"task_id":"T1","task_title":"Beacon","field":"note","snippet":raw,
         "highlights":[{"start_byte":5,"end_byte":13},{"start_byte":21,"end_byte":36}]}]});
     respond(&mut app, hits.clone());
     let (buffer, _) = render_buffer(&mut app, 80, 24, jiff::Timestamp::UNIX_EPOCH);
@@ -213,6 +214,14 @@ fn search_ranked_markdown_preserves_unicode_highlights_and_literal_modes() {
     for word in ["Résumé", "Lighthouseaudit"] {
         let x = line[..line.find(word).unwrap()].chars().count();
         for col in x..x + word.chars().count() {
+            assert_eq!(
+                buffer[(col as u16, y as u16)].fg,
+                theme::Theme::Terminal
+                    .palette()
+                    .style(theme::Role::Attention)
+                    .fg
+                    .unwrap()
+            );
             assert!(
                 buffer[(col as u16, y as u16)]
                     .modifier
@@ -230,7 +239,7 @@ fn search_ranked_markdown_preserves_unicode_highlights_and_literal_modes() {
     }
     let mut hits = hits;
     let start = raw.find("Lighthouseaudit").unwrap();
-    hits["items"][0]["highlights"] =
+    hits["items"][1]["highlights"] =
         json!([{"start_byte":start,"end_byte":start+"Lighthouseaudit".len()}]);
     for mode in ["exact", "regex"] {
         press(&mut app, KeyCode::Right);
@@ -691,6 +700,40 @@ fn search_uses_a_decisions_question_as_its_title_match() {
             .any(|line| line.contains("Q1") && line.contains("Which lantern?"))
     );
     assert_eq!(screen.matches("Which lantern?").count(), 1);
+    for theme in THEMES {
+        let (buffer, hits) =
+            render_buffer_with_theme(&mut app, 120, 40, jiff::Timestamp::UNIX_EPOCH, theme);
+        let rows = hits
+            .iter()
+            .filter_map(|(r, h)| matches!(h, Hit::SearchResult(0)).then_some(*r))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3);
+        assert_record_selection(
+            &buffer,
+            theme,
+            Rect {
+                height: 3,
+                ..rows[0]
+            },
+        );
+        assert_eq!(rows[2].y, rows[0].y + 2);
+    }
+    let (_, hits) = render(&mut app, 80, 24);
+    let note = hits
+        .iter()
+        .rev()
+        .find(|(_, hit)| matches!(hit, Hit::SearchResult(0)))
+        .unwrap()
+        .0;
+    mouse(
+        &mut app,
+        &hits,
+        note,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert!(
+        matches!(app.requests.last(), Some((_, Query::Decision(args))) if args["project"] == PROJECT && args["task"] == "Q1")
+    );
 }
 
 #[test]

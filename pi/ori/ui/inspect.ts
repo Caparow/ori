@@ -142,7 +142,7 @@ async function readDetail(client: Clients, item: Row, expanded: boolean, reader:
       finish("links", linksStart, record.links.map(({ edge }) => linkIdentity(edge)));
       if (record.notes.length) sections.push({ label: "Notes", body: String(t.counts.notes), heading: true });
       const notesStart = sections.length;
-      for (const note of record.notes) add("Note", note, true);
+      record.notes.forEach((body, i) => sections.push({ label: "Note", body, markdown: true, note: reader.pages.notes!.items[i] }));
       finish("notes", notesStart, record.notes.map((_, i) => reader.pages.notes!.items[i].eventId));
       tab("Work");
       if (t.type_ !== "decision" && (t.branchCounts.decisions !== 0n || reader.pages.decisions)) {

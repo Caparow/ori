@@ -22,12 +22,13 @@ from support.rpc import client
 
 from support import portal_fixture as portal
 from support.daemon import start_daemon
+from support.terminal_colors import check_terminal
 from support.terminal import (
     AGE, TASK_ID,
     CHROME_ROWS, KYIV, OWNER, PICKER_LAST_ROW_KEYS, RAIL_MIN_WIDTH, SIZES, TASK_ROW,
     TASK_SECTION_ROWS, THEMES, TIMELINE_FILTER_HINT, TIMELINE_ZONE, Terminal,
     assert_no_question_writes, check_capture, check_task_controls, day_heading, day_capture, loaded_project,
-    needs_rows, open_lantern_search, poll, project_picker, ready_search, restart_same_port, seed,
+    needs_rows, open_lantern_search, plain_capture, poll, project_picker, ready_search, restart_same_port, seed,
     unregistered_ledger,
 )
 
@@ -428,7 +429,7 @@ def check_search_targets(terminal, fixture, admin):
         terminal.wait_row("▌", root, footer="Enter open")
 
     search("Starlitopal")
-    terminal.wait_row("log", "Starlitopal")
+    terminal.wait_row("▌", "log", "Starlitopal")
     terminal.keys("Enter")
     terminal.wait_row("Starlitopal", footer="append log")
     terminal.keys("Escape")
@@ -443,7 +444,7 @@ def check_search_targets(terminal, fixture, admin):
     terminal.wait("/ Sparklingopal▏")
     terminal.wait_row("▌", root, "opal.txt")
     search("Lighthouseaudit")
-    terminal.wait_row("note", "Résumé and Lighthouseaudit")
+    terminal.wait_row("▌", "note", "Résumé and Lighthouseaudit")
     terminal.keys("Tab", "Tab", "Right")
     terminal.wait("Exact")
     terminal.wait_row("note", raw)
@@ -953,10 +954,11 @@ def check_timeline(terminal, fixture, admin):
         terminal.launch()
         terminal.ready("Which lamp supplier")
         terminal.keys("3")
-        screen = terminal.ready(TIMELINE_ZONE, plain=True, loaded=lambda s: "▌" in s)
+        capture = terminal.ready(TIMELINE_ZONE, loaded=lambda s: "▌" in s)
+        screen = plain_capture(capture)
         assert "Enter open" in screen.splitlines()[-1], screen
         assert "logs off" not in screen.splitlines()[1] and "logged progress on" not in screen, screen
-        assert screen.count("▌") == 1, screen
+        check_terminal("timeline", f"{width}x{height}", capture, True)
         check_capture(screen, fixture, width)
         terminal.keys("P")
         picker = terminal.frame(project_picker, "Missing focused project")
@@ -1013,7 +1015,7 @@ def check_timeline(terminal, fixture, admin):
         screen = terminal.wait(note["event_id"])
         lines = screen.splitlines()
         marker = next(i for i, line in enumerate(lines) if "▌" in line.split("│")[0])
-        assert note["text"] in lines[marker + 1], screen
+        assert note["text"] in lines[marker + 1] and lines[marker + 1].startswith("▌"), screen
         return screen
 
     terminal.keys("i")
@@ -1027,7 +1029,7 @@ def check_timeline(terminal, fixture, admin):
     assert f" · {revision}" not in before, before
     after = selected_note(latest_note)
     assert f"Event {latest_note['event_id']} · {revision}" in after, after
-    details = " ".join(line.split("│")[0].strip() for line in after.splitlines())
+    details = " ".join(line.split("│")[0].strip(" ▌") for line in after.splitlines())
     recorded = re.search(r"Recorded .*? · (\S+Z) · session (\S+)", details)
     assert recorded and recorded[2] == latest_note["author"]["session"], after
     assert recorded[1] == latest_note["recorded_at"], after

@@ -1829,7 +1829,7 @@ fn link_rows_and_choices_share_the_relation_fallback() {
         &mut app,
         json!({"record":owner,"page":{"items":[]},"work":{"links":{"items":[edge]}}}),
     );
-    assert!(render(&mut app, 120, 40).0.contains("future-relation T2"));
+    assert!(render(&mut app, 120, 40).0.contains("T2 · future-relation"));
     app.open_link_choices().unwrap();
     respond_to_link_choices(&mut app, owner, vec![edge]);
     assert!(render(&mut app, 120, 40).0.contains("future-relation T2"));
@@ -2063,7 +2063,14 @@ fn recheck_link_title() {
         json!({"record":row,"work":{"links":{"items":[listed_link("T1", "T2", "block", "North light")]}}}),
     );
     let screen = render(&mut app, 120, 40).0;
-    assert!(screen.contains("T2 North light"), "{screen}");
+    let mut link = screen
+        .lines()
+        .skip_while(|line| !line.contains("▌ T2 · Blocks"));
+    assert!(
+        link.nth(1)
+            .is_some_and(|line| line.contains("▌   North light")),
+        "{screen}"
+    );
 }
 #[test]
 fn recheck_file_columns() {
@@ -2534,7 +2541,7 @@ fn regression_history_ages() {
 #[test]
 fn regression_link_case() {
     let screen = history_screen(json!([]));
-    assert!(screen.contains("Relates to T2"), "{screen}");
+    assert!(screen.contains("T2 · Relates to"), "{screen}");
 }
 
 #[test]
@@ -2599,7 +2606,12 @@ fn history_wraps_the_recorded_instant_and_session_at_80_columns() {
     ];
     press(&mut app, KeyCode::Char('i'));
     let frame = render(&mut app, 80, 24).0;
-    let text = frame.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(frame.matches('▌').count(), 5, "{frame}");
+    let text = frame
+        .replace('▌', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
         text.contains(&format!(
             "Recorded 2026-12-17 22:23:40 · {recorded} · session review-session"
@@ -2619,7 +2631,12 @@ fn history_wraps_the_reopen_reason_at_80_columns() {
         json!({"type":"created"}),
     ];
     let frame = render(&mut app, 80, 24).0;
-    let text = frame.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(frame.matches('▌').count(), 3, "{frame}");
+    let text = frame
+        .replace('▌', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(text.contains(reason), "{frame}");
     let mut lines = frame
         .lines()
@@ -2672,7 +2689,7 @@ fn work_down_follows_columns_and_highlights_each_action() {
         "{screen}"
     );
     assert!(screen.contains("▌Q1        Choose"), "{screen}");
-    for label in ["▌T2", "▌Relates to T3"] {
+    for label in ["▌T2", "▌ T3 · Relates to"] {
         press(&mut app, KeyCode::Down);
         let screen = render(&mut app, 160, 40).0;
         assert!(
@@ -3605,6 +3622,323 @@ fn log_selection_covers_the_wrapped_body_and_pin_only_for_the_active_entry() {
                 let task = app.inspector.as_ref().unwrap();
                 assert_eq!((task.tab, task.index), (app::TaskTab::Log, 0));
                 assert!(task.event_detail.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn work_links_and_notes_select_each_visible_line() {
+    let title = format!("Signal {} last", "灯".repeat(70));
+    let (mut app, _) = selected_inspector(Some(json!({"items":[]})));
+    app.inspector.as_mut().unwrap().work = json!({
+        "links":{"items":[listed_link("T2", "T1", "block", &title)]},
+        "notes":{"items":[
+            {"event_id":"N1","author":{"kind":"owner"},"recorded_at":"1969-12-31T23:56:00Z",
+             "text":"First line\n\nFinal line"},
+            {"event_id":"N2","text":"Neighbour"}
+        ],"next_cursor":"more"}
+    });
+    for width in [51, 52, 160] {
+        press(&mut app, KeyCode::Home);
+        let (links, hits) = render(&mut app, width, 40);
+        let rect = |hits: &Hits, index| {
+            hits.iter()
+                .find_map(|(rect, hit)| {
+                    matches!(hit, Hit::InspectorIndex(i) if *i == index).then_some(*rect)
+                })
+                .unwrap()
+        };
+        let link = rect(&hits, 0);
+        let note = rect(&hits, 1);
+        let indent = if width == 51 { "  " } else { "   " };
+        assert!(links.contains("▌ T2 · Blocked by"), "{links}");
+        assert!(links.contains(&format!("▌{indent}Signal")), "{links}");
+        assert_eq!(links.matches('灯').count(), 70, "{links}");
+        assert!(links.contains("last") && link.height > 3, "{links}");
+        assert_eq!(
+            links.matches('▌').count(),
+            usize::from(link.height),
+            "{links}"
+        );
+        for theme in THEMES {
+            let (buffer, _) =
+                render_buffer_with_theme(&mut app, width, 40, jiff::Timestamp::UNIX_EPOCH, theme);
+            assert_record_selection(&buffer, theme, link);
+        }
+        let click = Rect::new(note.x, note.bottom() - 1, 1, 1);
+        mouse(
+            &mut app,
+            &hits,
+            click,
+            MouseEventKind::Down(MouseButton::Left),
+        );
+        let (notes, hits) = render(&mut app, width, 40);
+        assert_eq!(rect(&hits, 0), link);
+        assert_eq!(rect(&hits, 1), note);
+        assert_eq!(note.height, 4, "{notes}");
+        assert_eq!(notes.matches('▌').count(), 4, "{notes}");
+        for theme in THEMES {
+            let (buffer, _) =
+                render_buffer_with_theme(&mut app, width, 40, jiff::Timestamp::UNIX_EPOCH, theme);
+            assert_record_selection(&buffer, theme, note);
+        }
+        let header = hit_text(&notes, Rect { height: 1, ..note });
+        if width == 51 {
+            assert_eq!(header.trim_end(), "▌ You · 4m");
+        } else {
+            assert!(
+                header.starts_with("▌ You  ") && header.ends_with("4 min ago"),
+                "{header}"
+            );
+        }
+        for line in ["First line", "Final line"] {
+            assert!(notes.contains(&format!("▌{indent}{line}")), "{notes}");
+        }
+        assert!(
+            notes.contains("Neighbour") && notes.contains("Load more"),
+            "{notes}"
+        );
+        let click = Rect::new(link.right() - 1, link.bottom() - 1, 1, 1);
+        mouse(
+            &mut app,
+            &hits,
+            click,
+            MouseEventKind::Down(MouseButton::Left),
+        );
+        assert_eq!(app.inspector.as_ref().unwrap().index, 0);
+        assert!(app.requests.is_empty());
+    }
+}
+
+#[test]
+fn wrapped_revision_selects_its_own_lines_only() {
+    let mut app = one_revision();
+    app.loc.owner["versions"][0]["author"] = json!({"agent":"Analyst ".repeat(10)});
+    app.select_revision(0);
+    let (screen, hits) = render(&mut app, 48, 32);
+    let rect = hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, Hit::Revision(0)))
+        .unwrap()
+        .0;
+    assert!(rect.height > 1 && screen.contains("Load more"), "{screen}");
+    for theme in THEMES {
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, 48, 32, jiff::Timestamp::UNIX_EPOCH, theme);
+        assert_record_selection(&buffer, theme, rect);
+    }
+}
+
+#[test]
+fn only_truncated_work_notes_mark_the_end_of_the_preview() {
+    let body = (0..25)
+        .map(|i| format!("Line-{i:02} {}", "The quick brown fox. ".repeat(4)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let preview = &body[..1024];
+    assert!(preview.ends_with("\nL"));
+    let (mut app, _) = selected_inspector(Some(json!({"items":[]})));
+    let task = app.inspector.as_mut().unwrap();
+    task.work = json!({"notes":{"items":[{"event_id":"N","text":preview,"truncated":true,"cursor":"more"}]}});
+    press(&mut app, KeyCode::End);
+    let screen = render(&mut app, 80, 24).0;
+    assert!(
+        screen.contains("fox.…") && !screen.contains("▌   L "),
+        "{screen}"
+    );
+    for truncated in [false, true] {
+        let token = "e\u{301}".repeat(341) + "Z";
+        let note = &mut app.inspector.as_mut().unwrap().work["notes"]["items"][0];
+        note["text"] = token.into();
+        note["truncated"] = truncated.into();
+        let screen = render(&mut app, 120, 40).0;
+        assert_eq!(screen.matches("e\u{301}").count(), 341, "{screen}");
+        assert!(
+            screen.contains(if truncated { "Z… " } else { "Z " }),
+            "{screen}"
+        );
+    }
+    assert!(app.requests.is_empty());
+}
+
+#[test]
+fn loading_a_tall_work_note_reveals_its_author() {
+    for (width, shift) in [(160, 1), (80, 0)] {
+        for key in [KeyCode::Enter, KeyCode::Char(']')] {
+            let mut app = ready();
+            let record = app.selected();
+            let notes = (0..16)
+                .map(|n| json!({"event_id":format!("N{n}"),"text":"Short note"}))
+                .collect::<Vec<_>>();
+            app.open().unwrap();
+            respond(
+                &mut app,
+                json!({"record":record,"work":{"notes":{"items":notes,"next_cursor":"next"}}}),
+            );
+            press(&mut app, KeyCode::End);
+            let screen = render(&mut app, width, 24).0;
+            assert!(
+                screen.contains("▌Load more") && app.inspector.as_ref().unwrap().scroll > 0,
+                "{screen}"
+            );
+            let before = app.inspector.as_ref().unwrap().scroll;
+            press(&mut app, key);
+            respond(
+                &mut app,
+                json!({"items":[{"event_id":"N16","type":"note","author":{"agent":"Reviewer"},"text":"Long note\n".repeat(36)}]}),
+            );
+            let screen = render(&mut app, width, 24).0;
+            let task = app.inspector.as_ref().unwrap();
+            assert!(
+                matches!(task.selected_action(), Some(app::InspectorAction::Note(note)) if note["event_id"] == "N16")
+            );
+            assert!(screen.contains("▌ Reviewer"), "{width} {key:?}\n{screen}");
+            assert_eq!(task.scroll, before + shift, "{screen}");
+            press(&mut app, KeyCode::Down);
+            let screen = render(&mut app, width, 24).0;
+            assert!(screen.contains("▌   Long note"), "{screen}");
+            assert_eq!(app.inspector.as_ref().unwrap().scroll, before + shift + 1);
+            assert!(app.requests.is_empty());
+        }
+    }
+}
+
+#[test]
+fn resizing_a_tall_work_note_keeps_its_offset_after_a_wrapped_link() {
+    let (mut app, _) = selected_inspector(Some(json!({"items":[]})));
+    let title = "Inspect the shutter and verify the lantern remains visible around the west headland and across the estuary.";
+    let body = (0..52)
+        .map(|n| format!("Record line {n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.inspector.as_mut().unwrap().work = json!({
+        "links":{"items":[listed_link("T1","LIGHTHOUSE08-T-2","relate",title)]},
+        "notes":{"items":[{"event_id":"N","author":{"agent":"Marina"},"text":body}],"next_cursor":"more"}
+    });
+    let check = |app: &mut App, width, height, expected: &str| {
+        let screen = render(app, width, height).0;
+        let first = screen.lines().find(|line| line.contains('▌')).unwrap();
+        assert!(first.contains(expected), "{expected}\n{screen}");
+    };
+    check(&mut app, 28, 38, "LIGHTHOUSE08-T-2");
+    press(&mut app, KeyCode::Down);
+    check(&mut app, 28, 38, "Marina");
+    check(&mut app, 52, 30, "Marina");
+    press(&mut app, KeyCode::Up);
+    check(&mut app, 52, 30, "LIGHTHOUSE08-T-2");
+    press(&mut app, KeyCode::Down);
+    check(&mut app, 52, 30, "Marina");
+    press(&mut app, KeyCode::Down);
+    check(&mut app, 52, 30, "Record line 00");
+    check(&mut app, 28, 38, "Record line 00");
+    press(&mut app, KeyCode::Down);
+    check(&mut app, 28, 38, "Record line 01");
+    check(&mut app, 160, 30, "Record line 01");
+    press(&mut app, KeyCode::PageDown);
+    check(&mut app, 160, 30, "Record line 11");
+    check(&mut app, 28, 38, "Record line 11");
+    press(&mut app, KeyCode::Char(']'));
+    respond(
+        &mut app,
+        json!({"items":[{"event_id":"N2","type":"note","author":{"agent":"Claire"},"text":"Next note\n".repeat(10)}]}),
+    );
+    check(&mut app, 28, 38, "Record line 11");
+    let screen = render(&mut app, 52, 56).0;
+    assert!(screen.contains("▌   Record line 06"), "{screen}");
+    assert!(screen.contains("▌   Record line 51"), "{screen}");
+    assert!(!screen.contains("▌ Marina"), "{screen}");
+    assert!(!screen.contains("Claire"), "{screen}");
+    press(&mut app, KeyCode::PageDown);
+    check(&mut app, 52, 56, "Record line 16");
+    assert!(app.requests.is_empty());
+}
+
+#[test]
+fn resizing_work_keeps_a_clipped_selection_visible() {
+    let (mut app, _) = selected_inspector(Some(json!({"items":[]})));
+    let mut notes = vec![
+        json!({"event_id":"N1","text":"Lead record"}),
+        json!({"event_id":"N2","text":"Selected line ".repeat(120)}),
+    ];
+    notes.extend((3..=16).map(|n| json!({"event_id":format!("N{n}"),"text":"Tail record"})));
+    app.inspector.as_mut().unwrap().work = json!({"notes":{"items":notes,"next_cursor":"next"}});
+    render(&mut app, 51, 20);
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Down);
+        render(&mut app, 51, 20);
+    }
+    let before = app.inspector.as_ref().unwrap().scroll;
+    press(&mut app, KeyCode::Char(']'));
+    respond(
+        &mut app,
+        json!({"items":[{"event_id":"N17","type":"note","text":"Another note"}]}),
+    );
+    render(&mut app, 51, 20);
+    assert_eq!(app.inspector.as_ref().unwrap().scroll, before);
+    for width in [51, 136, 160, 52] {
+        let (screen, _) = render(&mut app, width, 20);
+        assert_eq!(app.inspector.as_ref().unwrap().index, 1);
+        assert!(
+            screen
+                .lines()
+                .any(|line| line.contains('▌') && line.contains("Selected")),
+            "{screen}"
+        );
+        assert!(app.requests.is_empty());
+    }
+}
+
+#[test]
+fn tall_work_notes_scroll_before_changing_selection() {
+    let body = (0..36).map(|i| format!("Panel {i:02}")).collect::<Vec<_>>();
+    for width in [80, 160] {
+        for next in ["note", "more", "history"] {
+            let (mut app, _) = selected_inspector(Some(json!({"items":[]})));
+            let task = app.inspector.as_mut().unwrap();
+            task.work = json!({"notes":{"items":[
+                {"event_id":"N1","text":"Lead record"},
+                {"event_id":"N2","text":body.join("\n"),"author":{"agent":"Reviewer"}}
+            ]}});
+            if next == "more" {
+                task.work["notes"]["next_cursor"] = json!("next");
+            } else if next == "history" {
+                task.work["history"] =
+                    json!({"events":[{"type":"created","author":{"kind":"owner"}}]});
+            } else {
+                task.work["notes"]["items"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"event_id":"N3","text":"Tail record"}));
+            }
+            render(&mut app, width, 24);
+            for (key, target, start, end) in [
+                (KeyCode::Down, 2, "Reviewer", "Panel 35"),
+                (KeyCode::Up, 0, "Panel 35", "Reviewer"),
+            ] {
+                press(&mut app, key);
+                let mut screen = render(&mut app, width, 24).0;
+                assert!(screen.contains(start) && !screen.contains(end), "{screen}");
+                let mut seen = vec![false; body.len()];
+                for _ in 0..=body.len() {
+                    for (i, line) in body.iter().enumerate() {
+                        seen[i] |= screen.lines().any(|s| s.contains('▌') && s.contains(line));
+                    }
+                    if screen.contains(end) {
+                        break;
+                    }
+                    let before = app.inspector.as_ref().unwrap().scroll;
+                    press(&mut app, key);
+                    screen = render(&mut app, width, 24).0;
+                    let task = app.inspector.as_ref().unwrap();
+                    assert_eq!(task.index, 1, "{key:?}\n{screen}");
+                    assert_eq!(task.scroll.abs_diff(before), 1, "{key:?}\n{screen}");
+                }
+                assert!(screen.contains(end) && seen.iter().all(|v| *v), "{screen}");
+                press(&mut app, key);
+                let screen = render(&mut app, width, 24).0;
+                assert_eq!(app.inspector.as_ref().unwrap().index, target, "{screen}");
+                assert!(app.requests.is_empty());
             }
         }
     }

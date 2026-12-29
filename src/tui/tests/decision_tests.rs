@@ -837,6 +837,41 @@ fn decision_history_uses_actor_and_action() {
 }
 
 #[test]
+fn decision_history_selection_and_clicks_include_the_reason_and_details() {
+    for theme in THEMES {
+        let mut app = ready();
+        app.set_view(View::History);
+        app.loc.owner = json!({"type":"decision","id":"Q1"});
+        app.rows = vec![
+            json!({"type":"created","event_id":"E1"}),
+            json!({
+                "type":"task_reopen", "event_id":"E2", "reason":"First line\n\nLast line"
+            }),
+        ];
+        let (_, hits) = render(&mut app, 80, 24);
+        let record = hits
+            .iter()
+            .find(|(_, h)| matches!(h, Hit::Open(1)))
+            .unwrap()
+            .0;
+        assert_eq!(record.height, 4);
+        let tail = Rect::new(record.x, record.bottom() - 1, 1, 1);
+        let click = MouseEventKind::Down(MouseButton::Left);
+        mouse(&mut app, &hits, tail, click);
+        assert_eq!(app.loc.index, 1);
+        let (buffer, _) =
+            render_buffer_with_theme(&mut app, 80, 24, jiff::Timestamp::UNIX_EPOCH, theme);
+        assert_record_selection(&buffer, theme, record);
+        press(&mut app, KeyCode::Char('i'));
+        let (buffer, hits) =
+            render_buffer_with_theme(&mut app, 80, 24, jiff::Timestamp::UNIX_EPOCH, theme);
+        assert_record_selection(&buffer, theme, record);
+        mouse(&mut app, &hits, tail, click);
+        assert!(app.loc.view == View::HistoryEvent);
+    }
+}
+
+#[test]
 fn history_decision_panel_and_footer() {
     let mut app = ready();
     app.set_view(View::History);
@@ -1815,7 +1850,7 @@ fn decision_history_inline_details() {
     assert!(
         frame
             .lines()
-            .any(|line| line.starts_with("     Needs review")),
+            .any(|line| line.starts_with("  ▌  Needs review")),
         "{frame}"
     );
     press(&mut app, KeyCode::Char('i'));

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as settle } from "node:timers/promises";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { Changes, EventData_Log, EventData_Note, READ_RETRY_MS, Refusal } from "ori-api";
 import { workspaceAttention } from "../dist/ui/attention.js";
 import { browse, initialRoute } from "../dist/ui/browse.js";
@@ -11,9 +12,10 @@ import { accepts, review, saveCopyDraft } from "../dist/ui/edit.js";
 import { createWorkbenchSession, draftKey, previousDraft } from "../dist/ui/session.js";
 import { inspect } from "../dist/ui/inspect.js";
 import { createNavigation, emptyPage } from "../dist/ui/navigation.js";
-import { taskRow } from "../dist/ui/page.js";
+import { fileRows, taskRow } from "../dist/ui/page.js";
+import { render } from "../dist/ui/render.js";
 import { helpRows, keyLabel } from "../dist/ui/keys.js";
-import { frame, projectStatus, searchHit, branchCounts, servedPage, recordSummary, back, clickCell, down, end, enter, f1, f2, f4, fakeClock, home, isSelected, left, listPane, pageDown, pageUp, right, save, scrollPreview, shiftTab, tab, timelineEvent, ui, up } from "./ui-support.mjs";
+import { frame, projectStatus, searchHit, branchCounts, servedPage, recordSummary, back, clickCell, down, end, enter, f1, f2, f4, fakeClock, fakeTheme, home, isSelected, left, listPane, pageDown, pageUp, right, save, scrollPreview, shiftTab, tab, timelineEvent, ui, up } from "./ui-support.mjs";
 
 const project = "/one";
 const task = (id, extra) => recordSummary({ project, id, title: "Task " + id, type_: "task", status: "planned", ...extra });
@@ -1997,7 +1999,7 @@ async function twoSections(t, reader) {
   assert.equal(more.length, 2, lines.join("\n"));
   const [first, secondRow] = more;
   assert.match(lines.slice(4, first).join("\n"), reader ? /Subtasks .*Task A/s : /DECISIONS .*Task A/s);
-  assert.match(lines.slice(first + 1, secondRow).join("\n"), reader ? /Links .*Relates to +B/s : /BLOCKED .*Task B/s);
+  assert.match(lines.slice(first + 1, secondRow).join("\n"), reader ? /Links .*B · Relates to.*Task B/s : /BLOCKED .*Task B/s);
   const clickSecond = () => clickCell(v.pane, { x: lines[secondRow].indexOf("Load more"), y: secondRow,
     width: 106, height: lines.length, button: "left" });
   return { v, cursors, clickSecond, client };
@@ -2101,7 +2103,7 @@ for (const reader of [false, true]) {
     await settle();
     assert.deepEqual(cursors, ["B2", "B2"]);
     assert.doesNotMatch(v.screen(), /\] retry/);
-    assert.match(v.screen(), reader ? /Relates to +C/ : /Task C/);
+    assert.match(v.screen(), reader ? /C · Relates to.*Task C/s : /Task C/);
   });
 
   for (const pending of [false, true]) test(where + " selection supersedes a " + (pending ? "pending" : "failed") + " page in another section", async t => {
@@ -3616,7 +3618,7 @@ for (const [name, key] of [["Back", back], ["Tasks", "4"]]) {
     const selected = second ? "Row-20" : "Row-9";
     assert(isSelected(v.screen(), selected));
     const first = firstVisible(v);
-    if (!second) assert.equal(first, "Row-7");
+    if (!second) assert.equal(first, "Row-8");
     v.send("2");
     await settle();
     start = "0";
@@ -3640,7 +3642,7 @@ for (const [name, key] of [["Back", back], ["Tasks", "4"]]) {
     });
     v.send(enter, ...Array(8).fill(down), ...Array(8).fill("}"));
     assert(isSelected(v.screen(), /\bRow-9\b/));
-    assert.equal(firstVisible(v), "Row-7");
+    assert.equal(firstVisible(v), "Row-8");
     v.send("2");
     await settle();
     v.send(key);
@@ -3654,7 +3656,7 @@ for (const [name, key] of [["Back", back], ["Tasks", "4"]]) {
     } else v.send("r");
     await settle();
     assert.equal(attempt, 3);
-    assert.equal(firstVisible(v), "Row-7");
+    assert.equal(firstVisible(v), "Row-8");
     assert(isSelected(v.screen(), /\bRow-9\b/), v.screen());
   });
 }
@@ -3715,17 +3717,18 @@ test("stepping after Load more reveals the next link with or without an interven
 });
 
 for (const [name, key, first] of [
-  ["Down", down, "Row-5"], ["Up", up, "Row-3"], ["PgDn", pageDown, "Row-8"], ["PgUp", pageUp, "Row-0"],
-  ["Home", home, "Row-0"], ["End", end, "Row-29"],
+  ["Down", down, "Task Row-2"], ["Up", up, "Task Row-1"], ["PgDn", pageDown, "Row-4 · Relates to"], ["PgUp", pageUp, "Row-0 · Relates to"],
+  ["Home", home, "/one"], ["End", end, "Task Row-30"],
 ]) {
   test(name + " after a reader reply overrides pending restoration before paint", async t => {
     const v = await linkedTask(t, async r => numberedPage(r, link));
     v.send(enter, ...Array(7).fill(down));
-    assert.equal(firstVisible(v), "Row-4");
+    const top = () => v.screen().split("\n")[6].slice(1, -1).trim();
+    assert.equal(top(), "Row-2 · Relates to");
     v.send("]");
     await settle();
     v.send(key);
-    assert.equal(firstVisible(v), first);
+    assert.equal(top(), first);
   });
 }
 
@@ -3741,6 +3744,8 @@ test("a refresh shifts only enough to keep a visible link in the reader", async 
   const first = firstVisible(v);
   v.send(up);
   assert.notEqual(firstVisible(v), first);
+  assert.deepEqual(selectedText(v.screen().split("\n")), [" Row-8 · Relates to"]);
+  v.send(up);
   assert.doesNotMatch(v.screen(), /Row-8\b/);
 });
 
@@ -3788,7 +3793,7 @@ test("a taller reader preserves the first link when the focus still fits", async
   v.send(enter, ...Array(10).fill(down), ...Array(10).fill("}"));
   assert(isSelected(v.screen(), /\bRow-9\b/));
   const first = firstVisible(v);
-  assert.equal(first, "Row-7");
+  assert.equal(first, "Row-8");
   v.tui.terminal.rows += 4;
   assert.equal(firstVisible(v), first);
   assert(isSelected(v.screen(), /\bRow-9\b/));
@@ -3855,6 +3860,44 @@ for (const [name, key] of [["Enter", enter], ["]", "]"]]) {
     assert(isSelected(v.screen(), /plan\s+B\s+stored\s+r2\b/), v.screen());
   });
 }
+
+for (const tabName of ["Files", "Log"]) test(tabName + " second-line clicks use the full pane and exclude its margins", async t => {
+  const client = services();
+  client.tasks.taskListJson = async r => r.limit === 50n ? servedPage([task("A")]) : empty();
+  client.tasks.taskShowJson = async () => ({ task: detail.with({ counts: { ...detail.counts, logs: 2n } }) });
+  const chart = { ...file, name: "chart", location: "chart-source" };
+  client.artifacts.artifactListJson = async () => servedPage([file, chart]);
+  client.artifacts.artifactShowJson = async r => {
+    assert.equal(r.name, chart.name);
+    return { artifact: chart };
+  };
+  const logs = ["First entry", "Second entry"].map(text => timelineEvent("log", { payload: new EventData_Log(text) }));
+  client.activity.timelineJson = async r => r.event?.[0] === "log" ? servedPage(logs) : empty();
+  const v = await pane(t, client);
+  v.tui.terminal.rows = 38;
+  v.send("4");
+  await settle();
+  v.send(enter, tab, tab);
+  if (tabName === "Log") v.send(tab);
+  const width = 112;
+  const draw = () => v.pane.render(width);
+  const before = draw();
+  const second = tabName === "Log" ? "Second entry" : "chart-source";
+  const y = before.findIndex(line => line.includes(second));
+  assert(y > 0);
+  const click = x => clickCell(v.pane, { x, y, width, height: before.length, button: "left" });
+  for (const x of [1, width - 2]) {
+    click(x);
+    assert.deepEqual(draw(), before);
+  }
+  click(100);
+  const selected = draw();
+  assert(selected[y].includes("▌") && selected[y - 1].includes("▌"), selected.slice(y - 1, y + 1).join("\n"));
+  click(width - 3);
+  await settle();
+  if (tabName === "Log") assert.deepEqual(draw(), selected);
+  else assert.match(draw().join("\n"), /Location +chart-source/);
+});
 
 test("Log retains the selected event on reorder, picks its neighbour on deletion and loses its tab after a move", async t => {
   const client = services();
@@ -4590,7 +4633,7 @@ for (const [name, refresh] of [["r", v => v.send("r")], ["live refresh", v => v.
     const v = await linkedTask(t, async () => ({ items: items.slice(start) }));
     if (!scrolled) v.tui.terminal.rows = 26;
     v.send(enter);
-    if (scrolled) v.send(...Array(6).fill(down));
+    if (scrolled) v.send(...Array(9).fill(down));
     const first = firstVisible(v);
     assert.equal(first, scrolled ? "Row-5" : "Row-2");
     start = 0;
@@ -4647,7 +4690,7 @@ for (const [name, key] of [["Back", back], ["Tasks", "4"]]) {
     const { items } = numberedPage({ limit: 16n }, link);
     let start = 2;
     const v = await linkedTask(t, async () => ({ items: items.slice(start) }));
-    v.send(enter, ...Array(6).fill(down));
+    v.send(enter, ...Array(9).fill(down));
     const first = firstVisible(v);
     assert.equal(first, "Row-5");
     v.send("2");
@@ -4719,6 +4762,7 @@ for (const expanded of [false, true]) test((expanded ? "Reader" : "Preview") + "
 test("the reader fills the window when a refresh removes links above the selection", async t => {
   let items = numberedPage({ limit: 16n }, link).items;
   const v = await linkedTask(t, async () => ({ items }));
+  v.tui.terminal.rows = 20;
   v.send(enter, "{");
   assert(isSelected(v.screen(), /\bRow-15\b/));
   items = items.slice(-3);
@@ -4740,7 +4784,7 @@ for (const [name, key] of [["Enter", enter], ["]", "]"]]) {
       return r.cursor ? servedPage(numberedPage({ cursor: "16", limit: 16n }, link).items)
         : numberedPage({ cursor: "2", limit: 14n }, link);
     });
-    v.tui.terminal.rows = 22;
+    v.tui.terminal.rows = 29;
     v.send(enter, "{");
     assert(isSelected(v.screen(), "Load more"));
     const first = firstVisible(v);
@@ -4784,6 +4828,7 @@ test("] restores the first visible reader link when stale replay deletes a link 
     }
     return numberedPage({ limit: r.limit, cursor: r.cursor ?? (deleted ? "1" : "0") }, link);
   });
+  v.tui.terminal.rows = 19;
   v.send(enter, "{", "{");
   const first = firstVisible(v);
   assert(isSelected(v.screen(), /\bRow-15\b/));
@@ -4798,6 +4843,7 @@ test("] restores the first visible reader link when stale replay deletes a link 
   v.send("]");
   await settle();
   assert.equal(firstVisible(v), before);
+  assert(isSelected(v.screen(), "Task Row-33"));
   assert(isSelected(v.screen(), /\bRow-33\b/), v.screen());
   v.send("?");
   assert.match(v.screen(), /Keys/);
@@ -5674,7 +5720,7 @@ test("an unfold that fails or is offline leaves the branch folded", async t => {
   assert.match(v.screen(), /Task kid/);
 });
 
-test("Enter reveals the selected note label below its blank line", async t => {
+test("Enter reveals the selected note author and body below its blank line", async t => {
   const client = services();
   pagedNotes(client);
   const v = await pane(t, client);
@@ -5685,7 +5731,173 @@ test("Enter reveals the selected note label below its blank line", async t => {
   assert(isSelected(v.screen(), "Load more"), v.screen());
   v.send(enter);
   await settle();
-  assert(isSelected(v.screen(), "Note"), v.screen());
+  assert.deepEqual(selectedText(v.screen().split("\n")), [" You", "   newly loaded"]);
+});
+
+function selectedText(lines) {
+  return lines.map(stripTerminalSequences).filter(line => line.includes("▌")).map(line => line.split("▌")[1].slice(0, -1).trimEnd());
+}
+
+async function readerScreen(client, item, page) {
+  const before = await inspect(client, item, true);
+  const detail = await inspect(client, item, true, { previous: before.pages, more: page, reuse: true });
+  const selected = detail.sections.find(section => section.page === page && section.position === 2);
+  const route = { ...initialRoute(project), view: item.target.kind === "file" ? "Files" : "Tasks" };
+  return { presentation: "maximized", projects: [project], registered: [project], attention: {}, decisions: {}, unreadable: new Set(),
+    online: true, busy: false, message: "", footer: [{ id: "keys" }], now: new Date("2026-01-01T12:04:00Z"), detail,
+    page: { route, list: { rows: [item], warnings: [] }, index: 0, expanded: true, reader: { scroll: 0, focusKey: selected.key, revealFocus: true } } };
+}
+
+function selection(screen, width, height) {
+  const theme = fakeTheme("truecolor");
+  const { lines, placement: { reader }, hits } = render(screen, theme, width, height);
+  assert(lines.every(line => visibleWidth(line) === width));
+  for (const line of lines) {
+    assert.equal(line.includes(theme.getBgAnsi("selectedBg")), line.includes("▌"));
+    if (line.includes("▌")) assert.equal(visibleWidth(line.slice(line.indexOf("▌"), line.indexOf("\x1b[49m"))), width - 4);
+  }
+  return { selected: selectedText(lines), reader, hits, lines: lines.map(stripTerminalSequences) };
+}
+
+for (const type_ of ["task", "decision"]) test("paged " + type_ + " notes retain their metadata, paragraphs and identity", async () => {
+  const client = services();
+  const record = detail.with({ type_ });
+  client.tasks.taskShowJson = async () => ({ task: record });
+  const note = timelineEvent("note", { recordedAt: "2026-01-01T12:00:00Z", payload: new EventData_Note("First 港\n\n**Second**") });
+  client.activity.timelineJson = async r => !r.event ? empty() : r.cursor ? first(note)
+    : servedPage([timelineEvent("note", { payload: new EventData_Note("Earlier") })], "older");
+  const screen = await readerScreen(client, taskRow(record), "notes");
+  assert.equal(screen.page.reader.focusKey, JSON.stringify(["notes", note.eventId]));
+  for (const columns of [51, 52, 112]) {
+    const { selected, reader, hits, lines } = selection(screen, columns, 40);
+    const space = columns < 52 ? "  " : "   ";
+    const header = columns < 52 ? " You · 4m" : " You" + "4 min ago".padStart(Math.min(columns - 4, 84) - 5);
+    assert.deepEqual(selected, [header, space + "First 港", "", space + "Second"]);
+    assert.equal(reader.viewport.end - reader.viewport.start, 4);
+    const start = lines.findIndex(line => line.includes("▌"));
+    assert.match(lines[start - 1], /^│ +│$/);
+    assert.match(lines[start + 4], /Load more/);
+    assert(!hits.some(hit => ["entry", "link"].includes(hit.target.kind) && hit.y < start + 4 && hit.y + hit.height > start));
+  }
+});
+
+for (const type_ of ["task", "decision"]) test(type_ + " notes omit the age of an unrepresentable leap second", async () => {
+  const client = services();
+  const record = detail.with({ type_ });
+  client.tasks.taskShowJson = async () => ({ task: record });
+  const recordedAt = "2016-12-31T23:59:60.000000000Z";
+  const note = timelineEvent("note", { recordedAt, payload: new EventData_Note("Clock sample") });
+  client.activity.timelineJson = async r => !r.event ? empty() : r.cursor ? servedPage([note])
+    : first(timelineEvent("note", { payload: new EventData_Note("Earlier") }));
+  const screen = await readerScreen(client, taskRow(record), "notes");
+  assert.deepEqual([51, 52].map(width => selection(screen, width, 40).selected),
+    [[" You", "  Clock sample"], [" You", "   Clock sample"]]);
+  assert.equal(screen.detail.sections.find(s => s.key === screen.page.reader.focusKey).note.recordedAt, recordedAt);
+});
+
+test("resizing after End keeps a fitting final note fully selected as its paragraphs rewrap", async t => {
+  const client = services();
+  pagedNotes(client);
+  const note = text => timelineEvent("note", { payload: new EventData_Note(text), recordedAt: new Date().toISOString() });
+  const firstPage = Array.from({ length: 16 }, (_, i) => note("Shift " + (16 - i) + ": check the west light.\nReport at dusk."));
+  const final = note("Inspect the fixture before dusk.\n\nSecond paragraph with enough text to wrap across several lines at small widths.\nFinish the note.");
+  client.activity.timelineJson = async r => !r.event ? empty() : r.cursor ? servedPage([final]) : servedPage(firstPage, "next");
+  const v = await pane(t, client);
+  v.tui.terminal.rows = 38;
+  v.send("4");
+  await settle();
+  v.send(enter, "}");
+  assert(isSelected(v.pane.render(112).join("\n"), "Load more"));
+  v.send(enter);
+  await settle();
+  assert.match(v.pane.render(112).join("\n"), /17\/17/);
+  v.send(end);
+  for (const width of [112, 80, 60, 48, 47]) {
+    v.tui.terminal.rows = width === 112 ? 38 : 34;
+    const selected = selectedText(v.pane.render(width));
+    assert.match(selected[0], /You/);
+    assert.equal(selected.slice(1).map(line => line.trim()).join(" ").replaceAll(/ +/g, " "), final.payload.text.replaceAll(/\s+/g, " "), "width " + width);
+  }
+});
+
+test("a clipped note continuation survives a tab round trip, resize and refresh", async t => {
+  const client = services();
+  pagedNotes(client);
+  const loaded = timelineEvent("note", { payload: new EventData_Note(Array.from({ length: 35 }, (_, i) => "Paragraph " + i).join("\n\n")) });
+  const earlier = timelineEvent("note", { payload: new EventData_Note("Older") });
+  client.activity.timelineJson = async r => !r.event ? empty() : r.cursor ? servedPage([loaded]) : first(earlier);
+  const v = await pane(t, client);
+  v.send("4");
+  await settle();
+  v.send(enter, "}", enter);
+  await settle();
+  assert(v.pane.render(112).some(line => line.includes("Paragraph 0")));
+  v.send(end);
+  const before = v.pane.render(112);
+  assert(before.some(line => line.includes("Paragraph 34")));
+  v.send(tab, shiftTab);
+  assert.deepEqual(v.pane.render(112), before);
+  const resized = v.pane.render(80);
+  assert(resized.some(line => line.includes("Paragraph 34")), resized.join("\n"));
+  v.pane.refresh();
+  await settle();
+  assert.deepEqual(v.pane.render(80), resized);
+  assert.equal(selectedText(resized).at(-1), "   Paragraph 34");
+});
+
+test("wrapped activity stays focused when only continuations are visible", async () => {
+  const client = services();
+  client.activity.timelineJson = async r => r.event ? empty() : r.cursor ? servedPage([event("very-long-task-id")]) : first(event("old"));
+  const screen = await readerScreen(client, taskRow(detail), "timeline");
+  const reader = screen.page.reader;
+  reader.tab = "Timeline";
+  const { selected, reader: { viewport } } = selection(screen, 28, 32);
+  assert(selected.length > 2);
+  reader.scroll = viewport.start + 1;
+  reader.revealFocus = false;
+  const clipped = selection(screen, 28, 8);
+  assert.equal(clipped.reader.focusVisible, true);
+  assert.equal(viewport.end - viewport.start, selected.length);
+  assert.deepEqual(clipped.selected, selected.slice(1, 1 + clipped.reader.viewport.room));
+});
+
+test("incoming links keep the full relation, a two-line title and one stable hit target", async () => {
+  const client = services();
+  const source = "ORI-T-123456789";
+  const title = "Harbour 港 ".repeat(30);
+  client.tasks.taskLinksJson = async r => r.cursor ? servedPage([{ edge: { source, target: "A", relation: "block" }, peer: task(source, { title }) }]) : first(link("B"));
+  const screen = await readerScreen(client, taskRow(detail), "links");
+  for (const width of [24, 112]) {
+    const { selected, hits, reader, lines } = selection(screen, width, 35);
+    assert.deepEqual(selected.slice(0, -2), width === 24 ? [" " + source, " Blocked by"] : [" " + source + " · Blocked by"]);
+    assert.match(selected.at(-2), width === 24 ? /^  Harbour 港/ : /^   Harbour 港/);
+    assert.match(selected.at(-1), /…$/);
+    assert.equal(reader.viewport.end - reader.viewport.start, selected.length);
+    assert.equal(screen.detail.sections.find(s => s.key === screen.page.reader.focusKey).open.title, title);
+    const hit = hits.find(h => h.target.kind === "link" && h.target.index === 1);
+    assert.deepEqual([hit.y, hit.height, hit.width], [lines.findIndex(line => line.includes("▌")), selected.length, width - 4]);
+    const inactive = { ...screen, page: { ...screen.page, reader: { scroll: 0 } } };
+    assert.deepEqual(lines.map(line => line.replace("▌", " ")).slice(hit.y, hit.y + hit.height), selection(inactive, width, 35).lines.slice(hit.y, hit.y + hit.height));
+  }
+});
+
+test("revision focus includes the wrapped hash and clipped arrow, ending before Load more", async () => {
+  const client = services();
+  client.artifacts.artifactShowJson = async r => ({ artifact: { ...file, versions: [{ ...file,
+    revision: r.cursor ? 19n : 20n, size: 85n, sha256: "3".repeat(64) }] }, nextCursor: r.cursor ? "third" : "older" });
+  const screen = await readerScreen(client, fileRows(project, [file])[0], "revisions");
+  const { selected, reader } = selection(screen, 24, 65);
+  assert.match(selected[0], /r19 +stored/);
+  assert.match(selected[1], /Size +85 B/);
+  assert.match(selected[2], /Hash +sha256:/);
+  assert.equal(selected.slice(2).join("").replace(/\s/g, ""), "Hashsha256:" + "3".repeat(64));
+  assert.equal(reader.viewport.end - reader.viewport.start, selected.length);
+  screen.page.reader.scroll = reader.viewport.start + 1;
+  screen.page.reader.revealFocus = "keep";
+  const clipped = selection(screen, 24, 8);
+  assert.equal(clipped.reader.scroll, screen.page.reader.scroll);
+  assert.equal(clipped.reader.focusVisible, true);
+  assert.match(clipped.selected.at(-1), /↓$/);
 });
 
 test("after a page of notes the reader goes on from the added note", async t => {

@@ -11,7 +11,7 @@ import { cell, chipColour, framed, paintRow, selectedLine } from "./paint.js";
 import { drawPreview, optionMark, previewHeading, previewOf, type Preview } from "./preview.js";
 import { contentHint, fileLines, moreLine, listRows, NOTHING_NEEDS_YOU, PROJECT_LIST_ROWS, projectLabels, selectionMin } from "./rows.js";
 import { ROW_MARGIN, windowStart } from "./fit.js";
-import { actorLabel, clockLabel, oneLine, plain, chipText, cycle, displayStatus, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
+import { actorLabel, ageLabel, clockLabel, oneLine, plain, chipText, cycle, displayStatus, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
 
 export interface ActionHint {
   more?: boolean;
@@ -105,6 +105,8 @@ function prose(text: string, width: number, theme: Theme) {
 }
 
 const READING_WIDTH = 84;
+const NARROW_READER = 48;
+const LINK_TITLE_LINES = 2;
 const PATH_INDENT = "  ";
 
 // How the details stand beside the rest of the screen while browsing: rows of the pane, whether they are under the list and
@@ -136,9 +138,10 @@ export function presentDetail(detail: Detail): Detail {
   return { ...detail, sections };
 }
 
-function content(screen: Screen, width: number, height: number, theme: Theme, label: string | undefined, titleShown: boolean, browsing: Browsing | undefined) {
+function content(screen: Screen, paneWidth: number, height: number, theme: Theme, label: string | undefined, titleShown: boolean, browsing: Browsing | undefined) {
   const { page, review, choice } = screen;
   const diagnosis = screen.menu?.diagnosis;
+  const width = diagnosis ? paneWidth : Math.min(READING_WIDTH, paneWidth);
   const source = diagnosis?.detail ?? screen.detail;
   const detail = source && presentDetail(tabDetail(page, source));
   const tab = !diagnosis && activeLayer(screen).kind === "reader" && activeTab(page, detail);
@@ -191,10 +194,16 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
     }
   }
   function showSections(sections: Detail["sections"]) {
-    const labelWidth = Math.max(0, ...sections.filter(s => !s.markdown && !s.heading).map(s => visibleWidth(s.label)));
+    const labelWidth = Math.max(0, ...sections.filter(s => !s.markdown && !s.heading && s.open?.kind !== "link").map(s => visibleWidth(s.label)));
     const indices = new Map(readerLinks(detail).map((link, index) => [link, index]));
+    const narrow = width < NARROW_READER;
+    const indent = narrow ? " " : "  ";
+    const margin = " ".repeat(ROW_MARGIN);
+    const now = screen.now ?? new Date();
+    let record = sections[0];
     for (const [index, section] of sections.entries()) {
-      if (tab && section.log && lines.length) lines.push("");
+      if (tab && section.log ? lines.length : section.markdown) lines.push("");
+      if (section.page !== "revisions" || section.key !== undefined) record = section;
       // Extra fields of a paged record use the line offset from its keyed section.
       if (section.open?.kind !== "more" && (!section.page || section.key !== undefined)) {
         const name = section.key ?? JSON.stringify([section.page, section.label, section.heading ? "" : section.body]);
@@ -202,20 +211,21 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
         drawnSections.set(name, nth + 1);
         places.set(name + nth, lines.length);
       }
-      const focused = page.expanded && choice === undefined && focus === section;
-      if (focused) focusLine = lines.length + Number(!!section.markdown);
+      const focused = page.expanded && choice === undefined && focus === record;
+      const start = lines.length;
+      if (focused && section === focus) focusLine = start;
       if (section.open?.kind === "more") {
-        const start = lines.length;
-        lines.push(moreLine(theme, width, focused, screen.readerLoading === section.open.page, 0));
+        const line = moreLine(theme, width, false, screen.readerLoading === section.open.page, 0);
+        lines.push(focused ? plain(line).slice(ROW_MARGIN).trimEnd() : line);
+        if (focused) focusEnd = lines.length;
         targets.push({ target: { kind: "link", index: indices.get(section.open)! }, start, end: lines.length });
         continue;
       }
       if (tab && (section.file || section.log)) {
-        const start = lines.length;
         const state = { selected: focused, context: false };
         if (section.file) {
           const row = fileLines(section.file, width);
-          for (const spans of row.lines) lines.push(paintRow(theme, spans, width, state, screen.frame));
+          for (const spans of row.lines) lines.push(paintRow(theme, spans, paneWidth, state, screen.frame));
         } else {
           const log = section.log!;
           const title = [log.recordedAt && clockLabel(log.recordedAt), oneLine(actorLabel(log.author))].filter(Boolean).join("  ");
@@ -223,46 +233,61 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
           const body = prose(plain(section.body), room, theme);
           const entry = [...wrapTextWithAnsi(title, room).map(line => theme.bold(line)), ...body];
           if (log.artifact) entry.push(...wrapTextWithAnsi("Pinned file  " + oneLine(log.artifact.name), room));
-          for (const line of entry) lines.push(focused ? selectedLine(theme, plain(line), width) : "  " + line);
+          for (const line of entry) lines.push(focused ? selectedLine(theme, plain(line), paneWidth) : margin + line);
         }
-        if (focused) {
-          focusLine = start;
-          focusEnd = lines.length;
-        }
+        if (focused) focusEnd = lines.length;
         targets.push({ target: { kind: "entry", index }, start, end: lines.length });
         continue;
       }
       if (section.heading) {
-        lines.push(heading(section.label + " " + section.body));
+        lines.push(heading(section.label) + " " + theme.fg("muted", section.body));
         continue;
       }
       const shownChip = section.chip && framed(section.chip, screen.frame);
       const text = shownChip ? chipColour(theme, shownChip, chipText(shownChip), screen.frame) : section.markdown ? plain(section.body) : oneLine(section.body);
-      if (section.markdown) {
-        lines.push("");
-        if (section.label) lines.push(focused ? selectedLine(theme, section.label, width) : heading(section.label));
-        lines.push(...prose(text, width, theme));
+      const gutter = page.expanded && record.key !== undefined ? margin : "";
+      const room = width - gutter.length;
+      const put = (line: string) => lines.push(focused ? line : gutter + line);
+      const muted = (line: string) => focused ? line : theme.fg("muted", line);
+      if (section.note) {
+        const { author, recordedAt } = section.note;
+        const age = recordedAt && Number.isFinite(Date.parse(recordedAt)) ? ageLabel(recordedAt, now, narrow ? "compact" : undefined) : "";
+        const name = cell(actorLabel(author), room - (age ? visibleWidth(age) + (narrow ? 3 : 2) : 0));
+        const gap = narrow ? " · " : " ".repeat(room - visibleWidth(name + age));
+        put(theme.bold(name) + (age ? muted(gap + age) : ""));
+        for (const line of prose(text, room - indent.length, theme)) put(indent + (focused ? plain(line) : line));
+      } else if (section.open?.kind === "link") {
+        const id = oneLine(section.open.id);
+        const relation = section.label;
+        if (visibleWidth(id + " · " + relation) <= room) put(theme.bold(id) + muted(" · " + relation));
+        else {
+          for (const line of wrapTextWithAnsi(id, room)) put(theme.bold(line));
+          put(muted(relation));
+        }
+        const cells = room - indent.length;
+        const title = wrapTextWithAnsi(oneLine(section.open.title), cells);
+        if (title.length > LINK_TITLE_LINES) title[LINK_TITLE_LINES - 1] = cell(title[LINK_TITLE_LINES - 1].trimEnd() + "…", cells);
+        for (const line of title.slice(0, LINK_TITLE_LINES)) put(indent + line);
+      } else if (section.markdown) {
+        if (section.label) put(focused ? section.label : heading(section.label));
+        for (const line of prose(text, room, theme)) put(focused ? plain(line) : line);
       } else {
         const label = section.label ? section.label.padEnd(labelWidth) + "  " : "";
         const prefix = focused || !label ? label : theme.fg("muted", label);
         if (section.location) lines.push(...wrapStyledPath(prefix + text));
         else {
-          const start = lines.length;
-          const room = focused ? width - ROW_MARGIN : width;
           const stacked = section.open && visibleWidth(prefix + section.open.id) > room;
           const hanging = " ".repeat(stacked ? 0 : visibleWidth(prefix));
           const parts = wrapTextWithAnsi(text, Math.max(1, room - hanging.length));
           if (stacked) parts.unshift("");
           for (const part of parts) {
             const line = (lines.length === start ? prefix : hanging) + part;
-            lines.push(focused ? selectedLine(theme, line, width) : line);
-          }
-          if (section.open) {
-            if (focused) focusEnd = lines.length;
-            targets.push({ target: { kind: "link", index: indices.get(section.open)! }, start, end: lines.length });
+            put(line);
           }
         }
       }
+      if (focused) focusEnd = lines.length;
+      if (section.open) targets.push({ target: { kind: "link", index: indices.get(section.open)! }, start, end: lines.length });
     }
   }
   function showOptions() {
@@ -336,8 +361,7 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
     const held = reader.restoreTop && places.get(reader.restoreTop.section);
     let scroll = held === undefined ? reader.scroll : held + reader.restoreTop!.offset;
     const entries = tab && (tab.label === "Log" || tab.label === "Files");
-    const focusShown = () => focusLine !== undefined && focusLine < scroll + room &&
-      (entries && focusEnd !== undefined ? focusEnd > scroll : focusLine >= scroll);
+    const focusShown = () => focusLine !== undefined && focusEnd !== undefined && focusLine < scroll + room && focusEnd > scroll;
     if (reader.revealFocus && focusLine !== undefined && !(reader.revealFocus === "keep" && focusShown())) {
       const end = focusEnd ?? focusLine + 1;
       const fromBelow = reader.revealFocus === "end" || (reader.revealFocus === "keep" && end <= scroll);
@@ -351,8 +375,12 @@ function content(screen: Screen, width: number, height: number, theme: Theme, la
       scroll, focusVisible: focusShown(), top: first && { section: first[0], offset: scroll - first[1] },
     };
     const visible = lines.slice(scroll, scroll + room);
-    if (!tab && scroll + room < lines.length) {
-      visible[room - 1] = truncateToWidth(visible[room - 1], width - 2, "…") + theme.fg("dim", " ↓");
+    for (const [i, line] of visible.entries()) {
+      const selected = choice === undefined && !focus?.file && !focus?.log && focusLine !== undefined && focusEnd !== undefined &&
+        scroll + i >= focusLine && scroll + i < focusEnd;
+      const clipped = !tab && i === room - 1 && scroll + room < lines.length;
+      if (selected) visible[i] = selectedLine(theme, clipped ? truncateToWidth(line, width - ROW_MARGIN - 2, "…") + " ↓" : line, paneWidth);
+      else if (clipped) visible[i] = truncateToWidth(line, width - 2, "…") + theme.fg("dim", " ↓");
     }
     return { lines: [...pinned, ...visible], targets, offset: pinned.length - scroll, pinned: pinned.length, hinted, placement };
   }
@@ -910,7 +938,7 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
       unreadableRoom = size;
     } else if (showList && showDetails && !split) {
       size = titleShown => {
-        stacked = content(screen, Math.min(READING_WIDTH, width), available, theme, project, titleShown, { rows, below: true, hints: [] });
+        stacked = content(screen, width, available, theme, project, titleShown, { rows, below: true, hints: [] });
         return chrome.stackedHeight(available, stacked.total);
       };
     }
@@ -943,7 +971,7 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
         }
       } else {
         const readerWidth = Math.min(READING_WIDTH, width - offset);
-        const reader = (stacked ?? content(screen, readerWidth, room, theme, project, tab ? taskTitleShown : items.titleShown,
+        const reader = (stacked ?? content(screen, width - offset, room, theme, project, tab ? taskTitleShown : items.titleShown,
           browsing ? { rows, below: !split, diagnosis, hints: recordHints } : undefined)).window(room);
         panel = reader.lines;
         placement.reader = reader.placement;
@@ -960,7 +988,7 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
           if (modal && !(layer.kind === "choice" && target.kind !== "link")) continue;
           const start = Math.max(reader.pinned, reader.offset + range.start);
           const end = Math.min(room, reader.offset + range.end);
-          if (start < end) hits.push({ x, y: y + start, width: target.kind === "link" ? width - offset : readerWidth, height: end - start, target });
+          if (start < end) hits.push({ x, y: y + start, width: target.kind === "link" || target.kind === "entry" ? width - offset : readerWidth, height: end - start, target });
         }
         if (room) hits.push({ x, y, width: width - offset, height: room, target: { kind: "reader" } });
       }

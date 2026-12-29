@@ -362,6 +362,11 @@ pub(super) fn cut_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'st
     cut
 }
 
+pub(super) fn record_indent(width: u16) -> u16 {
+    const NARROW_RECORD_WIDTH: u16 = 48;
+    if width < NARROW_RECORD_WIDTH { 1 } else { 2 }
+}
+
 pub(super) fn columns(row: Rect, x: u16, width: u16) -> Rect {
     let x = x.min(row.width);
     Rect::new(row.x + x, row.y, width.min(row.width - x), row.height)

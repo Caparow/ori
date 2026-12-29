@@ -162,9 +162,9 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
                     .flat_map(|y| (0..width).map(move |x| (x, y)))
                     .filter(|&cell| buffer[cell].symbol() == "▌")
                     .collect();
-                assert_eq!(bars.len(), 1, "{theme:?} {width} {project_focus}");
                 let (x, y) = bars[0];
                 if project_focus {
+                    assert_eq!(bars.len(), 1, "{theme:?} {width} {project_focus}");
                     let label = (x..width)
                         .map(|x| buffer[(x, y)].symbol())
                         .collect::<String>();
@@ -172,6 +172,16 @@ fn timeline_rows_and_details_fit_with_one_focused_selection() {
                 } else {
                     assert_eq!(x, first.x);
                     assert!(y < height - 1);
+                    let end = expanded
+                        .lines()
+                        .position(|s| s.contains("new_status blocked"))
+                        .unwrap() as u16;
+                    let record = Rect {
+                        height: end + 1 - first.y,
+                        ..first
+                    };
+                    assert_eq!(bars.len(), usize::from(record.height));
+                    assert_record_selection(buffer, theme, record);
                 }
             }
             app.set_focused_project(None, false);
@@ -1147,6 +1157,77 @@ fn timeline_second_page_navigation() {
     assert_eq!(app.selected()["event_id"], selected["event_id"]);
 }
 
+fn inspector_timeline(event: Value) -> App {
+    let mut app = timeline_reply(event.clone());
+    press(&mut app, KeyCode::Enter);
+    respond(
+        &mut app,
+        json!({"record":{"id":"T1","title":"Inspect source","project":PROJECT},
+        "page":{"items":[event],"next_cursor":"older"}}),
+    );
+    app
+}
+
+#[test]
+fn timeline_selection_includes_indented_quotes_and_scrolling_details() {
+    let event = json!({"type":"note","task_id":"T1","project":PROJECT,"event_id":"E1",
+        "text":"春の灯", "payload":{"body":"detail ".repeat(240)}});
+    for mut app in [timeline_reply(event.clone()), inspector_timeline(event)] {
+        let inspector = app.inspector.is_some();
+        press(&mut app, KeyCode::Char('i'));
+        for width in [47, 48, 51, 52, 80] {
+            for theme in THEMES {
+                let (buffer, hits) = render_buffer_with_theme(
+                    &mut app,
+                    width,
+                    24,
+                    jiff::Timestamp::UNIX_EPOCH,
+                    theme,
+                );
+                let record = hits
+                    .iter()
+                    .find_map(|(rect, hit)| match hit {
+                        Hit::InspectorIndex(0) if inspector => Some(*rect),
+                        Hit::Open(0) if !inspector => Some(*rect),
+                        _ => None,
+                    })
+                    .unwrap();
+                let indent = if record.width < 48 { 2 } else { 3 };
+                let x = record.x + indent;
+                assert_eq!(buffer[(x, record.y + 1)].symbol(), "“", "{record:?}");
+                assert_eq!(buffer[(x, record.y + 2)].symbol(), "↑");
+                assert_eq!(buffer[(x, record.y + 3)].symbol(), "E");
+                assert!(record.height > 5);
+                assert_record_selection(&buffer, theme, record);
+                if inspector {
+                    let more = hits
+                        .iter()
+                        .find(|(_, h)| matches!(h, Hit::InspectorIndex(1)))
+                        .unwrap()
+                        .0;
+                    assert_eq!(record.bottom(), more.y);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inspector_timeline_keeps_ellipsis_visible_after_wide_graphemes() {
+    let event = json!({"type":"note","task_id":"T1","project":PROJECT,"event_id":"E1",
+        "text":"海".repeat(200)});
+    let mut app = inspector_timeline(event);
+    for width in [79, 80] {
+        let (frame, _) = render(&mut app, width, 24);
+        let quote = frame
+            .lines()
+            .filter(|l| l.contains('海'))
+            .collect::<Vec<_>>();
+        assert_eq!(quote.len(), 2, "{frame}");
+        assert!(quote[1].trim_end().ends_with('…'), "{frame}");
+    }
+}
+
 #[test]
 fn regression_timeline_margin() {
     let mut app = ready();
@@ -1168,6 +1249,7 @@ fn regression_timeline_margin() {
         .skip_while(|line| !line.contains("Recorded "))
         .skip(1)
         .take_while(|line| !line.trim().is_empty())
+        .map(|line| line.trim_start_matches('▌'))
         .map(str::trim)
         .collect::<String>();
     assert_eq!(detail, format!("“{}”", "Y".repeat(100)));

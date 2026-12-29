@@ -207,8 +207,10 @@ export function createWorkbench(host: WorkbenchOptions) {
   function restoreReaderWindow(reason: "reply" | "return" | "resize") {
     const reader = page.reader;
     reader.restoreTop = reader.scroll > 0 ? reader.top : undefined;
-    if (entries()) reader.revealFocus ||= "keep";
-    else if (reader.focusVisible || reason === "resize") reader.revealFocus = true;
+    const whole = viewport?.start !== undefined && viewport.end !== undefined &&
+      viewport.start >= reader.scroll && viewport.end <= reader.scroll + viewport.room;
+    if (reason === "resize" && !entries() && (!reader.focusVisible || whole)) reader.revealFocus = true;
+    else if (entries() || reader.focusVisible) reader.revealFocus ||= "keep";
   }
 
   function restoreReader(result: Detail, pending: PageRequest | undefined) {

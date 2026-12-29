@@ -907,6 +907,35 @@ const THEMES: [theme::Theme; 3] = [
     theme::Theme::Dark,
 ];
 
+fn assert_record_selection(buffer: &ratatui::buffer::Buffer, theme: theme::Theme, rect: Rect) {
+    use theme::Role;
+    let palette = theme.palette();
+    let mut fill = ratatui::buffer::Cell::default();
+    fill.set_style(
+        palette
+            .style(Role::Selection)
+            .patch(palette.style(Role::SelectionText)),
+    );
+    for y in rect.y.saturating_sub(1)..(rect.bottom() + 1).min(buffer.area.bottom()) {
+        let selected = (rect.top()..rect.bottom()).contains(&y);
+        assert_eq!(
+            buffer[(rect.x, y)].symbol() == theme::SELECTION_BAR,
+            selected,
+            "{theme:?} row {y}"
+        );
+        let mut x = rect.left() + 1;
+        while x < rect.right() {
+            assert_eq!(
+                buffer[(x, y)].style() == fill.style(),
+                selected,
+                "{theme:?} cell {x},{y}"
+            );
+            // TestBackend stores a wide grapheme and its style in the leading cell.
+            x += unicode_width::UnicodeWidthStr::width(buffer[(x, y)].symbol()).max(1) as u16;
+        }
+    }
+}
+
 fn list_part(screen: &str, needle: &str) -> String {
     let divider = screen.lines().find_map(|line| {
         let (list, _) = line.split_once("│ ── ")?;

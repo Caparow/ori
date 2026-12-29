@@ -519,6 +519,44 @@ def record_tags(binary, directory, stack, session, record, theme, width):
     assert "optional, comma-separated" in screen, screen
 
 
+def record_work(session, admin, project, theme, record):
+    title = "Review the harbour lights"
+    peer_title = ("Compare the approach lights with the latest harbour chart and verify "
+                  "the flash sequence from both ends of the channel before the night crossing")
+    task = admin.add(project, "task", title, tui.OWNER)
+    peer = admin.add(project, "task", peer_title, tui.OWNER)
+    scope = dict(project=project, task=task, author=tui.OWNER)
+    admin.call("task_link", **scope, relation="relate", targets=[peer])
+    note = "Check the north buoy at dusk.\n\nConfirm the bearing from the café."
+    admin.call("task_note", **scope, text=note)
+    session.launch(project=project, theme=theme)
+    session.project_ready()
+    session.filter_tasks(task)
+    session.wait_row("▌", task, title)
+    session.keys("Enter")
+    link = record("task-link", f"▌ {peer} · Relates to")
+    session.keys("Down")
+    session.wait_row("▌", "Confirm the bearing")
+    selected = record("task-note", "▌ You")
+    for screen in (link, selected):
+        lines = [line.split("│", 1)[0] for line in screen.splitlines()]
+        header = next(i for i, line in enumerate(lines) if f"{peer} · Relates to" in line)
+        notes = next(i for i, line in enumerate(lines) if "Notes  1" in line)
+        assert lines[header].index(peer) == 3 and not lines[notes - 1].strip(), screen
+        wrapped = lines[header + 1:notes - 1]
+        assert len(wrapped) >= 2 and all(line[2:].startswith("   ") for line in wrapped), screen
+        assert " ".join(line[5:].strip() for line in wrapped) == peer_title, screen
+        assert re.fullmatch(rf" [ ▌] You +{tui.AGE}", lines[notes + 1].rstrip()), screen
+        assert [line[2:].rstrip() for line in lines[notes + 2:notes + 5]] == [
+            "   " + text if text else "" for text in note.splitlines()
+        ], screen
+    session.click("Timeline")
+    session.wait("Branch activity · logs hidden")
+    record("task-timeline-note", "Check the north buoy")
+    session.keys("i")
+    record("task-timeline-note-details", "Recorded ", technical=True)
+
+
 def render_size(binary, output, directory, stack, theme, width, height, observed):
     empty_cli = start_daemon(stack, str(binary), directory / "empty-registry", os.environ)
     daemon = stack.enter_context(ExitStack())
@@ -795,6 +833,9 @@ def render_size(binary, output, directory, stack, theme, width, height, observed
     tui.check_file_detail(detail, current, width)
     session.keys("i")
     record("file-details", "sha256", technical=True)
+    session.keys("Home")
+    session.wait_row("▌", "sha256:")
+    record("file-revision", "sha256:", technical=True)
     session.keys("Escape")
     session.ready("Read-only here. Agents store and link files over MCP or the CLI.",
                   loaded=lambda s: "Revisions   2" not in s)
@@ -1027,6 +1068,7 @@ def render_size(binary, output, directory, stack, theme, width, height, observed
     session.frame(work_history, "Missing Work history transition or pass rows")
     work = record("task-history-status", "History")
     assert work_history(work), work
+    record_work(session, admin, project, theme, record)
     record_tags(binary, directory, stack, session, record, theme, width)
     record_paging(binary, directory, stack, theme, width, height, record)
     session.finish()
@@ -1038,7 +1080,7 @@ EXPECTED_VIEWS = {
     "commands", "commands-empty", "decision-answered", "decision-card", "decision-confirm",
     "decision-conflict", "decision-history", "decision-history-details", "decision-scrolled",
     "decision-toast", "decision-written", "decisions", "decisions-answered", "edit", "edit-conflict",
-    "empty-project", "empty-workspace", "file-details", "flow-below", "flow-closed", "flow-paused",
+    "empty-project", "empty-workspace", "file-details", "file-revision", "flow-below", "flow-closed", "flow-paused",
     "flow-wait", "flows-closed", "keys", "link", "loading", "log", "move", "move-result", "needs-calm",
     "needs-unavailable", "needs-you", "new-subtask", "new-task", "note", "offline", "paged-inspector",
     "paged-list", "paged-list-loading", "paged-tree-loading", "project", "project-file-details",
@@ -1048,8 +1090,9 @@ EXPECTED_VIEWS = {
     "search-no-results", "search-two-types", "start-subdirectory", "start-unregistered-root", "status",
     "status-refused", "tags-edit", "tags-filter", "tags-inspector", "tags-preview", "tags-preview-none",
     "tags-preview-sixteen", "tags-search", "task-decisions", "task-files", "task-flow",
-    "task-history-status", "task-log", "task-log-populated", "task-metadata", "task-timeline",
-    "task-work", "timeline", "timeline-details", "timeline-filter-logs", "timeline-filter-logs-applied",
+    "task-history-status", "task-link", "task-log", "task-log-populated", "task-metadata", "task-note",
+    "task-timeline", "task-timeline-note", "task-timeline-note-details", "task-work",
+    "timeline", "timeline-details", "timeline-filter-logs", "timeline-filter-logs-applied",
     "timeline-flow", "unlink",
 }
 
