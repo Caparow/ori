@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { mouseClick, mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
-import { adminApi, finishSuite, methodPath, portalSession, readRequest, registerProject, startFixture, withParkedProjects } from "./support/portal.mjs";
+import { adminApi, finishSuite, methodPath, pageProgress, portalSession, readRequest, registerProject, startFixture, withParkedProjects } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-task-views-")));
@@ -37,6 +37,7 @@ const HEADER = ".task-table thead";
 const DESKTOP = [1440, 900];
 const TABLE = { mode: "table", item: ROW, opener: "button.task-table-open", parent: ".task-table-parent" };
 const KANBAN = { mode: "kanban", item: CARD, opener: "button.swim-card-open", parent: ".swim-parent-btn" };
+const LANES = { ...KANBAN, mode: "swimlanes", item: ".swim-lane .swim-card" };
 const picker = mode => PICKER + "[data-task-view=" + mode + "]";
 const task = id => "[data-task-id=" + js(id) + "]";
 const column = key => HEADER + " th > button[data-sort=" + key + "]";
@@ -237,9 +238,11 @@ async function scope(base, project, fixture) {
   await tableReflow(project, ids);
   await switchTo("swimlanes");
   await shown(".swim-lane-head");
+  assert.equal((await idsIn(LANES.item + ":has(.swim-track)")).length, expected.length);
+  assert(!await exists(".swim-col-head,.swim-narrow-bar"));
   await switchTo("kanban");
   assert(await visible(".kanban .swim-grid"));
-  assert(!await exists(".swim-lane,.swim-lane-head"));
+  assert(!await exists(".swim-lane,.swim-lane-head,.swim-axis,.swim-track"));
   assert.equal(await exists(".swim-card-project"), !project);
   assert.deepEqual((await all(CARD, "dataset.project+'#'+e.dataset.taskId")).sort(), expected.sort());
   assert.deepEqual(await all(".swim-col-head", "dataset.status"), ["planned", "in-progress", "blocked", "paused"]);
@@ -309,8 +312,8 @@ async function projectIdentity(base, id) {
   const projectOrder = await all(ROW, "dataset.project");
   const sorted = names.toSorted((a,b) => a.localeCompare(b, "en", { numeric: true, sensitivity: "base" }));
   assert.deepEqual([...new Set(projectOrder)].map(path => names[projects.indexOf(path)]), sorted);
-  for (const view of [TABLE, KANBAN]) {
-    if (view === KANBAN) await switchTo("kanban");
+  for (const view of [TABLE, KANBAN, LANES]) {
+    if (view !== TABLE) await switchTo(view.mode);
     const duplicates = view.item + task(id);
     const openers = duplicates + " " + view.opener;
     assert.equal((await idsIn(duplicates)).length, 3);
@@ -318,8 +321,11 @@ async function projectIdentity(base, id) {
       const item = duplicates + "[data-project=" + js(path) + "]";
       const opener = item + " " + view.opener;
       const name = names[projects.indexOf(path)];
-      assert((await text(item)).includes(name));
-      assert((await attr(opener, "aria-label")).includes(name));
+      if (view === LANES) assert.equal(await node(item, 'closest(".swim-lane").getAttribute("aria-label")'), name);
+      else {
+        assert((await text(item)).includes(name));
+        assert((await attr(opener, "aria-label")).includes(name));
+      }
       await click(opener);
       await drawer(opener, path, id);
       assert.deepEqual(await all(openers + "[aria-current=true]", "matches(':focus')"), [true]);
@@ -389,8 +395,7 @@ async function sortAndRefresh(base, api, project) {
 
 async function movedDrawerReturn(base, api, project, chain) {
   await viewport(1440, 680);
-  const lanes = { ...KANBAN, mode: "swimlanes", item: ".swim-lane .swim-card" };
-  for (const view of [TABLE, KANBAN, lanes]) {
+  for (const view of [TABLE, KANBAN, LANES]) {
     const id = view === TABLE ? chain[6] : chain[14];
     const item = view.item + task(id);
     const title = item + " " + view.opener;
@@ -450,6 +455,10 @@ async function paging(base, api, project) {
   }
   await openTasks(base, project, {});
   const before = await idsIn(TREE);
+  const scope = { project, view: "current", exclude_decisions: true, include_status_history: true, limit: 256 };
+  let page = await api("task_list", scope);
+  assert.deepEqual(before, page.items.map(item => item.id));
+  assert(page.next_cursor);
   const sorted = tasks.filter(id => before.includes(id));
   await switchTo("table");
   await localClick(column("title"));
@@ -470,7 +479,16 @@ async function paging(base, api, project) {
   assert(await visible("#view .refusal"));
   assert.equal(await node('.swim-col-head[data-status=blocked] .swim-col-count', "firstChild.data"), "0+");
   await switchTo("table");
-  await click(".task-table-load");
+  const progress = pageProgress();
+  const loaded = new Set(before);
+  while (page.next_cursor) {
+    progress([page.next_cursor]);
+    page = await api("task_list", { ...scope, cursor: page.next_cursor });
+    for (const item of page.items) loaded.add(item.id);
+    await click(".task-table-load");
+    await wait(async () => (await idsIn(ROW)).length === loaded.size, "Load " + loaded.size + " sorted tasks");
+    assert.deepEqual(await idsIn(ROW), tasks.filter(id => loaded.has(id)));
+  }
   await gone(".task-table-load");
   assert.deepEqual(await idsIn(ROW), tasks);
   assert(!await exists("#view .refusal,.task-table-load"));
@@ -491,7 +509,10 @@ async function paging(base, api, project) {
   await shown(paused);
   await click(paused);
   assert.equal(await node(paused + " .swim-pill-count", "firstChild.data"), "0+");
-  assert.equal(await node(".tree-tools select", "value"), "");
+  await click("button[data-task-filters]");
+  await shown(".tree-subfilters select");
+  assert.equal(await node(".tree-subfilters select", "value"), "");
+  await click("button[data-task-filters]");
   assert(!await visible(CARD));
   await click(".swim-load");
   await gone(".swim-load");

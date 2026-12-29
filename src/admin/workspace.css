@@ -4,9 +4,6 @@
 .workspace-page:is([data-view=flows],[data-view=projects])>.seg button{flex-direction:column;gap:0;padding:3px 10px;font-size:var(--text-compact);line-height:1.25}
 .workspace-page:is([data-view=flows],[data-view=projects])>.seg .tabcount{font:var(--w-medium) var(--text-2xs)/1.25 var(--mono)}
 .workspace-tasks-panel{container-type:inline-size;container-name:tree}
-.workspace-task-filters{display:contents}
-.workspace-task-filters .link-btn{min-height:var(--ctrl-h);padding:0 6px;border-radius:var(--r-sm)}
-.workspace-task-filters .link-btn[hidden]{display:none}
 .workspace-tasks-panel .panel{overflow:hidden}
 .workspace-tasks-panel .panel:has(.swim-panel,.task-table-panel){overflow:clip}
 .workspace-task-group+.workspace-task-group{border-top:1px solid var(--line)}

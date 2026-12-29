@@ -1,6 +1,8 @@
 .tree-panel{container-type:inline-size;container-name:tree}
-.tree-subfilters{display:contents}
-.tree-subfilters .link-btn{min-height:var(--ctrl-h);padding:0 6px;border-radius:var(--r-sm)}
+.tree-subfilters:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:var(--sp-2)}
+.tree-subfilters .ctrl-select{max-width:116px;padding-inline:8px 23px}
+.tree-subfilters .filter-chip{border-radius:var(--r-md)}
+.tree-subfilters .tag-filter{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .subfilters-end{display:flex;justify-content:flex-end;padding:4px var(--sp-4) 0}
 .subfilters-end:has([hidden]){display:none}
 .tree-rows{--leading:12px;--disc-column:calc(var(--step) + 4px);--indent-limit:round(down,50cqw,var(--step));--row-pad:7px;--line-height:22px}

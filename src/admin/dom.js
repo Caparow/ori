@@ -335,9 +335,9 @@ function dayLabel(value, clock) {
 /**
  * The only way a date or time is rendered: `<time datetime title>` with local text.
  * Formats: relative ("5 min ago"), clock ("14:05"), date ("16 Dec"), day ("Today", "Yesterday", "Tuesday 15 December"),
- * datetime ("16 Dec, 14:05").
+ * datetime ("16 Dec, 14:05"). Date and datetime accept a year style for ranges outside the current year.
  */
-export function time(iso, clock, { format }) {
+export function time(iso, clock, { format, year }) {
   const value = clock.date(iso);
   const zone = clock.zone;
   const locale = clock.locale;
@@ -350,13 +350,13 @@ export function time(iso, clock, { format }) {
       text = value.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hourCycle: CLOCK_CYCLE, timeZone: zone });
       break;
     case "date":
-      text = value.toLocaleDateString(locale, { day: "numeric", month: "short", timeZone: zone });
+      text = value.toLocaleDateString(locale, { day: "numeric", month: "short", year, timeZone: zone });
       break;
     case "day":
       text = dayLabel(value, clock);
       break;
     case "datetime":
-      text = value.toLocaleString(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: CLOCK_CYCLE, timeZone: zone });
+      text = value.toLocaleString(locale, { day: "numeric", month: "short", year, hour: "2-digit", minute: "2-digit", hourCycle: CLOCK_CYCLE, timeZone: zone });
       break;
     default:
       throw new RangeError("Unknown time format: " + format);

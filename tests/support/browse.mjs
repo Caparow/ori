@@ -181,6 +181,10 @@ function treeProblemsIn(C, resolveColour, tokenPx) {
 const tree = {
   filters: [".tree-tools", ".task-toolbar"], row: [".tree:not([hidden]) [role=treeitem]", ".tree-row"],
   id: [".tree:not([hidden]) .rowmain .id", ".tree-row .task-id"], title: [".tree:not([hidden]) .rowmain .title", ".tree-row .row-title"],
+  taskFilters: [".tree-tools [data-task-filters][aria-expanded=false]", ".task-toolbar [data-task-filters][aria-expanded=false]"],
+};
+const expandedTaskFilters = {
+  taskFilters: [".tree-tools [data-task-filters][aria-expanded=true]", ".task-toolbar [data-task-filters][aria-expanded=true]"],
   rootsToggle: ["xpath=//*[@id='view']//button[contains(@class,'filter-chip') and (normalize-space()='Roots only' or normalize-space()='Top-level only')]", "#btn-task-roots"],
 };
 const timeline = { day: [".timeline-day-heading", ".tl-day-head"], row: [".timeline-event", ".tl-item"] };
@@ -211,6 +215,8 @@ const pages = {
   timeline, "project-timeline": { ...project, ...timeline },
   "workspace-tasks": { ...tree, head: [".workspace-group-head", ".tree-group-head"] },
   "workspace-tasks-collapsed": { ...tree, head: [".workspace-group-head", ".tree-group-head"] },
+  "bulk-all-filters": expandedTaskFilters,
+  "bulk-project-filters": expandedTaskFilters,
   "project-tasks": { ...project, ...rail, ...tree },
   "workspace-projects": { row: [".workspace-project-row", ".list-row"],
     segments: ["#view .seg","#web-main .toolbar .seg-group"], note: ["#view .project-unavailable .unavailable-projects", "#web-main .proj-unavailable .unavailable-projects"],
@@ -405,7 +411,7 @@ export async function browseMetrics(evaluate, name, mock) {
     ? { filters: [".workspace-page>.seg", ".toolbar .seg-group"], activeFilter: [".workspace-page>.seg [aria-pressed=true]", "[data-flow-seg].active"] }
     : pages[name];
   if (!page) return null;
-  const head = name === "sheet" ? {} : { heading: ["#view h1", "#web-main h1"], stage: ["#view .page-head", "#web-main .page-head"] };
+  const head = name === "sheet" || page === expandedTaskFilters ? {} : { heading: ["#view h1", "#web-main h1"], stage: ["#view .page-head", "#web-main .page-head"] };
   const expression = "(" + measure + ")(" + JSON.stringify({ ...head, ...page }) + "," + mock + ")";
   return evaluate(bannerPages.has(name)
     ? "(" + measureWithBanner + ")(() => " + expression + "," + JSON.stringify(BANNER_SENTENCE) + ")"
@@ -576,6 +582,13 @@ function compareMeasured(name, portal, mock, width) {
     compare("row", "height");
   }
   if (name === "needs-kept") compare("answer", "x", "width");
+  if (portal.taskFilters) compare("taskFilters", "height", "hit");
+  if (portal.rootsToggle) {
+    compare("rootsToggle", "height", "pressed");
+    for (const [client, page] of Object.entries({ portal, mock })) {
+      if (!page.rootsToggle.hit || !page.rootsToggle.height) differences.push({ client, element: "rootsToggle", expected: "visible and reachable" });
+    }
+  }
   if (portal.activeFilter && width >= 820) compare("filters", "height");
   if (portal.activeFilter) {
     compare("activeFilter", "pressed");
@@ -588,7 +601,7 @@ function compareMeasured(name, portal, mock, width) {
   } else if (portal.filters) {
     compare("filters", "x", "width", "height");
     if (portal.head) compare("head", "x", "width", "height");
-    // All tasks has no timestamps. Its subtitle omits the time zone and can save a line.
+    // The All tasks tree has no timestamps and can omit a line for the time zone.
     if (name.startsWith("workspace-tasks")) {
       for (const element of ["filters", "head", "row"]) {
         const inset = (page) => page[element].y - page.stage.bottom;

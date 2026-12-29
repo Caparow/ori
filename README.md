@@ -177,13 +177,17 @@ Pass the hit and owning project to MCP `search_read` with `{"project":"/absolute
 
 ## Interactive clients
 
-In each new web portal document, **All tasks** and a project's **Tasks** tab default to **Tree**. Switching views preserves filters, loaded pages and tree expansion. A `+` after a count means more rows are available.
+In each new web portal document, **All tasks** and a project's **Tasks** tab default to **Tree**. Type to filter tasks or choose **Open**, **All** or **Archived**. Expand **Filters** for status, type, flow, tags and top-level tasks. The number beside Filters counts active categories, with all selected tags counting as one. Clear returns to Open and resets the filters. **Select** adds a sticky selection bar below the toolbar or at the bottom on phones. You can still search, filter and change views while selecting tasks.
+
+Switching views reuses the loaded pages without fetching more data. It preserves filters, checked tasks and tree expansion. A `+` after a count means more rows are available.
 
 - **Table** compares tasks by title, status, severity, assignee and, in All tasks, project. Select a column heading to sort the loaded tasks in ascending order, again for descending order and once more for Tree order. Narrow panels offer the same choices in a menu.
 - **Kanban** groups tasks by status on one board. In All tasks each card names its project.
-- **Swimlanes** adds collapsible lanes by project or, within a project, by root task.
+- **Swimlanes** compares task status histories on one time scale. Expand a project or, within a project, a root task to see matches in order of their earliest retained timestamp. Tasks without timestamps come last. The separate **Timeline** view lists events.
 
-Use `↑` and `↓` to move through rows or along a board column. On a board use `←` and `→` to move across columns. On narrow screens, choose a status above the board to focus on it without changing your filters. Press `Space` to see a task's flow and `Enter` to open the task.
+In Swimlanes, each strip shows the time between recorded status changes. Diamonds mark instants, including a final closure. Only current tasks extend to **Now**. A solid cap marks the last recorded change for other tasks, including archived work and tasks under a closed parent. **History truncated** means older changes precede the 32 shown. **Missing timestamps** marks gaps, and **No timestamps** marks an undated task.
+
+Use `↑` and `↓` or `k` and `j` to move through visible rows or along a Kanban column. `Home` and `End` reach the first and last task. In Kanban, use `←` and `→` to move across columns. On narrow screens, choose a status above Kanban to focus on it without changing your filters. Swimlanes stacks each task above its strip on narrow screens. Press `Space` to see a task's flow and `Enter` to open the task.
 
 The portal opens on **Needs you**. Open decisions come first, followed by blocked work, flows waiting on a reply and top-level tasks in progress. The rail previews recent changes and flow budgets. Select a project to browse its tasks, decisions, timeline and files, or open a task to read its history, edit its fields, add a child or answer a decision. Task rows show up to two tags; select a tag, or use the Tag filter in Tasks and Search, to keep the tasks that carry every selected tag. Task forms add and remove tags.
 
@@ -256,6 +260,8 @@ MCP `task_update_bulk`, `task_delete`, `artifact_update` and `artifact_delete` t
 By default, a project task list or task history page holds up to 64 rows. Workspace task lists, decisions, links, artifacts and flows default to 50. Project status defaults to 25 per list. A page can end earlier when the response reaches its byte limit. The CLI follows task, history, decision, link and artifact list cursors automatically unless you pass `--json`, `--limit` or `--cursor`. For `task_read`, the default is 4096 bytes for a field or 8192 for a Timeline event. The CLI writes the text to stdout and the next cursor to stderr.
 
 For `task_list` or `task_decisions` with `all:true`, `project_order` lists distinct canonical registered paths to visit first. Remaining projects follow in registry order. Repeat `--project-order PATH` on the CLI. An explicit order disables root merging for `task_list`. Use `--project-order=` alone for registry order. To interleave decisions, pass `all:true`, `state:"open"` and `interleave:true` without `task` or `project_order`. Sequential continuations identify the next project in `next_project`. Check `unavailable` on every page. Both sequential and merged lists report a project when its rows first fail to load and skip its rows for the rest of the traversal.
+
+To compare status changes across tasks, call MCP `task_list` with `{"project":"/work/app","include_status_history":true}` or `{"all":true,"include_status_history":true}`. Each task's `status_history.changes` contains up to 32 recent entries in recording order, oldest first. Each entry has a `status` and may have a `recorded_at` timestamp. `truncated` flags omitted earlier changes. `current` means the task and its ancestors are active. History counts towards the page byte limit. Keep the option unchanged on subsequent pages. Omission and `false` both skip history.
 
 MCP requires an explicit `author` on task and flow writes and artifact publication, updates or removal. Project registration, removal and upload staging have no author field. Supply the publishing actor to `artifact_upload_finish`. An agent acting in its own capacity supplies `{"kind":"agent","agent":"reviewer","session":"release-17"}`. Use `{"kind":"owner"}` for an action by the owner. A write returns a compact receipt. Use `task_show` for the full task. [Ledger skill](skills/ori-ledger/SKILL.md) · [Decision skill](skills/ori-decisions/SKILL.md) · [Import skill](skills/ori-import/SKILL.md)
 

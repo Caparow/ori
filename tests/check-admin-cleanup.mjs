@@ -4,10 +4,10 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startDaemon, stopProcess } from "./support/daemon.mjs";
-import { CONTRAST_SOURCE } from "./support/design.mjs";
+import { CONTRAST_SOURCE, TOUCH_VIEWPORT_WIDTH } from "./support/design.mjs";
 import { mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
-import { adminApi, finishSuite, methodPath, portalSession, registerProject } from "./support/portal.mjs";
+import { adminApi, finishSuite, methodPath, portalSession, registerProject, TOUCH_HEIGHT } from "./support/portal.mjs";
 
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-portal-cleanup-")));
 const session = portalSession(directory);
@@ -23,6 +23,8 @@ const disabled = selector => node(selector, "disabled");
 const value = selector => node(selector, "value");
 const count = selector => evaluate("document.querySelectorAll(" + js(selector) + ").length");
 const pick = scope => scope + " .bulk-check input";
+const filters = ".tree-tools button[data-task-filters]";
+const statusFilter = ".tree-subfilters select";
 const action = name => "[data-bulk=" + name + "]";
 const dialog = ".bulk-dialog";
 const save = dialog + " .dlg-foot .you";
@@ -104,7 +106,8 @@ async function taskSelection(base, api, project, other, root, child, second) {
   await choose(scoped(project, root));
   await click(scoped(project, root) + " .disc");
   for (const mode of ["table", "swimlanes", "kanban", "tree"]) {
-    await click("[data-task-view=" + mode + "]");
+    const requests = await captureRequests(() => click("[data-task-view=" + mode + "]"));
+    assert.deepEqual(requests, [], "Switching to " + mode + " while selecting needs no request");
     await contains(".bulk-count", "1 selected");
     assert.equal(await count(".bulk-check input:checked"), 1);
     assert.equal(await count("[data-project=" + js(project) + "]" + taskId(root) + " input:checked," +
@@ -119,11 +122,14 @@ async function taskSelection(base, api, project, other, root, child, second) {
   await press("Escape");
   await gone("#modal[open]");
   await contains(".bulk-count", "1 selected");
-  await input(".tree-tools select", "blocked");
+  await click(filters);
+  await input(statusFilter, "blocked");
   await contains(".bulk-hint", "1 hidden");
   assert(await disabled(action("edit")));
-  await input(".tree-tools select", "");
+  await input(statusFilter, "");
   await waitEnabled(action("edit"));
+  await click(filters);
+  assert(!await visible(statusFilter));
   await input(".tree-tools input[type=text]", "child");
   await shown(scoped(project, root) + ".context");
   assert(!await exists(pick(scoped(project, root))));
@@ -190,7 +196,8 @@ async function editTasks(base, api, project, root, second) {
     assert(js(events).includes("Waiting on access"));
   }
   await wait(() => exists(taskId(second) + " [data-status=blocked]"), "Status refreshed");
-  await input(".tree-tools select", "blocked");
+  await click(filters);
+  await input(statusFilter, "blocked");
   await shown(taskId(second));
   await choose(taskId(second));
   await click(action("edit"));
@@ -732,6 +739,27 @@ async function tapCheckbox(selector) {
   }
 }
 
+async function stickySelection(mode, width) {
+  assert.equal(await evaluate("document.documentElement.scrollWidth"), width);
+  await evaluate("window.scrollTo(0, document.documentElement.scrollHeight / 2)");
+  await frame();
+  const geometry = await evaluate(`(()=>{
+    const bar=document.querySelector(".bulk-bar"),box=bar.getBoundingClientRect();
+    const controls=[...document.querySelectorAll(".bulk-bar button,.bulk-check")].filter(c=>c.checkVisibility());
+    return {top:box.top,bottom:box.bottom,viewport:innerHeight,min:Math.min(...controls.map(c=>c.getBoundingClientRect().height)),
+      sticky:getComputedStyle(bar).position,header:parseFloat(getComputedStyle(bar).getPropertyValue("--top"))};
+  })()`);
+  const where = mode + " at " + width + " " + js(geometry);
+  assert.equal(geometry.sticky, "sticky", where);
+  assert(geometry.top >= 0 && geometry.bottom <= geometry.viewport + 1, where);
+  if (width <= TOUCH_VIEWPORT_WIDTH) {
+    assert(geometry.min >= TOUCH_HEIGHT, where);
+    assert(Math.abs(geometry.viewport - geometry.bottom) <= 1, where);
+  } else {
+    assert(Math.abs(geometry.top - geometry.header) <= 1, where);
+  }
+}
+
 async function pagingAndLayouts(base, api) {
   const project = join(directory, "pages");
   await registerProject(api, project, "PG");
@@ -754,25 +782,23 @@ async function pagingAndLayouts(base, api) {
   assert.equal(await count(".bulk-check input:checked"), 50);
   await click(action("clear"));
   await choose(first);
+  for (const width of [TOUCH_VIEWPORT_WIDTH, 320]) {
+    await session.viewport(width, 844);
+    await click(filters);
+    await shown(statusFilter);
+    await stickySelection("tree with filters", width);
+    await click(filters);
+  }
   await session.forEachLayout(async ({ width, scheme }) => {
     for (const mode of ["tree", "table", "kanban", "swimlanes"]) {
       await click("[data-task-view=" + mode + "]");
       await frame();
       assert(await node(pick(first), "checked"));
-      assert.equal(await evaluate("document.documentElement.scrollWidth"), width);
-      await evaluate("window.scrollTo(0, document.documentElement.scrollHeight / 2)");
-      await frame();
-      const geometry = await evaluate(`(()=>{
-        const bar=document.querySelector(".bulk-bar"),box=bar.getBoundingClientRect();
-        const controls=[...document.querySelectorAll(".bulk-bar button,.bulk-check")].filter(c=>c.checkVisibility());
-        return {top:box.top,bottom:box.bottom,viewport:innerHeight,min:Math.min(...controls.map(c=>c.getBoundingClientRect().height))};
-      })()`);
-      assert(geometry.top >= 0 && geometry.bottom <= geometry.viewport + 1, mode + " " + js(geometry));
-      if (mode === "kanban" || mode === "swimlanes") await checkPills(mode, width, scheme);
+      await stickySelection(mode, width);
+      if (mode === "kanban") await checkPills(mode, width, scheme);
       if (width === 390) {
-        assert(geometry.min >= 40, mode + " touch targets " + js(geometry));
         if (scheme === "light") await tapCheckbox(first + " .bulk-check");
-        if (mode === "kanban" || mode === "swimlanes") {
+        if (mode === "kanban") {
           await click('.swim-narrow-btn[data-status=planned]');
           await contains(".bulk-hint", "1 hidden");
           assert(await disabled(action("delete")));
@@ -781,6 +807,19 @@ async function pagingAndLayouts(base, api) {
           assert.equal(await count(".bulk-check input:checked"), 50);
           await click(action("clear"));
           await click('.swim-narrow-btn[data-status=""]');
+          await choose(first);
+        } else if (mode === "swimlanes") {
+          const toggle = ".swim-lane .workspace-group-head button.disc";
+          await click(toggle);
+          await contains(".bulk-hint", "1 hidden");
+          assert.equal(await attr(toggle, "aria-expanded"), "false");
+          assert(await disabled(action("delete")) && await disabled(action("visible")));
+          await click(action("drop"));
+          await contains(".bulk-count", "0 selected");
+          await click(toggle);
+          await click(action("visible"));
+          assert.equal(await count(".bulk-check input:checked"), ids.length);
+          await click(action("clear"));
           await choose(first);
         }
       }

@@ -371,7 +371,9 @@ export function taskTreeControls(ui, root, route, config) {
     }
   }
   function subfilter(key, value) {
-    if (change(prefix + key, value, false) && !tagFilter.isOpen()) focusControl(target, focus(prefix + key));
+    if (change(prefix + key, value, false) && !tagFilter.isOpen()) {
+      focusControl(target, subfilters.hidden ? disclosure.dataset.focus : focus(prefix + key));
+    }
   }
   function clearAllFilters() {
     const current = config.currentRoute(route);
@@ -410,12 +412,22 @@ export function taskTreeControls(ui, root, route, config) {
   const clear = clearButton(config.clearFocus);
   const tagFilter = treeTagFilter(ui, { ...scope, view: FILTER_VIEWS[query.filter] }, query.tags,
     focus(prefix + "tag"), tags => subfilter("tag", tags.join(",")));
-  const subfilters = el("div", { class: config.class },
+  const subfilters = el("div", { id: "task-subfilters", hidden: !ui.taskView.filtersOpen,
+    class: scope.all ? "tree-subfilters workspace-task-filters" : "tree-subfilters",
+    role: "group", "aria-label": "Task filters" },
     select("Status", "status", "All statuses", Object.fromEntries(statusOptions(ui.vocabulary))),
     select("Type", "type", "All types", types),
     select("Flow", "flow", "Any flow", flows), tagFilter.nodes,
     el("button", { type: "button", class: "filter-chip", "data-focus": focus(prefix + "root"),
-      "aria-pressed": String(query.roots), onClick: () => subfilter("root", query.roots ? "" : "1") }, "Top-level only"), clear);
+      "aria-pressed": String(query.roots), onClick: () => subfilter("root", query.roots ? "" : "1") }, "Top-level only"));
+  const disclosure = el("button", { type: "button", class: "btn", "data-task-filters": true,
+    "data-focus": focus(prefix + "filters"), "aria-controls": subfilters.id, "aria-expanded": String(!subfilters.hidden),
+    onClick() {
+      ui.taskView.filtersOpen = subfilters.hidden;
+      subfilters.hidden = !ui.taskView.filtersOpen;
+      disclosure.setAttribute("aria-expanded", String(ui.taskView.filtersOpen));
+    },
+  });
   const onTagClick = tag => subfilter("tag", toggleTag(query.tags, tag).join(","));
   const options = {
     query, paging, bulk, onTagClick, tagFilterOpen: tagFilter.isOpen, workspace: scope.all === true,
@@ -451,16 +463,20 @@ export function taskTreeControls(ui, root, route, config) {
       type: "button", "data-task-view": mode, "data-focus": "task-view:" + mode,
       "aria-pressed": String(ui.taskView.mode === mode), onClick: () => switchView(mode),
     }, label)));
-  const toolbar = el("div", { class: "tree-tools" }, inputWrap.wrap, show, subfilters, bulk.select, picker);
-  function updateClear() {
-    clear.hidden = !(query.filter !== DEFAULT_FILTER || query.text || query.type || query.status || query.flow || query.tags.length || query.roots);
+  const actions = el("div", { class: "tree-actions" }, clear, bulk.select);
+  const toolbar = el("div", { class: "tree-tools" }, inputWrap.wrap, show, disclosure,
+    el("div", { class: "tree-end" }, actions, picker));
+  function updateFilters() {
+    const count = [query.status, query.type, query.flow, query.tags.length, query.roots].filter(Boolean).length;
+    disclosure.textContent = count ? "Filters (" + count + ")" : "Filters";
+    clear.hidden = !(query.filter !== DEFAULT_FILTER || query.text || count);
   }
-  updateClear();
+  updateFilters();
 
   function load(count) {
     const text = query.text.trim();
     const args = {
-      ...scope, view: FILTER_VIEWS[query.filter], exclude_decisions: true, limit,
+      ...scope, view: FILTER_VIEWS[query.filter], exclude_decisions: true, include_status_history: true, limit,
       ...text ? { text } : {},
       ...query.type ? { type: query.type } : {},
       ...query.status ? { status: query.status } : {},
@@ -505,7 +521,7 @@ export function taskTreeControls(ui, root, route, config) {
           inputWrap.sync();
         }
         restoreMemory();
-        updateClear();
+        updateFilters();
         invalidate();
         if (typing) {
           timer = win.setTimeout(() => {
@@ -541,7 +557,7 @@ export function taskTreeControls(ui, root, route, config) {
       },
     };
   }
-  return { toolbar, bulk, query, paging, view, clearText, clearButton, clearAllFilters, chooseFilter,
+  return { toolbar, subfilters, bulk, query, paging, view, clearText, clearButton, clearAllFilters, chooseFilter,
     tagFilterOpen: tagFilter.isOpen, onTagClick, board, renderFlat };
 }
 
@@ -570,7 +586,7 @@ export function mountTree(ui, root, route) {
   const project = route.project;
   const controls = taskTreeControls(ui, root, route, {
     render, activate: onActivate,
-    scope: { project }, limit: PAGE_LIMIT, class: "tree-subfilters",
+    scope: { project }, limit: PAGE_LIMIT,
     ...PROJECT_TASK_FILTERS, currentRoute: current => current, skipEmptyClear: false,
     target: root.ownerDocument, textFocus: "tree-text", segmentFocus: FILTER_FOCUS, focusWithTagsOpen: true,
     focus: key => SUBFILTER_FOCUS + key, clearFocus: SUBFILTER_FOCUS + "clear",
@@ -601,7 +617,7 @@ export function mountTree(ui, root, route) {
   const contents = el("div", {}, tree);
   const foot = el("div", { class: "more-row" });
   root.replaceChildren(el("div", { class: "tree-panel", "data-component": "tree", "data-project": project },
-    controls.toolbar, controls.bulk.bar,
+    controls.toolbar, controls.subfilters, controls.bulk.bar,
     el("div", { class: "panel" }, contents, paging.failure, foot),
     el("div", { class: "subfilters-end" }, expandAllBtn)));
 

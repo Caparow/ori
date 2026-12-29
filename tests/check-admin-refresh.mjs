@@ -842,6 +842,8 @@ class Element extends EventTarget {
     return siblings[siblings.indexOf(this) + 1] ?? null;
   }
   get childElementCount() { return this.children.filter(child => child instanceof Element).length; }
+  get hidden() { return this.attributes.has("hidden"); }
+  set hidden(value) { this.toggleAttribute("hidden", value); }
   set textContent(text) { this.replaceChildren(text); }
   setAttribute(key, value) { this.attributes.set(key, value); }
   getAttribute(key) { return this.attributes.get(key) ?? null; }
@@ -877,18 +879,23 @@ class Element extends EventTarget {
     siblings.splice(siblings.indexOf(this), 1);
   }
   descendants() {
-    return this.children.flatMap(child => child instanceof Element && !child.hidden ? [child, ...child.descendants()] : []);
+    return this.elements(false);
+  }
+  elements(includeHidden) {
+    return this.children.flatMap(child => child instanceof Element && (includeHidden || !child.hidden)
+      ? [child, ...child.elements(includeHidden)] : []);
   }
   contains(child) { return this.descendants().includes(child); }
   querySelector(selector) {
+    const nodes = this.elements(true);
     const option = /^\[data-option="(\d+)"\]$/.exec(selector);
-    if (option) return this.descendants().find(child => child.getAttribute("data-option") === option[1]) ?? null;
+    if (option) return nodes.find(child => child.getAttribute("data-option") === option[1]) ?? null;
     if (selector === "[data-answer-conflict]" || selector === "[data-options-changed]") {
-      const match = this.descendants().find(child => child.attributes.has(selector.slice(1, -1)));
+      const match = nodes.find(child => child.attributes.has(selector.slice(1, -1)));
       return match ?? null;
     }
-    if (selector === "details" || selector === "h2") return this.descendants().find(child => child.tag === selector) ?? null;
-    return this.descendants().find(child => "." + child.className === selector) ?? null;
+    if (selector === "details" || selector === "h2") return nodes.find(child => child.tag === selector) ?? null;
+    return nodes.find(child => "." + child.className === selector) ?? null;
   }
   querySelectorAll(selector) {
     if (selector === "details[open]") return this.descendants().filter(child => child.tag === "details" && child.open);
@@ -931,7 +938,7 @@ for (const [name, mount, project, filters, limit, focus] of [
     assert.deepEqual(root.descendants().filter(el => el.getAttribute("role") === "treeitem").map(el => el.getAttribute("data-task-id")),
       items.map(row => row.id));
     assert.deepEqual(api.calls, [["task_list", { ...(project ? { project } : { all: true }), limit,
-      view: "current", exclude_decisions: true, text: "note", tree_context: true }]]);
+      view: "current", exclude_decisions: true, include_status_history: true, text: "note", tree_context: true }]]);
   });
 
   test(name + " preserves filter scope, toolbar and loaded depth on tag changes", async t => {
@@ -951,13 +958,22 @@ for (const [name, mount, project, filters, limit, focus] of [
     await view.refresh(change);
     const input = root.descendants().find(node => node.getAttribute("data-focus") === focus);
     assert(input);
+    const disclosure = root.descendants().find(node => node.attributes.has("data-task-filters"));
+    const tag = () => root.descendants().find(node => node.getAttribute("data-focus") === (project ? "tree-subfilter:ptag" : "workspace:wtag:"));
+    assert.equal(disclosure.getAttribute("aria-expanded"), "false");
+    assert.equal(tag(), undefined);
+    disclosure.dispatchEvent(new Event("click"));
+    assert.equal(disclosure.getAttribute("aria-expanded"), "true");
+    assert.equal(tag().textContent, "Tag: 2");
     const next = { ...filters, [project ? "ptag" : "wtag"]: "gamma" };
     assert(view.update({ project, filters: next }));
     await refresh;
     assert(root.contains(input));
-    assert(root.textContent.includes("Tag: #gamma"));
+    assert(root.contains(disclosure));
+    assert.equal(disclosure.textContent, "Filters (2)");
+    assert.equal(tag().textContent, "Tag: #gamma");
     const args = { ...(project ? { project } : { all: true }), limit, view: "all", text: "note",
-      status: "planned", exclude_decisions: true, tree_context: true };
+      status: "planned", exclude_decisions: true, include_status_history: true, tree_context: true };
     assert.deepEqual(api.calls, [["alpha", "beta"], ["gamma"]].flatMap(tag => [
       ["task_list", { ...args, tag }], ["task_list", { ...args, tag, cursor: "next" }],
     ]));
@@ -1073,6 +1089,9 @@ for (const detailed of [false, true]) {
       const list = fileList(ui, { ...ref, task, items: () => [file] });
       root.append(list.el);
       await list.refresh({ canApply: () => true });
+      const control = root.descendants().find(el => el.attributes.has("data-revision"));
+      control.dispatchEvent(new Event("click"));
+      assert.equal(control.getAttribute("aria-expanded"), "true");
       const details = root.descendants().find(el => el.tag === "details");
       details.open = true;
       details.dispatchEvent(new Event("toggle"));

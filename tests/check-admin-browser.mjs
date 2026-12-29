@@ -1140,14 +1140,21 @@ async function routerMemory(base, fixture) {
   for (let n = 1; n <= TREE_PAGE + 1; n += 1) {
     await api("task_add", { project: atl, type: "task", title: "Paint mooring post " + n, author: { kind: "owner" } });
   }
+  const scope = { project: atl, view: "current", limit: TREE_PAGE, exclude_decisions: true, include_status_history: true };
+  const head = await api("task_list", scope);
+  assert(head.next_cursor);
+  const next = await api("task_list", { ...scope, cursor: head.next_cursor });
   await navigate(base + "?" + new URLSearchParams({ project: atl, tab: "tasks" }));
   await treeReady();
   const first = await treeShows();
   assert(first.rows <= TREE_PAGE, "A fresh entry loads one page: " + js(first));
+  const loadedCount = () => evaluate("document.querySelectorAll(" + js(rows) + ").length");
+  assert.equal(await loadedCount(), head.items.length);
   const { id, index: pageIndex } = await stateOf();
   await mousePress(cdp, evaluate, wait, "#project-panel .more-row button");
   await wait(async () => (await treeShows()).rows > first.rows, "One click loads the second project task page");
   const clicked = await treeShows();
+  assert.equal(await loadedCount(), head.items.length + next.items.length);
   assert.deepEqual(await stateOf(), { id, index: pageIndex, pages: 2 });
   await evaluate("window.scrollTo(0, 0)");
   await session.reload();

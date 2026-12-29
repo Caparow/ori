@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
-import { adminApi, calls, finishSuite, portalSession, registerProject, startFixture, withParkedProjects } from "./support/portal.mjs";
+import { adminApi, calls, finishSuite, methodPath, pageProgress, portalSession, readRequest, registerProject, startFixture, withParkedProjects } from "./support/portal.mjs";
 
 const binary = resolve(process.argv[2] || "./result/bin/ori");
 const directory = await realpath(await mkdtemp(join(tmpdir(), "ori-swimlanes-")));
@@ -26,7 +26,11 @@ const BOARD = "[data-task-view=swimlanes]";
 const OPEN = ".swim-card-open";
 const STOP = OPEN + '[tabindex="0"]';
 const LOAD = ".swim-load";
-const BAR = ".swim-narrow-bar";
+const FILTERS = "button[data-task-filters]";
+const AXIS = ".swim-axis";
+const TRACK = ".swim-track";
+const TICKS = AXIS + " time.swim-tick[datetime]";
+const ZONE = "#view [data-zone]:not([hidden])";
 const HINT = ".flow-hint:popover-open";
 const DIALOG = "#modal[open]";
 const ALERT = ".workspace-read-error";
@@ -35,7 +39,10 @@ const frame = () => evaluate("new Promise(resolve => requestAnimationFrame(() =>
 
 async function switchTo(picker) {
   const url = await evaluate("location.href");
-  const requests = await captureRequests(() => click(picker));
+  const requests = await captureRequests(async () => {
+    await click(picker);
+    await frame();
+  });
   assert.deepEqual(requests.filter(request => new URL(request.url).pathname !== "/favicon.svg").map(request => request.url), [], "Changing task representation uses the loaded page");
   assert.equal(await evaluate("location.href"), url);
   assert.equal(await attr(picker, "aria-pressed"), "true");
@@ -47,6 +54,246 @@ async function oneStop() {
   assert(await visible(STOP));
 }
 
+async function checkTracks(stacked) {
+  await frame();
+  const result = await evaluate(`(()=>{
+    const axis = document.querySelector(".swim-ticks").getBoundingClientRect();
+    const cards = document.querySelectorAll(".swim-card");
+    if (!cards.length || axis.width <= 0) return "Empty timeline";
+    for (const card of cards) {
+      const label = card.querySelector(".swim-label").getBoundingClientRect();
+      const track = card.querySelector(".swim-track").getBoundingClientRect();
+      const fits = ${stacked} ? label.bottom <= track.top + 1 : label.right <= track.left + 1;
+      if (!fits || !track.height || Math.abs(track.left - axis.left) > 1 || Math.abs(track.right - axis.right) > 1)
+        return {task:card.dataset.taskId, label:label.toJSON(), track:track.toJSON(), axis:axis.toJSON()};
+    }
+    return true;
+  })()`);
+  assert.equal(result, true, "Every loaded card aligns with the visible axis: " + js(result));
+}
+
+async function checkScale(start, renderedAfter) {
+  const ticks = await evaluate(`[...document.querySelectorAll(${js(TICKS)})].filter(t=>t.checkVisibility())
+    .map(t=>({at:Date.parse(t.dateTime), left:t.getBoundingClientRect().left, right:t.getBoundingClientRect().right}))`);
+  assert(ticks.length >= 2);
+  assert.equal(ticks[0].at, start);
+  const now = ticks.at(-1).at;
+  assert(now >= renderedAfter && now <= Date.now(), "Now is read during rendering");
+  assert.match(await text(AXIS + " time.swim-now"), /Now/);
+  for (let i = 1; i < ticks.length; i += 1) {
+    assert(ticks[i].at > ticks[i - 1].at && ticks[i].left >= ticks[i - 1].right, "Ticks increase without overlap");
+  }
+  const { left, width } = await node(".swim-ticks", "getBoundingClientRect().toJSON()");
+  const x = at => left + width * (at - start) / (now - start);
+  for (const tick of ticks.slice(1, -1)) {
+    assert(Math.abs((tick.left + tick.right) / 2 - x(tick.at)) < 1, "Interior tick follows elapsed time");
+  }
+  const spans = await evaluate(`[...document.querySelectorAll(".swim-segment")].map(e=>({
+    start:Date.parse(e.dataset.start), end:Date.parse(e.dataset.end), label:e.ariaLabel, status:e.dataset.status,
+    current:e.hasAttribute("data-current"), role:e.role, box:e.getBoundingClientRect().toJSON()
+  }))`);
+  for (const span of spans) {
+    assert.equal(span.role, "img");
+    assert(span.label.startsWith(span.status === "in-progress" ? "In progress" :
+      span.status[0].toUpperCase() + span.status.slice(1)));
+    assert(span.box.height && Math.abs(span.box.left - x(span.start)) < 1 && Math.abs(span.box.right - x(span.end)) < 1,
+      "Span follows the same linear scale as the ticks: " + js(span));
+    if (span.current) assert.equal(span.end, now);
+  }
+  const markers = await evaluate(`[...document.querySelectorAll(".swim-marker")].map(e=>({
+    at:Date.parse(e.dataset.start), label:e.ariaLabel, box:e.getBoundingClientRect().toJSON()
+  }))`);
+  for (const { at, label, box } of markers) {
+    assert(label && box.height && box.width && Math.abs(box.left + box.width / 2 - x(at)) < 1,
+      "Instant markers align with their recorded times: " + js({ at, label, box }));
+  }
+  return ticks.length;
+}
+
+async function preciseTimes(page, change) {
+  const [first, second, third] = page.items;
+  const start = "2024-01-01T00:00:00.000Z";
+  const blocked = "2024-01-01T00:00:00.000000001Z";
+  const planned = "2024-01-01T00:00:00.000000002Z";
+  const closed = "2024-01-01T00:00:00.001Z";
+  const completed = (item, changes) => ({ ...item, status: "closed", statusHistory: { changes, current: false, truncated: false } });
+  const reload = async items => {
+    page.items = items;
+    await session.reload();
+    await shown(row(items[0].id));
+    await switchTo(BOARD);
+  };
+  const checkYears = async live => {
+    await frame();
+    const ticks = await evaluate(`[...document.querySelectorAll(${js(TICKS)})].filter(t=>t.checkVisibility())
+      .map(t=>({label:t.innerText, year:new Date(t.dateTime).getFullYear(), day:new Date(t.dateTime).toDateString(), now:t.matches(".swim-now"),
+        left:t.getBoundingClientRect().left, right:t.getBoundingClientRect().right}))`);
+    assert(ticks.length >= 2);
+    assert.equal(ticks.at(-1).now, live);
+    assert.notEqual(ticks[0].year, ticks.at(-1).year);
+    for (const [index, tick] of ticks.entries()) {
+      if (!tick.now && (!index || tick.day !== ticks[index - 1].day))
+        assert(tick.label.includes(String(tick.year)), "Missing local year in " + js(tick));
+      if (index) assert(tick.left >= ticks[index - 1].right, "Overlapping year labels: " + js(ticks));
+    }
+  };
+  // One part in 360 crosses a pixel as the timeline expands from phone to desktop.
+  const end = new Date(Date.parse(start) + (Date.now() - Date.parse(start)) / 360).toISOString();
+  await reload([
+    { ...first, statusHistory: { changes: [change("planned", start)], current: true, truncated: false } },
+    completed(second, [change("blocked", blocked), change("planned", planned), change("closed", closed)]),
+    completed(third, [change("planned", start), change("closed", end)]),
+  ]);
+  await checkYears(true);
+  const tiny = card(second.id) + " .swim-marker.swim-subpixel";
+  assert.equal(await count(tiny), 2);
+  const label = await attr(tiny, "aria-label");
+  assert.equal(label, await attr(tiny, "title"));
+  assert.match(label, /\.000000001.*\.000000002.*\b1 ns\b.*< 1px at current scale/);
+  const marks = await evaluate(`[...document.querySelectorAll(${js(card(second.id) + " .swim-marker")})]
+    .map(e=>({start:e.dataset.start,box:e.getBoundingClientRect().toJSON(),fill:getComputedStyle(e).backgroundColor}))`);
+  assert.deepEqual(marks.map(m => m.start), [blocked, planned, closed]);
+  assert.notEqual(marks[0].fill, marks[2].fill, "Positive spans are distinct from true instants");
+  const left = await node(card(second.id) + " .swim-track", "getBoundingClientRect().left");
+  for (const { box } of marks) assert(box.width > 1 && box.height > 1 && Math.abs(box.left + box.width / 2 - left) < 1);
+  assert.equal(new Set(marks.map(m => m.box.top)).size, 3, "Markers at the same pixel remain distinguishable");
+  assert.equal(await count(card(second.id) + " .swim-segment"), 0);
+  await shown(card(third.id) + " .swim-subpixel");
+  await viewport(1440, 900);
+  await shown(card(third.id) + " .swim-segment");
+  await checkYears(true);
+  assert(await node(card(third.id) + " .swim-segment", "getBoundingClientRect().width") >= 1);
+  assert.equal(await count(card(third.id) + " .swim-subpixel"), 0);
+
+  const leap = "2016-12-31T23:59:60.000000000Z";
+  const midnight = "2017-01-01T00:00:00.000Z";
+  // Put the leap second at local midnight regardless of the test host's zone.
+  await cdp("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+  try {
+    await reload([completed(first, [change("planned", "2016-12-31T23:59:59.000Z"), change("blocked", leap),
+      change("paused", midnight), change("closed", "2017-01-01T01:00:00.000Z")])]);
+    await viewport(320, 760);
+    await checkYears(false);
+  } finally {
+    await cdp("Emulation.setTimezoneOverride", { timezoneId: "" });
+  }
+  const note = ".swim-note.swim-leap";
+  assert.equal(await count(note), 1);
+  assert((await text(note)).includes(leap));
+  assert((await attr(note, "title")).includes(leap));
+  assert.match(await attr(note, "title"), /browser/i);
+  assert.equal(await count(".swim-segment"), 1, "Neither span touching a leap second can be plotted");
+  assert.equal(await attr(".swim-segment[data-status=paused]", "data-start"), midnight);
+  assert(!await exists(".swim-marker[data-status=blocked]"));
+  const tokens = await evaluate(`[...document.querySelectorAll(".swim-leap .swim-iso")].map(token=>{
+    const range=document.createRange();
+    range.selectNodeContents(token);
+    const rects=[...range.getClientRects()];
+    return {text:token.innerText, lines:rects.length, width:rects.reduce((sum,r)=>sum+r.width,0),
+      available:token.parentElement.getBoundingClientRect().width};
+  })`);
+  assert(tokens.some(token => token.text === leap));
+  for (const token of tokens) if (token.width <= token.available) assert.equal(token.lines, 1, "Keep " + token.text + " together");
+}
+
+async function history(base, api, project) {
+  const names = ["No date", "Later", "Earlier", "Tie", "Reopened", "Closed", "Gap"];
+  for (const title of names) await api("task_add", { project, type: "task", title, author: OWNER });
+  const page = await api.wire("task_list", { project, view: "all", exclude_decisions: true, include_status_history: true, limit: 256 });
+  const [missing, later, earlier, tie, reopened, closed, gap] = page.items.map(item => item.id);
+  assert.equal(page.items.length, names.length);
+  const hour = 60 * 60 * 1000;
+  const start = Math.floor(Date.now() / hour) * hour - 8 * hour;
+  const stamp = hours => new Date(start + hours * hour).toISOString();
+  const change = (status, recordedAt) => ({ status, recordedAt });
+  const first = stamp(2).replace(".000Z", ".000000001Z");
+  const at = stamp(1);
+  const histories = [
+    [change("planned", null)],
+    [change("blocked", stamp(2).replace(".000Z", ".000000002Z"))],
+    [change("in-progress", first)],
+    [change("paused", first)],
+    [change("planned", stamp(0)), change("closed", at), change("in-progress", stamp(3))],
+    [change("planned", stamp(0)), change("in-progress", at), change("paused", at.replace(".000Z", "Z")), change("closed", at)],
+    [change("planned", at), change("blocked", null), change("paused", stamp(6))],
+  ];
+  for (const [index, item] of page.items.entries()) {
+    const changes = histories[index];
+    item.status = changes.at(-1).status;
+    item.statusHistory = { changes, truncated: item.id === later, current: item.id !== closed };
+  }
+  const replay = await session.interceptRequests("*" + methodPath("task_list"), ({ postData }) => {
+    const request = readRequest(postData);
+    if ((request.project === project || request.all) && request.include_status_history)
+      return { fulfill: { status: 200, headers: { "Content-Type": "application/json" }, body: js(page) } };
+  });
+  try {
+    await viewport(1440, 900);
+    await navigate(route(base, project) + "&filter=all");
+    await shown(row(missing));
+    const renderedAfter = Date.now();
+    await switchTo(BOARD);
+    const order = [reopened, closed, gap, earlier, tie, later, missing];
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.swim-card')].map(e=>e.dataset.taskId)"), order);
+    const marks = (id, kind) => evaluate(`[...document.querySelectorAll(${js(card(id) + " .swim-" + kind)})].map(e=>e.dataset.status)`);
+    const intervals = await evaluate(`[...document.querySelectorAll(${js(card(reopened) + " .swim-segment")})]
+      .map(e=>[e.dataset.status,Date.parse(e.dataset.start),Date.parse(e.dataset.end)])`);
+    const now = Date.parse(await attr(AXIS + " time.swim-now", "datetime"));
+    assert.deepEqual(intervals, [
+      ["planned", start, start + hour], ["closed", start + hour, start + 3 * hour], ["in-progress", start + 3 * hour, now],
+    ]);
+    assert.deepEqual(await marks(closed, "segment"), ["planned"]);
+    assert.deepEqual(await marks(closed, "marker"), ["in-progress", "paused", "closed"]);
+    assert.equal(await count(card(closed) + " .swim-marker[role=img][aria-label]"), 3);
+    const points = await evaluate(`[...document.querySelectorAll(${js(card(closed) + " .swim-marker")})]
+      .map(e=>[Date.parse(e.dataset.start),e.getBoundingClientRect().top])`);
+    assert(points.every(([instant]) => instant === start + hour));
+    assert.equal(new Set(points.map(([, top]) => top)).size, 3, "Coincident changes remain distinguishable");
+    assert.equal(await count(card(closed) + " [data-current]"), 0);
+    assert.equal(await count(".swim-segment[data-current]"), 5);
+    assert.deepEqual(await marks(gap, "segment"), ["paused"], "No spans across an undated transition");
+    assert.match(await text(card(gap)), /Missing timestamps/);
+    assert.match(await text(card(later)), /History truncated/);
+    assert.match(await text(card(missing)), /No timestamps/);
+    assert.equal(await count(card(missing) + " :is(.swim-segment,.swim-marker)"), 0);
+    const desktop = await checkScale(start, renderedAfter);
+    await viewport(320, 760);
+    await checkTracks(true);
+    assert(await checkScale(start, renderedAfter) < desktop, "A narrow axis uses fewer ticks");
+    await focus(title(reopened));
+    for (const id of order.slice(1)) {
+      await press("j");
+      assert(await active(title(id)));
+      await assertHit();
+    }
+    await press("k");
+    assert(await active(title(later)));
+    const undated = page.items[0];
+    await preciseTimes(page, change);
+    page.items = [undated];
+    await session.reload();
+    await shown(row(missing));
+    assert.equal(await attr(TREE, "aria-pressed"), "true");
+    await shown("#view .timeline-mini-meta time");
+    await switchTo(BOARD);
+    assert.equal(await count(TICKS), 0);
+    assert.equal(await count(".swim-panel time"), 0);
+    assert.match(await text(TRACK), /No timestamps/);
+    assert.equal(await count(ZONE), 1, "Recent changes still shows a time outside the undated lane");
+
+    await navigate(route(base, null));
+    await shown(row(missing));
+    await switchTo(BOARD);
+    assert.equal(await count(TICKS), 0);
+    assert(!await evaluate(`[...document.querySelectorAll(":is(#top,#sidebar,#main) time")]
+      .some(t => t.checkVisibility({visibilityProperty:true}))`));
+    assert.equal(await count(ZONE), 0);
+    assert.match(await text(TRACK), /No timestamps/);
+  } finally {
+    await replay.remove();
+  }
+}
+
 async function assertHit() {
   await frame();
   const result = await evaluate(`(() => {
@@ -56,7 +303,7 @@ async function assertHit() {
     const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
     const sc = card.closest(".swim-scroll"), port = sc.getBoundingClientRect();
     const top = Math.max(document.querySelector(".top").getBoundingClientRect().bottom,
-      ...[...document.querySelectorAll(".swim-col-heads,.swim-narrow-bar")].map(x=>x.getBoundingClientRect().bottom),
+      document.querySelector(".swim-axis").getBoundingClientRect().bottom,
       card.closest(".swim-lane").querySelector(".swim-lane-head").getBoundingClientRect().bottom);
     const bottom = Math.min(innerHeight, port.top + sc.clientHeight);
     const whole = box.height <= bottom - top + 0.5 ? box : rect;
@@ -81,14 +328,17 @@ async function resizeFocusedCard(base, archived) {
   await navigate(route(base, null) + "&wfilter=archived");
   await shown(row(archived));
   await switchTo(BOARD);
-  await shown(BAR);
+  await shown(AXIS);
+  assert(!await exists(card(archived) + " [data-current]"));
+  await shown(card(archived) + " .swim-cap");
+  await checkTracks(true);
   await focus(".swim-lane .workspace-open-project");
   await press("Tab");
   assert(await active(title(archived) + ":focus-visible"));
   await assertHit();
   await viewport(835, 470);
   await frame();
-  assert(!await visible(BAR));
+  await checkTracks(false);
   assert(await active(title(archived) + ":focus-visible"));
   await assertHit();
 }
@@ -118,15 +368,31 @@ async function scope(base, project, ids) {
   await oneStop();
   const after = await evaluate(`[...document.querySelectorAll('.swim-card-open')].map(e=>e.dataset.focus.replace(/^swim:/,'tree:')).sort()`);
   assert.deepEqual(after, before, "Every task appears once with its project, including descendants of folded rows");
-  assert.equal(await count(".swim-col-head"), 4);
+  assert(!await exists(".swim-col-head,.swim-narrow-bar"));
+  assert.equal(await count(TRACK), before.length);
+  assert.equal(await count(".swim-card .chip[data-status]"), before.length);
+  assert.equal(await count(ZONE), 1);
+  assert.equal(await text(ZONE), await evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone"));
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.swim-axis')).position"), "sticky");
   const lane = ".swim-lane:has(" + card(ids.root) + ")";
   assert.equal(await attr(lane, "aria-label"), project ? ids.root + " Release the harbour beacon" : "BCN");
   const collapse = lane + " .disc";
-  const heads = await text(".swim-col-heads");
+  const heads = await text(AXIS);
+  const tally = lane + (project ? " .swim-root-count" : " .workspace-group-count");
+  const total = await text(tally);
+  assert.equal(total, await count(lane + " " + TRACK) + " tasks");
   await click(collapse);
   assert(!await visible(title(ids.root)));
-  assert.equal(await text(".swim-col-heads"), heads, "Collapsed lanes still count toward loaded totals");
+  assert.equal(await text(AXIS), heads, "Collapsing a lane preserves the shared time scale");
+  assert.equal(await text(tally), total, "Collapsed lanes still count toward loaded totals");
   await oneStop();
+  await focus(STOP);
+  for (const key of ["End", "Home", "j", "k"]) {
+    await press(key);
+    assert(await active(STOP));
+    assert(!await active(lane + " " + OPEN), "Traversal skips collapsed groups");
+    await assertHit();
+  }
   await click(collapse);
   assert(await visible(title(ids.root)));
   assert.equal(await count(".swim-card button button"), 0);
@@ -172,18 +438,17 @@ async function scope(base, project, ids) {
     await openAndReturn(root, ids.root);
     await focus(title(ids.root));
     await press("ArrowRight");
-    assert(await active(title(ids.defect)));
-    await press("ArrowRight");
-    assert(await active(title(ids.defect)), "Right never crosses a lane");
+    assert(await active(title(ids.root)));
     await press("ArrowLeft");
+    assert(await active(title(ids.root)));
     await press("ArrowDown");
     assert(await active(title(ids.milestone)));
   }
-  for (const [width, height] of [[1440, 900], [project ? 1240 : 1040, 550], [390, 680]]) {
+  for (const [width, height] of [[1440, 900], [project ? 1240 : 1040, 550], [520, 760], [320, 680], [390, 680]]) {
     await viewport(width, height);
     await frame();
     assert.equal(await evaluate("document.documentElement.scrollWidth"), width);
-    assert.equal(await visible(BAR), width === 390);
+    await checkTracks(width <= 520);
     await focus(title(ids.root));
     for (const key of ["End", "ArrowUp", "Home", "ArrowDown"]) {
       await press(key);
@@ -191,21 +456,25 @@ async function scope(base, project, ids) {
     }
   }
   assert.equal(await count(card(ids.pass_child) + " button.task-tag"), 0);
-  await shown('.swim-cell[data-status=blocked][role=group][aria-label^="Blocked,"] .swim-cell-subhead .swim-col-label');
-  for (const control of [title(ids.pass_child), link, card(ids.pass_child) + " .flow-info"]) {
+  assert.match(await text(card(ids.defect) + " .chip[data-status=blocked]"), /Blocked/);
+  for (const control of [collapse, title(ids.pass_child), link, card(ids.pass_child) + " .flow-info"]) {
     assert(await node(control, "getBoundingClientRect().height") >= 40, "Touch height for " + control);
   }
-  const blocked = '.swim-narrow-btn[data-status=blocked]';
-  await click(blocked);
-  assert.equal(await attr(blocked, "aria-pressed"), "true");
-  assert(!await visible(title(ids.root)));
-  assert(await visible(title(ids.defect)));
-  assert.equal(await node(".tree-tools select", "value"), "");
+  await click(".bulk-select");
+  const box = card(ids.pass_child) + " .bulk-check input";
+  assert.equal(await count(".swim-card .bulk-check input"), before.length);
+  await focus(box);
+  await press(" ");
+  assert(await exists(box + ":checked"));
+  await focus(title(ids.pass_child));
+  await press("Enter");
+  await openAndReturn(title(ids.pass_child), ids.pass_child);
+  assert(await exists(box + ":checked"));
   await oneStop();
+  await click("[data-bulk=done]");
   await viewport(1440, 900);
   await shown(title(ids.root));
   await shown(card(ids.pass_child) + " button.task-tag");
-  await wait(async () => await attr(blocked, "aria-pressed") === "false", "Widening clears only the local status focus");
   await click(card(ids.pass_child) + ' button[data-task-tag="lens"]');
   await wait(async () => await count(OPEN) === 1, "Filter matches one card");
   assert(await visible(title(ids.pass_child)));
@@ -220,7 +489,8 @@ async function scope(base, project, ids) {
   assert(await exists(row(ids.root) + ".context"));
   await switchTo(BOARD);
   assert.equal(await count(OPEN), 1);
-  await click(".tree-tools .tag-filter");
+  await click(FILTERS + "[aria-expanded=false]");
+  await click(".tree-subfilters .tag-filter");
   await shown(".tag-popover:popover-open");
   await press("Escape");
   await gone(".tag-popover:popover-open");
@@ -251,6 +521,7 @@ async function liveReturn(base, api, project) {
   await shown(DIALOG + " [data-dialog=task][data-task=" + js(second) + "]");
   await api("task_update", { project, task: second, status: "paused", author: OWNER });
   await shown(title(second) + '[data-status="paused"]');
+  await shown(card(second) + " .swim-segment[data-status=paused][data-current]");
   await press("Escape");
   await gone(DIALOG);
   await frame();
@@ -266,7 +537,7 @@ async function unreadable(base, projects, ids) {
     await switchTo(BOARD);
     await shown(ALERT + " button");
     assert.match(await text(".swim-lane:has(.workspace-read-error)"), /Unreadable/);
-    await node(".swim-scroll", "scrollTo(300,0)");
+    assert.equal(await node(".swim-scroll", "scrollWidth"), await node(".swim-scroll", "clientWidth"));
     assert.equal(await count(ALERT), 1);
   });
   await click(ALERT + " button");
@@ -281,37 +552,80 @@ async function unreadable(base, projects, ids) {
   });
 }
 
+async function contextPage(base, api, projects) {
+  const add = async (title, fields) => (await api("task_add", { project: projects.HRB, type: "task", title, author: OWNER, ...fields })).id;
+  let parent = await add("Ancestor 1", {});
+  for (let n = 2; n <= 50; n += 1) parent = await add("Ancestor " + n, { parent });
+  const leaf = await add("MatchedLeaf", { parent });
+  await withParkedProjects([projects.ATL2], async () => {
+    await viewport(1440, 900);
+    await navigate(route(base, null) + "&wq=MatchedLeaf");
+    await shown("[role=treeitem].context");
+    assert.equal(await count("[role=treeitem].context"), 50);
+    assert.equal(await count("[role=treeitem]:not(.context)"), 0);
+    await switchTo(BOARD);
+    await shown(ALERT + " button");
+    assert.equal(await count(".swim-lane:not(:has(.workspace-read-error)),.swim-lane button.disc,.swim-axis,.swim-card"), 0);
+    assert.match(await text(".swim-panel .empty-tree"), /No matching tasks in loaded rows\./);
+    assert.match(await text(".more-row"), /0\+ shown/);
+    await click(LOAD);
+    await shown(title(leaf));
+    assert.equal(await count(OPEN), 1);
+    assert.equal(await text(card(leaf) + " .swim-parent-btn .id"), parent);
+    assert(await visible(ALERT + " button"));
+    assert(!await exists(LOAD));
+    await oneStop();
+  });
+}
+
 async function paged(base, api, project) {
 
   await registerProject(api, project, "BAY");
   const add = async (title, fields) => (await api("task_add", { project, type: "task", title, author: OWNER, ...fields })).id;
   for (let n = 1; n <= 257; n += 1) await add("Inspect berth " + n, n <= 51 ? { tags: ["dock"] } : {});
-  const scope = { project, view: "current", limit: 256, exclude_decisions: true };
-  const leading = await api("task_list", scope);
-  const size = leading.items.length;
-  // The byte limit can end a page before the row limit. Place the child across the observed boundary.
-  const root = leading.items.at(-1).id;
+  const scope = { project, view: "current", limit: 256, exclude_decisions: true, include_status_history: true };
+  const progress = pageProgress();
+  const pages = [];
+  let page = await api("task_list", scope);
+  // The byte limit can split the list across several pages. Put the child on the final page.
+  while (page.next_cursor) {
+    progress([page.next_cursor]);
+    pages.push(page);
+    page = await api("task_list", { ...scope, cursor: page.next_cursor });
+  }
+  assert(pages.length);
+  const root = pages.at(-1).items.at(-1).id;
   const child = await add("First matching child", { parent: root });
-  const firstPage = await api("task_list", scope);
-  assert.equal(firstPage.items.at(-1).id, root);
-  const next = await api("task_list", { ...scope, cursor: firstPage.next_cursor });
-  assert.equal(next.items[0].id, child);
-  assert.equal(next.next_cursor, null);
+  let updated = await api("task_list", scope);
+  for (const expected of pages) {
+    assert.deepEqual(updated.items.map(item => item.id), expected.items.map(item => item.id));
+    assert(updated.next_cursor);
+    updated = await api("task_list", { ...scope, cursor: updated.next_cursor });
+  }
+  assert.equal(updated.items[0].id, child);
+  assert.equal(updated.next_cursor, null);
   await viewport(1280, 800);
   const request = await captureRequests(async () => {
     await navigate(route(base, project));
-    await shown(row(root));
+    await shown(row(pages[0].items[0].id));
   });
-  assert(calls(request, "task_list").some(call => call.limit === 256 && call.exclude_decisions));
+  assert(calls(request, "task_list").some(call => call.limit === 256 && call.exclude_decisions && call.include_status_history));
   await switchTo(BOARD);
+  let size = pages[0].items.length;
   assert.equal(await count(OPEN), size);
+  for (const expected of pages.slice(1)) {
+    size += expected.items.length;
+    await click(LOAD);
+    await wait(async () => await count(OPEN) === size, "Load " + size + " tasks");
+    assert(await active(LOAD));
+  }
   assert.equal(await count(".swim-lane"), 1);
   assert.equal(await count(".swim-root-link"), 0);
   assert.equal(await node(card(root), 'closest(".swim-lane").querySelector("b").textContent'), "Standalone tasks");
   assert.equal(await attr(".swim-lane", "aria-label"), "Standalone tasks");
-  assert(await exists('.swim-col-head[data-status=blocked] .swim-col-count[title^="0 loaded"]'));
-  assert.equal(await node(".swim-col-head[data-status=blocked] .swim-col-count", "firstChild.data"), "0+");
-  assert.equal(await node(".swim-root-count", "textContent"), size + "+ shown");
+  assert((await text(".more-row")).includes(size + "+ shown"));
+  assert.equal(await text(".swim-root-count"), size + "+ shown");
+  assert((await text(".swim-lane-head")).includes(size + " loaded, more pages available"));
   assert(!await exists(".swim-scroll " + LOAD));
   const select = title(root);
   await click(card(root) + " .flow-info");
@@ -325,7 +639,8 @@ async function paged(base, api, project) {
   assert(await active(title(child)), "The disappearing continuation focuses the new card");
   await assertHit();
   assert(!await exists(LOAD));
-  assert.equal(await node(".swim-col-head[data-status=blocked] .swim-col-count", "firstChild.data"), "0");
+  assert.match(await text(".more-row"), /258 shown, all loaded/);
+  assert.equal(await count(TRACK), 258);
   const beforeMove = await node(card(child), "getBoundingClientRect().top");
   const update = (task, changes) => api("task_update", { project, task, author: OWNER, ...changes });
   await update(child, { status: "blocked", reason: "Waiting for a berth" });
@@ -333,28 +648,38 @@ async function paged(base, api, project) {
   assert(await active(title(child)));
   await assertHit();
   assert(Math.abs(await node(card(child), "getBoundingClientRect().top") - beforeMove) <= 1, "The promoted card stays below the headings");
-  await node(".swim-scroll", "scrollTo(55,1250)");
   await focus(".tree-tools input");
+  await evaluate("scrollTo(0,1250)");
   await update(child, { title: "Second inspection" });
   await wait(async () => await text(title(child)) === "Second inspection", "Live title update");
   assert(await active(".tree-tools input"), "A live update leaves the input focused");
-  assert.equal(await node(".swim-scroll", "scrollTop"), 1250);
-  assert.equal(await node(".swim-scroll", "scrollLeft"), 55);
+  assert.equal(await evaluate("scrollY"), 1250);
+  assert.equal(await evaluate("document.documentElement.scrollWidth"), 1280);
   await switchTo(TREE);
   assert.equal(await count("[role=treeitem]"), 258);
   await switchTo(BOARD);
   await click('[data-focus="tree-filter:all"]');
-  await shown(".swim-col-head[data-status=closed]");
-  if (await exists(LOAD)) await click(LOAD);
+  await shown(LOAD);
+  const loading = pageProgress();
+  while (await exists(LOAD)) {
+    const before = await count(OPEN);
+    loading([before]);
+    await click(LOAD);
+    await wait(async () => await count(OPEN) > before, "Load more history in All");
+  }
   await shown(title(child));
   await update(root, { status: "closed", disposition: "rejected", reason: "Superseded" });
   await shown(card(root) + " .chip[data-status=rejected]");
   assert.equal(await attr(title(root), "data-status"), "closed");
+  for (const task of [root, child]) {
+    await shown(card(task) + " .swim-cap");
+    assert(!await exists(card(task) + " [data-current]"), "Closed branches stop at their last recorded change");
+  }
   await click('[data-focus="tree-filter:open"]');
-  await gone(".swim-col-head[data-status=closed]");
+  await gone(title(root));
+  await click(FILTERS);
   await click('[data-focus="tree-subfilter:proot"]');
-  await shown(".swim-root-head b");
-  assert.equal(await text(".swim-root-head b"), "Top-level tasks");
+  await wait(async () => await text(".swim-root-head b") === "Top-level tasks", "Top-level only grouping");
   assert.equal(await attr(".swim-lane", "aria-label"), "Top-level tasks");
   assert.equal(await count(".swim-root-link"), 0);
 
@@ -362,30 +687,50 @@ async function paged(base, api, project) {
     await navigate(route(base, null));
     await shown("[role=treeitem]");
   });
-  assert(calls(workspace, "task_list").some(call => call.limit === 50 && call.exclude_decisions));
+  const list = calls(workspace, "task_list").find(call => call.all && call.limit === 50 && call.exclude_decisions && call.include_status_history);
+  assert(list);
+  const firstPage = await api("task_list", list);
+  const secondPage = await api("task_list", { ...list, cursor: firstPage.next_cursor });
+  const earliest = item => Math.min(...item.status_history.changes.filter(change => change.recorded_at)
+    .map(change => Date.parse(change.recorded_at)));
+  const chronological = items => [...Map.groupBy(items, item => item.project).values()].flatMap(group =>
+    group.toSorted((a, b) => earliest(a) - earliest(b)).map(item => "swim:" + item.project + "#" + item.id));
+  const identities = () => evaluate("[...document.querySelectorAll('.swim-card-open')].map(e=>e.dataset.focus)");
   await switchTo(BOARD);
   assert.equal(await count(OPEN), 50);
-  assert.equal(await count(".swim-col-count[title]"), 4);
+  assert.equal(await count(TRACK), 50);
+  assert.match(await text(".more-row"), /50\+ shown/);
   await viewport(390, 720);
-  await shown(BAR);
-  assert.equal(await node(BAR + " .swim-pill-count", "firstChild.data"), "50+");
-  const first = await node(OPEN, "dataset.focus");
+  await checkTracks(true);
+  const first = await identities();
+  assert.deepEqual(first, chronological(firstPage.items));
+  await oneStop();
+  const stop = await node(STOP, "dataset.focus");
   await focus(LOAD);
   await press("Enter");
   await wait(async () => await count(OPEN) === 100, "Second workspace page");
   assert(await active(LOAD));
-  assert.equal(await node(OPEN, "dataset.focus"), first);
+  const both = await identities();
+  assert.deepEqual(both, chronological([...firstPage.items, ...secondPage.items]));
+  assert.deepEqual(both.filter(id => first.includes(id)), first, "Earlier arrivals preserve the order of loaded tasks");
+  await oneStop();
+  assert.equal(await node(STOP, "dataset.focus"), stop);
   await switchTo(TREE);
   assert.equal(await count("[role=treeitem]"), 100);
   await switchTo(BOARD);
   assert.equal(await count(OPEN), 100);
+  assert.deepEqual(await identities(), both);
 
-  await navigate(route(base, null) + "&wtag=dock");
+  // All includes the closed parent if the byte boundary fell on one of the 51 tagged tasks.
+  await navigate(route(base, null) + "&wfilter=all&wtag=dock");
   await shown("[role=treeitem]");
   await switchTo(BOARD);
-  const paused = BAR + ' [data-status="paused"]';
-  await click(paused);
-  assert.equal(await node(paused + " .swim-pill-count", "firstChild.data"), "0+");
+  assert.equal(await attr('[data-focus="workspace:wfilter:all"]', "aria-pressed"), "true");
+  const group = ".swim-lane .workspace-group-count";
+  assert.equal(await text(group), "50+ shown");
+  assert((await text(".swim-lane-head")).includes("50 loaded, more pages available"));
+  await click(".swim-lane .disc");
+  assert(!await visible(OPEN));
   const status = ".swim-panel [role=status]";
   const before = await node(status, "textContent");
   await focus(LOAD);
@@ -394,11 +739,14 @@ async function paged(base, api, project) {
   assert(await active(BOARD));
   assert.equal(await count(STOP), 0);
   assert.equal(await count(OPEN), 51);
-  assert.equal(await node(paused + " .swim-pill-count", "firstChild.data"), "0");
-  await shown(".swim-narrow-empty");
-  assert.match(await text(".swim-narrow-empty"), /No paused tasks/);
+  assert.equal(await text(group), "51 matching");
+  assert(!await visible(OPEN));
   assert.equal(before, "", "An empty status is mounted before loading");
-  assert.match(await text(status), /All 51 tasks loaded\. 0 paused tasks visible\./);
+  assert.match(await text(status), /All 51 tasks loaded\. 0 tasks visible\./);
+  await click(".swim-lane .disc");
+  await oneStop();
+  assert.equal(await count(TRACK), 51);
+  assert.equal(await node(status, "textContent"), "");
   assert.deepEqual(session.errors, []);
 }
 
@@ -417,6 +765,8 @@ try {
   await unreadable(base, projects, ids.BCN);
   await liveReturn(base, api, projects.BCN);
   await paged(base, api, join(directory, "BAY"));
+  await history(base, api, projects.HRB);
+  await contextPage(base, api, projects);
   assert.deepEqual(session.errors, []);
   console.log("Swimlanes and Tree verified across both Tasks views.");
 } catch (error) {

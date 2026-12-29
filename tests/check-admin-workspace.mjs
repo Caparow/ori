@@ -25,6 +25,7 @@ const GROUP = TASKS + " .workspace-task-group";
 const TREE_ROW = " [role=treeitem]";
 const LOAD = TASKS + ' [data-focus="workspace-load-more"]';
 const SEARCH = TASKS + ' [data-focus="workspace-task-text"]';
+const TASK_FILTERS = '#view button[data-task-filters]';
 const FLOW_ROW = FLOWS + " .qrow";
 const PROJECT_ROW = PROJECTS + " .workspace-project-row";
 const HEAD = " .workspace-group-head";
@@ -254,6 +255,7 @@ async function filters(base, fixture) {
     assert(args, field + "=" + js(expected) + " in " + js(calls(requests, "task_list")));
     assert.equal(args.all, true);
     assert.equal(args.limit, 50);
+    assert.equal(args.include_status_history, true);
     return args;
   };
 
@@ -264,9 +266,12 @@ async function filters(base, fixture) {
   await setFilter("wfilter", null, () => ready(taskRow(project, ids.root)), "view", "current",
     () => click(focus("wfilter", "open")));
 
+  await mousePress(session.cdp, evaluate, wait, TASK_FILTERS);
   const type = await setFilter("wtype", "sub_task", () => ready(taskRow(project, ids.root) + ".context"),
     "type", "sub_task", () => fill(focus("wtype"), "sub_task", "change"));
   assert.equal(type.tree_context, true);
+  assert.equal(await text(TASK_FILTERS), "Filters (1)");
+  assert(await prop(focus("wtype") + ":focus", "checkVisibility()"), "Type stays visible and focused after filtering");
   const context = taskRow(project, ids.root);
   const match = taskRow(project, ids.pass_child);
   assert.equal(await attr(context, "class"), "row context");
@@ -297,8 +302,11 @@ async function filters(base, fixture) {
   await setFilter("wflow", "waiting", () => contains(TASKS, "No task in any project matches these filters."),
     "flow_state", "waiting", () => fill(focus("wflow"), "waiting", "change"));
   assert.equal(await count(), 0);
-  await click(TASKS + " .workspace-task-filters .link-btn");
+  assert.equal(await text(TASK_FILTERS), "Filters (4)");
+  await mousePress(session.cdp, evaluate, wait, TASKS + " .tree-tools [data-clear-filters]");
   await ready(taskRow(project, ids.root));
+  assert.equal(await text(TASK_FILTERS), "Filters");
+  assert.equal(await attr(TASK_FILTERS, "aria-expanded"), "true");
   const cleared = await evaluate("Object.keys(Object.fromEntries(new URL(location.href).searchParams))");
   assert.deepEqual(cleared, ["view"], "Clear filters resets every workspace task filter");
 
@@ -307,6 +315,7 @@ async function filters(base, fixture) {
   "text", "Ship the beacon firmware", () => fill(SEARCH, "Ship the beacon firmware", "input"));
   assert.equal(await exists(taskRow(project, ids.blocks_many)), false);
   await navigate(base + "?" + new URLSearchParams({ view: "project", project, tab: "tasks" }));
+  await mousePress(session.cdp, evaluate, wait, TASK_FILTERS);
   await ready('[data-focus="tree-subfilter:proot"]');
   assert.equal(await text('[data-focus="tree-subfilter:proot"]'), "Top-level only");
   await screen(fixture.known);
@@ -320,6 +329,7 @@ async function taskHistory(base, fixture) {
   const pageRequests = await captureRequests(() => loadMore());
   const listCalls = calls(pageRequests, "task_list");
   assert(listCalls.every((body) => body.exclude_decisions === true), "All tasks requests exclude_decisions: true");
+  assert(listCalls.every((body) => body.include_status_history === true), "All task pages include status history");
   assert(listCalls.some((body) => typeof body.cursor === "string"), "Paging sends continuation cursor");
   const shown = await count();
   assert(shown > 50, "Workspace task paging fetched more than the first 50");
@@ -768,10 +778,9 @@ async function workspaceTreeColumns(base, fixture, longId) {
   };
   const checkToolbar = async (container) => {
     assert(await exists(container), "Toolbar container exists: " + container);
-    const controls = await evaluate(`[...document.querySelectorAll(${js(container + " > *")})].flatMap((node)=>{
-      const target=node.tagName==='LABEL'?[node.querySelector('select,input,.input-wrap')]:[node];
-      return target.filter((e)=>e&&e.checkVisibility()).map((e)=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}));
-    })`);
+    const controls = await evaluate(`[...document.querySelector(${js(container)})
+      .querySelectorAll(".input-wrap,.seg,select,button:not(.seg button,.input-clear)")]
+      .filter(e=>e.checkVisibility()).map(e=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}))`);
     assert(controls.length > 0, "Visible outer controls in " + container);
     const touch = await evaluate("innerWidth <= " + TOUCH_VIEWPORT_WIDTH);
     for (const c of controls) {
@@ -792,7 +801,9 @@ async function workspaceTreeColumns(base, fixture, longId) {
   await navigate(address(base, "tasks"));
   await ready(GROUP);
   await checkToolbar(TASKS + " .tree-tools");
+  await mousePress(session.cdp, evaluate, wait, TASK_FILTERS);
   await checkToolbar(TASKS + " .workspace-task-filters");
+  await mousePress(session.cdp, evaluate, wait, TASK_FILTERS);
   const readIdCol = () => evaluate("document.querySelector('#view .workspace-tasks-panel')?.style.getPropertyValue('--id-col') ?? ''");
   const noGroupOverride = () => evaluate(`[...document.querySelectorAll('#view .workspace-task-group, #view .tree-rows')].every((e)=>e.style.getPropertyValue('--id-col')==='')`);
   assert.equal(await exists(taskRow(BCN, longId)), false, "The long ID has not loaded on page 1");
@@ -1317,7 +1328,9 @@ async function pagedLedger() {
       e.querySelector('.workspace-group-count').textContent]))`);
     await navigate(address(paged.base, "tasks"));
     await ready(LOAD);
-    const loaded = (await paged.api("task_list", { all: true, view: "current", exclude_decisions: true, limit: 50 })).items;
+    const loaded = (await paged.api("task_list", {
+      all: true, view: "current", exclude_decisions: true, include_status_history: true, limit: 50,
+    })).items;
     const last = loaded.at(-1).project;
     const expected = {};
     for (const project of new Set(loaded.map((row) => row.project))) {
@@ -1485,6 +1498,7 @@ async function tagPopover(base, api, project, task) {
       const chosen = (value, label) => wait(async () => await query(key) === value && await text(chip) === label,
         where + " " + label);
       const stays = async (what) => assert(await open(), where + ": popover stays open after " + what);
+      await mouse(TASK_FILTERS);
       await mouse(chip);
       assert(await open(), where + ": the Tag chip click opens the popover");
       await ready(pill("api"));
@@ -1501,6 +1515,7 @@ async function tagPopover(base, api, project, task) {
       await stays("hovering a flow dot");
       await mouse(pill("auth"));
       await chosen("api,auth", "Tag: 2");
+      assert.equal(await text(TASK_FILTERS), "Filters (1)", "Multiple tags count as one active category");
       await wait(async () => await attr(pill("auth"), "aria-pressed") === "true", where + " pressed");
       await wait(async () => await rows() < unfiltered, where + " rows follow the selection");
       await stays("the second tag");
@@ -1521,6 +1536,7 @@ async function tagPopover(base, api, project, task) {
       await ready(pill("zone3"));
       await mouse(POPOVER + " .tag-picker>.link-btn");
       await chosen(null, "Tag");
+      assert.equal(await text(TASK_FILTERS), "Filters");
       await stays("Clear");
       assert(await evaluate("Boolean(document.activeElement.closest('.tag-popover'))"), where + ": Clear keeps focus in the popover");
       await escape(chip, where + " after Clear");
@@ -1563,6 +1579,7 @@ async function tagSelection(base, api, project, task) {
   await navigate(base + "?" + new URLSearchParams({ project, tab: "tasks" }));
   await ready("#view .project-tabs .tabcount");
   await ready(row(task));
+  await mouse(TASK_FILTERS);
   const all = await shownIds();
   const filter = (done) => choose("#view .tag-popover [data-task-tag=api]", done);
   const clear = (done) => choose("#view .tag-popover .tag-picker>.link-btn", done);
@@ -1609,7 +1626,10 @@ try {
   assert.equal(await text(tagged + " .task-tag-more"), "+1");
   assert.equal(await attr(tagged + " button.task-tag", "tabindex"), "-1");
   const selection = await captureRequests(async () => {
-    await click(tagged + " button.task-tag");
+    await mousePress(session.cdp, evaluate, wait, tagged + ' button[data-task-tag="api"]');
+    await ready(TASK_FILTERS + "[aria-expanded=false]:focus");
+    assert.equal(await text(TASK_FILTERS), "Filters (1)");
+    await mousePress(session.cdp, evaluate, wait, TASK_FILTERS);
     await ready(focus("wtag") + "[aria-pressed=true]");
     await contains(focus("wtag"), "Tag: 2");
     await ready(tagged);

@@ -53,6 +53,7 @@ async function gesture(expression) {
 const toastShows = (text) => wait(() => evaluate(`document.querySelector('#toasts').innerText.includes(${js(text)})`), "Toast " + text);
 
 const key = (name) => pressKey(cdp, name, 0);
+const TASK_FILTERS = "#view button[data-task-filters]";
 
 async function selectRow(id) {
   assert(await exists(row(id)), "Row exists to select: " + id);
@@ -111,10 +112,9 @@ function same(values, what, tol = TOLERANCE) {
 
 async function toolbarHeights(container) {
   assert(await exists(container), "Toolbar container exists: " + container);
-  const controls = await evaluate(`[...document.querySelectorAll(${js(container + " > *")})].flatMap((node)=>{
-    const target=node.tagName==='LABEL'?[node.querySelector('select,input,.input-wrap')]:node.matches('.subfilters-end')?[...node.children]:[node];
-    return target.filter((e)=>e&&e.checkVisibility()).map((e)=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}));
-  })`);
+  const controls = await evaluate(`[...document.querySelector(${js(container)})
+    .querySelectorAll(".input-wrap,.seg,select,button:not(.seg button,.input-clear)")]
+    .filter(e=>e.checkVisibility()).map(e=>({tag:e.tagName,cls:e.className,h:e.getBoundingClientRect().height}))`);
   assert(controls.length > 0, "Visible outer controls in " + container);
   const touch = await evaluate("innerWidth <= " + TOUCH_WIDTH);
   for (const c of controls) {
@@ -128,7 +128,9 @@ async function geometry(width, fixture = null) {
   const panelWidth = await evaluate("document.querySelector('#view .tree-panel')?.getBoundingClientRect().width ?? 0");
   assert(panelWidth > 0, "Tree panel rendered");
   await toolbarHeights("#view .tree-tools");
+  await press(TASK_FILTERS);
   await toolbarHeights("#view .tree-subfilters");
+  await press(TASK_FILTERS);
   const rows = await measure();
   assert(rows.length > 0, "Rows shown");
   assert.deepEqual(await evaluate(TREE_PROBLEMS_SOURCE), []);
@@ -674,6 +676,7 @@ async function replaceDuringRestore(base, fixture) {
 async function projectSubfilters(base, fixture) {
   const ids = fixture.ids.BCN;
   await openProject(base, fixture.projects.BCN, {});
+  await press(TASK_FILTERS);
   const selectVal = async (focusKey, value) => {
     const sel = `[data-focus=${js("tree-subfilter:" + focusKey)}]`;
     assert(await exists(sel), "Subfilter exists: " + sel);
@@ -682,6 +685,8 @@ async function projectSubfilters(base, fixture) {
   await selectVal("ptype", "sub_task");
   await wait(async () => (await query()).ptype === "sub_task" && await exists(row(ids.root) + ".context"),
     "Type subfilter shows context ancestors");
+  assert(await exists('[data-focus="tree-subfilter:ptype"]:focus'), "Focus follows the active subfilter");
+  assert(await exists(TASK_FILTERS + '[aria-expanded=true]'), "Type changes keep Filters expanded");
   assert(await exists(row(ids.pass_child)), "Matching sub_task visible");
   const visibleWithContext = (await shownIds()).length;
   const footText = () => evaluate("document.querySelector('#view .more-row')?.innerText ?? ''");
@@ -852,7 +857,9 @@ async function debounceRace(base, fixture) {
 
 async function pageTwoIdWidth(base, api, fixture) {
   const project = fixture.projects.BCN;
-  const full = await api.wire("task_list", { project, view: "current", exclude_decisions: true, limit: 256 });
+  const full = await api.wire("task_list", {
+    project, view: "current", exclude_decisions: true, include_status_history: true, limit: 256,
+  });
   const shortRows = full.items.filter((item) => item.id.length <= 7);
   const longRows = full.items.filter((item) => item.id.length > 7);
   assert(shortRows.length > 0 && longRows.length > 0, "BCN has both <=7 and >7 char IDs");
@@ -914,6 +921,7 @@ async function decisionProjectionAndTopLevel(base, api) {
   await wait(async () => (await shownIds()).includes(child), "Re-expanding projected root shows promoted child");
 
   // Amendment 7: Top-level only suppresses disclosure buttons and aria-expanded on projected root.
+  await press(TASK_FILTERS);
   await press('[data-focus="tree-subfilter:proot"]');
   await wait(async () => (await query()).proot === "1" && await exists(row(root)) && !(await exists(row(child))),
     "Top-level only shows the projected root without its child");
@@ -1315,6 +1323,7 @@ async function longTags(base, api, fixture) {
       if (width !== PHONE[0]) near(m.height, ROW_HEIGHT, "One-line row " + where);
     }
     await navigate(base + "?" + new URLSearchParams({ project, tab: "tasks" }));
+    await press(TASK_FILTERS);
     await press("#view .tag-filter");
     await suffixShown(chip(".tag-popover"), "(1)", true, width + " popover");
     await navigate(base + "?" + new URLSearchParams({ project, search: "" }));
@@ -1363,6 +1372,7 @@ async function tagPopoverPlacement(base, api, fixture) {
     for (const params of [{ project, tab: "tasks" }, { view: "tasks" }]) {
       await navigate(base + "?" + new URLSearchParams(params));
       await wait(() => exists(CHIP), "Tag chip");
+      await press(TASK_FILTERS);
       await press(CHIP);
       await wait(() => exists(POPOVER + " .task-tag"), "Tag list");
       const placed = async (what) => {
@@ -1398,6 +1408,7 @@ async function tagPopoverPlacement(base, api, fixture) {
   await viewport(PHONE[0], SHORT_HEIGHT);
   await navigate(base + "?" + new URLSearchParams({ project, tab: "tasks" }));
   await wait(() => exists(CHIP), "Tag chip");
+  await press(TASK_FILTERS);
   await evaluate(`document.querySelector(${js(CHIP)}).click()`);
   await wait(() => exists(POPOVER + " .task-tag"), "Tag list");
   const low = await measure();
@@ -1538,30 +1549,104 @@ async function projectTabs(base, fixture) {
   }
 }
 
-const TOOLBAR_TOUCH_WIDTHS = Object.freeze([390, 320]);
+const TOOLBAR_TOUCH_WIDTHS = Object.freeze([TOUCH_WIDTH, 390, 320]);
+const TASK_PANEL_WIDTH = 888;
 
-/** At phone widths every Tasks toolbar control is a 40px target, on All tasks and on the project Tasks tab. */
+async function desktopToolbar(name) {
+  const measure = async (state, clear, selecting) => {
+    const m = await evaluate(`(()=>{
+      const toolbar=document.querySelector(".tree-tools"),box=toolbar.getBoundingClientRect();
+      const position=selector=>{
+        const e=toolbar.querySelector(selector);
+        if(!e.checkVisibility())return null;
+        const r=e.getBoundingClientRect();return [r.x,r.y];
+      };
+      return {width:box.width,height:box.height,search:toolbar.querySelector("input").getBoundingClientRect().width,
+        filters:position("[data-task-filters]"),select:position(".bulk-select"),picker:position(".task-view"),
+        clear:position("[data-clear-filters]"),bulk:document.querySelector(".bulk-bar").checkVisibility()};
+    })()`);
+    const where = name + " " + state + " " + js(m);
+    assert.equal(m.width, TASK_PANEL_WIDTH, where);
+    assert.equal(m.height, 32, where);
+    assert(m.search >= 140 && m.filters && m.picker, where);
+    assert.equal(Boolean(m.clear), clear, where);
+    assert.equal(Boolean(m.select), !selecting, where);
+    assert.equal(m.bulk, selecting, where);
+    return m;
+  };
+  const open = await measure("Open", false, false);
+  const stable = (m) => {
+    for (const control of ["filters", "select", "picker"]) {
+      if (m[control]) assert.deepEqual(m[control], open[control], name + " " + control + " stays in place " + js(m));
+    }
+  };
+  await press(".tree-tools .bulk-select");
+  stable(await measure("Open with selection", false, true));
+  await key("Escape");
+  await press('.tree-tools [aria-label="Show"] button:nth-child(2)');
+  await wait(() => exists('.tree-tools [data-clear-filters]:not([hidden])'), name + " All");
+  await wait(() => exists("#view [role=treeitem]"), name + " All tasks loaded");
+  stable(await measure("All", true, false));
+  await press(".tree-tools .bulk-select");
+  stable(await measure("All with selection", true, true));
+  await key("Escape");
+  await press(".tree-tools [data-clear-filters]");
+  await wait(() => exists('.tree-tools [aria-label="Show"] button:first-child[aria-pressed=true]'), name + " Clear");
+  await wait(() => exists("#view [role=treeitem]"), name + " Open tasks restored");
+  stable(await measure("Cleared", false, false));
+}
+
 async function taskToolbar(base, fixture) {
-  const project = fixture.projects.BCN;
-  const pages = [["All tasks", { view: "tasks", wq: "a", wstatus: "closed" }], ["Project Tasks tab", { project, tab: "tasks", q: "a", pstatus: "closed" }]];
-  for (const width of TOOLBAR_TOUCH_WIDTHS) {
-    await viewport(width, 900);
-    for (const [name, params] of pages) {
-      await navigate(base + "?" + new URLSearchParams(params));
-      await wait(() => exists(".tree-tools .seg button"), name + " toolbar");
-      await wait(() => exists(".tree-tools [data-clear-filters]:not([hidden])"), name + " Clear control");
-      const controls = await evaluate(`[...document.querySelectorAll(".tree-tools input,.tree-tools button:not(.input-clear),.tree-tools select")]
-        .filter((e)=>e.checkVisibility()).map((e)=>({kind:e.tagName.toLowerCase(),label:e.getAttribute("aria-label")||e.textContent.trim(),height:e.getBoundingClientRect().height}))`);
-      const kinds = new Set(controls.map(({ kind }) => kind));
-      assert(["input", "button", "select"].every((kind) => kinds.has(kind)), name + " lists every control kind at " + width + js(controls));
-      assert(controls.length >= 8, name + " lists the search input, segments, selects, Roots only and Clear at " + width + js(controls));
-      const allTasks = name === "All tasks";
-      assert.deepEqual(controls.map(c => c.label), [allTasks ? "Filter tasks in all projects" : "Filter tasks",
-        "Open", "All", "Archived", "All statusesPlannedIn progressBlockedPausedClosed",
-        "All typesBacklog itemDefectMilestonePull requestSubtaskTask", "Any flowClosedPausedRunningWaiting", "Tag",
-        "Top-level only", allTasks ? "Clear filters" : "Clear", "Select", "Tree", "Table", "Kanban", "Swimlanes"]);
-      for (const control of controls) assert(control.height >= TOUCH_HEIGHT, name + " control is 40px high at " + width + js(control));
-      assert(await evaluate("document.documentElement.scrollWidth<=innerWidth"), name + " has no page overflow at " + width);
+  const pages = [
+    ["All tasks", 1180, { view: "tasks" }, { wq: "a", wstatus: "closed" }],
+    ["Project Tasks tab", 1512, { project: fixture.projects.BCN, tab: "tasks" }, { q: "a", pstatus: "closed" }],
+  ];
+  for (const [name, desktop, scope, filters] of pages) {
+    await viewport(desktop, 900);
+    await navigate(base + "?" + new URLSearchParams(scope));
+    await wait(() => exists("#view [role=treeitem]"), name + " populated");
+    if (scope.project) await projectReady();
+    await desktopToolbar(name);
+    await navigate(base + "?" + new URLSearchParams({ ...scope, ...filters }));
+    await wait(() => exists(".tree-tools [data-clear-filters]:not([hidden])"), name + " Clear control");
+    const primary = [scope.project ? "Filter tasks" : "Filter tasks in all projects", "Open", "All", "Archived",
+      "Filters (1)", scope.project ? "Clear" : "Clear filters", "Select", "Tree", "Table", "Kanban", "Swimlanes"];
+    const secondary = ["All statusesPlannedIn progressBlockedPausedClosed",
+      "All typesBacklog itemDefectMilestonePull requestSubtaskTask", "Any flowClosedPausedRunningWaiting", "Tag", "Top-level only"];
+    for (const width of [desktop, 1024, 521, ...TOOLBAR_TOUCH_WIDTHS]) {
+      await viewport(width, 900);
+      for (const expanded of [false, true]) {
+        const where = name + " at " + width + (expanded ? " expanded" : " collapsed");
+        const inventory = await evaluate(`(()=>{
+          const trigger=document.querySelector(${js(TASK_FILTERS)}),secondary=document.querySelector(".tree-subfilters");
+          const controls=[...document.querySelectorAll(":is(.tree-tools,.tree-subfilters) :is(input,button,select)")]
+            .filter(e=>e.checkVisibility()).map(e=>{
+              const r=e.getBoundingClientRect();
+              return {kind:e.localName,label:e.getAttribute("aria-label")||e.textContent.trim(),height:r.height,
+                inputClear:e.matches(".input-clear"),top:r.top,segment:e.closest(".seg")?.ariaLabel,
+                fits:r.left>=0&&r.right<=innerWidth&&(!e.matches("button")||e.scrollWidth<=e.clientWidth)};
+            });
+          return {controls,expanded:trigger.ariaExpanded,linked:document.getElementById(trigger.getAttribute("aria-controls"))===secondary,
+            visible:secondary.checkVisibility(),overflow:document.documentElement.scrollWidth>innerWidth};
+        })()`);
+        assert.equal(inventory.expanded, String(expanded), where);
+        assert(inventory.linked && !inventory.overflow, where);
+        assert.equal(inventory.visible, expanded, where);
+        const controls = inventory.controls.filter(c => !c.inputClear);
+        assert.deepEqual(controls.map(c => c.label), expanded ? [...primary, ...secondary] : primary, where);
+        assert.deepEqual(controls.map(c => c.kind), ["input", ...primary.slice(1).map(() => "button"),
+          ...expanded ? ["select", "select", "select", "button", "button"] : []], where);
+        for (const c of inventory.controls) {
+          assert(c.fits, where + " " + js(c));
+          if (width <= TOUCH_WIDTH) assert(c.height >= TOUCH_HEIGHT, where + " " + js(c));
+        }
+        for (const group of ["Show", "Task view"]) {
+          same(controls.filter(c => c.segment === group).map(c => c.top), where + " " + group + " stays on one line");
+        }
+        if (expanded) await key(" ");
+        else await press(TASK_FILTERS);
+        assert(await exists(TASK_FILTERS + ":focus"), where + " disclosure keeps focus");
+      }
     }
   }
 }

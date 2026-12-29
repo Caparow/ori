@@ -1,11 +1,12 @@
 // Both scopes keep their existing query, selection and continuation.
-import { childProgress, el, severityTag, statusChip, statusOptions } from "/admin/dom.js";
+import { childProgress, dayKey, el, severityTag, statusChip, statusOptions, time } from "/admin/dom.js";
 import { createTaskItems, parentRows, taskButtons, taskKey } from "/admin/task_items.js";
 
 const TITLE = ".swim-card-open";
 const STATUS = ".swim-narrow-btn";
 const FOCUS = "swim:";
 const GAP = 8;
+const MARKER_PITCH = 14;
 
 /** Parents precede children. Recomputing families promotes a root when a later page brings its first match. */
 export function projectLanes(rows) {
@@ -30,11 +31,175 @@ export function projectLanes(rows) {
   return lanes;
 }
 
-function navigate(cards, current, key, stacked) {
+function instant(clock, iso) {
+  if (/T\d\d:\d\d:60/.test(iso)) return null;
+  // Keep the fractional digits below the millisecond precision of the shared clock.
+  const fraction = /\.(\d+)/.exec(iso);
+  const nanos = fraction ? fraction[1].slice(3).padEnd(6, "0") : "0";
+  return { iso, at: BigInt(clock.date(iso).getTime()) * 1000000n + BigInt(nanos), fraction: fraction ? fraction[0] : "" };
+}
+
+function leapNote(changes, index) {
+  const raw = changes[index].recorded_at;
+  const before = changes[index - 1]?.recorded_at;
+  const after = changes[index + 1]?.recorded_at;
+  const prefix = before || after ? "Span not plotted (leap second): " : "Unplotted leap second: ";
+  const stamps = [before, raw, after].filter(Boolean);
+  const reason = ". Browser Date cannot place leap seconds on the time axis.";
+  return el("span", { class: "swim-note swim-leap", title: prefix + stamps.join(" – ") + reason },
+    prefix, stamps.map((iso, i) => [i ? " – " : null, el("span", { class: "swim-iso" }, iso)]),
+    el("span", { class: "sr" }, reason));
+}
+
+function createTimeline({ clock, vocabulary }, groups, axis) {
+  const now = instant(clock, clock.date(clock.now()).toISOString());
+  const records = new Map();
+  let start = null;
+  let end = null;
+  for (const { matches } of groups) {
+    for (const row of matches) {
+      const { changes, current } = row.status_history;
+      const points = changes.map(change => change.recorded_at ? instant(clock, change.recorded_at) : null);
+      let first = null;
+      for (const point of points) {
+        if (!point) continue;
+        if (!first || point.at < first.at) first = point;
+        if (!start || point.at < start.at) start = point;
+        if (!end || point.at > end.at) end = point;
+      }
+      const last = points.at(-1);
+      const live = current && last && last.at <= now.at;
+      if (live && end.at <= now.at) end = now;
+      records.set(row, { points, first, live });
+    }
+    matches.sort((a, b) => {
+      const left = records.get(a).first;
+      const right = records.get(b).first;
+      return left && right ? Number(left.at - right.at) : Number(Boolean(right)) - Number(Boolean(left));
+    });
+  }
+
+  function position(point) {
+    return end.at === start.at ? 0 : 100 * Number(point.at - start.at) / Number(end.at - start.at);
+  }
+  const ticks = el("div", { class: "swim-ticks" });
+  const localYear = point => clock.date(point.iso).toLocaleDateString(clock.locale, { year: "numeric", timeZone: clock.zone });
+  const localDay = point => dayKey(clock.date(point.iso), clock.zone);
+  function tick(point, format, year) {
+    const sameDay = year && format === "datetime" && point.at !== start.at && localDay(point) === localDay(start);
+    const label = time(point.iso, clock, { format: sameDay ? "clock" : format, year });
+    label.className = "swim-tick";
+    label.style.left = position(point) + "%";
+    if (point === now) {
+      label.classList.add("swim-now");
+      label.textContent = "Now";
+    }
+    ticks.append(label);
+  }
+  if (start) {
+    const currentYear = localYear(now);
+    const year = localYear(start) !== currentYear || localYear(end) !== currentYear ? "numeric" : undefined;
+    const span = end.at - start.at;
+    const minutes = Number(span) / 60000000000;
+    const format = minutes >= 4 * 24 * 60 ? "date" : "datetime";
+    if (span) {
+      tick(start, format, year);
+      if (minutes >= 4) {
+        const intervals = year ? 2n : 4n;
+        for (let index = 1n; index < intervals; index++) {
+          const at = start.at + span * index / intervals;
+          tick({ at, iso: clock.date(Number(at / 1000000n)).toISOString() }, format, year);
+        }
+      }
+    }
+    tick(end, format, year);
+  } else ticks.textContent = "Status history";
+  axis.replaceChildren(el("span", { class: "swim-axis-title" }, "Task"), ticks);
+
+  const local = new axis.ownerDocument.defaultView.Intl.DateTimeFormat(clock.locale, {
+    timeZone: clock.zone, dateStyle: "medium", timeStyle: "long", hourCycle: "h23",
+  });
+  function stamp(point) {
+    point.label ??= local.formatToParts(clock.date(point.iso))
+      .map(part => part.type === "second" ? part.value + point.fraction : part.value).join("");
+    return point === now ? "Now (" + point.label + ")" : point.label;
+  }
+  const tracks = new Map();
+  function track(row, label) {
+    const { changes, truncated } = row.status_history;
+    const { points, first, live } = records.get(row);
+    const strip = el("div", { class: "swim-track", role: "group", "aria-label": "Status history" });
+    if (truncated) label.append(el("span", { class: "swim-note" }, "History truncated"));
+    points.forEach((point, index) => {
+      if (!point && changes[index].recorded_at) label.append(leapNote(changes, index));
+    });
+    if (!first) {
+      strip.classList.add("swim-undated");
+      if (!changes.some(change => change.recorded_at)) strip.append(el("span", {}, "No timestamps"));
+      return strip;
+    }
+    if (changes.some(change => !change.recorded_at)) label.append(el("span", { class: "swim-note" }, "Missing timestamps"));
+    const marks = [];
+    tracks.set(strip, marks);
+    points.forEach((point, index) => {
+      if (!point) return;
+      const next = index === points.length - 1 && live ? now : points[index + 1];
+      if (!next && changes[index + 1]?.recorded_at) return;
+      const span = next && next.at > point.at;
+      const { status } = changes[index];
+      const text = vocabulary.status[status] + ", " + stamp(point) + (span ? " – " + stamp(next) : "");
+      const mark = el("span", { class: span ? "swim-segment" : "swim-marker", role: "img",
+        "data-status": status, "data-start": point.iso, "data-end": span && next.iso, "data-current": next === now,
+        "aria-label": text, title: text });
+      const left = position(point);
+      const duration = span ? next.at - point.at : 0n;
+      const extent = span ? Number(duration) / Number(end.at - start.at) : 0;
+      mark.style.left = left + "%";
+      if (span) mark.style.setProperty("--extent", extent * 100 + "%");
+      marks.push({ mark, left, duration, extent, text });
+      strip.append(mark);
+    });
+    if (!live && (points.at(-1) || !changes.at(-1).recorded_at)) {
+      const cap = el("span", { class: "swim-cap", "aria-hidden": "true" });
+      cap.style.left = position(points.findLast(Boolean)) + "%";
+      strip.append(cap);
+    }
+    return strip;
+  }
+
+  // Stack colliding diamonds without shifting their time coordinate or widening a short span.
+  function resize() {
+    const width = ticks.getBoundingClientRect().width;
+    for (const [strip, marks] of tracks) {
+      const levels = [];
+      for (const { mark, left, duration, extent, text } of marks) {
+        if (duration) {
+          const tiny = extent * width < 1;
+          if (tiny !== mark.classList.contains("swim-subpixel")) {
+            mark.className = tiny ? "swim-marker swim-subpixel" : "swim-segment";
+            mark.title = tiny ? text + ", " + duration + " ns, < 1px at current scale" : text;
+            mark.setAttribute("aria-label", mark.title);
+          }
+          if (!tiny) continue;
+        }
+        const x = left * width / 100;
+        const slot = levels.findIndex(previous => x - previous >= MARKER_PITCH);
+        const level = slot < 0 ? levels.length : slot;
+        levels[level] = x;
+        mark.style.setProperty("--offset", level * MARKER_PITCH + "px");
+      }
+      strip.style.setProperty("--extra", Math.max(0, levels.length - 1) * MARKER_PITCH + "px");
+    }
+  }
+  return { track, resize };
+}
+
+function navigate(cards, current, key, stacked, kanban) {
   if (key === "Home") return cards[0];
   if (key === "End") return cards.at(-1);
   const { status, lane } = current.dataset;
   if (key === "ArrowLeft" || key === "ArrowRight") {
+    if (!kanban) return current;
     const first = new Map();
     for (const card of cards) {
       if (card.dataset.lane === lane && !first.has(card.dataset.status)) first.set(card.dataset.status, card);
@@ -43,7 +208,7 @@ function navigate(cards, current, key, stacked) {
     return [...first.values()][index + (key === "ArrowRight" ? 1 : -1)] ?? current;
   }
   if (!["ArrowDown", "ArrowUp", "j", "k"].includes(key)) return null;
-  const column = stacked ? cards : cards.filter(card => card.dataset.status === status);
+  const column = !kanban || stacked ? cards : cards.filter(card => card.dataset.status === status);
   return column[column.indexOf(current) + (key === "ArrowDown" || key === "j" ? 1 : -1)] ?? current;
 }
 
@@ -81,7 +246,7 @@ function reveal(target, scroll, bar) {
   }
 }
 
-function cardNode(vocabulary, row, above, lane, tags, projectName, check) {
+function cardNode(vocabulary, row, above, lane, tags, projectName, check, track) {
   const { title, dot, link } = taskButtons(vocabulary, row, above, projectName, FOCUS + taskKey(row),
     { class: "swim-card-open", "data-lane": lane }, { class: "swim-parent-btn" });
   title.firstElementChild.className = "swim-card-title";
@@ -90,13 +255,17 @@ function cardNode(vocabulary, row, above, lane, tags, projectName, check) {
   const progress = childProgress(row);
   const severity = row.severity ? severityTag(row.severity) : null;
   if (severity) severity.prepend(el("span", { class: "sr" }, "Severity: "));
-  const article = el("article", { class: "swim-card", "data-task-id": row.id, "data-project": row.project },
+  const content = [
     projectName ? el("span", { class: "swim-card-project" }, projectName) : null,
     el("div", { class: "swim-card-top" }, check,
       el("span", { class: "swim-card-id" }, el("span", { class: "id" }, row.id), dot),
-      rejected ? el("span", { class: "swim-top-end" }, statusChip(vocabulary, row)) : null),
+      track || rejected ? el("span", { class: "swim-top-end" }, statusChip(vocabulary, row)) : null),
     title, link,
-    progress || severity || row.tags.length ? el("div", { class: "swim-card-foot" }, progress, severity, tags(row)) : null);
+    progress || severity || row.tags.length ? el("div", { class: "swim-card-foot" }, progress, severity, tags(row)) : null,
+  ];
+  const label = track ? el("div", { class: "swim-label" }, content) : null;
+  const article = el("article", { class: "swim-card", "data-task-id": row.id, "data-project": row.project },
+    track ? [label, track(row, label)] : content);
   return { article, title, link, row, above };
 }
 
@@ -109,6 +278,7 @@ export function createSwimlanes(ui, root, options) {
   const scroll = el("div", { class: "swim-scroll" });
   const narrow = el("div", { class: "swim-narrow-bar", role: "group", "aria-label": "Focus status" });
   const headings = el("div", { class: "swim-col-heads" });
+  const axis = el("div", { class: "swim-axis" });
   const board = el("div", { class: "swim-board" });
   const load = el("button", { type: "button", class: "btn small swim-load", "data-focus": FOCUS + "load",
     onClick: paging.loadMore }, "Load more");
@@ -117,15 +287,17 @@ export function createSwimlanes(ui, root, options) {
   scroll.append(board);
   let pill = "";
   let narrowLayout = false;
+  let kanban = false;
+  let timeline = null;
   let count = 0;
+  const bar = () => kanban ? narrowLayout ? narrow : headings : axis;
   const cards = createTaskItems(root, panel, load, options, {
     item: ".swim-card", title: TITLE, prefix: FOCUS,
-    navigate: (titles, current, key) => navigate(titles, current, key, narrowLayout),
+    navigate: (titles, current, key) => navigate(titles, current, key, narrowLayout, kanban),
     reveal(target) {
-      if (!narrow.contains(target)) reveal(target, scroll, narrowLayout ? narrow : headings);
+      if (!narrow.contains(target)) reveal(target, scroll, bar());
     },
     anchor(delta) {
-      if (!panel.classList.contains("kanban")) return;
       const win = doc.defaultView;
       if (win.getComputedStyle(scroll).overflowY === "auto") scroll.scrollTop += delta;
       else win.scrollBy(0, delta);
@@ -149,17 +321,11 @@ export function createSwimlanes(ui, root, options) {
       }
     }
     let found = false;
-    for (const lane of board.querySelectorAll(".swim-lane, .swim-board > .swim-grid")) {
-      const cells = lane.querySelectorAll(".swim-cell");
-      let matching = false;
-      for (const cell of cells) {
-        const show = (!pill || cell.dataset.status === pill) && cell.hasAttribute("data-populated");
-        cell.classList.toggle("swim-narrow-hide", !show);
-        cell.querySelector(".swim-cell-subhead").classList.toggle("is-shown", !pill);
-        if (show) matching = true;
-      }
-      lane.classList.toggle("swim-narrow-hide", cells.length > 0 && !matching);
-      if (matching) found = true;
+    for (const cell of board.querySelectorAll(".swim-cell")) {
+      const show = (!pill || cell.dataset.status === pill) && cell.hasAttribute("data-populated");
+      cell.classList.toggle("swim-narrow-hide", !show);
+      cell.querySelector(".swim-cell-subhead").classList.toggle("is-shown", !pill);
+      if (show) found = true;
     }
     const empty = board.querySelector(".swim-narrow-empty");
     if (empty) {
@@ -167,17 +333,19 @@ export function createSwimlanes(ui, root, options) {
       empty.textContent = pill ? "No " + vocabulary.status[pill].toLowerCase() + " tasks in loaded rows. Choose another status or All." : "";
     }
     cards.syncStop();
-    options.bulk.sync();
-    if (cards.hasStop()) loadStatus.textContent = "";
   }
 
   function resize() {
-    narrowLayout = narrow.checkVisibility();
-    if (!narrowLayout) pill = "";
-    showPill();
+    if (kanban) {
+      narrowLayout = narrow.checkVisibility();
+      if (!narrowLayout) pill = "";
+      showPill();
+    } else if (count) timeline.resize();
+    options.bulk.sync();
+    if (cards.hasStop()) loadStatus.textContent = "";
     const target = doc.activeElement;
     if (target && panel.contains(target) && target.closest(".swim-card") && target.matches(":focus-visible") && target.checkVisibility()) {
-      reveal(target, scroll, narrowLayout ? narrow : headings);
+      reveal(target, scroll, bar());
     }
   }
   const observer = new doc.defaultView.ResizeObserver(resize);
@@ -187,10 +355,13 @@ export function createSwimlanes(ui, root, options) {
     loadStatus.textContent = "";
     pill = option.dataset.status;
     showPill();
+    options.bulk.sync();
   });
 
   panel.addEventListener("click", event => {
-    if (event.target.closest(".swim-lane-head .disc")) cards.syncStop();
+    if (!event.target.closest(".swim-lane-head .disc")) return;
+    cards.syncStop();
+    if (cards.hasStop()) loadStatus.textContent = "";
   });
 
   function familyHeader(row, grid, label, name) {
@@ -227,22 +398,33 @@ export function createSwimlanes(ui, root, options) {
   function render(container, footer, lanes, selection, more, emptyText) {
     loadStatus.textContent = "";
     const previous = cards.beforeRender();
-    const kanban = ui.taskView.mode === "kanban";
+    kanban = ui.taskView.mode === "kanban";
     panel.classList.toggle("kanban", kanban);
+    panel.classList.toggle("swim-timeline", !kanban);
     const { scrollLeft, scrollTop } = scroll;
-    const statuses = statusOptions(vocabulary).filter(([key]) => query.filter !== "open" || key !== "closed");
+    const statuses = kanban ? statusOptions(vocabulary).filter(([key]) => query.filter !== "open" || key !== "closed") : [];
     const totals = new Map(statuses.map(([key]) => [key, 0]));
     const countText = count => count + (more ? "+" : "");
+    const partial = count => el("span", { class: "sr" }, " " + count + " loaded, more pages available");
     const filtered = query.type || query.status || query.flow || query.tags.length || query.roots;
     const label = count => more || query.text.trim() ? countText(count) + " shown" :
       filtered ? count + " matching" : count + (count === 1 ? " task" : " tasks");
     const statusName = key => [el("span", { "aria-hidden": "true" }, vocabulary.statusGlyphs[key]), vocabulary.status[key]];
     const entries = [];
-    const sections = lanes.map((lane, index) => {
-      const above = parentRows(lane.rows);
-      const matches = lane.rows.filter(row => !row.context);
+    const groups = lanes.map(lane => ({ lane, above: parentRows(lane.rows), matches: lane.rows.filter(row => !row.context) }))
+      .filter(({ lane, matches }) => kanban || matches.length || lane.warning);
+    timeline = kanban ? null : createTimeline(ui, groups, axis);
+    const track = kanban ? null : timeline.track;
+    const sections = groups.map(({ lane, above, matches }, index) => {
       const grid = el("div", { class: "swim-grid", id: "swim-grid-" + index });
-      if (matches.length) {
+      function appendCard(container, row) {
+        const projectName = kanban && workspace ? ui.projects.name(row.project) : null;
+        const card = cardNode(vocabulary, row, above(row), index, tags, projectName, options.bulk.check(row), track);
+        entries.push(card);
+        container.append(card.article);
+      }
+      if (kanban) {
+        if (!matches.length) return grid;
         for (const [key] of statuses) {
           const column = matches.filter(row => row.status === key);
           totals.set(key, totals.get(key) + column.length);
@@ -250,21 +432,19 @@ export function createSwimlanes(ui, root, options) {
             role: "group", "aria-label": vocabulary.status[key] + ", " + column.length + (column.length === 1 ? " task" : " tasks") },
             el("div", { class: "swim-cell-subhead", "data-status": key },
               el("span", { class: "swim-col-label" }, statusName(key)), el("span", {}, column.length)));
-          for (const row of column) {
-            const projectName = kanban && workspace ? ui.projects.name(row.project) : null;
-            const card = cardNode(vocabulary, row, above(row), index, tags, projectName, options.bulk.check(row));
-            entries.push(card);
-            cell.append(card.article);
-          }
+          for (const row of column) appendCard(cell, row);
           grid.append(cell);
         }
+        return grid;
       }
-      if (kanban) return grid;
+      if (lane.rows.length && !matches.length) return lane.warning;
+      for (const row of matches) appendCard(grid, row);
       const count = label(matches.length);
       const name = lane.header ? lane.name : lane.root ? lane.root.id + " " + lane.root.title :
         query.roots ? "Top-level tasks" : "Standalone tasks";
       const head = lane.header ? lane.header(grid, count) : familyHeader(lane.root, grid, count, name);
       head.classList.add("swim-lane-head");
+      if (more && matches.length) head.append(partial(matches.length));
       return el("section", { class: "swim-lane", "data-project": lane.project ?? lane.rows[0].project,
         "aria-label": name }, head, lane.warning, matches.length ? grid : null);
     });
@@ -278,21 +458,25 @@ export function createSwimlanes(ui, root, options) {
         "data-focus": FOCUS + "status:" + key }, name, tally(count, "swim-pill-count"));
     }
     count = entries.length;
-    narrow.replaceChildren(statusButton("", "All", count),
-      ...statuses.map(([key]) => statusButton(key, statusName(key), totals.get(key))));
-    headings.replaceChildren(...statuses.map(([key]) => el("div", {
-      class: "swim-col-head", "data-status": key, "data-zero": totals.get(key) === 0,
-    }, el("span", { class: "swim-col-label" }, statusName(key)), tally(totals.get(key), "swim-col-count"))));
-    scroll.dataset.cols = statuses.length;
-    board.style.setProperty("--swim-cols", statuses.length);
-    board.replaceChildren(narrow, headings, ...sections,
-      count ? el("div", { class: "empty-tree swim-narrow-empty" }) :
-        el("div", { class: "empty-tree" }, more ? "No matching tasks in loaded rows." : emptyText()));
+    if (kanban) {
+      narrow.replaceChildren(statusButton("", "All", count),
+        ...statuses.map(([key]) => statusButton(key, statusName(key), totals.get(key))));
+      headings.replaceChildren(...statuses.map(([key]) => el("div", {
+        class: "swim-col-head", "data-status": key, "data-zero": totals.get(key) === 0,
+      }, el("span", { class: "swim-col-label" }, statusName(key)), tally(totals.get(key), "swim-col-count"))));
+      scroll.dataset.cols = statuses.length;
+      board.style.setProperty("--swim-cols", statuses.length);
+      board.replaceChildren(narrow, headings, ...sections);
+      if (count) board.append(el("div", { class: "empty-tree swim-narrow-empty" }));
+    } else board.replaceChildren(...(count ? [axis] : []), ...sections);
+    if (!count) board.append(el("div", { class: more && !kanban ? "empty-tree swim-empty" : "empty-tree" },
+      more ? "No matching tasks in loaded rows." : emptyText()));
     if (!panel.isConnected) container.replaceChildren(panel);
     observer.observe(panel);
     footer.hidden = !count && !more;
     footer.replaceChildren(...(more ? [load] : []), el("span", {}, countText(count) + " shown" + (more ? "." : ", all loaded."),
-      el("span", { class: "kbd-hint" }, " Use ↑ ↓ ← → to move, Space for flow, Enter to open.")));
+      more && !kanban ? partial(count) : null,
+      el("span", { class: "kbd-hint" }, " Use " + (kanban ? "↑ ↓ ← →" : "↑ ↓") + " to move, Space for flow, Enter to open.")));
     resize();
     scroll.scrollTo(scrollLeft, scrollTop);
     cards.render(entries, selection, more, previous);
@@ -303,7 +487,12 @@ export function createSwimlanes(ui, root, options) {
     folded.clear();
     cards.reset();
     pill = "";
+    timeline = null;
+    narrowLayout = false;
+    delete scroll.dataset.cols;
+    board.style.removeProperty("--swim-cols");
     board.replaceChildren();
+    axis.replaceChildren();
   }
   return { render, reset, restoreFocus: cards.restoreFocus, announceCompletion, isConnected: () => panel.isConnected };
 }

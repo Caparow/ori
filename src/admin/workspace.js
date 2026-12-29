@@ -79,7 +79,7 @@ export function mountTasks(ui, root, route) {
   const win = root.ownerDocument.defaultView;
   const controls = taskTreeControls(ui, root, route, {
     render, activate: (row, action) => onActivate(row.project, expandedByProject.get(row.project), row, action),
-    scope: { all: true }, limit: PAGE_LIMIT, class: "workspace-task-filters",
+    scope: { all: true }, limit: PAGE_LIMIT,
     ...WORKSPACE_TASK_FILTERS, currentRoute: () => ui.router.route(), skipEmptyClear: true,
     target: root, textFocus: "workspace-task-text", segmentFocus: FOCUS_PREFIX + "wfilter:", focusWithTagsOpen: false,
     focus: key => FOCUS_PREFIX + key + ":", clearFocus: FOCUS_PREFIX + "clear",
@@ -101,7 +101,7 @@ export function mountTasks(ui, root, route) {
   }, LOAD_MORE);
   const note = el("span", {});
   const panel = el("div", { class: "workspace-tasks-panel" },
-    controls.toolbar, controls.bulk.bar,
+    controls.toolbar, controls.subfilters, controls.bulk.bar,
     treeErrors,
     el("div", { class: "panel" }, groups, paging.failure, footer));
   workspacePage(ui, root, TASKS, VIEW_TITLES.tasks, el("span", {}, "Hierarchical task ledger across all readable projects"),

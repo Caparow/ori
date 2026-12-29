@@ -818,6 +818,34 @@ async function checkBoardStatusBar() {
   assert.equal(result, true, "The selected, last and first board status controls must fit and accept pointer input");
 }
 
+async function checkSwimlanes() {
+  await ready(".swim-axis .swim-ticks time.swim-tick[datetime]");
+  await evaluate(`document.fonts.ready.then(()=>${TWO_FRAMES})`);
+  const result = await evaluate(`(()=>{
+    if (document.querySelector(".swim-narrow-bar,.swim-col-head")) return "Status columns in Swimlanes";
+    const axis = document.querySelector(".swim-ticks").getBoundingClientRect();
+    let right = 0;
+    for (const tick of document.querySelectorAll(".swim-tick")) {
+      if (!tick.checkVisibility()) continue;
+      const box = tick.getBoundingClientRect();
+      if (box.left < right - 1 || box.right > innerWidth + 1) return "Clipped or overlapping tick " + tick.innerText;
+      right = box.right;
+    }
+    const cards = [...document.querySelectorAll(".swim-card")].filter(card => card.checkVisibility());
+    if (!cards.length) return "No visible tasks";
+    for (const card of cards) {
+      const label = card.querySelector(".swim-label").getBoundingClientRect();
+      const tracks = card.querySelectorAll(".swim-track");
+      if (tracks.length !== 1 || !tracks[0].checkVisibility()) return card.innerText;
+      const track = tracks[0].getBoundingClientRect();
+      if (!track.width || !track.height || Math.abs(track.left - axis.left) > 1 || Math.abs(track.right - axis.right) > 1 ||
+          (label.right > track.left + 1 && label.bottom > track.top + 1)) return card.innerText;
+    }
+    return true;
+  })()`);
+  assert.equal(result, true, "Task tracks must align with the time axis and clear their labels");
+}
+
 /** Exercise the same selection, approval and recovery states in the served portal and the reference. */
 async function bulkCaptures(width, scheme, fixture) {
   const mock = fixture === null;
@@ -852,6 +880,18 @@ async function bulkCaptures(width, scheme, fixture) {
     else if (scope === "all") await ref.view("tasks");
     else await ref.project();
     await click(page + " [data-task-view=tree]");
+    const filters = page + " button[data-task-filters]";
+    await click(filters + "[aria-expanded=false]");
+    await ready(page + " .tree-subfilters select");
+    await evaluate((mock ? query(page) : "window") + ".scrollTo(0,0)");
+    await shot(scope + "-filters");
+    await click(filters + "[aria-expanded=true]");
+    await click(page + " [data-task-view=swimlanes]");
+    await checkSwimlanes();
+    assert(!await visible(page + " .bulk-check input"));
+    await evaluate(query(page + " .swim-axis") + ".scrollIntoView({block:'center'})");
+    await shot(scope + "-timeline");
+    await click(page + " [data-task-view=tree]");
     await click(page + " .bulk-select");
     await pick(page, root);
     assert(!await visible(page + " [data-bulk=drop]"));
@@ -862,7 +902,8 @@ async function bulkCaptures(width, scheme, fixture) {
       const selected = page + " .bulk-check input:checked";
       await ready(selected);
       await evaluate(query(selected) + ".scrollIntoView({block:'center',inline:'nearest'})");
-      if (mode === "kanban" || mode === "swimlanes") await checkBoardStatusBar();
+      if (mode === "kanban") await checkBoardStatusBar();
+      if (mode === "swimlanes") await checkSwimlanes();
       await shot(scope + "-" + mode);
     }
     await click(page + " [data-task-view=tree]");
