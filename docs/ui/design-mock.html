@@ -1137,18 +1137,36 @@ code.inline-code {
 
 .task-toolbar {
   container: task-tools / inline-size;
+  margin-bottom: 8px;
+}
+.task-toolbar:has(+ .bulk-bar) { margin-bottom: 6px; }
+.task-toolbar + .bulk-bar { padding: 4px 8px; z-index: 5; }
+.tree-tools, .tree-end, .tree-actions, .tree-subfilters:not([hidden]) {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 14px;
   flex-wrap: wrap;
 }
+.tree-subfilters { margin-top: 6px; }
+.tree-end { margin-left: auto; }
+.tree-actions { min-width: 150px; justify-content: flex-end; min-height: 32px; }
+.tree-actions .link-sm { min-height: 32px; padding: 0 4px; white-space: nowrap; }
+.tree-actions .bulk-select { padding-inline: 8px; }
+.tree-tools [data-task-filters]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.tree-tools [aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
 .task-toolbar .task-query {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1 1 150px;
-  min-width: 112px;
+  flex: 1 1 140px;
+  min-width: 140px;
 }
 .task-query svg { position: absolute; left: 10px; color: var(--ink-faint); pointer-events: none; }
 .task-query .inline-input {
@@ -1159,7 +1177,7 @@ code.inline-code {
   font-size: 12.5px;
 }
 .task-toolbar .seg-btn {
-  padding: 0 9px;
+  padding: 0 8px;
   font-size: 12.5px;
 }
 .task-toolbar .ctrl-select {
@@ -1549,11 +1567,24 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
 .compact .task-table td:first-child { grid-column: 1 / -1; }
 .compact .task-table .cell-label { display: block; color: var(--ink-muted); font-size: 11px; margin-bottom: 2px; }
 
-/* Web Tasks boards (W19a): container-responsive, read-only status board */
-.task-toolbar .task-view-seg { margin-left: auto; max-width: 100%; flex-wrap: wrap; height: auto; }
-@container task-tools (max-width: 340px) {
-  .task-toolbar .task-view-seg .seg-btn { padding-inline: 6px; min-width: 40px; justify-content: center; }
+@container task-tools (max-width: 450px) {
+  .tree-tools { display: grid; grid-template-columns: minmax(140px, 1fr) auto; }
+  .tree-end { display: contents; }
+  .tree-actions { min-width: 0; }
+  .tree-tools [data-task-filters] { justify-self: start; }
+  .tree-tools .task-view-seg { grid-column: 1/-1; }
+  .tree-tools .task-view-seg .seg-btn { flex: auto; justify-content: center; }
 }
+@container task-tools (max-width: 340px) {
+  .tree-tools .seg-btn { padding-inline: 2px; font-size: 12px; min-width: 40px; justify-content: center; }
+}
+@container task-tools (max-width: 520px) {
+  .tree-tools .seg-group { height: auto; }
+  .tree-tools button, .tree-tools .inline-input, .tree-subfilters :is(button, select) { min-height: 40px; }
+  .tree-tools button { min-width: 40px; }
+}
+
+/* Web Tasks boards (W19a) */
 .swim-project-name { max-width: 100%; overflow-wrap: anywhere; color: var(--ink-muted); font-size: 11.5px; }
 .swim-panel {
   container-type: inline-size;
@@ -1617,11 +1648,11 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   height: 2px;
   background: var(--col-tone, var(--border));
 }
-.swim-col-head[data-status="planned"] { --col-tone: var(--st-planned); }
-.swim-col-head[data-status="in-progress"] { --col-tone: var(--st-progress); }
-.swim-col-head[data-status="blocked"] { --col-tone: var(--st-blocked); }
-.swim-col-head[data-status="paused"] { --col-tone: var(--st-paused); }
-.swim-col-head[data-status="closed"] { --col-tone: var(--st-closed); }
+:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="planned"] { --col-tone: var(--st-planned); }
+:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="in-progress"] { --col-tone: var(--st-progress); }
+:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="blocked"] { --col-tone: var(--st-blocked); }
+:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="paused"] { --col-tone: var(--st-paused); }
+:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="closed"] { --col-tone: var(--st-closed); }
 .swim-col-head[data-zero]::before { background: var(--border); }
 .swim-col-label {
   display: inline-flex;
@@ -1837,6 +1868,80 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   align-items: center;
   gap: 5px;
   min-width: 0;
+}
+
+.swim-timeline { --label-width: clamp(240px, 34%, 360px); }
+.swim-timeline :is(.swim-board, .swim-grid) { display: block; min-width: 0; }
+.swim-axis, .swim-timeline .swim-card {
+  display: grid;
+  grid-template-columns: var(--label-width) minmax(0, 1fr);
+  align-items: center;
+  gap: 0;
+  border: 0;
+  border-bottom: 1px solid var(--tree-sep);
+  padding: 0;
+  border-radius: 0;
+  background: var(--bg-surface);
+}
+.swim-axis {
+  position: sticky;
+  top: var(--selection-height, 0px);
+  height: var(--swim-head-h);
+  z-index: 4;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.swim-timeline .swim-lane-head { top: calc(var(--selection-height, 0px) + var(--swim-head-h)); }
+.swim-timeline .swim-card:hover { background: var(--bg-hover); }
+.swim-timeline .swim-card[data-selected="true"] { background: var(--bg-active); box-shadow: inset 3px 0 var(--accent); }
+.swim-label, .swim-axis > strong {
+  position: sticky;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-right: 1px solid var(--tree-sep);
+  height: 100%;
+}
+.swim-ticks, .swim-track {
+  position: relative;
+  margin: 0 16px;
+  height: 24px;
+  font: 11px/24px var(--font-mono);
+  color: var(--ink-muted);
+}
+.swim-ticks { container: ticks / inline-size; }
+.swim-tick { position: absolute; white-space: nowrap; transform: translateX(-50%); }
+.swim-tick::after { content: ""; position: absolute; left: 50%; top: 80%; height: 6px; border-left: 1px solid var(--border-strong); }
+.swim-tick:first-child::after { left: 0; }
+.swim-tick:last-child:not(:first-child)::after { left: 100%; }
+.swim-tick:first-child { transform: none; }
+.swim-tick:last-child:not(:first-child) { transform: translateX(-100%); }
+.swim-now { color: var(--accent); font-weight: 600; }
+.swim-track { height: calc(24px + var(--extra, 0px)); }
+.swim-track::before { content: ""; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--border-strong); }
+.swim-undated { display: flex; align-items: center; gap: 10px; font: 12px var(--font-ui); }
+.swim-undated::before { position: static; border-top-style: dashed; flex: 1; }
+.swim-segment, .swim-marker, .swim-cap { position: absolute; top: 50%; transform: translateY(-50%); background: var(--col-tone); }
+.swim-segment { width: var(--span-width); height: 10px; border-radius: 2px; }
+.swim-marker { top: calc(50% - var(--extra, 0px) / 2 + var(--offset, 0px)); width: 8px; height: 8px; transform: translate(-50%, -50%) rotate(45deg); z-index: 1; outline: 1px solid var(--bg-surface); }
+.swim-subpixel { background: var(--bg-surface); border: 2px solid var(--col-tone); }
+.swim-cap { transform: translate(-50%, -50%); width: 2px; height: 18px; background: var(--ink); }
+.swim-note { color: var(--ink-muted); font-size: 11.5px; }
+@container ticks (width < 380px) {
+  .swim-tick:not(:first-child, :last-child) { display: none; }
+}
+@container ticks (380px <= width < 640px) {
+  .swim-ticks:has(> :nth-child(5)) .swim-tick:nth-child(even) { display: none; }
+}
+@container swim (max-width: 540px) {
+  .swim-axis, .swim-timeline .swim-card { grid-template-columns: minmax(0, 1fr); }
+  .swim-axis > strong { display: none; }
+  .swim-label { position: static; border-right: none; padding-bottom: 0; }
+  .swim-track { margin-block: 4px 8px; }
 }
 .swim-card-open,
 .swim-parent-btn,
@@ -3099,8 +3204,6 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
 .tui-row > .truncate { flex: 1; min-width: 0; }
 .tui-flow-key { max-width: calc(100% / 3); overflow: hidden; text-overflow: ellipsis; }
 .tui-flow-detail { overflow-wrap: anywhere; }
-.tui-row:has(> .tui-row-sub) { flex-wrap: wrap; row-gap: 0; }
-.tui-row > .tui-row-sub { flex: 0 0 100%; padding-left: 2ch; }
 .tui-row:has(> .tui-flow-main) { gap: 1ch; padding-right: 0; }
 .tui-flow-project { display: inline-block; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; margin-right: 1ch; }
 .tui-flow-main { display: flex; }
@@ -3122,18 +3225,32 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   color: var(--tui-sel-fg);
 }
 .tui-cursor-bar { color: var(--tui-edge); }
-.tui-row[data-entry] { display: block; padding: 0; border: 0; white-space: normal; }
+.tui-row[data-entry] { display: block; padding: 0; border: 0; white-space: normal; --gutter: 2ch; --indent: 2ch; }
+.tui-row[data-entry="event"] { --gutter: 1ch; }
 .tui-row[data-entry].cursor {
   /* Continue the half-cell cursor through wrapped lines. */
   background: linear-gradient(to right, var(--tui-edge) .5ch, var(--tui-bg) .5ch, var(--tui-bg) 1ch, var(--tui-sel-bg) 1ch);
 }
-.tui-entry-line { display: block; position: relative; padding-left: 2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tui-entry-line { display: block; position: relative; padding-left: var(--gutter); white-space: pre-wrap; overflow-wrap: anywhere; }
 .tui-entry-line .tui-cursor-bar { position: absolute; left: 0; }
+.tui-entry-body { padding-left: calc(var(--gutter) + var(--indent)); }
+.tui-entry-header { display: flex; gap: 1ch; }
+.tui-entry-header .truncate { min-width: 0; }
+.tui-entry-header > .tui-dim { flex: none; margin-left: auto; }
+.tui-entry-header .tui-age-short { display: none; }
+.tui-relation { white-space: nowrap; }
+@container tui-list (width < 48ch) {
+  .tui-row[data-entry] { --indent: 1ch; }
+  .tui-entry-header .tui-age { display: none; }
+  .tui-entry-header .tui-age-short { display: inline; margin-left: 0; }
+}
 .tui-file-name { display: flex; gap: 1ch; }
 .tui-file-name .truncate { flex: 1; }
 .tui-file-name .tui-dim { white-space: pre; }
 .tui-entry-line.truncate .tui-file-meta { margin-right: 2ch; }
 .tui-row[data-entry="log"] + .tui-row { margin-top: 1lh; }
+.tui-row[data-entry="link"] + .tui-row[data-entry="link"],
+.tui-row[data-entry="note"] + .tui-row[data-entry="note"] { margin-top: 1lh; }
 
 .tui-row.cursor .tui-dim,
 .tui-row.cursor .tui-accent,
@@ -3334,10 +3451,16 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
-:root[data-mode="tui"] .list-row.kb-focus {
+:root[data-mode="tui"] .list-row.kb-focus,
+:root[data-mode="tui"] .search-hit.kb-focus {
   background: linear-gradient(to right, var(--tui-edge) 4px, var(--tui-bg) 4px, var(--tui-bg) 8px, var(--tui-sel-bg) 8px);
   color: var(--tui-sel-fg);
   box-shadow: none;
+}
+:root[data-mode="tui"] .search-hit.kb-focus * {
+  color: var(--tui-sel-fg);
+  background: transparent;
+  border-color: transparent;
 }
 :root[data-mode="tui"] .list-row.kb-focus .muted,
 :root[data-mode="tui"] .list-row.kb-focus .faint,
@@ -3516,7 +3639,7 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   .flow-seg .seg-btn { flex: 1 1 auto; min-width: 32px; min-height: 40px; padding: 3px 2px; font-size: 11.5px; }
   .tl-meta-toggle { min-height: 40px; }
   .task-toolbar .seg-group { height: auto; }
-  .task-toolbar > *:not(.seg-group), .task-toolbar .seg-btn, .task-query .inline-input { height: auto; min-height: 40px; }
+  .task-toolbar :is(.seg-btn, button, .inline-input, .ctrl-select) { height: auto; min-height: 40px; }
   .task-table-panel .tree-flow { height: 40px; width: 40px; }
   .task-table-panel .tree-flow::after { inset: 0; }
   .swim-panel { --swim-narrow-h: 58px; }
@@ -3530,7 +3653,6 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   .swim-card .tree-flow::after { content: ""; position: absolute; inset: 0 -8px; }
   .search-filter-panel .link-sm, .search-results .empty-state .link-sm { min-height: 40px; display: inline-flex; align-items: center; }
   .search-facets .chip-toggle, .search-facets .ctrl-select, .search-facets .search-filter-clear, .search-filter-panel .chip-toggle { min-height: 40px; }
-  .task-toolbar > .sr-only { min-height: 0; }
   .kpi-jump { bottom: 0; right: 0; width: 40px; height: 40px; }
   .search-mode-info { width: 40px; height: 40px; }
   :root[data-mode="web"] .search-foot-keys { display: none; }
@@ -3725,6 +3847,25 @@ const hrsAgo = (h) => new Date(NOW - h * 3600000).toISOString();
 const daysAgo = (d) => new Date(NOW - d * 86400000).toISOString();
 const daysAhead = (d) => new Date(NOW + d * 86400000).toISOString();
 
+const TASK_HISTORY_LIMIT = 32;
+function statusHistory(...entries) {
+  return { changes: entries.map(([status, recordedAt]) => ({ status, recordedAt })), truncated: false };
+}
+
+function recordTaskStatus(task, recordedAt) {
+  const history = task.statusHistory ??= statusHistory();
+  history.changes.push({ status: task.status, recordedAt });
+  if (history.changes.length > TASK_HISTORY_LIMIT) {
+    history.changes.shift();
+    history.truncated = true;
+  }
+}
+
+function currentTask(t) {
+  const active = row => !row.archived && row.status !== "closed";
+  return active(t) && getAncestors(t).every(active);
+}
+
 const INITIAL_DATA = {
   daemon: {
     version: "0.9.4",
@@ -3742,6 +3883,7 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/beacon", id: "BCN-T-1", parent: null, type: "task",
       title: "Verify v2.4 release evidence & retry timeout handling", status: "in-progress",
+      statusHistory: statusHistory(["planned", daysAgo(3)], ["in-progress", hrsAgo(55)], ["closed", minsAgo(26 * 60 + 10)], ["in-progress", hrsAgo(26)]),
       revision: 7, archived: false, disposition: null, author: { kind: "owner" },
       createdAt: daysAgo(3), updatedAt: minsAgo(6),
       desc: "Audit HTTP client retry jitter, verify SHA-256 release manifest, and confirm rollback playbooks before tagging v2.4.0.",
@@ -3779,6 +3921,7 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/beacon", id: "BCN-D-3", parent: "BCN-T-1", type: "defect",
       title: "Connection pool leaks sockets after 502 burst", status: "blocked",
+      statusHistory: statusHistory(["planned", hrsAgo(14)], ["in-progress", hrsAgo(14)], ["blocked", hrsAgo(6)]),
       revision: 4, archived: false, disposition: null, author: { kind: "agent", agent: "runner", session: "rel-17" },
       createdAt: hrsAgo(14), updatedAt: minsAgo(18),
       desc: "Under 502 upstream resets, idle HTTP/2 streams remain half-open for 120s instead of closing immediately.",
@@ -3786,6 +3929,7 @@ const INITIAL_DATA = {
       acceptance: "Socket count returns to baseline within 10s after fault injection.",
       next: "Waiting on upstream TLS proxy fixture access from infra.", assignee: "net-agent",
       severity: "high", blocking: true, findingStatus: "Open", affected: "src/http/pool.rs",
+      tags: ["http", "release"],
       evidence: "lsof dump captured 142 CLOSE_WAIT sockets during fault run #9",
       blockReason: "Needs staging TLS proxy credentials to reproduce against real Envoy.",
       notes: [
@@ -3796,6 +3940,7 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/beacon", id: "BCN-S-4", parent: "BCN-T-1", type: "sub_task",
       title: "Validate rollback migration script on SQLite 3.45", status: "closed",
+      statusHistory: statusHistory(["planned", daysAgo(2)], ["in-progress", hrsAgo(30)], ["closed", hrsAgo(6)]),
       revision: 3, archived: false, disposition: "completed", author: { kind: "owner" },
       createdAt: daysAgo(2), updatedAt: hrsAgo(6),
       desc: "Confirm down-migration cleanly restores schema v12 without WAL corruption.",
@@ -3804,6 +3949,7 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/beacon", id: "BCN-M-5", parent: null, type: "milestone",
       title: "Q1 Telemetry Pipeline Cutover", status: "planned",
+      statusHistory: statusHistory(["planned", daysAgo(5)]),
       revision: 1, archived: false, disposition: null, author: { kind: "owner" },
       createdAt: daysAgo(5), updatedAt: daysAgo(2),
       desc: "Migrate structured OTLP spans from legacy collector to Rust ingest daemon.",
@@ -3813,6 +3959,7 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/beacon", id: "BCN-T-6", parent: null, type: "task",
       title: "Legacy XML webhook adapter", status: "closed",
+      statusHistory: statusHistory(["planned", daysAgo(20)], ["in-progress", daysAgo(18)], ["paused", daysAgo(12)], ["closed", daysAgo(8)]),
       revision: 5, archived: true, archiveDisposition: "superseded", previousStatus: "paused", disposition: "rejected",
       author: { kind: "owner" }, createdAt: daysAgo(20), updatedAt: daysAgo(7),
       desc: "Replaced by native JSON webhook v2 pipeline; its SQLite outbox table was dropped.", requirements: [], acceptance: "", next: null, assignee: null, notes: [], logs: [],
@@ -3820,7 +3967,13 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/ori-core", id: "ORI-T-1", parent: null, type: "task",
       title: "Unify Web Portal & TUI interaction model", status: "in-progress",
-      revision: 9, archived: false, disposition: null, author: { kind: "owner" },
+      statusHistory: {
+        changes: Array.from({ length: TASK_HISTORY_LIMIT }, (_, i) => ({
+          status: i % 2 ? "in-progress" : "paused", recordedAt: hrsAgo(68 - i * 2),
+        })),
+        truncated: true,
+      },
+      revision: 39, archived: false, disposition: null, author: { kind: "owner" },
       createdAt: daysAgo(4), updatedAt: minsAgo(24),
       desc: "Align navigation hierarchy, keyboard shortcuts, inline decision cards, and progressive disclosure across the browser portal and ratatui terminal workbench.",
       requirements: [
@@ -3868,6 +4021,7 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/ori-core", id: "ORI-P-4", parent: "ORI-T-1", type: "pull_request",
       title: "PR #84: Command palette & vim j/k bindings", status: "paused",
+      statusHistory: statusHistory(["in-progress", hrsAgo(9)], ["paused", hrsAgo(4)]),
       revision: 2, archived: false, disposition: null, author: { kind: "agent", agent: "coder", session: "dev-11" },
       createdAt: hrsAgo(9), updatedAt: hrsAgo(4),
       desc: "Adds unified command palette and non-conflicting keyboard navigation hooks.",
@@ -3877,6 +4031,7 @@ const INITIAL_DATA = {
     {
       project: "/Users/alex/work/docs-site", id: "DOC-B-1", parent: null, type: "backlog_item",
       title: "Add MCP setup guide for Claude Code and Pi extension", status: "planned",
+      statusHistory: statusHistory(["planned", null]),
       revision: 1, archived: false, disposition: null, author: { kind: "owner" },
       createdAt: daysAgo(1), updatedAt: hrsAgo(5),
       desc: "Document Streamable HTTP endpoint config and `/ori wake off` session behavior.",
@@ -4016,11 +4171,13 @@ const store = {
   taskFlow: "",
   taskTags: [],
   taskRootsOnly: false,
+  taskFiltersOpen: false,
   taskView: "tree",
   bulk: null,
   retired: [],
   taskSorts: new Map(),
   swimNarrowStatus: "",
+  swimLayout: null,
   flowSegment: "active",
   projSegment: "open",
   tlCategories: new Set(DEFAULT_CATEGORIES),
@@ -4469,6 +4626,7 @@ function mutateStatus(project, id, newStatus, reason, disposition) {
   if (newStatus === "blocked") t.blockReason = reason || null;
   t.revision += 1;
   t.updatedAt = new Date().toISOString();
+  if (prev !== newStatus) recordTaskStatus(t, t.updatedAt);
   store.inspectorStatusDraft = null;
   pushEvent({
     type: "status", project, taskId: id, taskTitle: t.title, taskType: t.type,
@@ -4552,6 +4710,7 @@ function mutateCreateTask({ project, parent, type, title, status, desc, options,
     options: isDec ? (options || []) : undefined, freeResponse: isDec ? true : undefined,
     notes: [], logs: [], tags: tags || [],
   };
+  if (!isDec) recordTaskStatus(rec, rec.createdAt);
   store.data.tasks.push(rec);
   if (parent) store.expanded.add(refKey(project, parent));
   pushEvent({ type: "created", project, taskId: id, taskTitle: rec.title, taskType: type, revision: 1 });
@@ -5648,6 +5807,7 @@ function syncBulk(owner) {
     stale.length ? stale.length + " hidden or stale. Resolve before saving." : "",
     retired ? "Retired history only. Linked targets stay untouched." : archived.length ? "Archived items cannot be edited." : "",
   ].filter(Boolean).join(" ");
+  if (!files) syncTaskBarHeight(bar);
   return state;
 }
 
@@ -5757,6 +5917,7 @@ function applyBulkEdits(items, changes, draft) {
     const previousDisposition = row.disposition;
     Object.assign(row, patch, { updatedAt: recordedAt });
     row.revision++;
+    if (row.status !== previousStatus) recordTaskStatus(row, recordedAt);
     const changed = row.status !== previousStatus || row.disposition !== previousDisposition;
     pushEvent({ type: changed ? "status" : "updated", project: row.project, taskId: row.id, taskTitle: row.title,
       taskType: row.type, previousStatus, previousDisposition, newStatus: row.status, reason: draft.reason.trim(),
@@ -6002,7 +6163,7 @@ function setTaskTags(tags, showPicker) {
   store.taskTags = tags;
   store.queryOverrides.clear();
   renderWebMain();
-  if (showPicker) $("task-tag-picker").showPopover();
+  if (showPicker) $("task-tag-picker").showPopover({ source: document.querySelector('[popovertarget="task-tag-picker"]') });
 }
 
 function taskTagPicker(project) {
@@ -6152,7 +6313,7 @@ function swimCountLabel(count, filtered) {
   return `${count} ${count === 1 ? "task" : "tasks"}`;
 }
 
-function swimCardHTML(t, laneIdx, focusKey, showProject) {
+function swimCardHTML(t, laneIdx, focusKey, showProject, timeline) {
   const k = refKey(t.project, t.id);
   const name = showProject ? taskProjectName(t.project) : "";
   const rejected = t.status === "closed" && t.disposition === "rejected";
@@ -6161,21 +6322,29 @@ function swimCardHTML(t, laneIdx, focusKey, showProject) {
   const tags = taskTagsHTML(t, "tree");
   const hasFoot = Boolean(prog || sev || tags);
   const isFocused = focusKey === k;
-  return `
-    <article class="swim-card task-item" data-selected="${store.treeSelection === k}" data-tree-key="${esc(k)}" data-swim-lane="${laneIdx}" data-swim-col="${esc(t.status)}">
+  const history = timeline?.histories.get(t);
+  const notes = [];
+  if (history?.truncated) notes.push("History truncated");
+  if (history && history.stamps.length && history.stamps.length < history.changes.length) notes.push("Missing timestamps");
+  const label = `
       <div class="swim-card-top">
         <span class="swim-card-id">
           ${bulkCheck(store, t)}<span class="task-id">${esc(t.id)}</span>
           ${taskFlowButton(t)}
         </span>
         ${name ? `<span class="swim-project-name">${esc(name)}</span>` : ""}
-        ${rejected ? `<span class="swim-top-end">${statusChipHTML(t)}</span>` : ""}
+        ${timeline || rejected ? `<span class="swim-top-end">${statusChipHTML(t)}</span>` : ""}
       </div>
       <button type="button" class="swim-card-open task-open" tabindex="${isFocused ? 0 : -1}" data-tree-key="${esc(k)}" data-open-task="${esc(t.project)}::${esc(t.id)}" data-swim-lane="${laneIdx}" data-swim-col="${esc(t.status)}" ${store.treeSelection === k ? 'aria-current="true"' : ""} aria-label="${esc(taskOpenLabel(t, name))}">
         <span class="swim-card-title">${esc(t.title)}</span>
       </button>
       ${taskParentButton(t, isFocused)}
       ${hasFoot ? `<div class="swim-card-foot">${prog}${sev}${tags}</div>` : ""}
+      ${notes.length ? `<span class="swim-note">${notes.join(" · ")}</span>` : ""}
+  `;
+  return `
+    <article class="swim-card task-item" data-selected="${store.treeSelection === k}" data-tree-key="${esc(k)}" data-swim-lane="${laneIdx}" data-swim-col="${esc(t.status)}">
+      ${timeline ? `<div class="swim-label">${label}</div>${swimTrack(history, timeline.scale)}` : label}
     </article>
   `;
 }
@@ -6194,7 +6363,7 @@ function swimLaneGridHTML(tasks, statuses, laneIdx, focusKey, narrowStatus, show
               <span><span aria-hidden="true">${meta.glyph}</span> ${esc(meta.label)}</span>
               <span class="mono">${cards.length}</span>
             </div>
-            ${cards.map((t) => swimCardHTML(t, laneIdx, focusKey, showProject)).join("")}
+            ${cards.map((t) => swimCardHTML(t, laneIdx, focusKey, showProject, null)).join("")}
           </div>
         `;
       }).join("")}
@@ -6202,14 +6371,12 @@ function swimLaneGridHTML(tasks, statuses, laneIdx, focusKey, narrowStatus, show
   `;
 }
 
-function renderTaskBoard(projectPath = null) {
-  const kanban = store.taskView === "kanban";
+function renderKanban(projectPath) {
   const statuses = swimStatuses();
   const narrowMode = isSwimNarrow(projectPath);
   if (!narrowMode && store.swimNarrowStatus) store.swimNarrowStatus = "";
   if (store.swimNarrowStatus && !statuses.includes(store.swimNarrowStatus)) store.swimNarrowStatus = "";
   const narrowStatus = narrowMode ? store.swimNarrowStatus : "";
-  const filtered = tuiTaskFilters().length > 0;
 
   if (store.simState === "loading") {
     return `
@@ -6226,12 +6393,117 @@ function renderTaskBoard(projectPath = null) {
       </div>
     `;
   }
+  const visibleRows = flatTaskRows(projectPath);
+  const allMatched = visibleRows.map(row => row.task);
+  const statusTotals = Object.fromEntries(statuses.map((st) => [st, allMatched.filter((t) => t.status === st).length]));
+  const focusPool = narrowStatus ? visibleRows.filter((r) => r.task.status === narrowStatus) : visibleRows;
+  const focusKey = treeFocusKey(focusPool.length ? focusPool : visibleRows);
+  const hasTasks = allMatched.length > 0;
+  const narrowHasTasks = !narrowStatus || statusTotals[narrowStatus] > 0;
 
+  return `
+    <div class="panel swim-panel" style="--swim-cols:${statuses.length}">
+      ${hasTasks ? `
+        <div class="swim-narrow-bar tab-bar" role="group" aria-label="Status column">
+          <button type="button" class="swim-narrow-btn ${!narrowStatus ? "active" : ""}" aria-pressed="${!narrowStatus}" data-swim-status="">All <span class="seg-count">${allMatched.length}<span class="sr-only"> ${allMatched.length === 1 ? "task" : "tasks"}</span></span></button>
+          ${statuses.map((st) => {
+            const meta = VOCAB.status[st];
+            const cnt = statusTotals[st];
+            return `<button type="button" class="swim-narrow-btn ${narrowStatus === st ? "active" : ""}" aria-pressed="${narrowStatus === st}" data-swim-status="${esc(st)}"><span aria-hidden="true">${meta.glyph}</span><span>${esc(meta.label)}</span><span class="seg-count">${cnt}<span class="sr-only"> ${cnt === 1 ? "task" : "tasks"}</span></span></button>`;
+          }).join("")}
+        </div>
+        <div class="swim-scroll" data-cols="${statuses.length}">
+          <div class="swim-board" role="region" aria-label="${projectPath ? "Project tasks" : "All tasks"} ${store.taskView}">
+            <div class="swim-col-heads" role="list" aria-label="Status column totals">
+              ${statuses.map((st) => {
+                const meta = VOCAB.status[st];
+                const cnt = statusTotals[st];
+                return `<div class="swim-col-head" role="listitem" data-status="${esc(st)}" ${cnt ? "" : "data-zero"}><span class="swim-col-label"><span aria-hidden="true">${meta.glyph}</span><span>${esc(meta.label)}</span></span><span class="swim-col-count">${cnt}<span class="sr-only"> ${cnt === 1 ? "task" : "tasks"}</span></span></div>`;
+              }).join("")}
+            </div>
+            ${swimLaneGridHTML(allMatched, statuses, 0, focusKey, narrowStatus, !projectPath)}
+            <div class="empty-state swim-narrow-empty ${!narrowHasTasks ? "is-shown" : ""}">
+              <h3>No ${esc(narrowStatus ? VOCAB.status[narrowStatus].label.toLowerCase() : "")} tasks in loaded rows</h3>
+              <p class="muted">Choose another status above or switch to All.</p>
+            </div>
+          </div>
+        </div>
+      ` : taskEmptyHTML(projectPath)}
+    </div>
+  `;
+}
+
+function swimHistory(task) {
+  const { changes, truncated } = task.statusHistory || statusHistory();
+  const stamps = changes.filter(c => c.recordedAt).map(c => Date.parse(c.recordedAt));
+  return {
+    changes, truncated, stamps,
+    first: Math.min(...stamps),
+    current: Boolean(changes.at(-1)?.recordedAt && currentTask(task)),
+  };
+}
+
+function swimScale(histories) {
+  const stamps = histories.flatMap(h => h.stamps);
+  if (!stamps.length) return { ticks: "Status history", now: null };
+  const clock = new Date();
+  const now = histories.some(h => h.current) ? clock.getTime() : null;
+  const start = Math.min(...stamps);
+  const end = Math.max(...stamps, now ?? start);
+  const span = end - start;
+  const at = stamp => (span ? (stamp - start) / span * 100 : 0) + "%";
+  const first = new Date(start);
+  const last = new Date(end);
+  const withYear = first.getFullYear() !== clock.getFullYear() || last.getFullYear() !== clock.getFullYear();
+  const maxTicks = withYear ? 3 : 5;
+  const count = span === 0 ? 1 : span < 4 * 60000 ? 2 : maxTicks;
+  const dateLabel = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "short", year: withYear ? "numeric" : undefined,
+  });
+  const ticks = Array.from({ length: count }, (_, i) => {
+    const stamp = start + span * i / Math.max(1, count - 1);
+    const date = new Date(stamp);
+    let label = dateLabel.format(date);
+    if (span < 4 * 86400000) {
+      const sameDay = withYear && i > 0 && first.toDateString() === date.toDateString();
+      label = sameDay ? clockTime(date) : label + (withYear ? ", " : " ") + clockTime(date);
+    }
+    return `<time class="swim-tick${stamp === now ? " swim-now" : ""}" datetime="${date.toISOString()}" style="left:${at(stamp)}">${stamp === now ? "Now" : label}</time>`;
+  }).join("");
+  return { ticks, now, at, span };
+}
+
+const swimTimestamp = new Intl.DateTimeFormat("en-GB", {
+  year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  second: "2-digit", fractionalSecondDigits: 3, hourCycle: "h23", timeZoneName: "short",
+});
+
+function swimTrack(history, scale) {
+  const { changes, current, stamps } = history;
+  if (!stamps.length) return '<div class="swim-track swim-undated">No timestamps</div>';
+  const stamp = swimTimestamp.format;
+  const parts = changes.map(({ status, recordedAt }, i) => {
+    if (!recordedAt) return "";
+    const next = changes[i + 1];
+    const ongoing = !next && current;
+    const start = Date.parse(recordedAt);
+    const end = ongoing ? scale.now : Date.parse(next?.recordedAt);
+    const segment = end > start;
+    const label = VOCAB.status[status].label + ", " + stamp(start) + (segment ? ` – ${stamp(end)}, ${BigInt(end - start) * 1000000n} ns` : "");
+    const bounds = segment ? ` data-end="${new Date(end).toISOString()}"` : "";
+    const width = segment ? `;--span-width:${100 * (end - start) / scale.span}%` : "";
+    return `<span class="swim-${segment ? "segment" : "marker"}" data-status="${esc(status)}" data-start="${esc(recordedAt)}"${bounds}${ongoing ? " data-current" : ""} style="left:${scale.at(start)}${width}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
+  });
+  if (!current) parts.push(`<span class="swim-cap" aria-hidden="true" style="left:${scale.at(stamps.at(-1))}"></span>`);
+  return `<div class="swim-track" role="group" aria-label="Status history">${parts.join("")}</div>`;
+}
+
+function renderTaskBoard(projectPath) {
+  if (store.taskView === "kanban") return renderKanban(projectPath);
+  if (store.simState === "loading") return '<div class="panel swim-panel swim-timeline"><div class="skeleton" style="height:120px"></div></div>';
+  const filtered = tuiTaskFilters().length > 0;
   let lanes = [];
-  if (kanban) {
-    const tasks = flatTaskRows(projectPath).map(row => row.task);
-    lanes.push({ kind: "kanban", tasks, open: true });
-  } else if (!projectPath) {
+  if (!projectPath) {
     const collapsed = store.simState !== "empty" && unreadableProjects().length >= UNAVAILABLE_LINE_FROM;
     const projects = store.simState === "empty" ? [] : getEffectiveProjects();
     lanes = projects.map((p) => {
@@ -6276,107 +6548,68 @@ function renderTaskBoard(projectPath = null) {
     }
   }
 
-  const allMatched = lanes.flatMap((l) => l.tasks);
-  const statusTotals = Object.fromEntries(statuses.map((st) => [st, allMatched.filter((t) => t.status === st).length]));
-  const visibleRows = lanes.filter((l) => l.open && (!l.project || !l.project.error)).flatMap((l) => l.tasks.map((task) => ({ task })));
-  const focusPool = narrowStatus ? visibleRows.filter((r) => r.task.status === narrowStatus) : visibleRows;
-  const focusKey = treeFocusKey(focusPool.length ? focusPool : visibleRows);
-  const hasTasks = allMatched.length > 0;
-  const narrowHasTasks = !narrowStatus || statusTotals[narrowStatus] > 0;
 
-  return `
-    <div class="panel swim-panel" style="--swim-cols:${statuses.length}">
-      ${hasTasks ? `
-        <div class="swim-narrow-bar tab-bar" role="group" aria-label="Status column">
-          <button type="button" class="swim-narrow-btn ${!narrowStatus ? "active" : ""}" aria-pressed="${!narrowStatus}" data-swim-status="">All <span class="seg-count">${allMatched.length}<span class="sr-only"> ${allMatched.length === 1 ? "task" : "tasks"}</span></span></button>
-          ${statuses.map((st) => {
-            const meta = VOCAB.status[st];
-            const cnt = statusTotals[st];
-            return `<button type="button" class="swim-narrow-btn ${narrowStatus === st ? "active" : ""}" aria-pressed="${narrowStatus === st}" data-swim-status="${esc(st)}"><span aria-hidden="true">${meta.glyph}</span><span>${esc(meta.label)}</span><span class="seg-count">${cnt}<span class="sr-only"> ${cnt === 1 ? "task" : "tasks"}</span></span></button>`;
-          }).join("")}
-        </div>
-        <div class="swim-scroll" data-cols="${statuses.length}">
-          <div class="swim-board" role="region" aria-label="${projectPath ? "Project tasks" : "All tasks"} ${store.taskView}">
-            <div class="swim-col-heads" role="list" aria-label="Status column totals">
-              ${statuses.map((st) => {
-                const meta = VOCAB.status[st];
-                const cnt = statusTotals[st];
-                return `<div class="swim-col-head" role="listitem" data-status="${esc(st)}" ${cnt ? "" : "data-zero"}><span class="swim-col-label"><span aria-hidden="true">${meta.glyph}</span><span>${esc(meta.label)}</span></span><span class="swim-col-count">${cnt}<span class="sr-only"> ${cnt === 1 ? "task" : "tasks"}</span></span></div>`;
-              }).join("")}
-            </div>
-            ${lanes.map((lane, laneIdx) => {
-              if (kanban) return swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, !projectPath);
-              const hideNarrowLane = Boolean(narrowStatus && (!lane.project || !lane.project.error) && !lane.tasks.some((t) => t.status === narrowStatus));
-              if (lane.kind === "project") {
-                const p = lane.project;
-                return `
-                  <section class="swim-lane ${hideNarrowLane ? "swim-narrow-hide" : ""}" aria-label="${esc(p.name)}">
-                    <div class="tree-group-head swim-lane-head">
-                      ${p.error ? `<span class="tree-disc leaf" aria-hidden="true">!</span>` : `<button type="button" class="tree-disc" data-toggle-group="${esc(p.path)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(p.name)}">${lane.open ? "▾" : "▸"}</button>`}
-                      <span class="proj-mark">${esc(projMark(p))}</span>
-                      <span class="tree-group-name">${esc(p.name)}</span>
-                      ${p.error ? `<span class="tree-group-count err">unreadable</span>` : `<span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>`}
-                      <button type="button" class="link-sm" data-open-proj="${esc(p.path)}">Open project</button>
-                    </div>
-                    ${p.error ? `<div class="tree-group-error"><span>${esc(p.error)}</span><button type="button" class="ctrl-btn" data-retry-proj="${esc(p.path)}">Retry</button></div>` : lane.open ? swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, false) : ""}
-                  </section>
-                `;
-              }
-              if (lane.kind === "root") {
-                const r = lane.root;
-                return `
-                  <section class="swim-lane ${hideNarrowLane ? "swim-narrow-hide" : ""}" aria-label="${esc(r.id)} ${esc(r.title)}">
-                    <div class="tree-group-head swim-lane-head">
-                      <button type="button" class="tree-disc" data-toggle-lane="${esc(lane.key)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(r.id)}">${lane.open ? "▾" : "▸"}</button>
-                      <button type="button" class="swim-root-link ${lane.contextOnly ? "context" : ""}" data-swim-root="${esc(lane.key)}" data-open-task="${esc(r.project)}::${esc(r.id)}" title="Open ${esc(r.id)}: ${esc(r.title)}">
-                        <span class="task-id">${esc(r.id)}</span>
-                        <span class="swim-root-title">${esc(r.title)}</span>
-                      </button>
-                      ${lane.contextOnly ? `<span class="swim-context-pill">context</span>` : ""}
-                      <span class="swim-lane-meta">
-                        ${childProgressHTML(r.project, r.id)}
-                        <span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>
-                      </span>
-                    </div>
-                    ${lane.open ? swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, false) : ""}
-                  </section>
-                `;
-              }
-              return `
-                <section class="swim-lane ${hideNarrowLane ? "swim-narrow-hide" : ""}" aria-label="${esc(lane.title)}">
-                  <div class="tree-group-head swim-lane-head">
-                    <button type="button" class="tree-disc" data-toggle-lane="${esc(lane.key)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(lane.title)}">${lane.open ? "▾" : "▸"}</button>
-                    <span class="tree-group-name">${esc(lane.title)}</span>
-                    <span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>
-                  </div>
-                  ${lane.open ? swimLaneGridHTML(lane.tasks, statuses, laneIdx, focusKey, narrowStatus, false) : ""}
-                </section>
-              `;
-            }).join("")}
-            <div class="empty-state swim-narrow-empty ${!narrowHasTasks ? "is-shown" : ""}">
-              <h3>No ${esc(narrowStatus ? VOCAB.status[narrowStatus].label.toLowerCase() : "")} tasks in loaded rows</h3>
-              <p class="muted">Choose another status above or switch to All.</p>
-            </div>
+  const tasks = lanes.flatMap(lane => lane.tasks);
+  const histories = new Map(tasks.map(task => [task, swimHistory(task)]));
+  const scale = swimScale([...histories.values()]);
+  const timeline = { histories, scale };
+  for (const lane of lanes) lane.tasks.sort((a, b) => histories.get(a).first - histories.get(b).first);
+  const focusKey = treeFocusKey(lanes.filter(lane => lane.open).flatMap(lane => lane.tasks.map(task => ({ task }))));
+  const sections = lanes.map((lane, laneIdx) => {
+    const rows = lane.open ? `<div class="swim-grid">${lane.tasks.map(t => swimCardHTML(t, laneIdx, focusKey, false, timeline)).join("")}</div>` : "";
+    if (lane.kind === "project") {
+      const p = lane.project;
+      return `
+        <section class="swim-lane" aria-label="${esc(p.name)}">
+          <div class="tree-group-head swim-lane-head">
+            ${p.error ? `<span class="tree-disc leaf" aria-hidden="true">!</span>` : `<button type="button" class="tree-disc" data-toggle-group="${esc(p.path)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(p.name)}">${lane.open ? "▾" : "▸"}</button>`}
+            <span class="proj-mark">${esc(projMark(p))}</span>
+            <span class="tree-group-name">${esc(p.name)}</span>
+            ${p.error ? `<span class="tree-group-count err">unreadable</span>` : `<span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>`}
+            <button type="button" class="link-sm" data-open-proj="${esc(p.path)}">Open project</button>
           </div>
+          ${p.error ? `<div class="tree-group-error"><span>${esc(p.error)}</span><button type="button" class="ctrl-btn" data-retry-proj="${esc(p.path)}">Retry</button></div>` : rows}
+        </section>
+      `;
+    }
+    if (lane.kind === "root") {
+      const r = lane.root;
+      return `
+        <section class="swim-lane" aria-label="${esc(r.id)} ${esc(r.title)}">
+          <div class="tree-group-head swim-lane-head">
+            <button type="button" class="tree-disc" data-toggle-lane="${esc(lane.key)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(r.id)}">${lane.open ? "▾" : "▸"}</button>
+            <button type="button" class="swim-root-link ${lane.contextOnly ? "context" : ""}" data-swim-root="${esc(lane.key)}" data-open-task="${esc(r.project)}::${esc(r.id)}" title="Open ${esc(r.id)}: ${esc(r.title)}">
+              <span class="task-id">${esc(r.id)}</span>
+              <span class="swim-root-title">${esc(r.title)}</span>
+            </button>
+            ${lane.contextOnly ? `<span class="swim-context-pill">context</span>` : ""}
+            <span class="swim-lane-meta">
+              ${childProgressHTML(r.project, r.id)}
+              <span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>
+            </span>
+          </div>
+          ${rows}
+        </section>
+      `;
+    }
+    return `
+      <section class="swim-lane" aria-label="${esc(lane.title)}">
+        <div class="tree-group-head swim-lane-head">
+          <button type="button" class="tree-disc" data-toggle-lane="${esc(lane.key)}" aria-expanded="${lane.open}" aria-label="${lane.open ? "Collapse" : "Expand"} ${esc(lane.title)}">${lane.open ? "▾" : "▸"}</button>
+          <span class="tree-group-name">${esc(lane.title)}</span>
+          <span class="tree-group-count">${swimCountLabel(lane.tasks.length, filtered)}</span>
         </div>
-      ` : `
-        ${lanes.filter((lane) => lane.kind === "project" && lane.project.error).map((lane) => {
-          const p = lane.project;
-          return `
-            <section class="swim-lane" aria-label="${esc(p.name)}">
-              <div class="tree-group-head swim-lane-head">
-                <span class="tree-disc leaf" aria-hidden="true">!</span>
-                <span class="proj-mark">${esc(projMark(p))}</span>
-                <span class="tree-group-name">${esc(p.name)}</span>
-                <span class="tree-group-count err">unreadable</span>
-                <button type="button" class="link-sm" data-open-proj="${esc(p.path)}">Open project</button>
-              </div>
-              <div class="tree-group-error"><span>${esc(p.error)}</span><button type="button" class="ctrl-btn" data-retry-proj="${esc(p.path)}">Retry</button></div>
-            </section>
-          `;
-        }).join("")}
-        ${taskEmptyHTML(projectPath)}
-      `}
+        ${rows}
+      </section>
+    `;
+  }).join("");
+  return `
+    <div class="panel swim-panel swim-timeline">
+      <div class="swim-board" role="region" aria-label="${projectPath ? "Project tasks" : "All tasks"} swimlanes">
+        ${tasks.length ? `<div class="swim-axis"><strong>Task</strong><div class="swim-ticks">${scale.ticks}</div></div>` : ""}
+        ${sections}
+        ${tasks.length ? "" : taskEmptyHTML(projectPath)}
+      </div>
     </div>
   `;
 }
@@ -6385,54 +6618,66 @@ function renderWebTaskTree(projectPath = null) {
   const rows = projectPath && store.taskView === "tree" ? getFilteredTasks(projectPath) : [];
   const flat = store.taskView === "kanban" || store.taskView === "table";
   const treeFiltered = tuiTaskFilters().length > 0;
+  const secondary = [store.taskStatus, store.taskType, store.taskFlow, store.taskTags.length, store.taskRootsOnly].filter(Boolean).length;
+  const expanded = store.taskFiltersOpen;
+  const content = store.taskView === "table" ? renderTaskTable(projectPath) : store.taskView !== "tree" ? renderTaskBoard(projectPath) : "";
   return `
     ${!projectPath ? `
       <div class="page-head">
         <div>
           <h1 class="page-title">All tasks</h1>
-          <div class="page-sub">Hierarchical task ledger across all readable projects</div>
+          <div class="page-sub">Hierarchical task ledger across all readable projects${content.includes('<time class="swim-tick') ? ` <span class="tz-tag">${esc(TZ_NAME)}</span>` : ""}</div>
         </div>
         <button type="button" class="ctrl-btn primary" data-open-form="new-task">+ New task</button>
       </div>
     ` : ""}
     <div class="task-toolbar">
-      <div class="task-query">
-        <svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6.2" cy="6.2" r="4.3"/><path d="M9.6 9.6l2.8 2.8"/></svg>
-        <input type="search" class="inline-input" placeholder="Filter tasks…" aria-label="${projectPath ? "Filter tasks" : "Filter tasks in all projects"}" value="${esc(store.taskQuery)}" id="inp-task-q">
+      <div class="tree-tools">
+        <div class="task-query">
+          <svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6.2" cy="6.2" r="4.3"/><path d="M9.6 9.6l2.8 2.8"/></svg>
+          <input type="search" class="inline-input" placeholder="Filter tasks…" aria-label="${projectPath ? "Filter tasks" : "Filter tasks in all projects"}" value="${esc(store.taskQuery)}" id="inp-task-q">
+        </div>
+        <div class="seg-group" role="group" aria-label="Task archive segment">
+          ${TASK_SEGMENTS.map(([k, lbl]) => `
+            <button type="button" class="seg-btn ${store.taskSegment === k ? "active" : ""}" aria-pressed="${store.taskSegment === k}" data-task-seg="${k}">${lbl}</button>
+          `).join("")}
+        </div>
+        <button type="button" class="filter-toggle-btn ${secondary || expanded ? "active" : ""}" data-task-filters aria-expanded="${expanded}" aria-controls="task-subfilters">Filters${secondary ? " (" + secondary + ")" : ""}</button>
+        <div class="tree-end">
+          <div class="tree-actions">
+            ${treeFiltered || store.taskSegment !== "open" ? `<button type="button" class="link-sm" id="btn-task-clear" data-clear-filters>${projectPath ? "Clear" : "Clear filters"}</button>` : ""}
+            ${bulkTools(store, false)}
+          </div>
+          <div class="seg-group task-view-seg task-view" role="group" aria-label="Task view">
+            ${[["tree","Tree"],["table","Table"],["kanban","Kanban"],["swimlanes","Swimlanes"]].map(([k, lbl]) => `
+              <button type="button" class="seg-btn ${store.taskView === k ? "active" : ""}" aria-pressed="${store.taskView === k}" data-task-view="${k}">${lbl}</button>
+            `).join("")}
+          </div>
+        </div>
       </div>
-      <div class="seg-group" role="group" aria-label="Task archive segment">
-        ${TASK_SEGMENTS.map(([k, lbl]) => `
-          <button type="button" class="seg-btn ${store.taskSegment === k ? "active" : ""}" aria-pressed="${store.taskSegment === k}" data-task-seg="${k}">${lbl}</button>
-        `).join("")}
-      </div>
-      <span class="sr-only">Status</span>
-      <select class="ctrl-select" id="sel-task-status" aria-label="Filter by status">
-        <option value="">All statuses</option>
-        ${TASK_STATUSES.map((k) => `<option value="${k}" ${store.taskStatus === k ? "selected" : ""}>${VOCAB.status[k].label}</option>`).join("")}
-      </select>
-      <span class="sr-only">Type</span>
-      <select class="ctrl-select" id="sel-task-type" aria-label="Filter by type">
-        <option value="">All types</option>
-        ${Object.keys(VOCAB.kinds).filter((k) => k !== "decision").sort().map((k) => `<option value="${k}" ${store.taskType === k ? "selected" : ""}>${VOCAB.kinds[k]}</option>`).join("")}
-      </select>
-      <span class="sr-only">Flow</span>
-      <select class="ctrl-select" id="sel-task-flow" aria-label="Filter by flow">
-        <option value="">Any flow</option>
-        ${Object.keys(VOCAB.flows).filter((k) => k !== "absent").sort().map((k) => `<option value="${k}" ${store.taskFlow === k ? "selected" : ""}>${VOCAB.flows[k]}</option>`).join("")}
-      </select>
-      ${taskTagPicker(projectPath)}
-      <button type="button" class="filter-toggle-btn ${store.taskRootsOnly ? "active" : ""}" aria-pressed="${store.taskRootsOnly}" id="btn-task-roots">Top-level only</button>
-      ${treeFiltered ? `<button type="button" class="filter-toggle-btn" id="btn-task-clear">Clear</button>` : ""}
-      ${bulkTools(store, false)}
-      <div class="seg-group task-view-seg" role="group" aria-label="Task view">
-        ${[["tree","Tree"],["table","Table"],["kanban","Kanban"],["swimlanes","Swimlanes"]].map(([k, lbl]) => `
-          <button type="button" class="seg-btn ${store.taskView === k ? "active" : ""}" aria-pressed="${store.taskView === k}" data-task-view="${k}">${lbl}</button>
-        `).join("")}
+      <div class="tree-subfilters" id="task-subfilters"${expanded ? "" : " hidden"}>
+        <span class="sr-only">Status</span>
+        <select class="ctrl-select" id="sel-task-status" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          ${TASK_STATUSES.map((k) => `<option value="${k}" ${store.taskStatus === k ? "selected" : ""}>${VOCAB.status[k].label}</option>`).join("")}
+        </select>
+        <span class="sr-only">Type</span>
+        <select class="ctrl-select" id="sel-task-type" aria-label="Filter by type">
+          <option value="">All types</option>
+          ${Object.keys(VOCAB.kinds).filter((k) => k !== "decision").sort().map((k) => `<option value="${k}" ${store.taskType === k ? "selected" : ""}>${VOCAB.kinds[k]}</option>`).join("")}
+        </select>
+        <span class="sr-only">Flow</span>
+        <select class="ctrl-select" id="sel-task-flow" aria-label="Filter by flow">
+          <option value="">Any flow</option>
+          ${Object.keys(VOCAB.flows).filter((k) => k !== "absent").sort().map((k) => `<option value="${k}" ${store.taskFlow === k ? "selected" : ""}>${VOCAB.flows[k]}</option>`).join("")}
+        </select>
+        ${taskTagPicker(projectPath)}
+        <button type="button" class="filter-toggle-btn ${store.taskRootsOnly ? "active" : ""}" aria-pressed="${store.taskRootsOnly}" id="btn-task-roots">Top-level only</button>
       </div>
     </div>
     ${bulkBar(store)}
     ${!projectPath && store.simState !== "empty" && (flat ? unreadableProjects().length : unreadableProjects().length >= UNAVAILABLE_LINE_FROM) ? `<div class="tree-read-errors">${readErrorBannersHTML(getEffectiveProjects())}</div>` : ""}
-    ${store.taskView === "table" ? renderTaskTable(projectPath) : store.taskView !== "tree" ? renderTaskBoard(projectPath) : `
+    ${content || `
     <div class="panel tree-panel">
       ${!projectPath ? renderWebTaskGroups() : rows.length ? treeRowsHTML(rows, "Project tasks", treeFocusKey(rows)) : taskEmptyHTML(projectPath)}
     </div>
@@ -6636,7 +6881,7 @@ function renderWebProjectPage() {
     <div class="page-head" style="margin-bottom:10px">
       <div>
         <h1 class="page-title">${p.error ? "" : `<span class="proj-mark">${esc(p.key)}</span> `}${esc(p.name)}</h1>
-        <div class="page-sub"><span class="mono">${esc(p.path)}</span>${!p.error && (getFilteredEvents(p.path).length || store.data.artifacts.some((a) => a.project === p.path)) ? ` <span class="tz-tag">${esc(TZ_NAME)}</span>` : ""}</div>
+        <div class="page-sub"><span class="mono">${esc(p.path)}</span>${!p.error && (tabContent.includes('<time class="swim-tick') || getFilteredEvents(p.path).length || store.data.artifacts.some((a) => a.project === p.path)) ? ` <span class="tz-tag">${esc(TZ_NAME)}</span>` : ""}</div>
       </div>
     </div>
     ${emptyLedger || p.error ? "" : `<div class="tab-strip">
@@ -6666,6 +6911,13 @@ function renderWebMain() {
   syncTableSize();
   syncTabBars();
   syncBulk(store);
+  store.swimLayout?.disconnect();
+  const ticks = document.querySelector(".swim-ticks");
+  if (ticks) {
+    layoutSwimMarkers(ticks.getBoundingClientRect().width);
+    store.swimLayout ??= new ResizeObserver(([entry]) => layoutSwimMarkers(entry.contentRect.width));
+    store.swimLayout.observe(ticks);
+  }
 }
 
 /* =========================================================
@@ -7642,7 +7894,6 @@ function renderModal() {
     `;
   } else if (m.kind === "palette") {
     const words = (m.query || "").trim().toLowerCase().split(/\s+/);
-    const active = (t) => !t.archived && t.status !== "closed";
     const cmds = [
       { label: "Needs you", hint: "1", open: () => { closeModal(); navigate("needs"); } },
       { label: "Decisions", hint: "2", open: () => { closeModal(); navigate("decisions"); } },
@@ -7656,7 +7907,7 @@ function renderModal() {
       { label: store.mode === "tui" ? "Change theme" : "Toggle Dark / Light theme", hint: "Theme", open: () => { closeModal(); toggleTheme(); } },
       { label: "Keyboard shortcuts", hint: "?", open: () => openModal({ kind: "help" }) },
       ...store.data.projects.map((p) => ({ label: `Open project: ${p.name} (${p.key})`, hint: "p", open: () => { closeModal(); navigate("project", p.path, "tasks"); } })),
-      ...getEffectiveTasks().filter(t => active(t) && getAncestors(t).every(active)).map((t) => ({
+      ...getEffectiveTasks().filter(currentTask).map((t) => ({
         label: `Inspect ${t.id}: ${t.title}`, hint: t.type,
         search: `${t.id} ${t.title} ${projName(t.project)}`,
         open: () => { closeModal(); openInspector(t.project, t.id); },
@@ -7839,7 +8090,7 @@ function renderModal() {
               ["Move the selection", "↑ ↓ · k j"],
               ["Open the selected row", "Enter"],
               ["Tree: collapse or go to the parent / expand or enter", "← / →"],
-              ["Kanban and Swimlanes: move across status columns", "← / →"],
+              ["Kanban: move across status columns", "← / →"],
               ["Tab bar: previous / next tab", "← / →"],
               ["Browser history back", "Alt+←"],
               ["Search", "/"],
@@ -8050,7 +8301,6 @@ function tuiSegLabel(key) { return key[0].toUpperCase() + key.slice(1); }
 const TUI_COLUMN_PX = 7.526;
 const TUI_WORK_DECISIONS = 3;
 const TUI_WORK_HISTORY = 20;
-const TUI_WORK_NOTES = 3;
 const TUI_ZONE_LABEL_COLUMNS = 100;
 const TUI_DISCOVERY_COLUMNS = 140;
 const TUI_INSPECTOR_IDENTITY = 14; // At 60 columns the six labels and their gaps need 43 of the 57 inner cells.
@@ -8486,13 +8736,29 @@ function tuiEntryHTML(row, index) {
   const selected = index === store.tuiCursor;
   const mark = selected ? '<span class="tui-cursor-bar">▌</span>' : "";
   const line = (html, cls) => `<span class="tui-entry-line ${cls}">${mark}${html}</span>`;
-  const log = row.log;
-  const content = log
-    ? line(`<strong>${clockTime(log.recordedAt)}</strong>  ${tuiActor(log.author, 0)}`, "")
+  let content;
+  if (row.note) {
+    const age = relTime(row.note.recordedAt);
+    const compact = age.replace("just now", "now").replace(/ (min|h|d) ago$/, (_, unit) => unit[0]);
+    content = line(`<span class="truncate">${tuiActor(row.note.author, 0)}</span><span class="tui-age tui-dim">${age}</span><span class="tui-age-short tui-dim">· ${compact}</span>`, "tui-entry-header")
+      + line(esc(row.note.text), "tui-entry-body");
+  } else if (row.kind === "link") {
+    content = line(`<strong>${tuiId(row.id, 0)}</strong> <span class="tui-dim tui-relation">· ${esc(row.relation)}</span>`, "")
+      + line(esc(row.title), "tui-entry-body");
+  } else if (row.ev) {
+    const quote = tuiEventExtra(row.ev);
+    content = line(`<span class="truncate">${row.html}</span>${row.rightHtml || ""}`, "tui-entry-header")
+      + (quote ? line(esc(quote), "tui-entry-body tui-dim") : "")
+      + (selected && store.tuiShowDetails ? line(esc(row.detail), "tui-entry-body tui-dim") : "");
+  } else if (row.log) {
+    const log = row.log;
+    content = line(`<strong>${clockTime(log.recordedAt)}</strong>  ${tuiActor(log.author, 0)}`, "")
       + line(esc(log.text), "")
-      + (log.file ? line(`Pinned file  ${esc(log.file)}`, "tui-dim") : "")
-    : line(`<span class="truncate">${esc(row.label)}</span><span class="tui-dim">${esc(row.file.taskId || "Project")}</span><span class="tui-file-meta tui-dim">${esc(row.metadata)}</span>`, "tui-file-name")
+      + (log.file ? line(`Pinned file  ${esc(log.file)}`, "tui-dim") : "");
+  } else {
+    content = line(`<span class="truncate">${esc(row.label)}</span><span class="tui-dim">${esc(row.file.taskId || "Project")}</span><span class="tui-file-meta tui-dim">${esc(row.metadata)}</span>`, "tui-file-name")
       + line(esc(row.sub), "tui-dim truncate");
+  }
   return `<div class="tui-row ${selected ? "cursor" : ""}" data-tui-row="${index}" data-entry="${row.kind}">${content}</div>`;
 }
 function tuiFileRow(f) {
@@ -8540,7 +8806,7 @@ function tuiInspectorHead(t) {
       <div class="tui-head-title"><strong>${esc(t.title)}</strong><span class="${TUI_STATUS_CLS[status]}">${esc(VOCAB.status[status].label)}</span></div>
       <div class="tui-dim">${meta.join(" · ")}</div>
       ${field("Next step", t.next)}${field("Description", t.desc)}
-      ${store.tuiShowDetails ? `<div class="tui-dim">created=${esc(t.createdAt)} · updated=${esc(t.updatedAt)} · git=${esc(t.workingRevision || "—")} · pr=${esc(t.prUrl || "—")}</div>` : ""}
+      ${store.tuiShowDetails && store.inspector.tab !== "timeline" ? `<div class="tui-dim">created=${esc(t.createdAt)} · updated=${esc(t.updatedAt)} · git=${esc(t.workingRevision || "—")} · pr=${esc(t.prUrl || "—")}</div>` : ""}
     </div>
   `;
 }
@@ -8612,6 +8878,25 @@ function tuiFlowDetails(step) {
   </div>`;
 }
 
+function tuiSectionPage(task, section, records) {
+  const key = refKey(task.project, task.id) + ":" + section;
+  const limit = store.tuiLimits.get(key) || TUI_SECTION_PAGE;
+  const page = records.slice(0, limit);
+  if (records.length > limit) page.push(tuiLoadMore(key, limit + TUI_SECTION_PAGE));
+  return page.map(row => ({ ...row, section }));
+}
+
+function tuiEventRow(ev, actorWidth, scopeProj) {
+  return {
+    kind: "event", project: ev.project, id: ev.taskId, ev,
+    group: dayHeader(ev.recordedAt), heading: () => esc(dayHeader(ev.recordedAt)),
+    html: `<span class="tui-dim">${clockTime(ev.recordedAt)}</span>  ${tuiActor(ev.author, actorWidth)} ${tuiEventSentence(ev, "row")} ${tuiEventTarget(ev)}`,
+    rightHtml: store.inspector ? "" : `<span class="tui-event-category tui-dim">${esc(scopeProj ? tuiEventLabel(ev) : projName(ev.project))}</span>`,
+    detail: `Event ${ev.id} · r${ev.revision ?? "—"}\nRecorded ${clockTime(ev.recordedAt)} (${ev.recordedAt}) · session ${ev.author?.session || "none"}`,
+    onEnter: () => openInspector(ev.project, ev.taskId, store.inspector ? "timeline" : "work", store.inspector),
+  };
+}
+
 function tuiViewRows(view, scopeProj) {
   if (store.inspector) {
     const t = findTask(store.inspector.project, store.inspector.id);
@@ -8635,20 +8920,34 @@ function tuiViewRows(view, scopeProj) {
         decisions.push({ kind: "tab", section: "decisions", label: `${open.length - TUI_WORK_DECISIONS} more in Decisions`,
           onEnter: () => { store.inspector.tab = "decisions"; store.tuiCursor = 0; renderTUI(); } });
       }
-      const children = projectedTasks(store.data.tasks, t);
-      return decisions.concat(children.map((c) => ({
-        kind: "task", section: "subtasks", project: c.project, id: c.id,
+      const children = projectedTasks(store.data.tasks, t).map((c) => ({
+        kind: "task", project: c.project, id: c.id,
         html: `${tuiId(c.id, TUI_ID_WIDTH)} ${tuiFlowMark(flowForTask(c.project, c.id))} ${tuiTitle(c)}`,
         rightHtml: tuiCol(TUI_STATUS_WIDTH, "", tuiTaskStatus(c)),
         onEnter: () => openInspector(c.project, c.id, "work"),
-      })));
+      }));
+      const links = store.data.links.filter(l => l.project === t.project && (l.source === t.id || l.target === t.id)).map((l, index) => {
+        const out = l.source === t.id;
+        const id = out ? l.target : l.source;
+        const relation = VOCAB.relations[l.relation];
+        return {
+          kind: "link", link: index, id, relation: out ? relation.out : relation.inc,
+          title: findTask(t.project, id)?.title || "",
+          onEnter: () => openInspector(t.project, id, "work", store.inspector),
+        };
+      });
+      const notes = (t.notes || []).toReversed().map(note => ({ kind: "note", note }));
+      return decisions.concat(tuiSectionPage(t, "subtasks", children), tuiSectionPage(t, "links", links), tuiSectionPage(t, "notes", notes));
     }
     if (store.inspector.tab === "flow") return tuiFlowRows(t);
+    if (store.inspector.tab === "timeline") {
+      const events = getFilteredEvents(t.project, t.id, true);
+      return tuiSectionPage(t, "timeline", events.map(ev => tuiEventRow(ev, 0, t.project)));
+    }
     if (store.inspector.tab === "history") {
       return getFilteredEvents(t.project, t.id).map((ev) => ({
-        kind: "event", event: ev,
+        ...tuiEventRow(ev, 0, t.project),
         html: `${tuiActor(ev.author, 0)} <span class="tui-dim">${esc(relTime(ev.recordedAt))}</span> ${tuiEventSentence(ev, "rail")}`,
-        sub: ev.reason || "",
         onEnter: () => { store.tuiShowDetails = !store.tuiShowDetails; renderTUI(); },
       }));
     }
@@ -8730,14 +9029,7 @@ function tuiViewRows(view, scopeProj) {
   if (view === "timeline") {
     const events = getFilteredEvents(scopeProj);
     const actorWidth = Math.max(0, ...events.map((ev) => tuiAuthorLabel(ev.author).length));
-    return events.map((ev) => ({
-      kind: "event", project: ev.project, id: ev.taskId, ev,
-      group: dayHeader(ev.recordedAt), heading: () => esc(dayHeader(ev.recordedAt)),
-      html: `<span class="tui-dim">${clockTime(ev.recordedAt)}</span>  ${tuiActor(ev.author, actorWidth)} ${tuiEventSentence(ev, "row")} ${tuiEventTarget(ev)}`,
-      rightHtml: `<span class="tui-event-category tui-dim">${esc(scopeProj ? tuiEventLabel(ev) : projName(ev.project))}</span>`,
-      detail: `Event ${ev.id} · r${ev.revision ?? "—"}\nRecorded ${clockTime(ev.recordedAt)} (${ev.recordedAt}) · session ${ev.author?.session || "none"}`,
-      onEnter: () => openInspector(ev.project, ev.taskId, "work"),
-    }));
+    return events.map(ev => tuiEventRow(ev, actorWidth, scopeProj));
   }
 
   if (view === "flows") {
@@ -8832,7 +9124,7 @@ function renderTUI(selectedBeforePaging) {
   document.documentElement.dataset.tuiMotion = tuiAnimated() ? "on" : "off";
   const rows = getTuiRows();
   let anchor;
-  if (selectedBeforePaging && ["files", "log"].includes(store.inspector?.tab)) {
+  if (selectedBeforePaging && ["files", "log", "work", "timeline"].includes(store.inspector?.tab)) {
     anchor = $("tui-window").querySelector(".tui-row.cursor")?.getBoundingClientRect().top;
   }
   if (store.inspector?.tab === "flow" && selectedBeforePaging) {
@@ -8900,11 +9192,10 @@ function renderTUI(selectedBeforePaging) {
         ${inspTabs.map(([key, label]) => `<button type="button" class="tui-seg ${store.inspector.tab === key ? "active" : ""}" data-insp-tab="${key}">${label}</button>`).join("")}
       </div>
     `;
-    const rowHTML = (r, i) => r.file || r.log ? tuiEntryHTML(r, i) : `
+    const rowHTML = (r, i) => r.file || r.log || r.note || r.kind === "link" || r.ev ? tuiEntryHTML(r, i) : `
       <div class="tui-row ${i === store.tuiCursor ? "cursor" : ""}" data-tui-row="${i}">
         <span class="truncate">${tuiRowLabel(r, i)}</span>
         ${tuiRowRight(r)}
-        ${r.sub ? `<span class="tui-dim tui-row-sub truncate">${esc(r.sub)}</span>` : ""}
       </div>
     `;
     const sectionRows = (section) => rows.map((r, i) => r.section === section ? rowHTML(r, i) : "").join("");
@@ -8918,7 +9209,7 @@ function renderTUI(selectedBeforePaging) {
     let detailHTML = decisionView ? tuiDecisionCard(t) : tuiInspectorHead(t);
     const more = tuiNextMore(rows);
     const loaded = rows.length - (more ? 1 : 0);
-    if (loaded && (store.inspector.tab === "log" || store.inspector.tab === "files")) {
+    if (loaded && ["log", "files", "timeline"].includes(store.inspector.tab)) {
       position = `${Math.min(store.tuiCursor + 1, loaded)}/${loaded}${more ? "+" : ""}`;
     }
     if (store.inspector.flowDetail) {
@@ -8964,13 +9255,13 @@ function renderTUI(selectedBeforePaging) {
     } else if (store.inspector.tab === "timeline") {
       detailHTML += note(`Branch activity · logs hidden · ${zone}`);
       let day = "";
-      for (const ev of getFilteredEvents(t.project, t.id, true)) {
-        if (dayHeader(ev.recordedAt) !== day) {
-          day = dayHeader(ev.recordedAt);
+      rows.forEach((row, index) => {
+        if (row.group && row.group !== day) {
+          day = row.group;
           detailHTML += `<div class="tui-sec-hdr">${esc(day)}</div>`;
         }
-        detailHTML += `<div class="tui-row"><span class="truncate"><span class="tui-dim">${clockTime(ev.recordedAt)}</span> ${tuiActor(ev.author, 0)} ${tuiEventSentence(ev, "row")} ${tuiEventTarget(ev)}</span></div>`;
-      }
+        detailHTML += rowHTML(row, index);
+      });
     } else if (store.inspector.tab === "work") {
       const links = store.data.links.filter((l) => l.project === t.project && (l.source === t.id || l.target === t.id));
       if (t.requirements?.length) {
@@ -8992,19 +9283,8 @@ function renderTUI(selectedBeforePaging) {
       if (open) detailHTML += heading("Open decisions", `${open} in this branch`) + sectionRows("decisions");
       const progress = getChildProgress(t.project, t.id);
       detailHTML += heading("Subtasks", progress?.total ? `[${progress.done}/${progress.total}]` : "") + sectionRows("subtasks");
-      if (links.length) {
-        detailHTML += heading("Links", links.length) + links.map((l) => {
-          const out = l.source === t.id;
-          const otherId = out ? l.target : l.source;
-          const other = findTask(t.project, otherId);
-          const relLbl = out ? VOCAB.relations[l.relation].out : VOCAB.relations[l.relation].inc;
-          return `<div class="tui-note-line"><span class="tui-dim">${esc(relLbl)}</span> ${tuiId(otherId, 0)} ${esc(other ? other.title : "")}</div>`;
-        }).join("");
-      }
-      if (t.notes?.length) {
-        detailHTML += heading("Notes", t.notes.length)
-          + t.notes.slice(-TUI_WORK_NOTES).map((nt) => `<div class="tui-note-line"><div>${tuiActor(nt.author, 0)} <span class="tui-dim">${relTime(nt.recordedAt)}</span></div><div>${esc(nt.text)}</div></div>`).join("");
-      }
+      if (links.length) detailHTML += heading("Links", links.length) + sectionRows("links");
+      if (t.notes?.length) detailHTML += heading("Notes", t.notes.length) + sectionRows("notes");
       const history = getFilteredEvents(t.project, t.id).slice(0, TUI_WORK_HISTORY);
       if (history.length) {
         detailHTML += heading("History", `<b class="tui-accent">i</b> info`)
@@ -9059,7 +9339,8 @@ function renderTUI(selectedBeforePaging) {
       const log = isRoot;
       const root = store.inspector.tab === "flow" && fl && tuiBudgetRoot(fl);
       footerKeys = [
-        ...(rows[store.tuiCursor]?.onEnter ? [["→/Enter", more ? "load more" : "open", activateTuiCursor]] : []),
+        ...(rows[store.tuiCursor]?.onEnter ? [["→/Enter", rows[store.tuiCursor].kind === "more" ? "load more" : "open", activateTuiCursor]] : []),
+        ...(rows[store.tuiCursor]?.kind === "link" ? [["u", "unlink", () => openModal({ kind: "unlink", link: rows[store.tuiCursor].link })]] : []),
         ...(more ? [["]", "load more", more.onEnter]] : []),
         tab,
         ...(log ? [["L", "append log", () => openModal({ kind: "tui-log" })]] : []),
@@ -9113,11 +9394,12 @@ function renderTUI(selectedBeforePaging) {
             hdr = r.heading ? `<div class="tui-sec-hdr">${r.heading()}</div>`
               : `<div class="tui-sec-hdr">── ${esc(r.group)} ──${r.total ? ` ${r.total}` : ""}</div>`;
           }
+          if (r.ev) return hdr + tuiEntryHTML(r, i);
           const overview = r.titleIndent ? ` data-tui-overview="${r.waiting ? "waiting" : ""}" style="--title-indent:${r.titleIndent}ch"` : "";
           return `${hdr}<div class="tui-row ${r.context ? "tui-context " : ""}${i === store.tuiCursor ? "cursor" : ""}" data-tui-row="${i}"${overview}>
             <span class="truncate ${r.flowTitle != null ? "tui-flow-main" : r.cls || ""}">${tuiRowLabel(r, i)}</span>
             ${tuiRowRight(r)}
-          </div>${(store.tuiShowDetails && i === store.tuiCursor && r.detail) ? `<div class="tui-dim" style="white-space:pre-wrap;padding:2px 24px 4px;font-size:11px">${esc(r.detail)}</div>` : ""}`;
+          </div>`;
         }).join("") : single ? ""
           : `<div class="tui-box tui-dim">Nothing needs you right now${scopeProj ? ` in ${esc(projName(scopeProj))}` : ""}. No matching rows in this view.</div>`));
 
@@ -9457,7 +9739,8 @@ function toggleTuiLogs() {
 function moveTuiCursor(delta) {
   const rows = store._tuiRows || [];
   if (!rows.length) return;
-  if (rows[store.tuiCursor]?.log) {
+  const scrollable = row => row.log || row.note || row.kind === "link";
+  if (scrollable(rows[store.tuiCursor])) {
     const active = $("tui-window").querySelector(".tui-row.cursor");
     if (active) {
       const pane = active.closest(".tui-body");
@@ -9473,7 +9756,7 @@ function moveTuiCursor(delta) {
   }
   store.tuiCursor = (store.tuiCursor + delta + rows.length) % rows.length;
   renderTUI();
-  if (delta < 0 && rows[store.tuiCursor].log) {
+  if (delta < 0 && scrollable(rows[store.tuiCursor])) {
     const active = $("tui-window").querySelector(".tui-row.cursor");
     if (active && active.offsetHeight > active.closest(".tui-body").clientHeight) active.scrollIntoView({ block: "end" });
   }
@@ -9550,7 +9833,7 @@ function render() {
   const keepRow = active?.dataset?.treeKey || null;
   const keepSwimParent = active?.classList?.contains("swim-parent-btn") ? active.closest(".task-item")?.dataset?.treeKey || null : null;
   const restoreKey = store.treeReturn || store.swimParentReturn?.cardKey || keepRow || keepSwimParent;
-  const previous = restoreKey && (store.taskView === "table" || store.taskView === "kanban")
+  const previous = restoreKey && store.taskView !== "tree"
     ? [...document.querySelectorAll(".task-open")].filter(el => el.offsetParent !== null) : [];
   const index = previous.findIndex(el => el.dataset.treeKey === restoreKey);
   const rowTop = previous[index]?.getBoundingClientRect().top;
@@ -9558,6 +9841,7 @@ function render() {
   const keepGroup = active?.dataset?.toggleGroup || null;
   const keepLane = active?.dataset?.toggleLane || null;
   const keepTaskView = active?.dataset?.taskView || null;
+  const keepFilter = active?.closest?.(".task-toolbar") ? active : null;
   const keepSwimStatus = active?.hasAttribute?.("data-swim-status") ? active.dataset.swimStatus : null;
   hideTreeHint();
   renderWebSidebar();
@@ -9621,6 +9905,10 @@ function render() {
     else focusSwimFallback();
   } else if (keepTaskView) {
     document.querySelector(`[data-task-view="${CSS.escape(keepTaskView)}"]`)?.focus();
+  } else if (keepFilter) {
+    const selector = keepFilter.dataset.taskSeg ? `[data-task-seg="${keepFilter.dataset.taskSeg}"]` :
+      keepFilter.id && keepFilter.id !== "btn-task-clear" ? "#" + keepFilter.id : "[data-task-filters]";
+    document.querySelector(selector)?.focus();
   } else if (keepSwimStatus !== null) {
     const pill = document.querySelector(`[data-swim-status="${CSS.escape(keepSwimStatus)}"]`);
     if (pill && pill.offsetParent !== null) pill.focus();
@@ -9687,7 +9975,13 @@ document.addEventListener("click", (e) => {
   if (btn.id === "btn-close-drawer") { closeInspector(); return; }
   if (btn.hasAttribute("data-close-modal")) { closeModal(); return; }
 
+  if (btn.hasAttribute("data-task-filters")) {
+    store.taskFiltersOpen = !store.taskFiltersOpen;
+    render();
+    return;
+  }
   if (btn.id === "btn-task-clear") {
+    store.taskSegment = "open";
     clearTaskFilters();
     return;
   }
@@ -10416,7 +10710,37 @@ function sortTaskTable(sort, field) {
   toast("Loaded tasks · " + $("task-sort").selectedOptions[0].textContent);
 }
 
+function syncTaskBarHeight(bar) {
+  const timeline = bar.parentElement.querySelector(".swim-timeline");
+  if (timeline) timeline.style.setProperty("--selection-height", getComputedStyle(bar).top === "auto" ? "0px" : bar.offsetHeight + "px");
+}
+
+function layoutSwimMarkers(width) {
+  const pitch = 14;
+  const suffix = ", < 1px at current scale";
+  for (const strip of document.querySelectorAll(".swim-track")) {
+    for (const mark of strip.querySelectorAll("[data-end]")) {
+      const tiny = parseFloat(mark.style.getPropertyValue("--span-width")) * width / 100 < 1;
+      if (tiny === mark.classList.contains("swim-subpixel")) continue;
+      mark.className = tiny ? "swim-marker swim-subpixel" : "swim-segment";
+      mark.title = tiny ? mark.title + suffix : mark.title.slice(0, -suffix.length);
+      mark.setAttribute("aria-label", mark.title);
+    }
+    const levels = [];
+    for (const marker of strip.querySelectorAll(".swim-marker")) {
+      const x = parseFloat(marker.style.left) * width / 100;
+      const free = levels.findIndex(last => x - last >= pitch);
+      const index = free < 0 ? levels.length : free;
+      levels[index] = x;
+      marker.style.setProperty("--offset", index * pitch + "px");
+    }
+    strip.style.setProperty("--extra", Math.max(0, levels.length - 1) * pitch + "px");
+  }
+}
+
 function syncSwimViewport() {
+  const bar = document.querySelector(".task-toolbar + .bulk-bar");
+  if (bar) syncTaskBarHeight(bar);
   syncTabBars();
   syncTableSize();
   if (store.mode !== "web" || store.taskView === "tree") return;
@@ -10425,7 +10749,7 @@ function syncSwimViewport() {
   hideTreeHint();
   const scopeProj = store.view === "project" ? store.project : null;
   const board = document.querySelector(".swim-panel");
-  if (board && store.swimNarrowStatus && !isSwimNarrow(scopeProj)) {
+  if (store.taskView === "kanban" && board && store.swimNarrowStatus && !isSwimNarrow(scopeProj)) {
     store.swimNarrowStatus = "";
     if (board.contains(document.activeElement)) render();
     else board.outerHTML = renderTaskBoard(scopeProj);
@@ -10513,9 +10837,10 @@ function revealSwimFocus(el) {
   const scroll = panel.querySelector(".swim-scroll");
   const main = $("web-main");
   const narrowBar = panel.querySelector(".swim-narrow-bar");
-  const colHeads = panel.querySelector(".swim-col-heads, .task-table thead");
+  const colHeads = panel.querySelector(".swim-col-heads, .swim-axis, .task-table thead");
   const topBar = [narrowBar, colHeads].find((b) => b && getComputedStyle(b).display !== "none" && getComputedStyle(b).position === "sticky");
-  const topBarH = topBar ? topBar.getBoundingClientRect().height : 0;
+  const selectionHeight = parseFloat(getComputedStyle(panel).getPropertyValue("--selection-height")) || 0;
+  const topBarH = topBar ? topBar.getBoundingClientRect().height + selectionHeight : 0;
   const inLaneHead = Boolean(el.closest(".swim-lane-head"));
   const laneHead = inLaneHead ? null : el.closest(".swim-lane")?.querySelector(".swim-lane-head");
   const laneHeadH = laneHead && getComputedStyle(laneHead).position === "sticky" ? laneHead.getBoundingClientRect().height : 0;
@@ -10542,7 +10867,9 @@ function revealSwimFocus(el) {
     if (!port) return;
     const pr = port.getBoundingClientRect();
     const innerTop = pr.top + port.clientTop;
-    const innerBottom = innerTop + port.clientHeight;
+    const docked = panel.parentElement.querySelector(".bulk-bar");
+    const innerBottom = docked && getComputedStyle(docked).bottom !== "auto"
+      ? Math.min(innerTop + port.clientHeight, docked.getBoundingClientRect().top) : innerTop + port.clientHeight;
     const portPadTop = stickyTop > 0 ? (parseFloat(getComputedStyle(port).paddingTop) || 0) : 0;
     const cr = card ? card.getBoundingClientRect() : null;
     const er = el.getBoundingClientRect();
@@ -10634,7 +10961,8 @@ function handleTaskOpenKey(e) {
     to.focus();
   };
   const table = board.matches("table");
-  const stacked = table || board.closest(".swim-panel").clientWidth <= 540;
+  const timeline = Boolean(board.closest(".swim-timeline"));
+  const stacked = table || timeline || board.closest(".swim-panel").clientWidth <= 540;
   if (e.key === "Home") move(cards[0]);
   else if (e.key === "End") move(cards[cards.length - 1]);
   else if (e.key === "ArrowDown" || e.key === "j" || e.key === "ArrowUp" || e.key === "k") {
@@ -10642,7 +10970,7 @@ function handleTaskOpenKey(e) {
     const pool = stacked ? cards : cards.filter((c) => c.dataset.swimCol === card.dataset.swimCol);
     const pos = pool.indexOf(card);
     move(pool[pos + dir]);
-  } else if (!table && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+  } else if (!table && !timeline && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
     const dir = e.key === "ArrowRight" ? 1 : -1;
     const statuses = swimStatuses();
     const curCol = statuses.indexOf(card.dataset.swimCol);
@@ -10914,7 +11242,7 @@ document.addEventListener("keydown", (e) => {
       if (e.key === "L" && !t.parent && t.type !== "decision") { e.preventDefault(); openModal({ kind: "tui-log" }); return; }
       if (e.key === "n") { e.preventDefault(); openModal({ kind: "subtask" }); return; }
       if (e.key === "l") { e.preventDefault(); openModal({ kind: "link" }); return; }
-      if (e.key === "u") { e.preventDefault(); openModal({ kind: "unlink" }); return; }
+      if (e.key === "u") { e.preventDefault(); openModal({ kind: "unlink", link: store.mode === "tui" ? store._tuiRows[store.tuiCursor]?.link : undefined }); return; }
       if (e.key === "m") { e.preventDefault(); openModal({ kind: "move" }); return; }
       const remove = e.target.closest?.(".list-row")?.querySelector("[data-remove-link]");
       if (e.key === "x" && remove) { e.preventDefault(); remove.click(); return; }

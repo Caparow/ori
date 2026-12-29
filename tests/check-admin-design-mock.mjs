@@ -361,6 +361,123 @@ test("Task tags normalize, reject invalid input and filter on every selected tag
   assert.deepEqual(Array.from(getFilteredTasks(project), row => row.task.id), ["T-2"]);
 });
 
+test("Tasks discloses secondary filters, counts categories and keeps the view when cleared", () => {
+  const { store, handlers, renderWebTaskTree } = loadMock();
+  const click = button => handlers.click({ target: { closest: selector => selector.startsWith("button,") ? button : null } });
+  const disclosure = { hasAttribute: name => name === "data-task-filters" };
+  store.taskView = "table";
+  for (const scope of [null, store.data.projects[0].path]) {
+    const page = () => renderWebTaskTree(scope);
+    assert.match(page(), /data-task-filters[^>]*aria-expanded="false"[^>]*>Filters</);
+    assert.match(page(), /id="task-subfilters" hidden/);
+    assert.doesNotMatch(page(), /data-clear-filters/);
+    click(disclosure);
+    store.taskSegment = "all";
+    assert.match(page(), /data-clear-filters[^>]*>Clear(?: filters)?<[^]*data-bulk="select"[^]*data-task-view="tree"/);
+    assert.equal(page().match(/data-clear-filters>([^<]+)/)[1], scope ? "Clear" : "Clear filters");
+    store.taskQuery = "502";
+    store.taskStatus = "blocked";
+    store.taskTags = ["review", "api"];
+    assert.match(page(), /data-task-filters[^>]*aria-expanded="true"[^>]*>Filters \(2\)</);
+    assert.match(page(), /id="task-subfilters">[^]*sel-task-status[^]*sel-task-type[^]*sel-task-flow[^]*task-tag-picker[^]*btn-task-roots/);
+    click(disclosure);
+    assert.match(page(), /aria-expanded="false"[^>]*>Filters \(2\)</);
+    click({ id: "btn-task-clear", hasAttribute: () => false });
+    assert.equal(store.taskSegment, "open");
+    assert.equal(store.taskView, "table");
+    assert.doesNotMatch(page(), /data-clear-filters/);
+  }
+});
+
+test("Swimlanes puts one dated track per match under a shared axis, in visual order", () => {
+  const { store, renderWebTaskTree } = loadMock();
+  const project = store.data.projects[0].path;
+  store.taskView = "swimlanes";
+  store.taskSegment = "all";
+  for (const scope of [null, project]) {
+    const html = renderWebTaskTree(scope);
+    assert.equal(html.match(/class="swim-axis"/g)?.length, 1);
+    assert.match(html, /<time class="swim-tick[^"]*" datetime="/);
+    assert.match(html, /<time class="[^"]*swim-now"[^>]*>Now</);
+    assert.doesNotMatch(html, /data-swim-status|swim-col-heads/);
+    const cards = [...html.matchAll(/<article class="swim-card [^]*?<\/article>/g)].map(m => m[0]);
+    const ids = cards.map(card => card.match(/data-tree-key="[^"]+::([^"]+)"/)[1]);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(cards.filter(card => /task-open" tabindex="0"/.test(card)).length, 1);
+    assert(cards.every(card => card.includes('class="swim-label"') && card.includes('class="swim-track')));
+    assert(ids.indexOf("BCN-S-4") < ids.indexOf("BCN-D-3"));
+    const closed = cards[ids.indexOf("BCN-T-1")].match(/<span class="swim-segment" data-status="closed"[^>]+>/)[0];
+    const [start, end] = [...closed.matchAll(/data-(?:start|end)="([^"]+)"/g)].map(m => Date.parse(m[1]));
+    assert.equal(end - start, 10 * 60 * 1000);
+    assert.match(closed, /aria-label="Closed, [^"]+\.\d{3} [^"]+ – [^"]+\.\d{3} [^"]+, 600000000000 ns"/);
+    assert.match(cards[ids.indexOf("BCN-S-4")], /swim-marker" data-status="closed"[^]*swim-cap/);
+    assert.doesNotMatch(cards[ids.indexOf("BCN-S-4")], /data-current/);
+    assert.match(cards[ids.indexOf("BCN-D-3")], /swim-parent-btn[^]*swim-segment" data-status="blocked"[^>]*data-current/);
+    if (!scope) {
+      assert.match(html, /History truncated/);
+      assert.match(html, /No timestamps/);
+    }
+  }
+  store.taskSegment = "archived";
+  const archived = renderWebTaskTree(project);
+  assert.match(archived, /swim-cap/);
+  assert.doesNotMatch(archived, /swim-now|data-current/);
+  store.taskView = "kanban";
+  assert.match(renderWebTaskTree(project), /swim-col-heads[^]*data-status="closed"/);
+  assert.doesNotMatch(renderWebTaskTree(project), /swim-track|swim-axis/);
+});
+
+test("Swimlanes shows local years on historical and cross-year axes", () => {
+  const { store, renderWebTaskTree } = loadMock();
+  const task = store.data.tasks.find(t => t.id === "BCN-T-6");
+  store.taskView = "swimlanes";
+  store.taskSegment = "archived";
+  const year = new Date().getFullYear();
+  function ticks(start, end) {
+    task.statusHistory.changes = [
+      { status: "planned", recordedAt: start.toISOString() },
+      { status: "closed", recordedAt: end.toISOString() },
+    ];
+    return [...renderWebTaskTree(task.project).matchAll(/<time class="swim-tick"[^>]*>([^<]+)<\/time>/g)].map(m => m[1]);
+  }
+  const past = ticks(new Date(year - 2, 0, 1, 1, 59), new Date(year - 2, 0, 1, 3));
+  assert(past[0].includes(String(year - 2)));
+  assert(past[0].includes("01:59"));
+  assert.equal(past.at(-1), "03:00");
+  const across = ticks(new Date(year - 1, 11, 26), new Date(year, 0, 5));
+  assert.equal(across.length, 3);
+  assert(across[0].includes(String(year - 1)));
+  assert(across.at(-1).includes(String(year)));
+  const local = ticks(new Date(year, 0, 1), new Date(year, 0, 8));
+  assert(local.every(label => !label.includes(String(year))));
+});
+
+test("Swimlanes stops at a closed ancestor and never fills a gap in the history", () => {
+  const { store, renderWebTaskTree } = loadMock();
+  const root = store.data.tasks.find(t => t.id === "BCN-T-1");
+  const child = store.data.tasks.find(t => t.id === "BCN-D-3");
+  store.taskView = "swimlanes";
+  store.taskSegment = "all";
+  store.taskQuery = "502 burst";
+  root.status = "closed";
+  const { changes } = child.statusHistory;
+  changes.splice(2, 0, { status: "paused", recordedAt: null });
+  const html = renderWebTaskTree(root.project);
+  assert.match(html, /swim-context-pill/);
+  assert.match(html, /Missing timestamps/);
+  assert.match(html, /swim-cap/);
+  assert.equal(html.match(/class="swim-marker"/g).length, 3);
+  assert.doesNotMatch(html, /swim-now|swim-segment|data-current/);
+  root.status = "in-progress";
+  const reopened = renderWebTaskTree(root.project);
+  assert.match(reopened, /swim-segment" data-status="blocked"[^>]*data-current/);
+  assert.doesNotMatch(reopened, /swim-cap/);
+  store.collapsedRootLanes.add(root.project + "::" + root.id);
+  const folded = renderWebTaskTree(root.project);
+  assert.match(folded, /swim-now/);
+  assert.doesNotMatch(folded, /swim-track/);
+});
+
 test("Table and Kanban keep filtered children and parent actions across both Tasks scopes", () => {
   const { store, renderWebTaskTree } = loadMock();
   const project = store.data.projects[0].path;
@@ -473,6 +590,94 @@ function taskInspector() {
   const tab = shiftKey => handlers.keydown({ key: "Tab", shiftKey, target: {}, preventDefault() {} });
   return { store, root, pane, renderTUI, renderInspector, labels, tab };
 }
+
+function selectedEntry(pane) {
+  const rows = [...pane.innerHTML.matchAll(/class="tui-row cursor" data-tui-row="\d+"[^>]*>([^]*?)<\/div>/g)];
+  assert.equal(rows.length, 1);
+  return rows[0][1].replace(/<[^>]+>/g, "");
+}
+
+test("Work entries select the link title or complete note without selecting the next entry", () => {
+  const { store, pane, handlers, renderTUI } = loadMock();
+  const task = store.data.tasks.find(t => t.id === "BCN-T-1");
+  const peer = store.data.tasks.find(t => t.id === "BCN-D-3");
+  task.notes = [{ author: { kind: "owner" }, text: "First\n\nLast", recordedAt: new Date().toISOString() }];
+  store.mode = "tui";
+  store.inspector = { project: task.project, id: task.id, tab: "work" };
+  renderTUI();
+  const key = key => handlers.keydown({ key, target: {}, preventDefault() {} });
+  const link = store._tuiRows.findIndex(r => r.kind === "link");
+  assert(link >= 0, "Links have a cursor position");
+  store.tuiCursor = link;
+  renderTUI();
+  const text = selectedEntry(pane);
+  assert.match(text, /▌BCN-D-3 · Blocked by▌/);
+  assert(text.endsWith(peer.title));
+  key("ArrowDown");
+  assert.match(selectedEntry(pane), /▌BCN-M-5 · Relates to▌/);
+  key("u");
+  assert.equal(store.modal.kind, "unlink");
+  assert.equal(store.modal.link, 1);
+  store.modal = null;
+  key("ArrowDown");
+  assert.match(selectedEntry(pane), /^▌You.*▌First\n\nLast$/);
+  key("Enter");
+  assert.equal(store.inspector.id, task.id);
+  assert.equal(store.modal, null);
+  key("ArrowUp");
+  key("ArrowUp");
+  key("ArrowRight");
+  assert.equal(store.inspector.id, peer.id);
+});
+
+test("Work entries scroll within a tall note before reaching Load more", () => {
+  const { store, pane, handlers, renderTUI } = loadMock();
+  const task = store.data.tasks.find(t => t.id === "BCN-T-1");
+  task.notes = Array.from({ length: 17 }, (_, i) => ({ author: { kind: "owner" }, text: "Text " + i }));
+  store.mode = "tui";
+  store.inspector = { project: task.project, id: task.id, tab: "work" };
+  renderTUI();
+  const key = key => handlers.keydown({ key, target: {}, preventDefault() {} });
+  const last = store._tuiRows.findLastIndex(row => row.kind === "note");
+  store.tuiCursor = last;
+  renderTUI();
+  const body = { scrollTop: 0, clientHeight: 40, getBoundingClientRect: () => ({ top: 0, bottom: 40 }) };
+  const active = { style: { lineHeight: "20px" }, closest: () => body, scrollIntoView() {},
+    getBoundingClientRect: () => ({ top: -body.scrollTop, bottom: 60 - body.scrollTop, height: 60 }) };
+  pane.querySelector = selector => selector === ".tui-row.cursor" ? active : null;
+  key("ArrowDown");
+  assert.equal(body.scrollTop, 20);
+  assert.equal(store.tuiCursor, last);
+  key("ArrowUp");
+  assert.equal(body.scrollTop, 0);
+  key("ArrowDown");
+  assert.equal(store.tuiCursor, last);
+  key("ArrowDown");
+  assert.equal(store._tuiRows[store.tuiCursor].kind, "more");
+  pane.querySelector = () => null;
+  key("]");
+  assert.match(selectedEntry(pane), /▌Text 0$/);
+});
+
+test("Timeline selection includes the quotation and expanded details in the list and task", () => {
+  const { store, pane, handlers, renderTUI } = loadMock();
+  const task = store.data.tasks.find(t => t.id === "BCN-T-1");
+  const event = { id: "first", taskId: task.id, project: task.project, type: "note", revision: 4,
+    text: "Match\ncontinuation", recordedAt: new Date().toISOString(), author: { kind: "owner" } };
+  store.data.events = [event, { ...event, id: "second", text: "Neighbour" }];
+  store.mode = "tui";
+  store.view = "timeline";
+  for (const inspector of [null, { project: task.project, id: task.id, tab: "timeline" }]) {
+    store.inspector = inspector;
+    store.tuiShowDetails = false;
+    renderTUI();
+    assert.match(selectedEntry(pane), /▌“Match\ncontinuation”$/);
+    handlers.keydown({ key: "i", target: {}, preventDefault() {} });
+    assert.match(selectedEntry(pane), /▌“Match\ncontinuation”▌Event first · r4\nRecorded /);
+    assert.doesNotMatch(selectedEntry(pane), /Neighbour|Today|Branch activity/);
+    assert.doesNotMatch(pane.innerHTML, /created=.* · updated=/);
+  }
+});
 
 test("Files and Log select complete entries and only files open", () => {
   const { store, pane, handlers, renderTUI } = loadMock();
