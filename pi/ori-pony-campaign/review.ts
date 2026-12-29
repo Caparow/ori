@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ToolCallEvent, ToolExecutionEndEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import type { Binding, Delivery, Evidence } from "./delivery.js";
 
-const TOOL = "verify_review";
+export const TOOL = "verify_review";
 const STALE_NOTICE = "Run verify_review again before relying on this revision. Historical evidence is stale.";
 const DIGEST = /^[0-9a-f]{64}$/;
 const NOTE_LIMIT = 512;
@@ -31,6 +31,7 @@ interface Call {
   plan: Plan;
   input: ToolCallEvent["input"];
   matched?: boolean;
+  steered?: boolean;
   previous?: FollowUp;
   interrupted?: string;
 }
@@ -211,7 +212,7 @@ export class Review {
     this.invalidate("interrupted observation");
   }
 
-  private latest(binding: Binding): Observation | undefined {
+  latest(binding: Binding): Observation | undefined {
     const { db, scope } = this.delivery;
     const row = db.prepare("SELECT id, revision, outcome, stale FROM reviews WHERE scope=? AND association=? AND outcome IS NOT NULL ORDER BY rowid DESC LIMIT 1")
       .get(scope, binding.association);
@@ -221,6 +222,37 @@ export class Review {
   status(): string {
     const last = this.binding && this.latest(this.binding);
     return last ? TOOL + " " + last.outcome + " · historical" + (last.stale ? " · stale" : "") : "";
+  }
+
+  pendingDeliveries() {
+    return this.delivery.pending();
+  }
+
+  confirmed({ project, task, creation }: Binding) {
+    const { db, scope } = this.delivery;
+    return db.prepare(`SELECT id FROM deliveries WHERE scope=? AND project=? AND task=? AND creation=?
+      AND event IS NULL ORDER BY id DESC LIMIT 1`).get(scope, project, task, creation)?.id;
+  }
+
+  private queuedRevision(binding: Binding, revision?: string): string | undefined {
+    const { db, scope } = this.delivery;
+    const { project, task, creation } = binding;
+    const row = db.prepare(`SELECT json_extract(event,'$.revisionReviewed') AS revision FROM deliveries
+      WHERE scope=? AND project=? AND task=? AND creation=? AND event IS NOT NULL
+        AND json_extract(event,'$.lens')=? AND json_extract(event,'$.key') GLOB ?
+      ORDER BY revision=? DESC, id DESC LIMIT 1`)
+      .get(scope, project, task, creation, TOOL, TOOL + ":stale:?*", revision ?? null);
+    if (row) return String(row.revision);
+  }
+
+  queued(binding: Binding, revision?: string) {
+    const queued = this.queuedRevision(binding, revision);
+    if (queued !== undefined) return { revision: queued, retry: this.delivery.requiresRetry(binding) };
+  }
+
+  held(binding: Binding, revision?: string): boolean {
+    const queued = this.queuedRevision(binding, revision);
+    return queued !== undefined && (revision === undefined || revision === queued);
   }
 
   stale(binding: Binding, revision: string): boolean {
@@ -278,10 +310,11 @@ export class Review {
   }
 
   // Only tool_result carries the arguments after later tool_call handlers have run.
-  result(binding: Binding, event: ToolResultEvent) {
+  result(binding: Binding, event: ToolResultEvent, pendingInput?: boolean) {
     const call = this.pending;
     if (!call || event.toolName !== TOOL || event.parentToolCallId !== undefined || event.toolCallId !== call.id) return;
     call.matched = call.matched === undefined && isDeepStrictEqual(binding, call.binding) && isDeepStrictEqual(event.input, call.input);
+    call.steered = call.matched && pendingInput && event.isError && isDeepStrictEqual(event.details, {});
   }
 
   end(binding: Binding, event: ToolExecutionEndEvent) {
@@ -290,6 +323,12 @@ export class Review {
     if (!call || event.toolName !== TOOL || event.parentToolCallId !== undefined || event.toolCallId !== call.id) return;
     this.pending = undefined;
     if (!isDeepStrictEqual(binding, call.binding)) return;
+    if (call.steered && call.previous && event.isError && object(event.result) &&
+        isDeepStrictEqual(event.result.details, {}) && sameProject(call.plan, binding)) {
+      // The native primary may have advanced before its final pending-input check.
+      this.previous = call.previous.primary === "initial" ? { ...call.previous, primary: "either" } : call.previous;
+      return;
+    }
     const result = call.matched && receipt(call, event);
     if (!result || !sameProject(call.plan, binding)) {
       this.invalidate("unverified result");

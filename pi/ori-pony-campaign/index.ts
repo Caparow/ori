@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import { getAgentDir, type BeforeAgentStartEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Daemon, transient, type Clients } from "ori-api";
 import { Delivery, InvalidTask, readTask, resolveProject, sameTarget, type Binding, type Destination } from "./delivery.js";
-import { Review } from "./review.js";
-import { clean, flowFor, guidance, label, selection } from "./selection.js";
+import { Review, TOOL } from "./review.js";
+import { clean, guidance, label, selection, statusFor } from "./selection.js";
 import { GoalConflict, Sources } from "./sources.js";
 
 type Severity = "warning" | "error" | "info";
@@ -103,8 +103,8 @@ export function host(pi: ExtensionAPI, ctx: ExtensionContext, daemon: Daemon, de
     return work;
   }
 
-  function pending(eligible: Binding | undefined) {
-    const rows = delivery.pending();
+  function pending(eligible: Binding | undefined, observed?: ReturnType<Delivery["pending"]>) {
+    const rows = observed ?? delivery.pending();
     if (!rows.length) return { held: 0, lines: ["0 pending"], details: [] as string[] };
     let retryable = 0;
     let held = 0;
@@ -313,15 +313,15 @@ export function host(pi: ExtensionAPI, ctx: ExtensionContext, daemon: Daemon, de
         const queue = pending(undefined);
         return notice("Off", [...queue.lines, queue.held ? "" : "Select with /ori-campaign TASK", ...queue.details], "warning", undefined);
       }
-      const flow = binding ? await flowFor(client, binding) : undefined;
+      const status = binding ? await statusFor(client, binding, review) : undefined;
       if (!current(signal)) return;
       unchanged(binding);
       const state = binding ? "Linked" : "Off";
-      const queue = pending(binding);
+      const queue = pending(binding, binding && status?.pending);
       const parts = queue.lines;
-      if (binding && flow) {
-        const receipt = review.status();
-        const availability = pi.getActiveTools().includes("verify_review") ? "" : "verify_review absent";
+      if (binding && status) {
+        const { flow, receipt } = status;
+        const availability = pi.getActiveTools().includes(TOOL) ? "" : "verify_review absent";
         parts.push(["Flow " + flow.state, availability, receipt || (!availability && "verify_review active (no receipt)")].filter(Boolean).join(" · "));
       } else if (!queue.held) parts.push("Select with /ori-campaign TASK");
       parts.push(sources.status(!!binding), binding ? persistence() : "");
@@ -416,7 +416,8 @@ export default function oriPonyCampaign(pi: ExtensionAPI) {
     sources.call(target, event);
     review.call(target, event);
   }));
-  pi.on("tool_result", event => active?.capture((target, _sources, review) => review.result(target, event)));
+  pi.on("tool_result", (event, ctx) => active?.capture((target, _sources, review) =>
+    review.result(target, event, event.toolName === TOOL && event.isError && ctx.hasPendingMessages())));
   pi.on("tool_execution_end", event => active?.capture((target, _sources, review) => review.end(target, event)));
   pi.registerCommand("ori-campaign", {
     description: "Inspect the campaign, select a task by ID, turn off or retry unconfirmed writes.",

@@ -236,6 +236,60 @@ test("a rejected follow-up ID leaves the native plan available for a correction 
   assert.deepEqual(events.map(e => e.verdict), ["changes_requested", "pass"]);
 });
 
+function interrupt(review, pendingInput, mutate) {
+  const request = follow("interrupted");
+  review.call(binding, request);
+  const result = { content: [{ type: "text", text: "interrupted" }], details: {} };
+  const event = { ...request, ...result, type: "tool_result", isError: true };
+  mutate(event, result);
+  review.result(binding, event, pendingInput);
+  review.end(binding, { ...request, type: "tool_execution_end", result, isError: true });
+}
+
+for (const phase of ["at entry", "after primary", "on return"]) {
+  test("steering " + phase + " retains only the validated follow-up for a fresh receipt", t => {
+    const { review, events, warnings } = fixture(t);
+    const first = phase === "on return" ?
+      { ...approved(), outcome: "revise", reason: "fix", reviews: [{ role: "initial", verdict: "revise", note: "fix" }] } :
+      { ...approved(), outcome: "blocked", reason: "suite", checks: [{ id: "suite", passed: false, covers: [] }], reviews: [] };
+    review.call(binding, call("start"));
+    finish(review, binding, call("start"), end("start", first));
+    interrupt(review, true, () => {});
+    const next = approved();
+    if (phase !== "at entry") next.reviews[0].role = "return";
+    review.call(binding, follow("retry"));
+    finish(review, binding, follow("retry"), end("retry", next));
+    assert.deepEqual(events.map(e => e.key), ["verify_review:receipt:start", "verify_review:receipt:retry"]);
+    assert.equal(events[1].verdict, "pass");
+    assert.equal(review.stale(binding, next.revision), false);
+    assert.deepEqual(warnings, []);
+  });
+}
+
+test("steering cannot bypass result, input, identity, contract, role or lifetime checks", t => {
+  for (const change of ["no pending input", "details", "end", "input", "reset", "selection", "new plan", "role", "contract", "exhausted"]) {
+    const { review, events } = fixture(t);
+    const first = approved();
+    if (change === "exhausted") delete first.followUp;
+    review.call(binding, call("start"));
+    finish(review, binding, call("start"), end("start", first));
+    interrupt(review, change !== "no pending input", (event, result) => {
+      if (change === "input") event.input.followUp = "2";
+      if (change === "details") event.details = { contract: "d".repeat(64) };
+      if (change === "end") result.details = { contract: "d".repeat(64) };
+    });
+    if (change === "reset") review.reset();
+    if (change === "new plan") review.call(binding, call("new"));
+    const target = change === "selection" ? other : binding;
+    const next = approved();
+    if (change !== "role") next.reviews[0].role = "return";
+    if (change === "contract") next.contract = "d".repeat(64);
+    review.call(target, follow("retry"));
+    finish(review, target, follow("retry"), end("retry", next));
+    assert.deepEqual(events.filter(e => e.verdict).map(e => e.key), ["verify_review:receipt:start"], change);
+  }
+});
+
 test("a new selection or a mismatched follow-up cannot inherit the original review", t => {
   for (const variant of ["selection", "contract", "id", "role"]) {
     const { review, events } = fixture(t);

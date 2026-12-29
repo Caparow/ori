@@ -330,9 +330,9 @@ test("failed delivery advises retry on the linked task without asking to reselec
   assert(notice.split("\n").some(line => line.startsWith(f.project)));
 });
 
-function recordReview(active, project) {
+function recordReview(active, project, toolCallId) {
   const revision = "a".repeat(64);
-  const request = { type: "tool_call", toolName: "verify_review", toolCallId: "q1", input: {
+  const request = { type: "tool_call", toolName: "verify_review", toolCallId: toolCallId ?? "q1", input: {
     risk: "ordering", plan: { worktree: project, requirements: "stable", files: ["src"], suite: "suite",
       cases: [{ id: "x", command: "check" }], second: false },
   } };
@@ -389,6 +389,244 @@ test("the prompt qualifies a historical pass while a stale receipt awaits explic
   assert.match(text, /stale/);
   assert.equal(reopened.delivery.pending()[0].count, 2);
 });
+
+test("a stale warning recorded during the flow read suppresses the pass in the same prompt", async t => {
+  const f = fixture(t);
+  const { active } = f.open("session");
+  await active.command(f.task);
+  const revision = recordReview(active, f.project);
+  const flow = await f.client.flows.flowStatusJson();
+  const gate = Promise.withResolvers();
+  f.client.flows.flowStatusJson = () => gate.promise;
+  f.client.activity.timelineJson = async () => ({ items: [{ taskId: f.task, project: f.project, eventId: "event-9",
+    lens: "verify_review", revisionReviewed: revision, verdict: "pass" }] });
+  const options = { sections: {} };
+  const pending = active.before({ systemPromptOptions: options });
+  await setImmediate();
+  active.capture((_, _sources, review) => review.invalidate("user shell"));
+  gate.resolve(flow);
+  await pending;
+  const text = options.sections["ori-pony-campaign"];
+  assert.match(text, /warning queued locally/);
+  assert.doesNotMatch(text, /"verdict":"pass"/);
+});
+
+for (const route of ["another session", "prompt", "status", "new pass during prompt",
+  "prompt acknowledgement", "status acknowledgement"]) {
+  test("a confirmed stale warning and a later pass stay ordered across " + route, async t => {
+    const f = fixture(t);
+    const first = f.open("session");
+    const logs = [];
+    const duringAcknowledgement = route.endsWith("acknowledgement");
+    const writing = Promise.withResolvers();
+    const acknowledge = Promise.withResolvers();
+    f.client.tasks.taskLogJson = ({ project, task, author, lens, revisionReviewed, verdict }) => {
+      const item = { project, taskId: task, author, lens, revisionReviewed, verdict, eventId: "event-" + logs.length };
+      logs.push(item);
+      if (!verdict && duringAcknowledgement) {
+        writing.resolve(item);
+        return acknowledge.promise;
+      }
+      return Promise.resolve(item);
+    };
+    f.client.activity.timelineJson = async () => ({ items: logs.toReversed() });
+    const prompt = async () => {
+      const options = { sections: {} };
+      await first.active.before({ systemPromptOptions: options });
+      const text = options.sections["ori-pony-campaign"];
+      if (route !== "prompt acknowledgement") assert.doesNotMatch(text, /warning queued locally/);
+      return JSON.parse(text.split("\n").at(-1)).logs.review;
+    };
+    const release = Promise.withResolvers();
+    await first.active.command(f.task);
+    const revision = recordReview(first.active, f.project);
+    await setImmediate();
+    const branch = [];
+    const peer = f.open(route === "another session" ? "other" : "session", branch);
+    try {
+      if (route === "another session") {
+        first.active.capture((_, _sources, review) => review.invalidate("user shell"));
+        await setImmediate();
+        await peer.active.command(f.task);
+        recordReview(peer.active, f.project, "q2");
+        await setImmediate();
+        await first.active.command("");
+        assert.match(f.notices.at(-1), /stale/);
+        assert.deepEqual(await prompt(), { eventId: "event-2", revisionReviewed: revision, verdict: "pass", state: "historical" });
+        return;
+      }
+      await first.active.command("off");
+      await first.active.command(f.task);
+      branch.push(...f.branch);
+      await peer.active.restore();
+      if (route === "new pass during prompt") recordReview(first.active, f.project, "q2");
+      const flow = await f.client.flows.flowStatusJson();
+      f.client.flows.flowStatusJson = async () => { await release.promise; return flow; };
+      const status = route.startsWith("status");
+      const reading = status ? first.active.command("") : prompt();
+      await setImmediate();
+      const retry = peer.active.command("retry");
+      if (duringAcknowledgement) {
+        const marker = await writing.promise;
+        release.resolve();
+        // Let flowStatusJson, flowFor and Promise.all resume before confirming the warning.
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        acknowledge.resolve(marker);
+      }
+      await retry;
+      if (!duringAcknowledgement) release.resolve();
+      const review = await reading;
+      assert.deepEqual(first.delivery.pending(), []);
+      if (route === "status") assert.match(f.notices.at(-1), /stale \(verify again\)/);
+      else if (route === "status acknowledgement") {
+        const summary = f.notices.findLast(notice => notice.startsWith("Linked"));
+        assert.match(summary, /stale/);
+        if (summary.includes("queued locally")) assert.match(summary, /1 retryable, 0 held/);
+        else assert.match(summary, /0 pending/);
+      } else if (route === "prompt acknowledgement") assert.equal(review.state, "stale");
+      else if (route === "new pass during prompt") {
+        assert.deepEqual(review, { eventId: "event-2", revisionReviewed: revision, verdict: "pass", state: "historical" });
+      } else {
+        assert.deepEqual(review, { eventId: "event-1", revisionReviewed: revision, state: "stale" });
+      }
+    } finally {
+      release.resolve();
+      acknowledge.resolve();
+      await first.active.stop("session shutdown");
+    }
+  });
+}
+
+test("a fresh local receipt queued behind a run takes precedence over an older remote stale warning in status", async t => {
+  const f = fixture(t);
+  const { active, delivery } = f.open("session");
+  await active.command(f.task);
+  active.capture(binding => delivery.enqueue(binding, { key: "run", text: "Run started" }));
+  await active.command("off");
+  await active.command(f.task);
+  f.client.activity.timelineJson = async () => ({ items: [{ taskId: f.task, project: f.project, eventId: "older",
+    author: { agent: "ori-pony-campaign" }, lens: "verify_review", revisionReviewed: "b".repeat(64) }] });
+  recordReview(active, f.project);
+  await active.command("");
+  assert.equal(delivery.pending()[0].count, 2);
+  assert.match(f.notices.at(-1), /verify_review passed · historical/);
+  assert.doesNotMatch(f.notices.at(-1), /stale/);
+});
+
+test("a queued stale warning names its revision alongside a newer remote pass", async t => {
+  const f = fixture(t);
+  const { active } = f.open("session");
+  await active.command(f.task);
+  f.client.tasks.taskLogJson = async () => ({ project: f.project, taskId: f.task, eventId: "original" });
+  const revision = recordReview(active, f.project);
+  await setImmediate();
+  await active.command("off");
+  await active.command(f.task);
+  const different = "b".repeat(64);
+  f.client.activity.timelineJson = async () => ({ items: [{ taskId: f.task, project: f.project, eventId: "newer",
+    author: { agent: "ori-pony-campaign" }, lens: "verify_review", revisionReviewed: different, verdict: "pass" }] });
+  await active.command("");
+  assert(f.notices.at(-1).includes(revision.slice(0, 12)), f.notices.at(-1));
+  const options = { sections: {} };
+  await active.before({ systemPromptOptions: options });
+  const text = options.sections["ori-pony-campaign"];
+  assert(text.includes("receipt for " + revision + " is stale"));
+  assert.deepEqual(JSON.parse(text.split("\n").at(-1)).logs.review,
+    { eventId: "newer", revisionReviewed: different, verdict: "pass", state: "historical" });
+});
+
+for (const route of ["off", "switch", "restore", "recreated", "verify again"]) {
+  test("a pending stale warning follows the exact task through " + route, async t => {
+    const f = fixture(t);
+    const logs = [];
+    f.pi.getActiveTools = () => ["verify_review"];
+    f.client.tasks.taskShowJson = async ({ task }) => ({ task: { ...f.row, id: task, root: { id: task } } });
+    f.client.flows.flowStatusJson = async ({ task }) => ({
+      flow: { project: f.project, taskId: task, state: "waiting", revision: 5n, openPasses: [] },
+    });
+    f.client.tasks.taskLogJson = async input => {
+      assert.equal(input.task, f.task);
+      assert.equal(input.ifRevision, f.row.revision);
+      f.row.revision++;
+      const { project, author, revisionReviewed, lens, verdict, evidence } = input;
+      const item = { project, author, revisionReviewed, lens, verdict, evidence, taskId: input.task, eventId: "event-" + logs.length };
+      logs.push(item);
+      return item;
+    };
+    f.client.activity.timelineJson = async ({ task }) => ({ items: [{ ...logs.at(-1), taskId: task }] });
+    let manager = f.open("session");
+    async function command(action) {
+      await manager.active.command(action);
+      await setImmediate();
+      return f.notices.at(-1);
+    }
+    async function prompt() {
+      const options = { sections: {} };
+      await manager.active.before({ systemPromptOptions: options });
+      const text = options.sections["ori-pony-campaign"];
+      return { text, review: JSON.parse(text.split("\n").at(-1)).logs.review };
+    }
+    await command(f.task);
+    const revision = recordReview(manager.active, f.project);
+    await setImmediate();
+    const historical = { eventId: "event-0", revisionReviewed: revision, verdict: "pass", state: "historical" };
+    assert.deepEqual((await prompt()).review, historical);
+    if (route === "restore") {
+      await manager.active.stop("session shutdown");
+      manager = f.open("session");
+      await manager.active.restore();
+    } else {
+      await command(route === "switch" ? "EX-T-3" : "off");
+      if (route === "switch") {
+        assert.deepEqual((await prompt()).review, historical);
+        assert.doesNotMatch(await command(""), /stale/);
+      }
+      if (route === "recreated") f.row.createdAt = "2026-12-02T00:00:00Z";
+      const notices = f.notices.length;
+      await command(f.task);
+      assert.deepEqual(f.levels.slice(notices), ["info"]);
+    }
+    if (route === "recreated") {
+      assert.deepEqual((await prompt()).review, historical);
+      assert.doesNotMatch(await command(""), /stale/);
+      await command("retry");
+      assert.equal(logs.length, 1);
+      assert.equal(manager.delivery.pending()[0].count, 1);
+      return;
+    }
+    if (route === "verify again") recordReview(manager.active, f.project, "q2");
+    const before = await prompt();
+    assert.deepEqual(before.review, { eventId: "event-0", revisionReviewed: revision, state: "stale" });
+    assert(before.text.includes("verify_review receipt for " + revision +
+      " is stale (warning queued locally; run /ori-campaign retry and verify again before relying on the current checkout)."));
+    const activity = f.client.activity;
+    f.client.activity = { timelineJson: async () => { throw new Error("timeline unavailable"); } };
+    const held = await command("");
+    f.client.activity = activity;
+    assert(held.includes("verify_review: stale (queued locally; run /ori-campaign retry)"), held);
+    assert.doesNotMatch(held, /verify_review passed/);
+    assert.equal(logs.length, 1);
+    await command("retry");
+    await command("retry");
+    assert.deepEqual(manager.delivery.pending(), []);
+    const after = await prompt();
+    assert.doesNotMatch(after.text, /warning (held|queued) locally/);
+    const status = await command("");
+    assert.doesNotMatch(status, /warning held|held; run|queued locally/);
+    if (route === "verify again") {
+      assert.deepEqual(logs.map(item => item.verdict), ["pass", undefined, "pass"]);
+      assert.deepEqual(after.review, { ...historical, eventId: "event-2" });
+      assert.match(status, /verify_review passed · historical/);
+      assert.doesNotMatch(status, /stale/);
+    } else {
+      assert.deepEqual(logs.map(item => item.verdict), ["pass", undefined]);
+      assert.deepEqual(after.review, { eventId: "event-1", revisionReviewed: revision, state: "stale" });
+      assert(status.includes("verify_review: stale (verify again)"), status);
+    }
+  });
+}
 
 test("a selection queued directly after off survives retirement of its predecessor", async t => {
   const f = fixture(t);

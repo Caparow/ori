@@ -20,6 +20,7 @@ async function start(pi, paths, cwd, agentDir, manager) {
   const runner = new pi.ExtensionRunner(extensions, runtime, cwd, manager, undefined);
   const messages = [];
   const notifications = [];
+  const statuses = [];
   const commands = runner.getRegisteredCommands();
   let tools = [];
   Object.assign(runtime, {
@@ -40,7 +41,7 @@ async function start(pi, paths, cwd, agentDir, manager) {
   const keys = KeybindingsManager.create(agentDir);
   runner.setUIContext({
     setWidget() {},
-    setStatus() {},
+    setStatus(key, text) { if (key === "ori") statuses.push(text); },
     notify: (text, level) => notifications.push({ text, level }),
     custom: factory => new Promise(resolve => {
       pane = factory(tui, theme, keys, result => {
@@ -73,7 +74,8 @@ async function start(pi, paths, cwd, agentDir, manager) {
     assert.deepEqual(notifications.filter(n => n.level === "error"), []);
   };
   await runner.emit({ type: "session_start", reason: "startup" });
-  return { command, prompt, open, screen, messages, notifications, shutdown, key: data => pane.handleInput(data) };
+  return { runner, runtime, statuses, command, prompt, open, screen, messages, notifications, shutdown,
+    key: data => pane.handleInput(data) };
 }
 
 test("Ponygirls with a private Ori daemon and native SQLite Inbox", async t => {
@@ -248,6 +250,33 @@ test("Ponygirls with a private Ori daemon and native SQLite Inbox", async t => {
       assert.deepEqual(host.messages, []);
     });
 
+    const imported = async q => (await decisions("open")).find(d => d.title === q.question);
+    await t.test("an owner answer resolves a question reopened before import", async () => {
+      const reopened = ask({ question: "Reopened" });
+      const closed = db.resolve(native, reopened.id, reopened.revision, { status: "dismissed", note: null });
+      db.resolve(native, reopened.id, closed.revision, { status: "pending" });
+      await run(pi.SessionManager.inMemory(cwd), async () => {
+        await until(() => imported(reopened), "reopened question imported");
+        await answer(await imported(reopened), owner, "Kyiv");
+        await until(() => value(reopened).status === "answered", "owner answer reached the reopened question");
+        assert.equal(value(reopened).answer, "Kyiv");
+      });
+    });
+
+    await t.test("an owner edit retires the original native question before replacement", async () => {
+      const original = ask({ question: "Original" });
+      await run(pi.SessionManager.inMemory(cwd), async () => {
+        await until(() => imported(original), "original question imported");
+        const edited = await imported(original);
+        await client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In,
+          { project, task: edited.id, author: owner, title: "Updated" }));
+        await until(() => copies(edited).length, "replacement published");
+        assert.equal(value(original).status, "dismissed");
+        assert.deepEqual(copies(edited).map(q => [q.question, q.status]), [[edited.id + " Updated", "pending"]]);
+        assert.equal((await read(edited.id)).resolution, "open");
+      });
+    });
+
     const fresh = join(f.dir, "new-repo");
     mkdirSync(fresh);
     await client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NEW", fresh));
@@ -284,6 +313,50 @@ test("Ponygirls with a private Ori daemon and native SQLite Inbox", async t => {
       const { items } = await client.decisions.taskDecisionsJson(input(DecisionService.methods.taskdecisions.In,
         { project: subdir, state: "any" }));
       assert.deepEqual(items.map(d => d.id), [other.id]);
+    });
+
+    for (const first of ["cuckoo", "ori"]) await t.test(first + " first keeps the answer out of a checkpoint", async () => {
+      const session = pi.SessionManager.inMemory(cwd);
+      const id = session.getSessionId();
+      const task = await add({ author: new Author("agent", "pi", id), type: "decision", title: "Ready?" });
+      session.appendCustomEntry("ori-watch-v1", { session: id, agent: "pi", project, id: task.id, revision: Number(task.revision) });
+      const pair = [join(source, "ponygirls-cuckoo"), resolve(import.meta.dirname, "../ori/dist/index.js")];
+      if (first === "ori") pair.reverse();
+      const host = await start(pi, pair, cwd, agentDir, session);
+      try {
+        await until(() => host.statuses.length > 1, "initial Ori count");
+        const count = host.statuses.at(-1);
+        host.runner.bindCore(host.runtime, {
+          isIdle: () => false, isProjectTrusted: () => true, getSignal: () => undefined, getModel: () => undefined,
+          getContextUsage: () => ({ tokens: 1000, contextWindow: 100000 }),
+        });
+        await host.runner.emit({ type: "agent_start" });
+        await host.command("cuckoo", "inquire now");
+        await answer(task, owner, "Yes");
+        await until(() => host.statuses.at(-1) !== count, "owner answer during the turn");
+        const report = JSON.stringify({ objectives: [], rules: [], answers: [{ id: "limit", answer: "No blocker." }] });
+        const expected = ["cuckoo.inquiry", "ori-answer-v1"];
+        if (first === "ori") expected.reverse();
+        let text = "ordinary";
+        for (const [turnIndex, next] of [...expected, undefined].entries()) {
+          const message = { role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: Date.now() };
+          const boundary = await host.runner.emitBoundary({
+            type: "turn_end", outcome: "completed", turnIndex, message, messageEntryId: session.appendMessage(message),
+            toolResults: [], toolResultEntryIds: [],
+          }, () => ({ pendingMessages: [] }));
+          assert.equal(boundary.continue, !!next);
+          const messages = boundary.entries.filter(e => e.type === "custom_message");
+          assert.deepEqual(messages.map(e => e.customType), next ? [next] : []);
+          for (const entry of boundary.entries) {
+            if (entry.type === "custom") session.appendCustomEntry(entry.customType, entry.data);
+            else session.appendCustomMessageEntry(entry.customType, entry.content, entry.display, entry.details);
+          }
+          text = next === "cuckoo.inquiry" ? report : "ordinary";
+        }
+        assert.deepEqual(session.getEntries().filter(e => e.customType === "cuckoo.report").map(e => e.data.error), [null]);
+      } finally {
+        await host.shutdown();
+      }
     });
   } finally {
     db.close();

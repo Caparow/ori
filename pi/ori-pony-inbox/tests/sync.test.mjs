@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Answer_Literal, Author, DecisionService, input, pages, Refusal, TaskService } from "ori-api";
 import { fixture } from "../../tests/fixture.mjs";
+import { source } from "../dist/links.js";
 import { Sync } from "../dist/sync.js";
 
 const owner = new Author("owner", undefined, undefined);
@@ -37,6 +39,13 @@ async function setup(t) {
         kind: "question", status: "pending", activity: [], answer: null };
       items.push(q);
       return q;
+    },
+    askIfUnchanged(input, guard) {
+      const existing = items.find(q => q.sessionId === input.sessionId && q.toolCallId === input.toolCallId);
+      if (existing) return existing;
+      if (this.get(guard.id).revision !== guard.revision)
+        throw Object.assign(new Error("Question changed"), { code: "conflict" });
+      return this.ask(input);
     },
     resolve(id, revision, change) {
       assert.equal(arguments.length, 3);
@@ -95,6 +104,38 @@ test("first-use cutoff and blocked imports survive interruption before the first
     { Pending: "offline", Waiting: undefined, "Between polls": "edited" });
   assert.equal(f.items.length, 4);
   assert.deepEqual(f.warnings, []);
+});
+
+test("first observed revision admits earlier reopens but preserves later withdrawals", async t => {
+  const f = await setup(t);
+  const reopen = (name, status) => {
+    const q = f.ask(name);
+    f.change(q, status, "previous");
+    f.change(q, "pending");
+    return q;
+  };
+  const initial = reopen("First scan", "dismissed");
+  await f.run();
+  const pending = reopen("Between polls", "answered");
+  const blocked = reopen("Blocked", "dismissed");
+  f.discuss(blocked, "block");
+  const withdrawn = f.ask("Withdrawn after capture");
+  await f.run();
+  f.change(withdrawn, "answered", "previous");
+  f.change(withdrawn, "pending");
+  f.discuss(pending, "comment");
+  f.restart();
+  for (const task of await f.list()) await f.answer(task.id, task.title, owner);
+  await f.run();
+  assert.equal(blocked.status, "blocked");
+  f.discuss(blocked, "unblock");
+  await f.run();
+  f.restart();
+  await f.run();
+  assert.deepEqual([initial, pending, blocked].map(q => q.answer), ["First scan", "Between polls", "Blocked"]);
+  assert.equal(withdrawn.status, "pending");
+  assert.equal(f.warnings.length, 1);
+  assert(f.warnings[0].includes(withdrawn.id));
 });
 
 test("lost add receipt replays immutable inputs and key, then imports the current literal answer", async t => {
@@ -215,6 +256,472 @@ test("refuse agent answers, incomplete history, and a reopen during owner verifi
   await f.run();
   assert.deepEqual(f.items.map(q => q.status), ["pending", "pending", "pending"]);
   assert.equal(f.warnings.length, 3);
+});
+
+function edit(f, task, author, fields) {
+  return f.client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, { project: f.project, task, author, ...fields }));
+}
+
+test("owner edits dismiss only the original native prompt and publish one bridge question", async t => {
+  const f = await setup(t);
+  const title = f.ask("Title");
+  const desc = f.ask("Description");
+  const options = f.ask("Options");
+  await f.run();
+  const [a, b, c] = await f.list();
+  f.discuss(title, "comment");
+  f.discuss(options, "block");
+  const draft = title.revision;
+  await edit(f, a.id, owner, { title: "Revised" });
+  await edit(f, b.id, owner, { desc: "long".repeat(500) });
+  await edit(f, c.id, owner, { options: ["one", "two"] });
+  await f.client.tasks.taskNoteJson(input(TaskService.methods.tasknote.In,
+    { project: f.project, task: a.id, author: agent, text: "Note" }));
+  await f.run();
+  f.restart();
+  await f.run();
+  assert.deepEqual([title, desc, options].map(q => [q.status, q.answer]), Array(3).fill(["dismissed", null]));
+  assert.throws(() => f.store.resolve(title.id, draft, { status: "answered", answer: "old draft" }), /CAS conflict/);
+  assert.equal(f.items.length, 6);
+  const [first, second, third] = f.items.slice(3);
+  assert.equal(first.question, a.id + " Revised");
+  assert(second.context.endsWith("long".repeat(500)));
+  assert.deepEqual(third.options, ["one", "two"]);
+  assert(!second.context.includes("Current choices"));
+  assert(!third.context.includes("Current choices"));
+  for (const q of [first, second, third]) {
+    assert.equal(q.sessionId, "ori-pony-inbox");
+    assert.equal(q.status, "pending");
+  }
+  assert.deepEqual(f.warnings, []);
+  f.change(title, "answered", "deliberate correction by original ID");
+  await f.run();
+  assert.equal((await f.show(a.id)).resolution, "open");
+  f.change(first, "answered", "new choice");
+  await f.answer(b.id, "written", owner);
+  await f.run();
+  await f.run();
+  assert.equal((await f.show(a.id)).answer, "new choice");
+  assert.equal(second.answer, "written");
+  assert.equal((await f.list()).length, 3);
+  assert.equal(f.warnings.length, 1);
+  assert(first.context.startsWith("Edited in Ori. Previous prompt retired.\n\n"));
+});
+
+test("edited choices distinguish current options from unchanged and owner-written descriptions", async t => {
+  const f = await setup(t);
+  const original = f.ask("Select site", { context: "First deployment", options: ["Paris", "Kyiv"] });
+  f.ask("Second site");
+  await f.run();
+  const [imported, written] = await f.list();
+  const description = (await f.show(imported.id)).desc;
+  const prose = "1. Preserve this list.\n2. Keep the original spacing.\n\nRecommended: none";
+  const options = ["Prague", "Berlin"];
+  const ordinary = await f.add("Ordinary", { desc: prose, options });
+  await edit(f, imported.id, owner, { title: "Select backup site", options });
+  await edit(f, written.id, owner, { desc: prose, options });
+  await f.run();
+  f.restart();
+  await f.run();
+  assert.deepEqual(original.options, ["Paris", "Kyiv"]);
+  assert.equal(description, "First deployment\n\n1. Paris\n2. Kyiv\n\nRecommended: none");
+  assert.equal(f.items.length, 5);
+  assert.equal(f.items.find(q => q.question.startsWith(ordinary + " ")).context, f.project + " · ori decision\n\n" + prose);
+  for (const [id, text] of [[imported.id, description], [written.id, prose]]) {
+    const replacement = f.items.find(q => q.question.startsWith(id + " "));
+    assert.equal((await f.show(id)).desc, text);
+    assert.deepEqual(replacement.options, options);
+    assert.equal(replacement.context, "Edited in Ori. Previous prompt retired.\n\n" +
+      "Ori shows the description as written. Current choices are in Options below.\n\n" +
+      f.project + " · ori decision\n\n" + text);
+  }
+});
+
+test("optional notices yield to the full description at the Inbox context limit", async t => {
+  const f = await setup(t);
+  const limit = 12_000;
+  const retired = "Edited in Ori. Previous prompt retired.\n\n";
+  const hint = "Ori shows the description as written. Current choices are in Options below.\n\n";
+  const project = f.project + " · ori decision\n\n";
+  const exact = "🚀".padEnd(limit - retired.length - hint.length - project.length, "x");
+  const plain = "🚀".padEnd(limit - project.length, "x");
+  f.ask("Exact", { context: exact });
+  f.ask("Over", { context: exact + "x" });
+  f.ask("Plain", { context: plain });
+  f.ask("Too long", { context: plain + "x" });
+  await f.run();
+  const publish = f.store.askIfUnchanged.bind(f.store);
+  f.store.askIfUnchanged = (input, guard) => {
+    if (input.context.length > limit) throw Object.assign(new Error("Context too long"), { code: "validation" });
+    return publish(input, guard);
+  };
+  const tasks = await f.list();
+  for (const { id } of tasks) await edit(f, id, owner, { options: ["Prague", "Berlin"] });
+  await f.run();
+  f.restart();
+  await f.run();
+  assert.equal(f.items.length, 7);
+  assert.equal(f.items[4].context, retired + hint + project + exact);
+  assert.equal(f.items[5].context, retired + project + exact + "x");
+  assert.equal(f.items[6].context, project + plain);
+  assert.deepEqual(f.warnings, [tasks[3].id + " exceeds Inbox limits. Answer in /ori."]);
+});
+
+test("a pre-upgrade reservation with a description and options retains its exact context and key", async t => {
+  const f = await setup(t);
+  f.ask("Original", { context: "First deployment" });
+  await f.run();
+  const [{ id }] = await f.list();
+  await edit(f, id, owner, { options: ["Prague", "Berlin"] });
+  const publish = f.store.askIfUnchanged;
+  let reserved;
+  f.store.askIfUnchanged = input => { reserved = input; throw new Error("before ask"); };
+  await assert.rejects(f.run(), /before ask/);
+  const context = "Edited in Ori. Previous prompt retired.\n\n" + f.project + " · ori decision\n\nFirst deployment";
+  const db = new DatabaseSync(f.path);
+  try {
+    const result = db.prepare("UPDATE links SET fingerprint = ? WHERE key = ? AND question IS NULL")
+      .run(source({ ...reserved, context }), reserved.toolCallId);
+    assert.equal(result.changes, 1);
+  } finally {
+    db.close();
+  }
+  f.store.askIfUnchanged = publish;
+  f.restart();
+  await f.run();
+  assert.equal(f.items.length, 2);
+  assert.equal(f.items[1].toolCallId, reserved.toolCallId);
+  assert.equal(f.items[1].context, context);
+});
+
+test("hold replacement and answer transfer when a native edit lacks authority", async t => {
+  const f = await setup(t);
+  const originals = ["Agent", "Missing", "Withdrawal", "Reopened", "Stale"].map(name => f.ask(name));
+  await f.run();
+  const [agentEdit, missing, withdrawn, reopened, stale] = await f.list();
+  await edit(f, agentEdit.id, agent, { title: "Agent edit" });
+  await edit(f, missing.id, owner, { title: "Unverified" });
+  f.change(originals[2], "dismissed");
+  f.change(originals[2], "pending");
+  await edit(f, withdrawn.id, owner, { title: "After withdrawal" });
+  await f.answer(reopened.id, "intervening", owner);
+  await f.client.tasks.taskReopenJson(input(TaskService.methods.taskreopen.In,
+    { project: f.project, task: reopened.id, author: owner, reason: "again" }));
+  await edit(f, reopened.id, owner, { title: "After reopen" });
+  await edit(f, stale.id, owner, { title: "Earlier wording" });
+  await edit(f, stale.id, agent, { title: "Later wording" });
+  const timeline = f.client.activity.timelineJson.bind(f.client.activity);
+  f.client.activity.timelineJson = async args => {
+    const page = await timeline(args);
+    if (args.task === stale.id) return page.with({ items: page.items.filter(event => event.author.kind === "owner") });
+    return args.task === missing.id ? page.with({ items: [] }) : page;
+  };
+  await f.run();
+  f.restart();
+  await f.run();
+  assert.deepEqual(f.items.map(q => q.status), Array(originals.length).fill("pending"));
+  assert.equal(f.warnings.length, originals.length);
+  assert((await f.list()).every(d => d.resolution === "open"));
+});
+
+for (const status of ["answered", "dismissed"]) {
+  test("replacement context preserves an original already " + status + " by the user", async t => {
+    const f = await setup(t);
+    const q = f.ask("Original");
+    await f.run();
+    const [{ id }] = await f.list();
+    f.change(q, status, status === "answered" ? "original answer" : null);
+    await edit(f, id, status === "answered" ? owner : agent, { title: "Edited" });
+    await f.run();
+    f.restart();
+    await f.run();
+    assert.equal(q.status, status);
+    assert.equal(f.items.length, 2);
+    assert.equal(f.items[1].context, f.project + " · ori decision");
+    assert.equal((await f.show(id)).resolution, "open");
+  });
+}
+
+test("only verified net changes to the imported fields authorize dismissal", async t => {
+  const f = await setup(t);
+  const originals = ["Reverted", "Missing", "Mixed", "Overwritten", "Agent first", "Owner last"].map(name =>
+    f.ask(name, { context: "Initial" }));
+  await f.run();
+  const [reverted, missing, mixed, overwritten, agentFirst, ownerLast] = await f.list();
+  for (const task of [reverted, missing, mixed, overwritten]) {
+    await edit(f, task.id, owner, { desc: "Edited" });
+    await edit(f, task.id, agent, { title: "Agent wording" });
+  }
+  await edit(f, reverted.id, owner, { desc: "Initial" });
+  await edit(f, overwritten.id, agent, { desc: "Agent context" });
+  for (const task of [agentFirst, ownerLast]) {
+    await edit(f, task.id, agent, { title: "Agent wording" });
+    await edit(f, task.id, owner, { options: ["one", "two"] });
+  }
+  await edit(f, ownerLast.id, owner, { title: "Owner wording" });
+  const timeline = f.client.activity.timelineJson.bind(f.client.activity);
+  f.client.activity.timelineJson = async args => {
+    const page = await timeline(args);
+    return args.task === missing.id ? page.with({ items: page.items.filter(e => e.author.kind === "owner") }) : page;
+  };
+  await f.run();
+  f.restart();
+  await f.run();
+  assert.deepEqual(originals.map(q => q.status), ["pending", "pending", "pending", "pending", "pending", "dismissed"]);
+  assert.deepEqual(f.items.slice(originals.length).map(q => q.question), [ownerLast.id + " Owner wording"]);
+  assert.equal(f.warnings.length, 5);
+});
+
+for (const stage of ["history", "publication", "restart"]) {
+  test("a native reopen holds the replacement during " + stage, async t => {
+    const f = await setup(t);
+    const q = f.ask("Original");
+    await f.run();
+    const [{ id }] = await f.list();
+    await edit(f, id, owner, { title: "Edited" });
+    if (stage === "history") {
+      f.change(q, "dismissed");
+      const timeline = f.client.activity.timelineJson.bind(f.client.activity);
+      f.client.activity.timelineJson = async args => {
+        const page = await timeline(args);
+        f.client.activity.timelineJson = timeline;
+        f.change(q, "pending");
+        return page;
+      };
+    } else if (stage === "publication") {
+      const show = f.client.tasks.taskShowJson.bind(f.client.tasks);
+      f.client.tasks.taskShowJson = async args => {
+        const result = await show(args);
+        if (q.status === "dismissed") {
+          f.client.tasks.taskShowJson = show;
+          f.change(q, "pending");
+        }
+        return result;
+      };
+    }
+    if (stage === "restart") {
+      const ask = f.store.ask;
+      f.store.ask = () => { throw new Error("before ask"); };
+      await assert.rejects(f.run(), /before ask/);
+      f.store.ask = ask;
+      f.change(q, "pending");
+    } else await f.run();
+    f.restart();
+    await f.run();
+    await f.run();
+    assert.equal(q.status, "pending");
+    assert.equal(f.items.length, 1);
+    assert.equal(f.warnings.length, 1);
+    assert.equal((await f.show(id)).resolution, "open");
+  });
+}
+
+test("a reopen at insertion holds the exact reservation until the original closes", async t => {
+  const f = await setup(t);
+  const q = f.ask("Original");
+  await f.run();
+  const [{ id }] = await f.list();
+  await edit(f, id, owner, { title: "Edited" });
+  const publish = f.store.askIfUnchanged.bind(f.store);
+  const calls = [];
+  f.store.askIfUnchanged = (input, guard) => {
+    calls.push({ input, guard });
+    if (calls.length === 1) f.change(q, "pending");
+    return publish(input, guard);
+  };
+  await f.run();
+  assert.equal(f.items.length, 1);
+  assert.equal(f.warnings.length, 1);
+  assert.match(f.warnings[0], /Dismiss it to release any held replacement\. Review in \/inbox and \/ori\./);
+  f.restart();
+  await f.run();
+  assert.equal(q.status, "pending");
+  assert.equal(f.items.length, 1);
+  assert.equal(f.warnings.length, 1);
+  f.change(q, "dismissed");
+  await f.run();
+  assert.deepEqual(calls.map(c => c.guard), [{ id: q.id, revision: 2 }, { id: q.id, revision: 4 }]);
+  assert.deepEqual(calls[1].input, calls[0].input);
+  assert.equal(f.items.length, 2);
+  assert.equal((await f.show(id)).resolution, "open");
+});
+
+test("a deliberate reopen after publication warns once without dismissing or transferring", async t => {
+  const f = await setup(t);
+  const q = f.ask("Original");
+  await f.run();
+  const [{ id }] = await f.list();
+  await edit(f, id, owner, { title: "Edited" });
+  await f.run();
+  f.change(q, "pending");
+  await f.run();
+  f.restart();
+  await f.run();
+  assert.equal(f.warnings.length, 1);
+  assert.match(f.warnings[0], /superseded\. This reopened question cannot answer Ori\. Dismiss it to release any held replacement\./);
+  assert.deepEqual(f.items.map(item => item.status), ["pending", "pending"]);
+  f.change(q, "answered", "obsolete");
+  await f.run();
+  assert.equal((await f.show(id)).resolution, "open");
+  f.change(f.items[1], "answered", "current");
+  await f.run();
+  assert.equal((await f.show(id)).answer, "current");
+  assert.equal(q.answer, "obsolete");
+});
+
+for (const state of ["archived", "closed"]) {
+  test("older Inbox retires resolved originals without prompting an upgrade when the ancestor is " + state, async t => {
+    const f = await setup(t);
+    delete f.store.askIfUnchanged;
+    const parent = await f.add("Parent", { type: "task" });
+    const dismissed = f.ask("Dismissed");
+    const answered = f.ask("Answered");
+    await f.run();
+    f.change(dismissed, "dismissed");
+    f.change(answered, "answered", "Earlier");
+    for (const { id, title } of await f.list()) {
+      await edit(f, id, owner, { title: "Edited " + title });
+      await f.client.tasks.taskMoveJson(input(TaskService.methods.taskmove.In, { project: f.project, task: id, parent, author: owner }));
+    }
+    if (state === "archived") await f.client.tasks.taskArchiveJson(input(TaskService.methods.taskarchive.In,
+      { project: f.project, task: parent, author: owner, archiveDisposition: "cancelled" }));
+    else await edit(f, parent, owner, { status: "closed", disposition: "rejected", reason: "No longer needed" });
+    await f.run();
+    f.restart();
+    await f.run();
+    assert.deepEqual(f.items.map(q => q.status), ["dismissed", "answered"]);
+    const db = new DatabaseSync(f.path, { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT count(*) AS n FROM links WHERE obsolete = 1").get().n, 2);
+    } finally {
+      db.close();
+    }
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], /Q2.*superseded/);
+  });
+}
+
+for (const state of ["pending", "dismissed", "reserved"]) {
+  test("older Inbox holds a native replacement and continues ordinary sync: " + state, async t => {
+    const f = await setup(t);
+    const q = f.ask("Original");
+    await f.run();
+    const [{ id }] = await f.list();
+    if (state === "dismissed") f.change(q, "dismissed");
+    await edit(f, id, owner, { title: "Edited" });
+    const publish = f.store.askIfUnchanged;
+    if (state === "reserved") {
+      f.store.askIfUnchanged = () => { throw new Error("publication interrupted"); };
+      await assert.rejects(f.run(), /publication interrupted/);
+    }
+    delete f.store.askIfUnchanged;
+    const other = await f.add("Ordinary");
+    await f.run();
+    f.restart();
+    await f.run();
+    assert.equal(q.status, state === "pending" ? "pending" : "dismissed");
+    assert.deepEqual(f.items.map(item => item.question), ["Original", other + " Ordinary"]);
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], /replacement held\. Update ponygirls-inbox to a matching build and restart Pi\./);
+    f.change(f.items[1], "answered", "yes");
+    await f.run();
+    assert.equal((await f.show(other)).answer, "yes");
+    f.store.askIfUnchanged = publish;
+    f.restart();
+    await f.run();
+    assert.equal(q.status, "dismissed");
+    assert.equal(f.items[2].question, id + " Edited");
+  });
+}
+
+test("a reserved replacement replays the confirmed dismissal notice after restart", async t => {
+  const f = await setup(t);
+  const q = f.ask("Original", { context: "Initial" });
+  await f.run();
+  const [{ id }] = await f.list();
+  await edit(f, id, owner, { desc: "" });
+  const ask = f.store.ask;
+  let reserved;
+  f.store.ask = input => { reserved = input; throw new Error("before ask"); };
+  await assert.rejects(f.run(), /before ask/);
+  assert.equal(q.status, "dismissed");
+  f.store.ask = ask;
+  f.restart();
+  await f.run();
+  assert.equal(f.items.length, 2);
+  assert.equal(f.items[1].toolCallId, reserved.toolCallId);
+  assert.equal(f.items[1].context, reserved.context);
+  assert.equal(reserved.context, "Edited in Ori. Previous prompt retired.\n\n" + f.project + " · ori decision");
+});
+
+test("recheck an owner edit before dismissal and recover a lost dismissal receipt", async t => {
+  const f = await setup(t);
+  const q = f.ask("Original");
+  await f.run();
+  const [{ id }] = await f.list();
+  await edit(f, id, owner, { title: "First" });
+  const timeline = f.client.activity.timelineJson.bind(f.client.activity);
+  f.client.activity.timelineJson = async args => {
+    const page = await timeline(args);
+    f.client.activity.timelineJson = timeline;
+    await edit(f, id, owner, { title: "Second" });
+    return page;
+  };
+  await f.run();
+  assert.deepEqual(f.items.map(item => item.status), ["pending"]);
+  const resolve = f.store.resolve;
+  f.store.resolve = (...args) => { resolve(...args); throw new Error("lost dismissal"); };
+  await assert.rejects(f.run(), /lost dismissal/);
+  assert.equal(q.status, "dismissed");
+  assert.equal(f.items.length, 1);
+  f.store.resolve = resolve;
+  f.restart();
+  const other = f.start();
+  t.after(() => other.close());
+  await Promise.all([f.run(), other.run(f.client, new AbortController().signal)]);
+  await f.run();
+  assert.deepEqual(f.items.map(item => item.question), ["Original", id + " Second"]);
+  assert.equal(f.items[1].context, f.project + " · ori decision");
+  assert.equal((await f.show(id)).resolution, "open");
+});
+
+test("a concurrent original answer wins dismissal CAS without answering the replacement", async t => {
+  const f = await setup(t);
+  const q = f.ask("Original");
+  await f.run();
+  const [{ id }] = await f.list();
+  await edit(f, id, owner, { title: "Edited" });
+  const resolve = f.store.resolve;
+  f.store.resolve = (...args) => {
+    f.store.resolve = resolve;
+    f.change(q, "answered", "old");
+    return resolve(...args);
+  };
+  await assert.rejects(f.run(), /CAS conflict/);
+  assert.equal(f.items.length, 1);
+  f.restart();
+  await f.run();
+  await f.run();
+  assert.equal(q.answer, "old");
+  assert.equal((await f.show(id)).resolution, "open");
+  assert.deepEqual(f.items.map(item => item.status), ["answered", "pending"]);
+  assert.equal(f.warnings.length, 1);
+});
+
+test("cancellation during the last native read prevents dismissal and publication", async t => {
+  const f = await setup(t);
+  const q = f.ask("Original");
+  await f.run();
+  const [{ id }] = await f.list();
+  await edit(f, id, owner, { title: "Edited" });
+  const other = f.start();
+  t.after(() => other.close());
+  const abort = new AbortController();
+  const get = f.store.get.bind(f.store);
+  f.store.get = key => { abort.abort(); return get(key); };
+  await assert.rejects(other.run(f.client, abort.signal), { name: "AbortError" });
+  assert.equal(q.status, "pending");
+  assert.equal(f.items.length, 1);
 });
 
 test("paginated publication recovers a lost ask and replaces an edited decision once", async t => {

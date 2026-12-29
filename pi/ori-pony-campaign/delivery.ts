@@ -173,6 +173,13 @@ export class Delivery {
         creation: String(row.creation), count: Number(row.count) }));
   }
 
+  requiresRetry({ project, task, creation, association }: Binding): boolean {
+    const first = this.db.prepare(`SELECT association, instance FROM deliveries
+      WHERE scope=? AND project=? AND task=? AND creation=? AND event IS NOT NULL ORDER BY id LIMIT 1`)
+      .get(this.scope, project, task, creation);
+    return !!first && (first.association !== association || first.instance !== this.instance);
+  }
+
   async drain(binding: Binding, retry: boolean, signal: AbortSignal, authorized: () => boolean): Promise<boolean> {
     signal.throwIfAborted();
     const { project, task, creation, association } = binding;

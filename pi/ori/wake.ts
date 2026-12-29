@@ -15,6 +15,9 @@ const BATCH = 5;
 const RECEIPT_MS = 1000;
 const COMPACTION_MS = 50;
 type Boundary = AgentBeforeSettleEvent | TurnEndEvent;
+type WakeAPI = ExtensionAPI & {
+  enqueueMessage?(message: ReturnType<typeof notice>, options: { triggerTurn: true; deliverAs: "steer" }): void;
+};
 
 export class Wake {
   private readonly journal: Journal;
@@ -32,7 +35,7 @@ export class Wake {
   private failures = 0;
 
   constructor(
-    private readonly pi: ExtensionAPI,
+    private readonly pi: WakeAPI,
     private readonly ctx: ExtensionContext,
     private readonly connect: (signal: AbortSignal) => Clients,
     private readonly signal: AbortSignal,
@@ -193,6 +196,8 @@ export class Wake {
       return;
     }
     if (!this.active || (!this.pending && !this.idleScheduled)) return;
+    // A sibling's custom continuation can forbid the decision read. Keep the check pending.
+    if (event.continue && event.entries.some(entry => entry.type === "custom_message")) return;
     return this.serialize(event);
   }
 
@@ -262,7 +267,8 @@ export class Wake {
         this.pending ||= fresh.length > BATCH;
         const message = notice(selected);
         if (event) return { entries: [...event.entries, message], continue: true };
-        this.pi.sendMessage(message, { triggerTurn: true });
+        if (typeof this.pi.enqueueMessage === "function") this.pi.enqueueMessage(message, { triggerTurn: true, deliverAs: "steer" });
+        else this.pi.sendMessage(message, { triggerTurn: true });
       })
       .catch(error => {
         if (this.current) this.ctx.ui.notify("Ori wake check failed: " + String(error), "error");

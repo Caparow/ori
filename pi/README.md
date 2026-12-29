@@ -59,7 +59,13 @@ When the Inbox tool is active, the adapter tells the agent to ask once. For deci
 
 Inbox sync starts automatically. The first sync imports pending and blocked questions as top-level decisions. It skips previously resolved questions, then tracks new questions even if answered between syncs. Model answers (`A`), operator actions (`OA`) and follow-ups stay in Inbox. Ori offers numbered choices only when Inbox recommends the first option alone. Otherwise the description lists the options and recommendations for a written reply.
 
-Dismissing a question in Inbox leaves the Ori decision open. Sync does not republish the unchanged question. Reopening a question in Inbox leaves any answer already recorded in Ori intact. To request a fresh answer, reopen the decision in Ori. If answers conflict or a question changes, compare both records before answering again.
+Dismissing a question in Inbox leaves the Ori decision open. Sync does not republish the unchanged question. Reopening a question in Inbox leaves any answer already recorded in Ori intact. To request a fresh answer, reopen the decision in Ori. If a new Inbox question reopens before its first sync, an owner answer in Ori can still resolve it.
+
+When the owner edits the title, description or options of a decision imported from Inbox, sync verifies the change and dismisses the open original before publishing the updated question. The original session can receive a dismissal notice. Review the new wording in `/inbox` and answer there. A draft for the original cannot answer the replacement.
+
+Editing only the title or options in `/ori` leaves the imported description unchanged. When `/inbox` shows **Options**, those are the current choices even if the description lists earlier ones.
+
+If you reopen the original before publication, sync holds the replacement until you close the original. If you reopen it later, both questions can appear in Inbox. Only the replacement can answer the revised Ori decision. If sync cannot verify the edit or the answers conflict, compare both records in `/inbox` and `/ori` before answering again.
 
 Inbox shares one project across Git worktrees. Sync requires a single Ori registration for the repository, at the worktree root. After changing the Git repository or worktree layout, run `/reload` in each affected Pi session. Sync caches repository identities for other Ori roots while registrations stay unchanged. Outside Git, start Pi at the project root.
 
@@ -84,17 +90,19 @@ The adapter appends guarded task logs through `ori-api`. It never claims or crea
 
 * **Runs and gates.** `ponygirls-subagents:runs-v1` supplies committed assignments, follow-ups, checks, reviews, repairs and outcomes. A review vote does not establish the terminal outcome. Individual approval reruns lack separate receipts. Collection starts at selection. Late evidence for a proven run stays with its original task after a switch. Turning collection off interrupts coverage. Re-enabling skips the disabled interval.
 * **Goals.** `ponygirls-codex-goals:state-v1` supplies committed goal changes. Logs include the objective text and status with the existing flow and checkpoint when available. After interruption the latest snapshot may omit intermediate edits. Switching tasks with a linked live goal leaves the original link intact. To move the goal deliberately, use `/ori-campaign off` before selecting the other task.
-* **Verification.** `ponygirls-verify-review` supplies historical `verify_review` receipts for a specific revision, including matching follow-ups in the same agent run. Set `plan.worktree` to the registered project root. It defaults to Pi’s working directory and relative paths resolve there. The adapter trusts installed extensions and uses structured results. It runs no extra commands. Edits, shell activity, concurrent writers, newer revisions or lost observation can make the receipt stale. Verify again before relying on the current checkout.
+* **Verification.** `ponygirls-verify-review` supplies historical `verify_review` receipts for a specific revision, including matching follow-ups in the same agent run. If steering interrupts a follow-up, only a matching retry that returns a receipt can confirm the result. Set `plan.worktree` to the registered project root. It defaults to Pi’s working directory and relative paths resolve there. The adapter trusts installed extensions and uses structured results. It runs no extra commands. Edits, shell activity, concurrent writers, newer revisions or lost observation can make the receipt stale. Verify again before relying on the current checkout.
 
 Goal objectives and bounded reviewer findings can contain sensitive text. They enter the project log. Raw check output and transcripts stay out of the log. Keep `ori-pony-campaign/delivery.sqlite` private in Pi’s agent directory. It stores pending evidence, request arguments, associations and cursors.
 
-After a lost reply or restart, use the original profile, Pi session, daemon and project. Select the original task and run `/ori-campaign retry`. The adapter reuses the original request key and arguments for unconfirmed writes. A deferred write holds later evidence for that task until retry. The coordinator can still see a locally recorded stale revision in its prompt while the warning awaits delivery.
+After a lost reply or restart, use the original profile, Pi session, daemon and project. Select the original task and run `/ori-campaign retry`. The adapter reuses the original request key and arguments for unconfirmed writes. A deferred write holds later evidence for that task until retry. While a stale warning is queued locally, `/ori-campaign` and the coordinator prompt identify the affected revision even after you switch away and reselect the task. Reselecting alone leaves the writes queued.
 
 A confirmed change in project or task identity stops collection. Inspect the current task with `ori task list` or `/ori` and select it explicitly. Evidence for the old task stays held even if a new task reuses the ID.
 
 ### Installation
 
 Use Node 24 and a matching Pi and [Ponygirls](https://github.com/Caparow/ponygirls) build. The standalone campaign adapter targets stock Pi 1.10.0. For all campaign sources, use patched Pi 1.11.0 with the three native extensions and interfaces listed above. Inbox must provide `ponygirls-inbox:questions:v1` and Cuckoo must request `ponygirls-cuckoo:project:v1` for their respective adapters.
+
+Replacing an imported Inbox question requires `askIfUnchanged` on the v1 questions interface. Older versions still sync ordinary questions and answers. They leave the original untouched and hold its replacement. Update `ponygirls-inbox` to a matching build and restart Pi to resume.
 
 If Ponygirls supplies the extension list, add this Home Manager module alongside the [Nix setup](#nix). All switches default to false. Enable only the adapters you want. Inbox and Cuckoo each require exactly one matching native extension in the list. Campaign can run alone.
 
@@ -241,11 +249,15 @@ Pi supplies the current session ID in its decision guidance. The extension watch
 
 A verified owner answer can wake an idle session or continue a successful turn. The notice names the decision and asks for a fresh read. It omits answer text. Waking can cause a model request. Closing the pane leaves watches active. The extension adds no model tools and makes no flow transitions.
 
+If another extension has already requested a continuation with a custom message, Ori waits for the next ordinary turn. This keeps decision reads separate from Cuckoo checkpoints.
+
+The patched Pi 1.10.0 and 1.11.0 builds use `enqueueMessage`. If Pi is preparing your prompt, for example expanding inline Bash, the notice can join that prompt without starting a competing turn. Stock npm Pi 1.10.0 uses `sendMessage` for idle wakes, including `/ori wake retry`. It reports idle during prompt preparation, so a wake can start first and Pi may reject your prompt. Resubmit it once Pi is idle.
+
 * `/ori wake off` stops new submissions for this session. Already submitted messages may still arrive.
 * `/ori wake on` checks for missed answers, including after an abort or error. Automatic wakes resume for answers recorded after the millisecond when the run ended. Reopening alone sends nothing. A new owner answer is a new event.
 * Unconfirmed wake attempts are never retried automatically. Use `/ori wake retry` while idle and confirm only if a duplicate notice is acceptable.
 
-Delivery is best effort. A journaled notice records submission to the conversation, without proving the model acted. During final settlement Pi can commit a staged notice before reporting a late abort. The notice can remain in the journal without a model response. A crash or queue clear can lose pending messages. Sessions without a saved file cannot recover after restart.
+Delivery is best effort. A journaled notice records submission to the conversation, without proving the model acted. During final settlement Pi can commit a staged notice before reporting a late abort. The notice can remain in the journal without a model response. A crash can lose pending messages. Clearing the queue on patched Pi keeps accepted notices. Sessions without a saved file cannot recover after restart.
 
 If another extension replaces Pi’s entire system prompt after Ori runs, retain Ori’s guidance in the replacement or supply the session ID manually.
 

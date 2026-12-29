@@ -62,10 +62,85 @@ function watcher(t, idle, read) {
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
   const wake = new Wake(pi, ctx, () => client, lifetime.signal);
-  return { wake, sent, warnings, journal, ctx, lifetime };
+  return { wake, sent, warnings, journal, ctx, lifetime, pi };
 }
 
 const boundary = { outcome: "completed", entries: [] };
+
+const metadata = { type: "custom", customType: "state", data: { pending: true } };
+const message = { type: "custom_message", customType: "inquiry", content: "Checkpoint", display: false };
+const claimed = { ...boundary, continue: true, entries: [metadata, message] };
+
+for (const type of ["turn_end", "agent_before_settle"]) {
+  test(type + " leaves a custom continuation intact and checks eligibility at the next boundary", async t => {
+    let reopened = false;
+    const { wake, journal, warnings } = watcher(t, false, id =>
+      reopened && id === "A" ? { ...decision(id), resolution: "open" } : decision(id),
+    );
+    wake.changed();
+    assert.equal(await wake.boundary({ type, ...claimed }), undefined);
+    assert.equal(journal.length, 2);
+    reopened = true;
+    const result = await wake.boundary({ ...boundary, type: "turn_end", continue: true, entries: [metadata] });
+    assert(result.continue);
+    assert.deepEqual(result.entries[0], metadata);
+    assert.deepEqual(result.entries[1].details.map(d => d.id), ["B"]);
+    journal.push(...result.entries);
+    wake.changed();
+    assert.equal(await wake.boundary(boundary), undefined);
+    assert.deepEqual(warnings, []);
+  });
+}
+
+test("a custom message without a continuation may accompany an answer", async t => {
+  const { wake } = watcher(t, false, decision);
+  wake.changed();
+  const result = await wake.boundary({ ...claimed, continue: false });
+  assert.deepEqual(result.entries.slice(0, -1), [metadata, message]);
+  assert.equal(result.entries.at(-1).customType, "ori-answer-v1");
+  assert(result.continue);
+});
+
+for (const mode of ["off", "abort"]) {
+  test(mode + " cancels a deferred notice without reserving it", async t => {
+    const { wake, journal, sent } = watcher(t, false, decision);
+    wake.changed();
+    await wake.boundary(claimed);
+    if (mode === "off") wake.toggle(false);
+    else wake.settled(true);
+    assert.equal(await wake.boundary(boundary), undefined);
+    assert.equal(journal.some(entry => entry.customType === "ori-attempt-v1"), false);
+    assert.deepEqual(sent, []);
+  });
+}
+
+test("idle delivery transfers one retained notice when the host supports it", async t => {
+  const { wake, journal, sent, pi } = watcher(t, true, decision);
+  pi.enqueueMessage = t.mock.fn(message => journal.push(message));
+  wake.changed();
+  await settle();
+  wake.changed();
+  await settle();
+  assert.equal(pi.enqueueMessage.mock.callCount(), 1);
+  const [notice, options] = pi.enqueueMessage.mock.calls[0].arguments;
+  assert.equal(notice.customType, "ori-answer-v1");
+  assert.deepEqual(options, { triggerTurn: true, deliverAs: "steer" });
+  assert.deepEqual(sent, []);
+  assert.deepEqual(wake.uncertain, []);
+});
+
+test("a rejected enqueue never falls back to sending or retries without permission", async t => {
+  const { wake, sent, warnings, pi } = watcher(t, true, decision);
+  pi.enqueueMessage = t.mock.fn(() => { throw new Error("admission refused"); });
+  wake.changed();
+  await settle();
+  wake.changed();
+  await settle();
+  assert.equal(pi.enqueueMessage.mock.callCount(), 1);
+  assert.deepEqual(sent, []);
+  assert.match(warnings[0], /admission refused/);
+  assert.equal(wake.uncertain.length, 2);
+});
 
 for (const idle of [true, false]) {
   test("reopening A while B is read cancels stale " + (idle ? "idle" : "busy") + " wake", async t => {

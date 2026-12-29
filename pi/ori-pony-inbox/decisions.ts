@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ActivityService, complete, EventData_Decision, EventData_Update, input, pages, Refusal, remainder, TaskService,
   type Clients, type Event, type TaskDetail,
@@ -36,19 +37,26 @@ export function binding(task: TaskDetail): Binding {
   };
 }
 
+const WORDING_FIELDS = ["title", "desc", "options"] as const;
+type Field = typeof WORDING_FIELDS[number];
+type Edits = Partial<Record<Field, Event>>;
+
 interface History {
   superseded: boolean;
+  edits?: Edits;
   answer?: Event;
 }
 
 export async function history(client: Clients, task: TaskDetail, opening: bigint): Promise<History | undefined> {
   if (task.revision < opening) return;
-  if (task.revision === opening) return { superseded: false };
+  const state: History = { superseded: false };
+  if (task.revision === opening) return state;
   const result = await pages(cursor => client.activity.timelineJson(input(ActivityService.methods.timeline.In, {
     project: task.project, task: task.id, cursor,
     event: ["task_answer", "task_reopen", "branch_archive", "branch_reopen", "updated"],
   })));
-  const state: History = { superseded: false };
+  const edits: Edits = {};
+  let reopened = false;
   for (const page of result) {
     if (page.unavailable.length) return;
     for (const event of page.items) {
@@ -57,17 +65,47 @@ export async function history(client: Clients, task: TaskDetail, opening: bigint
       if (event.revision <= opening) continue;
       if (event.originalOwner !== undefined) return;
       if (event.type_ === "task_reopen" || event.type_ === "branch_archive" || event.type_ === "branch_reopen") {
-        state.superseded = true;
+        reopened = true;
       } else if (event.type_ === "task_answer") {
         if (!state.answer) state.answer = event;
       } else if (event.type_ === "updated" && event.payload instanceof EventData_Update) {
-        const { title, desc, options } = event.payload.patch;
-        if (title !== undefined || desc !== undefined || options !== undefined) state.superseded = true;
+        for (const field of WORDING_FIELDS) {
+          if (event.payload.patch[field] !== undefined && event.revision > (edits[field]?.revision ?? opening))
+            edits[field] = event;
+        }
       } else return;
     }
   }
+  state.superseded = reopened || Object.keys(edits).length > 0;
+  if (!reopened && !state.answer && state.superseded) state.edits = edits;
   if (!state.superseded && (task.resolution === "answered") !== !!state.answer) return;
   return state;
+}
+
+async function unchanged(client: Clients, task: TaskDetail) {
+  const confirmed = await decision(client, task.project, task.id);
+  if (!confirmed || confirmed.archived || confirmed.ancestorHistorical !== false ||
+      confirmed.revision !== task.revision || confirmed.resolution !== task.resolution) return;
+  const before = binding(task);
+  const after = binding(confirmed);
+  if (before.creation === after.creation && before.content === after.content) return confirmed;
+}
+
+export async function ownerEdit(client: Clients, task: TaskDetail, edits: Edits, original: Pick<TaskDetail, Field>) {
+  const changed = WORDING_FIELDS.filter(field => !isDeepStrictEqual(task[field], original[field]));
+  if (!changed.length) return;
+  for (const event of new Set(changed.map(field => edits[field]))) {
+    if (event?.author?.kind !== "owner" || !(event.payload instanceof EventData_Update)) return;
+    let patch: Partial<Record<Field, unknown>> = event.payload.patch;
+    if (event.truncated) {
+      if (!event.cursor) return;
+      const full: unknown = JSON.parse(await remainder(client, task.project, task.id, event.cursor));
+      if (!full || typeof full !== "object" || !("patch" in full) || !full.patch || typeof full.patch !== "object") return;
+      patch = full.patch;
+    }
+    if (changed.some(field => edits[field] === event && !isDeepStrictEqual(patch[field], task[field]))) return;
+  }
+  return unchanged(client, task);
 }
 
 export async function ownerAnswer(client: Clients, task: TaskDetail, event: Event) {
@@ -80,9 +118,7 @@ export async function ownerAnswer(client: Clients, task: TaskDetail, event: Even
         !("question" in full) || full.question !== task.title) return;
   } else if (event.payload.answer !== task.answer || event.payload.question !== task.title) return;
 
-  const confirmed = await decision(client, task.project, task.id);
-  if (!confirmed || confirmed.archived || confirmed.ancestorHistorical !== false || confirmed.revision !== task.revision ||
-      confirmed.resolution !== "answered" || confirmed.answerer?.kind !== "owner" || confirmed.answer !== task.answer ||
-      binding(confirmed).creation !== binding(task).creation || binding(confirmed).content !== binding(task).content) return;
+  const confirmed = await unchanged(client, task);
+  if (!confirmed || confirmed.resolution !== "answered" || confirmed.answerer?.kind !== "owner" || confirmed.answer !== task.answer) return;
   return { answer: task.answer, eventId: event.eventId };
 }

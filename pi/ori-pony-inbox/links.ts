@@ -82,7 +82,7 @@ export class Links {
       for (const q of questions) {
         if (q.sessionId === BRIDGE) continue;
         if (q.number > cutoff || (!existing && (q.status === "pending" || q.status === "blocked"))) {
-          reserve.run(this.scope, q.id, q.id, digest(q.createdAt, source(q)), existing ? 1 : q.revision);
+          reserve.run(this.scope, q.id, q.id, digest(q.createdAt, source(q)), q.revision);
         }
       }
       this.db.exec("COMMIT");
@@ -100,11 +100,18 @@ export class Links {
     this.db.prepare(`INSERT INTO links (scope, key, fingerprint, opening, task, creation, revision, content)
       VALUES (?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
       .run(this.scope, ask.toolCallId, source(ask), binding.task, binding.creation, binding.revision, binding.content);
-    const active = this.db.prepare(`SELECT key, revision FROM links WHERE scope = ? AND task = ? AND obsolete = 0
+    const active = this.db.prepare(`SELECT key, revision, fingerprint FROM links WHERE scope = ? AND task = ? AND obsolete = 0
       AND question IS NULL AND creation = ? AND content = ?`).get(this.scope, binding.task, binding.creation, binding.content);
-    if (typeof active?.key === "string" && typeof active.revision === "string") {
-      return { key: active.key, revision: BigInt(active.revision) };
+    if (typeof active?.key === "string" && typeof active.revision === "string" && typeof active.fingerprint === "string") {
+      return { key: active.key, revision: BigInt(active.revision), fingerprint: active.fingerprint };
     }
+  }
+
+  previousNative(binding: Binding) {
+    const previous = this.db.prepare(`SELECT key, question FROM links
+      WHERE scope = ? AND task = ? AND creation = ? AND obsolete = 1 AND question IS NOT NULL
+      ORDER BY CAST(revision AS INTEGER) DESC, rowid DESC LIMIT 1`).get(this.scope, binding.task, binding.creation);
+    if (typeof previous?.key === "string" && previous.key === previous.question) return previous.key;
   }
 
   release(key: string) {

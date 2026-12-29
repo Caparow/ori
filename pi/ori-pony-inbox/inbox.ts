@@ -39,6 +39,7 @@ export interface Questions {
   list(): Question[];
   get(id: string): Question;
   ask(input: AskInput): Question;
+  askIfUnchanged?(input: AskInput, guard: { id: string; revision: number }): Question;
   resolve(id: string, revision: number, resolution:
     | { status: "answered"; answer: string }
     | { status: "dismissed"; note: string | null }): Question;
