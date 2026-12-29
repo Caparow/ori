@@ -120,7 +120,7 @@ HOMES = {
     ".toast": "shell",
     ".toast-close": "shell",
     **{name: "selection" for name in (".bulk-export", ".bulk-export-panel", ".bulk-export-head",
-                                      ".bulk-export-summary", ".bulk-export-error", ".bulk-export-options",
+                                      ".bulk-export-summary", ".bulk-export-scope", ".bulk-export-error", ".bulk-export-options",
                                       ".bulk-export-opt", ".bulk-export-opt-head", ".bulk-export-status")},
     **{name: "dialog" for name in ("#modal", ".drawer-context", ".task-relation", ".task-links", ".task-section", ".task-section-head",
                                    ".task-form", ".task-errors", ".task-work", ".dlg-frame", ".dlg-head", ".dlg-title", ".dlg-sub", ".dlg-body",

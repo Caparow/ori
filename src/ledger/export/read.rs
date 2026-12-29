@@ -134,16 +134,18 @@ impl Source<'_> {
             );
             picks.push(task);
         }
-        let mut children = self
-            .db
-            .prepare(&format!("{NODE} WHERE n.parent=? AND n.kind='decision'"))?;
-        for i in 0..picks.len() {
-            for child in children.query_map([picks[i].owner], node)? {
+        let mut children = self.db.prepare(&format!("{NODE} WHERE n.parent=?"))?;
+        let mut index = 0;
+        while index < picks.len() {
+            self.check()?;
+            for child in children.query_map([picks[index].owner], node)? {
                 self.check()?;
                 let child = child?;
-                ids.insert(child.id.clone());
-                picks.push(child);
+                if ids.insert(child.id.clone()) {
+                    picks.push(child);
+                }
             }
+            index += 1;
         }
         picks.sort_unstable_by_key(|n| std::cmp::Reverse((n.ordinal, n.owner)));
         let mut roots = Vec::new();

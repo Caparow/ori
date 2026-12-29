@@ -29,6 +29,100 @@ fn request(
 }
 
 #[test]
+fn selection_expands_through_decisions_and_checks_overlapping_picks() -> Result<()> {
+    let (_tmp, ledger, project) = registered_project("source")?;
+    let add = |args: Value| ledger.native_call(&project, "task_add", &args);
+    let author = json!({"kind":"owner"});
+    let root = add(json!({"type":"task","title":"Release","author":author}))?;
+    let question =
+        add(json!({"type":"decision","title":"Where?","parent":root["id"],"author":author}))?;
+    let child =
+        add(json!({"type":"task","title":"Verify","parent":question["id"],"author":author}))?;
+    let root = root["id"].as_str().unwrap();
+    let child = child["id"].as_str().unwrap();
+    let expected = [root, question["id"].as_str().unwrap(), child];
+    for picks in [&[root][..], &[root, child], &[child, root]] {
+        let req = request(&ledger, &project, picks, ExportFormat::Summary)?;
+        ledger.read_native(&project, |db| {
+            let source = Source {
+                db,
+                cancelled: &|| false,
+            };
+            let selection = source.selection(&req)?;
+            assert_eq!(
+                selection
+                    .nodes
+                    .iter()
+                    .map(|n| n.id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            Ok(())
+        })?;
+    }
+    let stale = request(&ledger, &project, &[root, child], ExportFormat::Summary)?;
+    ledger.native_call(
+        &project,
+        "task_update",
+        &json!({"task":child,"title":"Verify installer","author":author}),
+    )?;
+    let err = ledger.export_tasks(&stale, || false).unwrap_err();
+    assert!(err.to_string().contains("revision changed"), "{err:#}");
+    let req = request(&ledger, &project, &[root], ExportFormat::Summary)?;
+    ledger.read_native(&project, |db| {
+        let checks = Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            checks.get() > req.items.len() + expected.len()
+        };
+        let source = Source {
+            db,
+            cancelled: &cancelled,
+        };
+        let err = source.selection(&req).map(|_| ()).unwrap_err();
+        assert!(err.to_string().contains("export cancelled"), "{err:#}");
+        Ok(())
+    })
+}
+
+#[test]
+fn handoff_distinguishes_current_description_history_and_clears() -> Result<()> {
+    let (_tmp, ledger, project) = registered_project("source")?;
+    let call = |op, args: Value| ledger.native_call(&project, op, &args);
+    let author = json!({"kind":"owner"});
+    let task = call(
+        "task_add",
+        json!({"type":"task","title":"Report","author":author,"desc":"Original text"}),
+    )?;
+    let id = task["id"].as_str().unwrap();
+    let literal = r#"{"type":"input","values":[1,2]}"#;
+    let current = format!("Read the report.\r\n![x](https://example.invalid)\r## Other\n{literal}");
+    for desc in ["Changed text", "", &current] {
+        call(
+            "task_update",
+            json!({"task":id,"author":author,"desc":desc}),
+        )?;
+    }
+    let req = request(&ledger, &project, &[id], ExportFormat::Handoff)?;
+    let mut archive = ZipArchive::new(ledger.export_tasks(&req, || false)?)?;
+    let mut text = String::new();
+    archive.by_name("handoff.md")?.read_to_string(&mut text)?;
+    assert!(text.contains("Read the report.\n\n    ![x](https://example.invalid)\n    ## Other"));
+    assert_eq!(text.matches(literal).count(), 1);
+    let (_, events) = text.split_once("## Events and logs").unwrap();
+    for value in [
+        "Original text",
+        "Changed text",
+        "Description**: cleared",
+        &format!("See current description of {id}."),
+    ] {
+        assert!(events.contains(value), "{events}");
+    }
+    assert!(!events.contains("Read the report."));
+    Ok(())
+}
+
+#[test]
 fn linked_bytes_are_checked_during_capture_and_not_read_by_summary() -> Result<()> {
     let (_tmp, ledger, project) = registered_project("source")?;
     let author = json!({"kind":"owner"});
@@ -319,13 +413,13 @@ fn snapshot_log_eligibility_follows_the_exported_parent() -> Result<()> {
         "task_log",
         &json!({"task":pinned,"text":"Pinned","artifact":"proof","author":author}),
     )?;
-    for task in [timed, pinned] {
+    let move_under_parent = |task: &str| {
         ledger.native_call(
             &project,
             "task_move",
             &json!({"task":task,"parent":parent,"author":author}),
-        )?;
-    }
+        )
+    };
     let export = |ids: &[&str]| -> Result<Vec<Value>> {
         let req = request(&ledger, &project, ids, ExportFormat::Snapshot)?;
         let mut zip = ZipArchive::new(ledger.export_tasks(&req, || false)?)?;
@@ -337,11 +431,15 @@ fn snapshot_log_eligibility_follows_the_exported_parent() -> Result<()> {
             .map(serde_json::from_str)
             .collect::<serde_json::Result<_>>()?)
     };
+    move_under_parent(timed)?;
     let nested = export(&[parent, timed])?;
     assert_eq!(nested[3]["record"], "note");
     assert_eq!(nested[3]["text"], "Log: event 2");
-    let err = export(&[parent, pinned]).unwrap_err();
-    assert!(err.to_string().contains("log pin to proof"), "{err:#}");
+    move_under_parent(pinned)?;
+    for picks in [&[parent][..], &[parent, pinned]] {
+        let err = export(picks).unwrap_err();
+        assert!(err.to_string().contains("log pin to proof"), "{err:#}");
+    }
     let detached = export(&[timed, pinned])?;
     let logs = detached
         .iter()

@@ -47,7 +47,7 @@
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${system}.ori ];
           packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.sqlite pkgs.bash pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gnugrep
-            pkgs.rustc.llvmPackages.llvm (pkgs.python3.withPackages (p: [ p.jsonschema p.pydantic p.rich ])) pkgs.nodejs_24 pkgs.tmux
+            pkgs.rustc.llvmPackages.llvm (pkgs.python3.withPackages (p: [ p.jsonschema p.markdown-it-py p.pydantic p.rich ])) pkgs.nodejs_24 pkgs.tmux
             pkgs.typescript pkgs.bun pkgs.git baboon.packages.${system}.default mudyla.packages.${system}.default ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.procps ];
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''

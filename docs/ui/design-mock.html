@@ -1176,6 +1176,7 @@ code.inline-code {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.bulk-export-scope { margin: 0 6px 8px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
 .bulk-export-panel .close-x {
   width: 32px;
   height: 32px;
@@ -6157,7 +6158,7 @@ function syncExportPanel(bar, state, preservedFocus = null, preservedScrollTop =
   trigger.title = exp.busy ? "" : reason;
 
   const summary = panel.querySelector(".bulk-export-summary");
-  const countText = quantity(bulk.picks.size, "task");
+  const countText = `${bulk.picks.size} selected`;
   const archText = state.archived.length ? ` (${state.archived.length} archived)` : "";
   summary.textContent = bulk.picks.size && state.project
     ? `Export ${countText}${archText} · ${projName(state.project)}`
@@ -6409,8 +6410,14 @@ function startExport(format) {
       });
       return;
     }
+    const included = new Map();
+    for (const item of items) {
+      included.set(item.id, item);
+      for (const child of getDescendants(state.project, item.id)) included.set(child.id, child);
+    }
+    const tasks = [...included.values()];
     if (format === "snapshot") {
-      const ref = snapshotRefusalPin(state.project, items);
+      const ref = snapshotRefusalPin(state.project, tasks);
       if (ref) {
         const pinSource = ref.kind === "evidence" ? "finding evidence" : "a log entry";
         fail({
@@ -6418,13 +6425,13 @@ function startExport(format) {
           cause: ref.missing
             ? `${ref.taskId} pins unavailable file ${ref.name} (r${ref.revision}) as ${pinSource}, which Snapshot cannot package.`
             : `${ref.taskId} pins linked file ${ref.name} (r${ref.revision}) as ${pinSource}; Snapshot cannot reproduce verified pin-time bytes from a linked reference.`,
-          fix: `Deselect ${ref.taskId}, replace the pinned evidence with a stored file, or export Summary (.md) or Handoff (.zip) instead.`,
+          fix: `Exclude ${ref.taskId} by deselecting it and its ancestors, replace the pinned evidence with a stored file, or export Summary (.md) or Handoff (.zip) instead.`,
           details: `Format: snapshot\nTask: ${ref.taskId}\nPinned file: ${ref.owner || "Project"} · ${ref.name} · r${ref.revision}\nSource: ${ref.missing ? "missing" : `linked (${ref.location || "external"})`}\nProject: ${state.project}`,
         });
         return;
       }
     }
-    const bytes = syntheticExportBytes(format, items);
+    const bytes = syntheticExportBytes(format, tasks);
     exp.phase = "downloading";
     exp.statusVisible = true;
     exp.statusText = `Downloading ${meta.label} (${fmtSize(bytes)})…`;
@@ -6455,9 +6462,8 @@ function startExport(format) {
     exp.pendingFocus = null;
     syncBulk(store);
     focusExportReturn($("web-main").querySelector(".bulk-bar"));
-    toast(format === "snapshot"
-      ? `Exported Snapshot for ${quantity(count, "task")}. Unzip before running ori project import.`
-      : `Exported ${meta.label} for ${quantity(count, "task")}.`);
+    toast(`Exported ${meta.label} for ${count} selected (full subtrees included).` +
+      (format === "snapshot" ? " Unzip before running ori project import." : ""));
   }, 1050));
 }
 
@@ -6480,6 +6486,7 @@ function bulkBar(owner) {
         <span class="bulk-export-summary"></span>
         <button type="button" class="close-x" data-export-close aria-label="Close export options">✕</button>
       </div>
+      <div class="bulk-export-scope muted">Includes full subtrees and decisions, even if collapsed, filtered, or unloaded.</div>
       <div class="bulk-export-error" role="alert"></div>
       <div class="bulk-export-options">
         ${Object.entries(EXPORT_FORMATS).map(([key, meta]) => `<button type="button" class="bulk-export-opt" data-export-format="${key}">

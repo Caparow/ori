@@ -1,14 +1,10 @@
-import { el, fileSize, operationError, plural } from "/admin/dom.js";
+import { el, fileSize, operationError } from "/admin/dom.js";
 
 const SHOW_PROGRESS_MS = 250;
 const REVOKE_DELAY_MS = 60000;
 const PANEL_GAP = 6;
 const VIEWPORT_EDGE = 8;
 const REFRESH_STATUSES = Object.freeze([404, 409]);
-
-function tasks(count) {
-  return count + plural(count, " task", " tasks");
-}
 
 /** A mounted Tasks selection owns one disclosure and at most one download in progress. */
 export function createExport(ui, { sync, request, drop, done }) {
@@ -41,7 +37,9 @@ export function createExport(ui, { sync, request, drop, done }) {
   const status = el("div", { class: "bulk-export-status", hidden: true }, progress, cancel);
   const panel = el("div", { class: "bulk-export-panel", id: "bulk-export-panel", popover: "manual",
     role: "region", "aria-label": "Export selected tasks", tabindex: "-1", onKeydown: navigate },
-    el("div", { class: "bulk-export-head" }, summary, dismiss), alertBox,
+    el("div", { class: "bulk-export-head" }, summary, dismiss),
+    el("div", { class: "bulk-export-scope muted" }, "Includes full subtrees and decisions, even if collapsed, filtered, or unloaded."),
+    alertBox,
     el("div", { class: "bulk-export-options" }, options), status);
   const resize = new win.ResizeObserver(position);
 
@@ -149,7 +147,7 @@ export function createExport(ui, { sync, request, drop, done }) {
     dismiss.disabled = busy;
     for (const button of options) button.disabled = trigger.disabled;
     if (busy) return position();
-    summary.textContent = "Export " + tasks(count) + (archived ? " (" + archived + " archived)" : "") +
+    summary.textContent = "Export " + count + " selected" + (archived ? " (" + archived + " archived)" : "") +
       (project ? " · " + project : "");
     if (!open()) return;
     if (!count || reason && !hasNotice()) {
@@ -231,7 +229,7 @@ export function createExport(ui, { sync, request, drop, done }) {
     close(false);
     sync();
     restoreFocus();
-    ui.toast("Exported " + name + " for " + tasks(data.items.length) + "." +
+    ui.toast("Exported " + name + " for " + data.items.length + " selected (full subtrees included)." +
       (format === "snapshot" ? " Unzip before running ori project import." : ""));
   }
 

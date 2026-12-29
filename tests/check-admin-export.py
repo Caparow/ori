@@ -2,6 +2,7 @@
 from contextlib import ExitStack, closing, contextmanager
 import errno
 from hashlib import sha256
+from html import unescape
 from http.client import HTTPConnection
 from io import BytesIO
 import json
@@ -14,6 +15,8 @@ import sqlite3
 import sys
 import tempfile
 from zipfile import ZIP_STORED, ZipFile
+
+from markdown_it import MarkdownIt
 
 from support.daemon import Daemon
 from support.harness import Mcp, invoke
@@ -59,6 +62,99 @@ def records(data):
         header, *rows = map(json.loads, archive.read("snapshot.jsonl").splitlines())
     assert header == {"version": 1}
     return rows
+
+
+def visible(html):
+    return unescape(re.sub(r"<[^>]+>", "", html)).strip()
+
+
+def render(text):
+    html = MarkdownIt("commonmark").render(text)
+    assert not re.search(r"<(?:img|a|script|iframe)\b", html, re.I)
+    return html
+
+
+def sections(html, level):
+    for chunk in html.split(f"<{level}>")[1:]:
+        heading, body = chunk.split(f"</{level}>", 1)
+        yield visible(heading), body
+
+
+def section(html, title, level="h2"):
+    matches = [body for heading, body in sections(html, level) if title.casefold() in heading.casefold()]
+    assert len(matches) == 1, title
+    return matches[0]
+
+
+def check_field(text, label, value):
+    assert re.search(rf"^{label}\s*:?\s*{re.escape(value)}\s*$", text, re.M | re.I), (label, value)
+
+
+def check_hierarchy(html, selected, decision, pending):
+    header = visible(html.split("<h2>", 1)[0])
+    for label, count in (("Selected tasks", selected), ("Included tasks", 4), ("Included decisions", 2)):
+        assert re.search(rf"{label}:\s*{count}\b", header), header
+    headings = [h for h, _ in sections(html, "h2") if h not in ("Evidence", "Events and logs")]
+    expected = [("1", TICKET), ("1.1", PHASE), ("1.1.1", decision),
+                ("1.2", FINDING), ("1.3", "SRC-M-5"), ("1.4", pending)]
+    for heading, (number, task) in zip(headings, expected, strict=True):
+        assert heading.split()[0] == number and task in heading, heading
+
+
+def check_markdown(summary, handoff, archive, decision, pending):
+    prose, image = DESCRIPTION.splitlines()
+    for kind, text in (("handoff", handoff), ("summary", summary)):
+        html = render(text)
+        document = visible(html)
+        assert not re.search(r'[\[{]\s*["{]', document), f"Serialized JSON in {kind}"
+        assert "<h1>" in html and kind in document.splitlines()[0].lower()
+        check_hierarchy(html, 4, decision["id"], pending)
+        for task, title in ((TICKET, "Release"), (decision["id"], "Choose"), (pending, "Pending")):
+            assert any(task in h and title in h for h, _ in sections(html, "h2")), task
+        release = section(html, TICKET)
+        assert "<ul>" in release and "Verify signs" in visible(section(release, "Requirements", "h3"))
+        assert f"<p>{prose}</p>" in release and f"<pre><code>{image}" in release
+        assert document.count(prose) == 1
+        assert OUTSIDE in visible(release) and "relate" in visible(release)
+        assert "Run complete" in visible(section(html, PHASE))
+        assert PHASE in visible(section(html, FINDING))
+        answered = section(html, decision["id"])
+        options, = re.findall(r"<ol>(.*?)</ol>", section(answered, "Options (2)", "h3"), re.S)
+        first, second = [visible(item) for item in re.findall(r"<li>(.*?)</li>", options, re.S)]
+        assert first == "First" and "Second" in second and "chosen" in second.lower()
+        fields = visible(answered.split("<h3>", 1)[0])
+        check_field(fields, "Parent", PHASE)
+        for label, value in (("Resolution", "answered"), ("Historical ancestor", "no"), ("Answer", "Second"),
+                             ("Chosen option", "2"), ("Answered by", "owner"), ("Reason", "Agreed choice"),
+                             ("Created at", decision["created_at"]), ("Answered at", decision["answered_at"])):
+            check_field(fields, label, value)
+        question = visible(section(html, pending))
+        check_field(question, "Resolution", "open")
+        assert "Free response" in question and "Answer:" not in question
+        evidence = section(html, "Evidence")
+        assert "proof" in visible(evidence) and "linked" in visible(evidence)
+        if kind == "summary":
+            for absent in ("Events and logs", "Status history", "Owner note", "Review results", "Phase evidence"):
+                assert absent not in document, absent
+            continue
+        assert html.index("<h2>Evidence") < html.index("<h2>Events and logs")
+        appendix = section(html, "Events and logs")
+        assert all("_" not in heading for heading, _ in sections(appendix, "h4"))
+        events = section(appendix, TICKET, "h3")
+        transition, = [visible(body) for _, body in sections(events, "h4") if LAST in visible(body)]
+        check_field(transition, "New status", "planned")
+        check_field(transition, "Reason", "Resume")
+        assert transition.count("planned") == transition.count("Resume") == 1
+        imported = visible(section(events, "import", "h4"))
+        assert "current description" in imported.lower() and TICKET in imported
+        assert LOG in visible(events) and "reviewed-revision" in visible(events)
+        assert FIRST in visible(release) and LAST in visible(release) and "Owner note" in visible(release)
+        assert "Review results" in visible(section(html, PHASE)) and "high" in visible(section(html, FINDING))
+        with ZipFile(BytesIO(archive)) as files:
+            for path in files.namelist():
+                if path.startswith("files/"):
+                    record, = [visible(part) for _, part in sections(evidence, "h3") if path in visible(part)]
+                    assert sha256(files.read(path)).hexdigest() in record, path
 
 
 class Exports:
@@ -166,7 +262,7 @@ class Exports:
             entry("phase", "Phase", type="milestone", parent="task"),
             entry("finding", "Finding", type="defect", parent="task",
                   finding=dict(kind="defect", severity="high", affected="phase", artifact="proof-0")),
-            entry("other", "Unselected", parent="task", desc="Never include this description"),
+            entry("other", "Unselected", desc="Never include this description"),
             dict(record="budget", owner="task", initial=1, used=2, cap=3),
             dict(record="flow", owner="phase", state="paused", checkpoint="Run complete"),
             dict(record="pass", owner="phase", round=2, key="review", assignment="Review results", outcome="Agreed"),
@@ -211,7 +307,9 @@ class Exports:
     def formats(self, items, question, pending, expected):
         before = state(self.src)
         summary = self.download("summary", items).decode()
-        handoff = unpack(self.download("handoff", items), "handoff.md", expected)
+        archive = self.download("handoff", items)
+        handoff = unpack(archive, "handoff.md", expected)
+        check_markdown(summary, handoff, archive, self.api.call("task_show", self.src, task=question), pending)
         for text in (summary, handoff):
             for value in (TICKET, PHASE, FINDING, OUTSIDE, question, pending, "Verify signs", "Review checks",
                           "Engineer", "Ship release", "Full description", "Run complete", "proof", "linked"):
@@ -240,11 +338,18 @@ class Exports:
         assert any(r["record"] == "log" and r["text"] == LOG and r["author"] == OWNER for r in rows)
         target = self.restore(data, expected, "DST", len(entries))
         self.imported(target, expected)
-        for selection in ([TICKET], [PHASE]):
-            partial = records(self.download("snapshot", self.picks(*selection)))
-            assert not any(r["record"] in {"budget", "pass"} for r in partial)
-            primary = next(r for r in partial if r["record"] == "entry")
-            assert primary["id"] == selection[0] and not primary.get("parent")
+        parent, phase = self.picks(TICKET, PHASE)
+        self.refuse(self.request("summary", [parent, dict(phase, if_revision=phase["if_revision"] + 1)]), "conflict")
+        for doc in (self.download("summary", [parent]).decode(),
+                    unpack(self.download("handoff", [parent]), "handoff.md", expected)):
+            check_hierarchy(render(doc), 1, question, pending)
+            assert "Never include this description" not in doc
+        assert records(self.download("snapshot", [parent])) == rows
+        partial = records(self.download("snapshot", [phase]))
+        assert not any(r["record"] in {"budget", "pass"} for r in partial)
+        primary, nested = [r for r in partial if r["record"] == "entry"]
+        assert primary["id"] == PHASE and not primary.get("parent")
+        assert nested["id"] == question and nested["parent"] == PHASE
         assert state(self.src) == before
 
     def imported(self, project, expected):
@@ -288,23 +393,84 @@ class Exports:
         child = self.api.add_task(self.src, "Child", "", parent=root, kind="sub_task")
         tip = self.api.add_task(self.src, "Tip", "", parent=child, kind="backlog_item")
         self.change("task_archive", root, archive_disposition="cancelled")
-        for selection in ([child], [tip, root]):
+        for selection in ([child], [tip]):
             self.refuse(self.request("snapshot", self.picks(*selection)), "invalid_argument")
         archived = self.download("snapshot", self.picks(tip, child, root))
+        assert records(self.download("snapshot", self.picks(tip, root))) == records(archived)
         target = self.restore(archived, [], "ARC", 3)
         branch = self.api.call("task_list", target, view="archived")["items"]
         assert [(r["title"], r["parent"]) for r in branch] == [("Archive", None), ("Child", "ARC-T-1"), ("Tip", "ARC-S-2")]
         rejected = self.api.add_task(self.src, "Rejection", "")
-        self.api.add_task(self.src, "Ignored", "", kind="decision", parent=rejected)
+        ignored = self.api.add_task(self.src, "Ignored", "", kind="decision", parent=rejected)
         hidden = self.api.add_task(self.src, "Hidden", "", parent=rejected)
         self.change("task_update", rejected, status="closed", disposition="rejected")
+        picks = self.picks(rejected)
+        for doc in (self.download("summary", picks).decode(), unpack(self.download("handoff", picks), "handoff.md", [])):
+            question = visible(section(render(doc), ignored))
+            check_field(question, "Resolution", "open")
+            check_field(question, "Historical ancestor", "yes")
         self.refuse(self.request("snapshot", self.picks(hidden)), "invalid_argument")
-        control = self.restore(self.download("snapshot", self.picks(rejected)), [], "REJ", 2)
+        control = self.restore(self.download("snapshot", self.picks(rejected)), [], "REJ", 3)
         assert self.api.call("task_show", control, task="REJ-Q-2")["historical"]
         complete = self.api.add_task(self.src, "Completed", "")
         self.change("task_update", complete, status="closed", disposition="completed")
         self.api.add_task(self.src, "Unanswered", "", kind="decision", parent=complete)
         self.refuse(self.request("snapshot", self.picks(complete)), "invalid_argument")
+
+    def descriptions(self):
+        title = "Review `code` <script>alert(1)</script>"
+        task = self.api.add_task(self.src, title, "Original version")
+        literal = ['{"example": ["界"]}', "## Injected", "```", f"[read]({LINK})", f"<{LINK}>"]
+        for desc in ("Revised version", "", "\n".join(literal)):
+            self.change("task_update", task, desc=desc)
+        destination = self.project("TRANSFER")
+        moved = self.change("task_move", task, root=True, to_project=str(destination))["id"]
+        self.src = destination
+        picks = self.picks(moved)
+        handoff = render(unpack(self.download("handoff", picks), "handoff.md", []))
+        for html in (render(self.download("summary", picks).decode()), handoff):
+            assert any(title in h and moved in h for h, _ in sections(html, "h2"))
+            body = visible(section(html, moved))
+            for line in literal:
+                assert line in body, line
+            assert visible(html).count(literal[0]) == 1
+        events = section(handoff, "Events and logs")
+        assert "Original version" in visible(section(events, "created", "h4"))
+        revised, cleared, current = [visible(body) for h, body in sections(events, "h4") if "updated" in h.lower()]
+        assert "Revised version" in revised and "cleared" in cleared.lower()
+        assert "current description" in current.lower() and moved in current
+        assert task in visible(section(events, "move", "h4"))
+
+    def multiline(self):
+        for name, newline in (("LF", "\n"), ("CRLF", "\r\n")):
+            task = self.api.add_task(self.src, name, "")
+            self.change("task_update", task, next=newline.join(("Next first", "", "second", "")))
+            self.change("task_note", task, text=newline.join(("Note first", "", "second", "")))
+            picks = self.picks(task)
+            summary = self.download("summary", picks).decode()
+            handoff = unpack(self.download("handoff", picks), "handoff.md", [])
+            for doc, labels in ((summary, ("Next",)), (handoff, ("Next", "Note"))):
+                body = section(render(doc), task)
+                for label in labels:
+                    assert f"{label} first<br />\n<br />\nsecond" in body and "second\\" not in body, name
+
+    def flow_events(self):
+        task = self.api.add_task(self.src, "Clear flow fields", "")
+        self.change("flow_budget_adopt", task, used=0)
+        self.change("flow_start", task)
+        self.change("flow_pause", task)
+        self.change("flow_resume", task)
+        self.change("flow_pause", task, next="Next stage", checkpoint="Current stage")
+        self.change("flow_resume", task)
+        self.change("flow_pause", task, next=None, checkpoint="")
+        handoff = unpack(self.download("handoff", self.picks(task)), "handoff.md", [])
+        events = section(render(handoff), "Events and logs")
+        omitted, set_fields, cleared = [visible(body) for h, body in sections(events, "h4") if "flow paused" in h.lower()]
+        assert "Next step" not in omitted and "Checkpoint" not in omitted
+        check_field(set_fields, "Next step", "Next stage")
+        check_field(set_fields, "Checkpoint", "Current stage")
+        check_field(cleared, "Next step", "cleared")
+        check_field(cleared, "Checkpoint", "cleared")
 
     def files(self):
         self.src = self.project("FILES")
@@ -401,6 +567,9 @@ if __name__ == "__main__":
         exports.admission()
         exports.formats(*fixture)
         exports.archive()
+        exports.descriptions()
+        exports.multiline()
+        exports.flow_events()
         exports.files()
         exports.drain()
     print("Verified task downloads, evidence, extracted snapshot import and retry, refusals and shutdown.")

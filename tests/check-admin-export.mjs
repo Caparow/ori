@@ -23,10 +23,12 @@ const frame = () => evaluate("new Promise(resolve=>requestAnimationFrame(()=>req
 const project = join(directory, "beacon");
 const other = join(directory, "ori-core");
 const bytes = Buffer.alloc(256 * 1024, Buffer.from([0, 255, 13, 10, 128, 9]));
+const childBytes = Buffer.from("Evidence from the child task");
 const missingLink = "missing.bin";
 const rootTitle = "Verify v2.4 release evidence & retry timeout handling";
 const childTitle = "Connection pool leaks sockets after 502 burst";
 const secondTitle = "Telemetry pipeline cutover";
+const archivedTitle = "Legacy XML webhook adapter";
 
 async function seed(api) {
   await registerProject(api, project, "BCN");
@@ -35,13 +37,13 @@ async function seed(api) {
   const root = await add(rootTitle, { status: "in-progress" });
   const child = await add(childTitle, { parent: root, type: "defect" });
   const second = await add(secondTitle, { type: "milestone" });
-  const archived = await add("Legacy XML webhook adapter", {});
+  const archived = await add(archivedTitle, {});
   await api("task_archive", { project, task: archived, archive_disposition: "completed", author: OWNER });
   const foreign = await add("Unify Web Portal & TUI interaction model", { project: other });
   await api("artifact_add", { project, task: root, name: "report", filename: "report.bin",
     bytes_base64: bytes.toString("base64"), author: OWNER });
   const file = join(project, missingLink);
-  await writeFile(file, bytes);
+  await writeFile(file, childBytes);
   await api("artifact_link", { project, task: child, name: missingLink, location: missingLink, author: OWNER });
   await rm(file);
   await api("task_update", { project, task: root, author: OWNER, tags: ["release"] });
@@ -104,6 +106,8 @@ async function checkOpen() {
   assert.equal(await attr(trigger, "aria-haspopup"), null);
   assert.equal(await attr(panel, "role"), "region");
   assert.equal(await attr(panel, "aria-label"), "Export selected tasks");
+  assert.equal(await text(".bulk-export-summary"), "Export 2 selected · " + await text(".bulk-project"));
+  assert.equal(await text(".bulk-export-scope"), "Includes full subtrees and decisions, even if collapsed, filtered, or unloaded.");
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-export-format]')].map(e=>e.dataset.exportFormat)"), formats);
   assert.match(await text(option("snapshot")), /unzip.*ori project import/i);
   await focused(option("summary"));
@@ -126,8 +130,7 @@ async function keyboard() {
   await checkClosed();
   await press("ArrowDown");
   await checkOpen();
-  await contains(".bulk-export-summary", "2 tasks");
-  await contains(".bulk-export-summary", "beacon");
+  assert.equal(await text(".bulk-export-summary"), "Export 2 selected · beacon");
   for (const [key, format] of [["ArrowUp", "snapshot"], ["ArrowDown", "summary"], ["ArrowDown", "handoff"],
     ["End", "snapshot"], ["Home", "summary"]]) {
     await press(key);
@@ -212,6 +215,8 @@ async function layouts(mock, all) {
       await checkOpen();
       assert.deepEqual(await offsets(), before);
       if (mode === "swimlanes") {
+        await checkPanelContents(".bulk-export-head", ".bulk-export-scope");
+        await checkPanelContents(".bulk-export-scope", option("summary"));
         await capture((all ? "all-" : "project-") + width + (mock ? "-mock" : "-portal"));
         await geometry(width, mock);
       }
@@ -279,21 +284,39 @@ async function destination(name) {
 function checkArchive(file, format) {
   const manifest = format === "handoff" ? "handoff.md" : "snapshot.jsonl";
   const report = "files/000001/data.bin";
+  const linked = "files/000002/data.bin";
   const result = execFileSync("python3", ["-c", `
 from hashlib import sha256
 import json, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
-    print(json.dumps([archive.namelist(), archive.read(sys.argv[2]).decode(), sha256(archive.read(sys.argv[3])).hexdigest()]))
-`, file, manifest, report], { encoding: "utf8" });
-  const [names, content, hash] = JSON.parse(result);
-  assert.deepEqual(names.sort(), [manifest, report].sort());
-  assert.equal(hash, sha256(bytes));
+    print(json.dumps([archive.namelist(), archive.read(sys.argv[2]).decode(),
+                      [sha256(archive.read(path)).hexdigest() for path in sys.argv[3:]]]))
+`, file, manifest, report, linked], { encoding: "utf8" });
+  const [names, content, hashes] = JSON.parse(result);
+  assert.deepEqual(names.sort(), [manifest, report, linked].sort());
+  assert.deepEqual(hashes, [sha256(bytes), sha256(childBytes)]);
   if (format === "snapshot") {
     const [header, ...rows] = content.trimEnd().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(header, { version: 1 });
-    assert.deepEqual(rows.filter(row => row.record === "entry").map(row => row.title).sort(), [rootTitle, secondTitle].sort());
+    const entries = rows.filter(row => row.record === "entry");
+    assert.deepEqual(entries.map(row => row.title).sort(), [rootTitle, childTitle, secondTitle].sort());
+    assert.equal(entries.find(row => row.title === childTitle).parent, entries.find(row => row.title === rootTitle).id);
   }
   return content;
+}
+
+async function snapshotToast(count, name) {
+  const toast = "#toasts .toast:last-child";
+  const message = "Exported Snapshot for " + count + " selected (full subtrees included). Unzip before running ori project import.";
+  await contains(toast, message);
+  assert.equal(await node(toast, "firstChild.textContent"), message);
+  assert(await evaluate(`(()=>{
+    const el=document.querySelector(${js(toast)}), box=el.getBoundingClientRect();
+    return innerWidth===320 && box.left>=0 && box.right<=innerWidth && box.top>=0 && box.bottom<=innerHeight &&
+      el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight;
+  })()`));
+  await capture(name + "-snapshot-320");
+  await session.viewport(1280, 900);
 }
 
 async function downloads(fixture, all) {
@@ -302,12 +325,13 @@ async function downloads(fixture, all) {
     const filename = "ori-" + format + (format === "summary" ? ".md" : ".zip");
     const file = join(path, filename);
     const label = format[0].toUpperCase() + format.slice(1);
+    if (format === "snapshot") await session.viewport(320, 900);
     const requests = await session.captureRequests(async () => {
       await click(trigger);
       await checkOpen();
       await click(option(format));
-      await contains("#toasts", "Exported " + label + " for 2 tasks.");
-      if (format === "snapshot") await contains("#toasts", "Unzip before running ori project import.");
+      await contains("#toasts", "Exported " + label + " for 2 selected (full subtrees included).");
+      if (format === "snapshot") await snapshotToast(2, all ? "all-portal" : "project-portal");
       await checkClosed();
       await focused(trigger);
     });
@@ -319,7 +343,8 @@ async function downloads(fixture, all) {
     const data = await readFile(file);
     assert.equal(sha256(data), await evaluate("probe.digest"));
     const content = format === "summary" ? data.toString() : checkArchive(file, format);
-    assert(content.includes(secondTitle) && !content.includes(childTitle) && content.includes(sha256(bytes)));
+    assert(content.includes(secondTitle) && content.includes(childTitle) && content.includes(sha256(bytes)));
+    assert(!content.includes(archivedTitle) && content.includes(missingLink));
     console.log(all ? "All tasks" : "Project Tasks", filename, data.length, sha256(data));
   }
   assert.deepEqual(await evaluate("probe.clicks"), ["ori-summary.md", "ori-handoff.zip", "ori-snapshot.zip"]);
@@ -408,7 +433,7 @@ async function archiveAndFiles(base, fixture) {
   assert(await node("[data-bulk=edit]", "disabled"));
   assert(!await node("[data-bulk=delete]", "disabled"));
   await click(trigger + ":enabled");
-  await contains(".bulk-export-summary", "1 archived");
+  assert.equal(await text(".bulk-export-summary"), "Export 1 selected (1 archived) · beacon");
   await press("Escape");
   for (const drawer of [false, true]) {
     const params = drawer ? { project, tproject: project, task: fixture.root, dtab: "files" } : { project, tab: "files" };
@@ -820,7 +845,7 @@ async function longRefusal(base, fixture, all, mock) {
       await press("Tab");
       await focused(option("summary"));
       await press("Enter");
-      await contains("#toasts", "Exported Summary for 3 tasks.");
+      await contains("#toasts", "Exported Summary for 3 selected (full subtrees included).");
       await focused(trigger);
     } else {
       await press("Escape");
@@ -836,13 +861,29 @@ async function interaction(base, fixture, all, mock) {
   await keyboard();
   await layouts(mock, all);
   if (mock) {
+    await click(pick(fixture.root));
+    await session.viewport(320, 900);
     await click(trigger);
     await click(option("snapshot"));
-    await contains("#toasts", "Exported Snapshot for 2 tasks. Unzip before running ori project import.");
-    await checkClosed();
+    await snapshotToast(1, all ? "all-mock" : "project-mock");
     await focused(trigger);
+    await contains(".bulk-count", "1 selected");
+    await click(pick(fixture.root));
+    await checkClosed();
   } else {
-    await downloads(fixture, all);
+    const path = join(project, missingLink);
+    const fold = "[data-task-id=" + fixture.root + "] .disc";
+    if (!all) {
+      await click(fold);
+      assert(!await visible(pick(fixture.child)));
+    }
+    await writeFile(path, childBytes);
+    try {
+      await downloads(fixture, all);
+    } finally {
+      await rm(path);
+    }
+    if (!all) await click(fold);
     for (const action of ["edit", "delete"]) {
       await click("[data-bulk=" + action + "]");
       await shown(".bulk-dialog");
@@ -852,6 +893,10 @@ async function interaction(base, fixture, all, mock) {
     }
   }
   await click(trigger);
+  await click(option(mock ? "snapshot" : "handoff"));
+  await contains(alert, mock ? "BCN-D-3" : fixture.child);
+  await contains(alert, mock ? "envoy-502-trace (r1)" : missingLink);
+  await checkRefusal();
   await press("Escape");
   await checkClosed();
   await press("Escape");
