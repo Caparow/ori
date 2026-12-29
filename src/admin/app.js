@@ -716,7 +716,7 @@ export function boot(window) {
     }
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && document.querySelector(".flow-hint:popover-open, .tag-popover:popover-open")) return;
+    if (event.key === "Escape" && document.querySelector(".flow-hint:popover-open, .tag-popover:popover-open, .swim-tip:popover-open")) return;
     if (state.sheet && event.key === "Tab") {
       const controls = focusableControls(sidebar);
       const last = controls.at(-1);

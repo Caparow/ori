@@ -6,10 +6,19 @@ const TITLE = ".swim-card-open";
 const STATUS = ".swim-narrow-btn";
 const FOCUS = "swim:";
 const GAP = 8;
-const MARKER_PITCH = 14;
-const DRAG_THRESHOLD = 5;
+const MARKER_PITCH = 16;
+const DRAG_THRESHOLD = 4;
 const WHEEL_STEP = 1.25;
 const KEY_STEP = 1.5;
+const PLOT = ".swim-axis-plot,.swim-plot";
+const MARK = ".swim-marker,.swim-segment";
+const ANNOUNCE_DELAY = 250;
+const SCROLL_DELAY = 350;
+const TIP_MIN_SPACE = 64;
+const READOUT_GAP = 6;
+const ENDPOINT_GAP = 64;
+const NOW_GAP = 48;
+const MIN_THUMB = 12;
 
 /** Parents precede children. Recomputing families promotes a root when a later page brings its first match. */
 export function projectLanes(rows) {
@@ -50,69 +59,119 @@ function clamp(value, low, high) {
   return value < low ? low : value > high ? high : value;
 }
 
-function bindRuler(board, ticks, view, redraw) {
+function portion(duration, fraction) {
+  return fraction === 1 ? duration : BigInt(Math.round(Number(duration) * fraction));
+}
+
+function fractionAt(rect, x) {
+  return clamp((x - rect.left) / rect.width, 0, 1);
+}
+
+function bindPlot(board, ticks, view, redraw, inspect, signal) {
   const win = board.ownerDocument.defaultView;
   const { start, end, minimum } = view;
   const full = end - start;
-  const lifetime = new win.AbortController();
-  const { signal } = lifetime;
-  const modified = event => event.ctrlKey || event.altKey || event.metaKey;
-  const portion = (duration, fraction) => fraction === 1 ? duration : BigInt(Math.round(Number(duration) * fraction));
-  function show(left, span) {
+  const zoomable = full > minimum;
+  const modified = event => event.altKey || event.metaKey;
+  const options = { capture: true, passive: false, signal };
+  let hitFullAt = -Infinity;
+  let pinch = null;
+  let finish = null;
+  let dragged = null;
+  function show(left, span, immediate) {
     const from = clamp(left, start, end - span);
-    if (view.from === from && view.span === span) return;
+    inspect.dismiss();
+    if (view.span < full && span === full) hitFullAt = win.performance.now();
+    if (view.from === from && view.span === span && !immediate) return;
     view.from = from;
     view.span = span;
-    redraw();
+    redraw(immediate);
   }
-  function zoom(factor, anchor) {
-    const span = clamp(portion(view.span, factor), minimum, full);
-    if (factor > 1 && span * 1000n >= full * 995n) show(start, full);
-    else show(view.from + portion(view.span - span, anchor), span);
+  function zoom(range, factor, anchor, immediate) {
+    const span = clamp(portion(range.span, factor), minimum, full);
+    if (factor > 1 && span * 1000n >= full * 995n) show(start, full, immediate);
+    else show(range.from + portion(range.span - span, anchor), span, immediate);
   }
-  ticks.tabIndex = 0;
-  ticks.role = "group";
-  ticks.dataset.focus = FOCUS + "axis";
-  ticks.title = "Scroll to zoom, drag to pan, double-click to reset";
-  ticks.ariaLabel = "Time axis. Scroll or use + and − to zoom. Drag or use Left and Right to pan. Double-click or press 0 to reset.";
-  ticks.addEventListener("wheel", event => {
-    const { deltaMode, deltaX, deltaY } = event;
-    if (modified(event) || event.shiftKey || Math.abs(deltaY) <= Math.abs(deltaX)) return;
-    event.preventDefault();
+  if (zoomable) {
+    ticks.tabIndex = 0;
+    ticks.role = "group";
+    ticks.dataset.focus = FOCUS + "axis";
+    ticks.title = "Scroll or pinch to zoom, drag to pan, double-click to fit";
+    ticks.ariaLabel = "Time axis. Scroll or use + and − to zoom. Drag or use Left and Right to pan. Double-click or press 0 to reset.";
+  }
+  board.addEventListener("wheel", event => {
+    const plot = event.target.closest(PLOT);
+    if (!plot || !zoomable || modified(event)) return;
+    if (finish || pinch) return event.preventDefault();
+    const { deltaMode, deltaX, deltaY, ctrlKey, shiftKey } = event;
     const rect = ticks.getBoundingClientRect();
+    if (!ctrlKey) {
+      if (shiftKey || Math.abs(deltaX) > Math.abs(deltaY)) {
+        const distance = shiftKey && deltaY ? deltaY : deltaX;
+        if (!distance || view.span === full) return;
+        event.preventDefault();
+        show(view.from + portion(view.span, distance / rect.width), view.span, false);
+        return;
+      }
+      if (Math.abs(deltaX) === Math.abs(deltaY)) return;
+      if (plot.matches(".swim-plot") && deltaY > 0 && view.span === full && win.performance.now() - hitFullAt > SCROLL_DELAY) return;
+    }
+    event.preventDefault();
     const factor = deltaMode === 1 || Math.abs(deltaY) >= 50 ? WHEEL_STEP ** Math.sign(deltaY) :
-      Math.exp(clamp(deltaY, -120, 120) * 0.004);
-    zoom(factor, clamp((event.clientX - rect.left) / rect.width, 0, 1));
-  }, { passive: false, signal });
-  ticks.addEventListener("dblclick", event => {
-    if (!modified(event) && !event.shiftKey) show(start, full);
+      Math.exp(clamp(deltaY, -120, 120) * (ctrlKey ? 0.01 : 0.0055));
+    zoom(view, factor, fractionAt(rect, event.clientX), false);
+  }, options);
+  board.addEventListener("gesturestart", event => {
+    if (!zoomable || modified(event) || !event.target.closest(PLOT) || win.matchMedia("(pointer: coarse)").matches) return;
+    event.preventDefault();
+    if (finish || pinch) return;
+    inspect.dismiss();
+    pinch = { from: view.from, span: view.span, anchor: fractionAt(ticks.getBoundingClientRect(), event.clientX) };
+  }, options);
+  board.addEventListener("gesturechange", event => {
+    if (!pinch) return;
+    event.preventDefault();
+    if (event.scale > 0) zoom(pinch, 1 / event.scale, pinch.anchor, false);
+  }, options);
+  board.addEventListener("gestureend", event => {
+    if (pinch) event.preventDefault();
+    pinch = null;
+  }, options);
+  board.addEventListener("dblclick", event => {
+    if (finish || pinch || !zoomable || modified(event) || event.ctrlKey || event.shiftKey || event.button || !event.target.closest(PLOT)) return;
+    if (!inspect.markAt(event)) show(start, full, true);
   }, { signal });
+  ticks.addEventListener("blur", () => { delete ticks.dataset.pointerFocus; }, { signal });
   ticks.addEventListener("keydown", event => {
-    if (modified(event) || event.isComposing) return;
+    delete ticks.dataset.pointerFocus;
+    if (!zoomable || modified(event) || event.ctrlKey || event.isComposing) return;
     const { key, shiftKey } = event;
+    if (finish || pinch) {
+      if (["+", "=", "-", "_", "0", "Home", "End", "ArrowLeft", "ArrowRight"].includes(key)) event.preventDefault();
+      return;
+    }
     const { from, span } = view;
-    if (key === "+" || key === "=") zoom(1 / KEY_STEP, 0.5);
-    else if (key === "-" || key === "_") zoom(KEY_STEP, 0.5);
-    else if (key === "0") show(start, full);
-    else if (key === "Home") show(start, span);
-    else if (key === "End") show(end - span, span);
+    if (key === "+" || key === "=") zoom(view, 1 / KEY_STEP, 0.5, true);
+    else if (key === "-" || key === "_") zoom(view, KEY_STEP, 0.5, true);
+    else if (key === "0") show(start, full, true);
+    else if (key === "Home") show(start, span, true);
+    else if (key === "End") show(end - span, span, true);
     else if (key === "ArrowLeft" || key === "ArrowRight") {
       const distance = span / (shiftKey ? 2n : 5n);
-      show(from + (key === "ArrowRight" ? distance : -distance), span);
+      show(from + (key === "ArrowRight" ? distance : -distance), span, true);
     } else return;
     event.preventDefault();
   }, { signal });
 
-  let finish = null;
-  let dragged = null;
   board.addEventListener("pointerdown", event => {
     dragged = null;
-    if (view.span === full || event.pointerType !== "mouse" || event.button || modified(event) || event.shiftKey) return;
-    const target = event.target.closest(".swim-ticks,.swim-track:not(.swim-undated)");
+    if (pinch || event.pointerType !== "mouse" || event.button || modified(event) || event.ctrlKey || event.shiftKey) return;
+    const target = event.target.closest(PLOT);
     if (!target) return;
+    if (finish) finish();
     const { pointerId, clientX, clientY } = event;
     const { from, span } = view;
-    const width = target.getBoundingClientRect().width;
+    const width = ticks.getBoundingClientRect().width;
     const gesture = new win.AbortController();
     const options = { signal: gesture.signal };
     finish = () => {
@@ -128,17 +187,16 @@ function bindRuler(board, ticks, view, redraw) {
       if (dragged === null) {
         if (Math.abs(dx) < DRAG_THRESHOLD || Math.abs(dx) < Math.abs(move.clientY - clientY)) return;
         target.setPointerCapture(pointerId);
-        board.dataset.panning = "true";
+        if (span < full) board.dataset.panning = "true";
         dragged = pointerId;
       }
-      show(from - portion(span, dx / width), span);
+      show(from - portion(span, dx / width), span, false);
     }, options);
     for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
       win.addEventListener(name, end => {
         if (end.pointerId === pointerId) finish();
       }, options);
     }
-    win.addEventListener("blur", finish, options);
   }, { signal });
   // Keep the current focus until a click, including while dragging across other cards.
   board.addEventListener("mousedown", event => {
@@ -149,12 +207,213 @@ function bindRuler(board, ticks, view, redraw) {
       dragged = null;
       event.stopPropagation();
       event.preventDefault();
-    } else if (ticks.contains(event.target)) ticks.focus({ preventScroll: true });
+      return;
+    }
+    const plot = event.target.closest(PLOT);
+    if (!plot || pinch) return;
+    if (plot.matches(".swim-axis-plot") && zoomable) {
+      if (event.pointerType === "mouse") ticks.dataset.pointerFocus = "true";
+      ticks.focus({ preventScroll: true });
+    }
+    inspect.pin(event);
   }, { capture: true, signal });
-  return () => {
+  function cancel() {
     if (finish) finish();
-    lifetime.abort();
-  };
+    pinch = null;
+    inspect.dismiss();
+  }
+  win.addEventListener("blur", cancel, { signal });
+  signal.addEventListener("abort", cancel);
+}
+
+function durationLabel(ns) {
+  if (ns < 1000n) return { text: ns + " ns", rounded: false };
+  if (ns < 60000000000n) {
+    const [scale, unit] = ns < 1000000n ? [1000n, "µs"] : ns < 1000000000n ? [1000000n, "ms"] : [1000000000n, "s"];
+    const step = scale / 100n;
+    return { text: Number((ns + step / 2n) / step) / 100 + " " + unit, rounded: ns % step !== 0n };
+  }
+  const seconds = Number(ns / 1000000000n);
+  const [unit, word, subunit, suffix] = seconds >= 86400 ? [86400, "d", 3600, "h"] :
+    seconds >= 3600 ? [3600, "h", 60, "m"] : [60, "m", 1, "s"];
+  const rest = Math.floor(seconds % unit / subunit);
+  return { text: Math.floor(seconds / unit) + " " + word + (rest ? " " + rest + " " + suffix : ""), rounded: false };
+}
+
+function returnToTitle(mark) {
+  const card = mark.closest(".swim-card");
+  card.querySelector(TITLE).focus({ preventScroll: true });
+  card.querySelector(".flow-hint:popover-open")?.hidePopover();
+}
+
+function bindInspection(board, axis, content, pointer, signal) {
+  const doc = board.ownerDocument;
+  const win = doc.defaultView;
+  const tip = el("div", { class: "swim-tip", role: "tooltip", popover: "manual" });
+  axis.append(tip);
+  let active = null;
+  let keyboard = false;
+  let anchor = null;
+  const touch = win.matchMedia("(pointer: coarse), (max-width: 520px)");
+  const hover = win.matchMedia("(hover: hover)");
+
+  // A visible bar takes priority over a neighboring diamond's invisible apron.
+  function markAt(event) {
+    const target = event.target;
+    if (!target.matches(".swim-marker")) return target.closest(".swim-segment");
+    const radius = touch.matches ? 18.5 : 11.5;
+    let nearest = null;
+    let body = null;
+    let bar = null;
+    let distance = Infinity;
+    for (const mark of target.parentElement.querySelectorAll("[role=img]:not([hidden])")) {
+      const rect = mark.getBoundingClientRect();
+      const dy = Math.abs(event.clientY - rect.top - rect.height / 2);
+      if (mark.matches(".swim-segment")) {
+        if (event.clientX >= rect.left && event.clientX <= rect.right && dy <= 12) {
+          if (dy <= 7) body = mark;
+          bar = mark;
+        }
+        continue;
+      }
+      const dx = Math.abs(event.clientX - rect.left - rect.width / 2);
+      if (dx > radius || dy > radius) continue;
+      if (dx + dy <= 8) return mark;
+      const d = dx * dx + dy * dy;
+      if (d < distance) {
+        nearest = mark;
+        distance = d;
+      }
+    }
+    return body ?? nearest ?? bar ?? target;
+  }
+  function hide() {
+    if (!active) return;
+    delete active.dataset.active;
+    active = null;
+    keyboard = false;
+    delete tip.dataset.pinned;
+    tip.hidePopover();
+    tip.replaceChildren();
+  }
+  function dismiss() {
+    hide();
+    pointer(null);
+  }
+  function place(x) {
+    const mark = active;
+    const box = mark.getBoundingClientRect();
+    const viewport = doc.documentElement;
+    const heading = mark.closest(".swim-lane").querySelector(".swim-lane-head");
+    const upper = Math.max(0, axis.getBoundingClientRect().bottom, heading.getBoundingClientRect().bottom) + GAP;
+    const above = box.top - GAP - upper;
+    const below = viewport.clientHeight - GAP - box.bottom - GAP;
+    if (!mark.checkVisibility() || box.top < upper - GAP || box.bottom > viewport.clientHeight ||
+        Math.max(above, below) < TIP_MIN_SPACE) {
+      hide();
+      if (doc.activeElement === mark) returnToTitle(mark);
+      return;
+    }
+    anchor = box;
+    tip.style.left = "";
+    tip.style.top = "";
+    tip.style.maxHeight = "";
+    tip.replaceChildren(...content(mark));
+    if (!tip.matches(":popover-open")) tip.showPopover();
+    const height = tip.getBoundingClientRect().height;
+    const up = height <= above || height > below && above >= below;
+    const room = up ? above : below;
+    if (height > room) tip.style.maxHeight = room + "px";
+    const center = x !== null && mark.matches(".swim-segment") ? clamp(x, box.left, box.right) : box.left + box.width / 2;
+    tip.style.left = clamp(center - tip.offsetWidth / 2, GAP, viewport.clientWidth - tip.offsetWidth - GAP) + "px";
+    tip.style.top = (up ? box.top - GAP - Math.min(height, room) : box.bottom + GAP) + "px";
+  }
+  function show(mark, x, pinned) {
+    if (active === mark && !pinned) return;
+    hide();
+    if (!mark || doc.querySelector(".tag-popover:popover-open")) return;
+    board.querySelector(".flow-hint:popover-open")?.hidePopover();
+    active = mark;
+    keyboard = x === null;
+    mark.dataset.active = "true";
+    if (pinned) tip.dataset.pinned = "true";
+    place(x);
+  }
+  function pin(event) {
+    const mark = markAt(event);
+    if (tip.dataset.pinned && active === mark) hide();
+    else show(mark, event.clientX, true);
+  }
+  function move(event) {
+    if (event.pointerType !== "mouse" || !hover.matches || board.hasAttribute("data-panning") || event.buttons) return;
+    if (keyboard && event.type === "pointerover") return;
+    keyboard = false;
+    if (!event.target.closest(PLOT)) {
+      pointer(null);
+      if (!tip.dataset.pinned) hide();
+      return;
+    }
+    const mark = markAt(event);
+    pointer(event, mark);
+    if (!tip.dataset.pinned) show(mark, event.clientX, false);
+  }
+  board.addEventListener("pointerover", move, { signal });
+  board.addEventListener("pointermove", move, { signal });
+  board.addEventListener("pointerleave", () => {
+    pointer(null);
+    if (!tip.dataset.pinned && !keyboard) hide();
+  }, { signal });
+  doc.addEventListener("pointerdown", event => {
+    if (!tip.contains(event.target) && !event.target.closest(PLOT)) dismiss();
+  }, { capture: true, signal });
+  doc.addEventListener("beforetoggle", event => {
+    if (event.newState === "open" && event.target.matches(".tag-popover,.flow-hint")) dismiss();
+  }, { capture: true, signal });
+  // Revealing a keyboard target can queue scroll and layout events before placement.
+  function unchanged() {
+    const box = active.getBoundingClientRect();
+    return box.x === anchor.x && box.y === anchor.y && box.width === anchor.width && box.height === anchor.height;
+  }
+  win.addEventListener("scroll", event => {
+    if (event.target === tip || active && unchanged()) return;
+    dismiss();
+  }, { capture: true, passive: true, signal });
+  function resize() {
+    pointer(null);
+    if (tip.dataset.pinned) place(null);
+    else if (active && (!keyboard || !unchanged())) hide();
+  }
+  win.addEventListener("resize", resize, { signal });
+  function focus(mark) {
+    pointer(null);
+    mark.focus({ preventScroll: true });
+    if (active === mark) hide();
+    show(mark, null, false);
+  }
+  board.addEventListener("focusout", event => {
+    if (event.target.matches(MARK) && !tip.dataset.pinned) hide();
+  }, { signal });
+  doc.addEventListener("keydown", event => {
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    const { key, target } = event;
+    const inspecting = board.contains(target) && target.matches(MARK);
+    if (key === "Escape" && (active || inspecting) || inspecting && (key === "ArrowUp" || key === "ArrowDown")) {
+      event.preventDefault();
+      dismiss();
+      if (inspecting) returnToTitle(target);
+    } else if (inspecting && (key === "ArrowLeft" || key === "ArrowRight")) {
+      event.preventDefault();
+      const marks = [...target.parentElement.querySelectorAll("[role=img]:not([hidden])")];
+      focus(marks[marks.indexOf(target) + (key === "ArrowRight" ? 1 : -1)] ?? target);
+    }
+  }, { capture: true, signal });
+  function enter(item) {
+    const first = item.article.querySelector(".swim-track [role=img]:not([hidden])");
+    if (!first) return false;
+    focus(first);
+    return true;
+  }
+  return { markAt, pin, dismiss, enter, resize };
 }
 
 function createTimeline({ clock, vocabulary }, groups, board, axis, query, previous) {
@@ -207,12 +466,18 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
     view.from = previous.pinned && end === now ? latest : clamp(previous.from, start.at, latest);
   }
   function position(at) {
-    return view.span ? 100 * Number(at - view.from) / Number(view.span) : 0;
+    return view.span ? 100 * Number(at - view.from) / Number(view.span) : 50;
   }
+  const win = board.ownerDocument.defaultView;
+  const lifetime = new win.AbortController();
+  const readout = el("span", { class: "swim-readout", "aria-hidden": "true", hidden: true });
   const ticks = el("div", { class: "swim-ticks" });
+  const thumb = el("span");
+  const viewport = el("div", { class: "swim-viewport", "aria-hidden": "true", hidden: true }, thumb);
+  const axisPlot = el("div", { class: "swim-axis-plot" }, ticks, viewport);
   const announcement = el("span", { class: "sr", "aria-live": "polite", "aria-atomic": "true" });
   if (!start) ticks.textContent = "Status history";
-  axis.replaceChildren(el("span", { class: "swim-axis-title" }, "Task"), ticks, announcement);
+  axis.replaceChildren(el("span", { class: "swim-axis-title" }, "Task"), axisPlot, announcement);
   function pointAt(at) {
     if (at === end.at) return end;
     if (at === start.at) return start;
@@ -220,38 +485,113 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
     const iso = clock.date(Number((at - nanos) / MILLISECOND)).toISOString();
     return instant(iso.replace("Z", String(nanos).padStart(6, "0") + "Z"));
   }
-  const localYear = point => clock.date(point.iso).toLocaleDateString(clock.locale, { year: "numeric", timeZone: clock.zone });
+  const localYear = point => clock.date(point.iso).getFullYear();
   const localDay = point => dayKey(clock.date(point.iso), clock.zone);
-  function drawTicks(width) {
+  const offset = point => -clock.date(point.iso).getTimezoneOffset();
+  function zone(point) {
+    const minutes = offset(point);
+    const rest = Math.abs(minutes) % 60;
+    return "UTC" + (minutes < 0 ? "-" : "+") + Math.floor(Math.abs(minutes) / 60) +
+      (rest ? ":" + String(rest).padStart(2, "0") : "");
+  }
+  // A repeated wall time also exists under the offset on the other side of the change.
+  function repeated(point) {
+    const at = clock.date(point.iso).getTime();
+    const current = offset(point);
+    return [-86400000, 86400000].some(delta => {
+      const other = -clock.date(at + delta).getTimezoneOffset();
+      return current !== other && -clock.date(at + (current - other) * 60000).getTimezoneOffset() === other;
+    });
+  }
+  const ambiguous = (first, last) => offset(first) !== offset(last) || repeated(first) || repeated(last);
+  let clockOffsets = false;
+
+  // Advance calendar ticks in local time, including across short and long DST days.
+  function tickTimes(width) {
     const { from, span } = view;
-    const first = pointAt(from);
-    const last = pointAt(from + span);
-    const currentYear = localYear(now);
-    const year = localYear(first) !== currentYear || localYear(last) !== currentYear ? "numeric" : undefined;
-    const seconds = span < 4n * MINUTE;
-    const digits = span < MILLISECOND ? 9 : span < SECOND ? 3 : span < 10n * SECOND ? 1 : 0;
-    const intervals = width < 380 || span < 4n * MILLISECOND ? 1n : width < 640 || year || seconds ? 2n : 4n;
-    let previousDay = null;
-    ticks.replaceChildren();
-    for (let index = span ? 0n : intervals; index <= intervals; index++) {
-      const point = pointAt(from + span * index / intervals);
-      const day = localDay(point);
-      const format = span >= 4n * DAY ? "date" : day === previousDay ? "clock" : "datetime";
-      const label = time(point.iso, clock, { format, year });
-      previousDay = day;
-      label.className = "swim-tick";
-      label.style.left = position(point.at) + "%";
-      label.title = stamp(point);
-      if (point === now) {
-        label.classList.add("swim-now");
-        label.textContent = "Now";
-      } else if (seconds) {
-        const second = local.formatToParts(clock.date(point.iso)).find(part => part.type === "second");
-        label.append(":" + second.value);
-        if (digits) label.append("." + point.fraction.slice(1).padEnd(digits, "0").slice(0, digits));
-      }
-      ticks.append(label);
+    if (!span) return [from];
+    const to = from + span;
+    const values = [from];
+    const spacing = width < 380 ? 84 : 104;
+    const desired = Number(span) * spacing / width / Number(MILLISECOND);
+    function add(at) {
+      const distance = delta => Number(delta) / Number(span) * width;
+      const left = values.length === 1 ? ENDPOINT_GAP : spacing;
+      const right = end === now && to === now.at ? NOW_GAP : ENDPOINT_GAP;
+      if (distance(at - values.at(-1)) >= left && distance(to - at) >= right) values.push(at);
     }
+    const step = [1, 5, 10, 50, 100, 250, 500, 1000, 5000, 10000, 15000, 30000, 60000, 300000, 900000, 1800000]
+      .find(ms => ms >= desired);
+    if (step) {
+      const delta = BigInt(step) * MILLISECOND;
+      for (let at = from - from % delta; at < to; at += delta) add(at);
+    } else {
+      const hours = [1, 3, 6, 12].find(size => size * 3600000 >= desired);
+      const days = [1, 2, 3, 5, 7, 14].find(size => size * 86400000 >= desired);
+      const months = [1, 3, 12].find(size => size * 30.4375 * 86400000 >= desired);
+      if (months) {
+        const date = clock.date(pointAt(from).iso);
+        date.setHours(hours ? Math.floor(date.getHours() / hours) * hours : 0, 0, 0, 0);
+        if (!hours && !days) date.setMonth(Math.floor(date.getMonth() / months) * months, 1);
+        if (!hours && days >= 7) date.setDate(date.getDate() - (date.getDay() + 6) % 7);
+        while (BigInt(date.getTime()) * MILLISECOND < to) {
+          add(BigInt(date.getTime()) * MILLISECOND);
+          if (hours) date.setHours((Math.floor(date.getHours() / hours) + 1) * hours);
+          else {
+            if (days) date.setDate(date.getDate() + days);
+            else date.setMonth(date.getMonth() + months);
+            date.setHours(0, 0, 0, 0);
+          }
+        }
+      }
+    }
+    values.push(to);
+    return values;
+  }
+
+  function tickLabel(point, prior, cursor) {
+    const { span, from } = view;
+    const currentYear = localYear(now);
+    const year = localYear(pointAt(from)) !== currentYear || localYear(pointAt(from + span)) !== currentYear ? "numeric" : undefined;
+    const format = span >= (cursor ? 60n : 4n) * DAY ? "date" :
+      prior && localDay(point) === localDay(prior) ? "clock" : "datetime";
+    const label = time(point.iso, clock, { format, year });
+    if (point === now && span && !cursor) {
+      label.textContent = "Now";
+      return label;
+    } else if (span < 4n * MINUTE) {
+      const second = local.formatToParts(clock.date(point.iso)).find(part => part.type === "second");
+      label.append(":" + second.value);
+      const digits = span < MILLISECOND ? 9 : span < SECOND ? 3 : span < 10n * SECOND ? 1 : 0;
+      if (digits) label.append("." + point.fraction.slice(1).padEnd(digits, "0").slice(0, digits));
+    }
+    if (clockOffsets && (!prior || offset(point) !== offset(prior))) label.append(" " + zone(point));
+    return label;
+  }
+
+  function drawTicks(width) {
+    const points = tickTimes(width).map(pointAt);
+    clockOffsets = view.span < 4n * DAY && ambiguous(points[0], points.at(-1));
+    let labels;
+    // Thinning a tick can move the day or offset change to the next retained label.
+    for (;;) {
+      labels = points.map((point, index) => {
+        const label = tickLabel(point, points[index - 1], false);
+        label.className = point === now ? "swim-tick swim-now" : "swim-tick";
+        label.style.left = position(point.at) + "%";
+        label.title = stamp(point);
+        return label;
+      });
+      ticks.replaceChildren(readout, ...labels);
+      if (points.length <= 2) break;
+      const boxes = labels.map(label => label.getBoundingClientRect());
+      const collision = boxes.findIndex((box, i) => i && box.left < boxes[i - 1].right + GAP);
+      if (collision < 0) break;
+      points.splice(Math.min(collision, points.length - 2), 1);
+    }
+    const rules = labels.map(label =>
+      el("i", { class: label.matches(".swim-now") ? "swim-now" : null, style: { left: label.style.left } }));
+    for (const { grid, hair } of overlays) grid.replaceChildren(...rules.map(line => line.cloneNode()), hair);
   }
 
   const local = new axis.ownerDocument.defaultView.Intl.DateTimeFormat(clock.locale, {
@@ -263,10 +603,70 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
     return point === now ? "Now (" + point.label + ")" : point.label;
   }
   const tracks = new Map();
+  const overlays = [];
+  const details = new WeakMap();
+  function tipContent(mark) {
+    const { point, next, duration, terminal, word, glyph } = details.get(mark);
+    const { status, rejected } = mark.dataset;
+    const tiny = mark.matches(".swim-subpixel");
+    const length = duration ? durationLabel(duration) : { text: terminal ? "Ended" : "Instant", rounded: false };
+    const last = duration && next !== now ? next : point;
+    const showZone = clockOffsets || ambiguous(point, duration ? next : point);
+    const suffix = value => showZone ? el("span", { class: "swim-offset" }, "\u00a0" + zone(value)) : null;
+    const precision = value => value.fraction.slice(1).replace(/0+$/, "").length;
+    const digits = Math.max(precision(point), precision(last), duration && duration < SECOND ? 3 : 0);
+    const year = localYear(point) !== localYear(now) || localYear(last) !== localYear(now) ? "numeric" : undefined;
+    function display(value, format) {
+      const base = time(value.iso, clock, { format, year }).textContent;
+      const second = local.formatToParts(clock.date(value.iso)).find(part => part.type === "second");
+      const fraction = digits ? "." + value.fraction.slice(1).padEnd(9, "0").slice(0, Math.ceil(digits / 3) * 3) : "";
+      return el("span", {}, base + ":" + second.value + fraction, suffix(value));
+    }
+    const times = el("div", { class: "swim-tip-time" }, display(point, "datetime"));
+    if (duration) times.append(" → ", next === now ? el("span", { class: "swim-now" }, "Now (live)", suffix(now)) :
+      display(next, localDay(next) === localDay(point) ? "clock" : "datetime"));
+    const notes = [];
+    if (tiny && duration < SECOND || length.rounded) notes.push(duration.toLocaleString(clock.locale) + " ns");
+    if (tiny) notes.push("Narrower than 1 px at this scale · Zoom in to expand");
+    if (terminal) notes.push("History ended here");
+    const heading = el("div", { class: "swim-tip-head" },
+      el("span", { class: "swim-tip-status", "data-status": status, "data-rejected": rejected }, glyph + " " + word),
+      el("span", { class: "swim-tip-duration" }, length.text));
+    return notes.length ? [heading, times, el("div", { class: "swim-tip-note" }, notes.join(" · "))] : [heading, times];
+  }
+
+  function pointer(event, mark) {
+    if (!full) return;
+    const hide = event === null;
+    if (readout.hidden !== hide) {
+      readout.hidden = hide;
+      for (const { hair } of overlays) hair.hidden = hide;
+      if (hide) for (const label of ticks.querySelectorAll("[data-occluded]")) delete label.dataset.occluded;
+    }
+    if (hide) return;
+    const rect = ticks.getBoundingClientRect();
+    const diamond = mark?.matches(".swim-marker");
+    const at = diamond ? details.get(mark).point.at : view.from + portion(view.span, fractionAt(rect, event.clientX));
+    const x = position(at);
+    board.style.setProperty("--swim-pointer-x", x + "%");
+    readout.textContent = tickLabel(pointAt(at), null, true).textContent;
+    readout.style.left = clamp(x * rect.width / 100 - readout.offsetWidth / 2, 0, rect.width - readout.offsetWidth) + "px";
+    const pill = readout.getBoundingClientRect();
+    for (const label of ticks.querySelectorAll(".swim-tick")) {
+      const box = label.getBoundingClientRect();
+      if (box.right >= pill.left - READOUT_GAP && box.left <= pill.right + READOUT_GAP) label.dataset.occluded = "true";
+      else delete label.dataset.occluded;
+    }
+  }
+
   function track(row, label) {
     const { changes, truncated } = row.status_history;
     const { points, first, live } = records.get(row);
     const strip = el("div", { class: "swim-track", role: "group", "aria-label": "Status history" });
+    const hair = el("span", { class: "swim-crosshair", hidden: true });
+    const grid = el("div", { class: "swim-gridlines", "aria-hidden": "true" }, hair);
+    const plot = el("div", { class: "swim-plot" }, grid, strip);
+    overlays.push({ grid, hair });
     if (truncated) label.append(el("span", { class: "swim-note" }, "History truncated"));
     points.forEach((point, index) => {
       if (!point && changes[index].recorded_at) label.append(leapNote(changes, index));
@@ -274,7 +674,7 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
     if (!first) {
       strip.classList.add("swim-undated");
       if (!changes.some(change => change.recorded_at)) strip.append(el("span", {}, "No timestamps"));
-      return strip;
+      return plot;
     }
     if (changes.some(change => !change.recorded_at)) label.append(el("span", { class: "swim-note" }, "Missing timestamps"));
     const marks = [];
@@ -284,12 +684,17 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
       const next = index === points.length - 1 && live ? now : points[index + 1];
       if (!next && changes[index + 1]?.recorded_at) return;
       const span = next && next.at > point.at;
-      const { status } = changes[index];
-      const text = vocabulary.status[status] + ", " + stamp(point) + (span ? " – " + stamp(next) : "");
+      const terminal = !live && index === points.length - 1;
+      const { status, disposition } = changes[index];
+      const rejected = status === "closed" && (disposition ?? (terminal && row.disposition)) === "rejected";
+      const word = rejected ? vocabulary.closures.rejected : vocabulary.status[status];
+      const glyph = vocabulary.statusGlyphs[rejected ? "rejected" : status];
+      const text = word + ", " + stamp(point) + (span ? " – " + stamp(next) : "");
       const mark = el("span", { class: span ? "swim-segment" : "swim-marker", role: "img",
         "data-status": status, "data-start": point.iso, "data-end": span && next.iso, "data-current": next === now,
-        "aria-label": text, title: text });
+        "data-rejected": rejected && "true", "aria-label": text, tabindex: "-1" });
       const duration = span ? next.at - point.at : 0n;
+      details.set(mark, { point, next, duration, terminal, word, glyph });
       marks.push({ mark, at: point.at, duration, text });
       strip.append(mark);
     });
@@ -298,17 +703,26 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
       marks.push({ mark: cap, at: points.findLast(Boolean).at, duration: 0n });
       strip.append(cap);
     }
-    return strip;
+    return plot;
   }
 
   // Stack colliding diamonds without shifting their time coordinate or widening a short span.
-  function resize() {
+  function draw() {
     if (!start) return;
+    const focused = board.ownerDocument.activeElement;
     const width = ticks.getBoundingClientRect().width;
     drawTicks(width);
     board.toggleAttribute("data-zoomed", view.span < full);
     const { from, span } = view;
     const to = from + span;
+    board.toggleAttribute("data-earlier", from > start.at);
+    board.toggleAttribute("data-later", to < end.at);
+    viewport.hidden = span === full;
+    if (!viewport.hidden) {
+      const fraction = Math.min(1, Math.max(MIN_THUMB / axisPlot.getBoundingClientRect().width, Number(span) / Number(full)));
+      thumb.style.width = fraction * 100 + "%";
+      thumb.style.left = (1 - fraction) * Number(from - start.at) / Number(full - span) * 100 + "%";
+    }
     for (const [strip, marks] of tracks) {
       const levels = [];
       for (const { mark, at, duration, text } of marks) {
@@ -318,12 +732,18 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
         if (mark.hidden) continue;
         const left = position(at < from ? from : at);
         mark.style.left = left + "%";
-        if (mark.classList.contains("swim-cap")) continue;
+        if (mark.classList.contains("swim-cap")) {
+          const last = mark.previousElementSibling;
+          if (last && !last.hidden && last.matches(".swim-marker")) {
+            mark.dataset.aroundMarker = "true";
+            mark.style.setProperty("--offset", last.style.getPropertyValue("--offset"));
+          } else delete mark.dataset.aroundMarker;
+          continue;
+        }
         if (duration) {
           if (tiny !== mark.classList.contains("swim-subpixel")) {
             mark.className = tiny ? "swim-marker swim-subpixel" : "swim-segment";
-            mark.title = tiny ? text + ", " + duration + " ns, < 1px at current scale" : text;
-            mark.setAttribute("aria-label", mark.title);
+            mark.setAttribute("aria-label", tiny ? text + ", " + duration + " ns, < 1px at current scale" : text);
           }
           if (!tiny) {
             const right = position(until > to ? to : until);
@@ -341,18 +761,34 @@ function createTimeline({ clock, vocabulary }, groups, board, axis, query, previ
       }
       strip.style.setProperty("--extra", Math.max(0, levels.length - 1) * MARKER_PITCH + "px");
     }
+    if (board.contains(focused) && focused.matches(MARK) && focused.hidden) returnToTitle(focused);
   }
-  const unbind = full > minimum && bindRuler(board, ticks, view, () => {
-    resize();
+  const inspect = bindInspection(board, axis, tipContent, pointer, lifetime.signal);
+  let timer = null;
+  function announce() {
     announcement.textContent = "Showing " + stamp(pointAt(view.from)) + " – " + stamp(pointAt(view.from + view.span));
-  });
+  }
+  if (start) bindPlot(board, ticks, view, immediate => {
+    draw();
+    win.clearTimeout(timer);
+    if (immediate) announce();
+    else timer = win.setTimeout(announce, ANNOUNCE_DELAY);
+  }, inspect, lifetime.signal);
+  function resize() {
+    draw();
+    inspect.resize();
+  }
   function dispose() {
-    if (unbind) unbind();
+    lifetime.abort();
+    win.clearTimeout(timer);
     board.removeAttribute("data-zoomed");
+    board.removeAttribute("data-earlier");
+    board.removeAttribute("data-later");
+    board.style.removeProperty("--swim-pointer-x");
     if (view.span === full) return null;
     return { query, from: view.from, span: view.span, pinned: end === now && view.from + view.span === end.at };
   }
-  return { track, resize, dispose };
+  return { track, resize, dispose, inspect: inspect.enter, zoomable: full > minimum };
 }
 
 function navigate(cards, current, key, stacked, kanban) {
@@ -454,6 +890,8 @@ export function createSwimlanes(ui, root, options) {
   const bar = () => kanban ? narrowLayout ? narrow : headings : axis;
   const cards = createTaskItems(root, panel, load, options, {
     item: ".swim-card", title: TITLE, prefix: FOCUS,
+    openArea: ".swim-label",
+    inspect: item => timeline?.inspect(item),
     navigate: (titles, current, key) => navigate(titles, current, key, narrowLayout, kanban),
     reveal(target) {
       if (!narrow.contains(target) && !axis.contains(target)) reveal(target, scroll, bar());
@@ -638,7 +1076,9 @@ export function createSwimlanes(ui, root, options) {
     footer.hidden = !count && !more;
     footer.replaceChildren(...(more ? [load] : []), el("span", {}, countText(count) + " shown" + (more ? "." : ", all loaded."),
       more && !kanban ? partial(count) : null,
-      el("span", { class: "kbd-hint" }, " Use " + (kanban ? "↑ ↓ ← →" : "↑ ↓") + " to move, Space for flow, Enter to open.")));
+      el("span", { class: "kbd-hint" }, kanban ? " Use ↑ ↓ ← → to move, Space for flow, Enter to open." :
+        timeline.zoomable ? " Scroll or pinch lanes to zoom, drag to pan, double-click to fit. ↑ ↓ move, → inspect marks, Enter open." :
+          " ↑ ↓ move, → inspect marks, Space for flow, Enter open.")));
     resize();
     scroll.scrollTo(scrollLeft, scrollTop);
     cards.render(entries, selection, more, previous);

@@ -1831,11 +1831,11 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   height: 2px;
   background: var(--col-tone, var(--border));
 }
-:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="planned"] { --col-tone: var(--st-planned); }
-:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="in-progress"] { --col-tone: var(--st-progress); }
-:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="blocked"] { --col-tone: var(--st-blocked); }
-:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="paused"] { --col-tone: var(--st-paused); }
-:is(.swim-col-head, .swim-segment, .swim-marker)[data-status="closed"] { --col-tone: var(--st-closed); }
+:is(.swim-col-head, .swim-segment, .swim-marker, .swim-tip-status)[data-status="planned"] { --col-tone: var(--st-planned); }
+:is(.swim-col-head, .swim-segment, .swim-marker, .swim-tip-status)[data-status="in-progress"] { --col-tone: var(--st-progress); }
+:is(.swim-col-head, .swim-segment, .swim-marker, .swim-tip-status)[data-status="blocked"] { --col-tone: var(--st-blocked); }
+:is(.swim-col-head, .swim-segment, .swim-marker, .swim-tip-status)[data-status="paused"] { --col-tone: var(--st-paused); }
+:is(.swim-col-head, .swim-segment, .swim-marker, .swim-tip-status)[data-status="closed"] { --col-tone: var(--st-closed); }
 .swim-col-head[data-zero]::before { background: var(--border); }
 .swim-col-label {
   display: inline-flex;
@@ -2053,7 +2053,18 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   min-width: 0;
 }
 
-.swim-timeline { --label-width: clamp(240px, 34%, 360px); }
+.swim-timeline {
+  --label-width: clamp(240px, 34%, 360px);
+  --swim-pad-x: 16px;
+  --swim-plot: color-mix(in srgb, var(--bg-app) 45%, var(--bg-surface));
+  --swim-plot-selected: color-mix(in srgb, var(--accent-soft) 45%, var(--swim-plot));
+  --swim-plot-hover: color-mix(in srgb, var(--accent) 4%, var(--swim-plot));
+  --swim-grid: color-mix(in srgb, var(--border) 60%, transparent);
+  --swim-now-line: color-mix(in srgb, var(--accent) 42%, transparent);
+  --swim-crosshair: color-mix(in srgb, var(--ink) 22%, transparent);
+  --swim-fade: rgba(15, 23, 42, .08);
+}
+:root[data-theme="dark"] .swim-timeline { --swim-fade: rgba(0, 0, 0, .42); }
 .swim-timeline :is(.swim-board, .swim-grid) { display: block; min-width: 0; }
 .swim-axis, .swim-timeline .swim-card {
   display: grid;
@@ -2077,8 +2088,13 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   font-size: 12.5px;
 }
 .swim-timeline .swim-lane-head { top: calc(var(--selection-height, 0px) + var(--swim-head-h)); }
-.swim-timeline .swim-card:hover { background: var(--bg-hover); }
-.swim-timeline .swim-card[data-selected="true"] { background: var(--bg-active); box-shadow: inset 3px 0 var(--accent); }
+.swim-timeline .swim-card { cursor: default; }
+.swim-label { cursor: pointer; }
+.swim-label:hover { background: var(--bg-hover); }
+.swim-label:hover .swim-card-title { color: var(--accent); }
+.swim-label:has(+ .swim-plot:hover) { box-shadow: inset -2px 0 var(--border-strong); }
+.swim-timeline .swim-card[data-selected="true"] .swim-label { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.swim-card[data-selected="true"] .swim-plot { background: var(--swim-plot-selected); }
 .swim-label, .swim-axis > strong {
   position: sticky;
   left: 0;
@@ -2088,53 +2104,157 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   gap: 5px;
   min-width: 0;
   padding: 8px 12px;
-  border-right: 1px solid var(--tree-sep);
+  border-right: 1px solid var(--border);
   height: 100%;
 }
+.swim-axis > strong, .swim-label:not(:hover) { background: var(--bg-surface); }
+.swim-axis-plot, .swim-plot {
+  position: relative;
+  isolation: isolate;
+  align-self: stretch;
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  padding-inline: var(--swim-pad-x);
+  overflow: clip;
+  background: var(--swim-plot);
+  user-select: none;
+  cursor: default;
+}
+.swim-plot:hover { background: var(--swim-plot-hover); }
+.swim-board[data-zoomed] { overscroll-behavior-x: contain; }
+.swim-board[data-zoomed] :is(.swim-plot, .swim-axis-plot) { cursor: grab; }
 .swim-ticks, .swim-track {
   position: relative;
-  margin: 0 16px;
-  height: 24px;
-  font: 11px/24px var(--font-mono);
+  font: 11px/14px var(--font-mono);
   color: var(--ink-muted);
 }
-.swim-ticks { height: 100%; display: flex; align-items: center; line-height: 14px; }
-.swim-ticks[tabindex] { cursor: zoom-in; user-select: none; }
+.swim-ticks { height: 100%; display: flex; align-items: center; }
 .swim-ticks:focus-visible { outline: none; }
-.swim-ticks:focus-visible::before {
+.swim-ticks:focus-visible:not([data-pointer-focus])::before {
   content: "";
   position: absolute;
-  inset: 4px 0;
+  inset: 5px -2px 8px;
+  border-radius: 3px;
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   pointer-events: none;
 }
-.swim-board[data-zoomed] :is(.swim-ticks, .swim-track:not(.swim-undated)) { cursor: grab; user-select: none; }
-.swim-board[data-panning], .swim-board[data-panning] * { cursor: grabbing; user-select: none; }
-.swim-tick { position: absolute; width: max-content; max-width: 49%; transform: translateX(-50%); }
-.swim-tick::after { content: ""; position: absolute; left: 50%; top: 80%; height: 6px; border-left: 1px solid var(--border-strong); }
-.swim-tick:first-child::after { left: 0; }
-.swim-tick:last-child:not(:first-child)::after { left: 100%; }
-.swim-tick:first-child { transform: none; }
-.swim-tick:last-child:not(:first-child) { transform: translateX(-100%); text-align: right; }
+.swim-timeline .swim-board[data-panning="true"], .swim-timeline .swim-board[data-panning="true"] * { cursor: grabbing; user-select: none; }
+.swim-tick { position: absolute; width: max-content; max-width: calc(50% - 4px); text-align: center; transform: translateX(-50%); }
+.swim-tick[data-occluded="true"] { opacity: 0; }
+.swim-tick::after { content: ""; position: absolute; left: 50%; top: 100%; height: 6px; border-left: 1px solid var(--border-strong); }
+.swim-tick:first-of-type:not(:only-of-type)::after { left: 0; }
+.swim-tick:last-of-type:not(:only-of-type)::after { left: 100%; }
+.swim-tick:first-of-type:not(:only-of-type) { text-align: left; transform: none; }
+.swim-tick:last-of-type:not(:only-of-type) { transform: translateX(-100%); text-align: right; }
 .swim-now { color: var(--accent); font-weight: 600; }
-.swim-track { height: calc(24px + var(--extra, 0px)); }
-.swim-track::before { content: ""; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--border-strong); }
+.swim-gridlines { position: absolute; inset: 0 var(--swim-pad-x); pointer-events: none; }
+.swim-gridlines i, .swim-crosshair { position: absolute; inset-block: 0; border-left: 1px solid var(--swim-grid); }
+.swim-gridlines i.swim-now { border-left: 1px dashed var(--swim-now-line); }
+.swim-crosshair { border-color: var(--swim-crosshair); }
+.swim-readout {
+  position: absolute;
+  z-index: 2;
+  width: max-content;
+  max-width: 100%;
+  pointer-events: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--bg-surface);
+  background: var(--ink);
+  font: 600 10.5px/18px var(--font-mono);
+}
+.swim-viewport { position: absolute; inset: auto 0 0; height: 3px; pointer-events: none; background: var(--border); }
+.swim-viewport span { position: absolute; height: 100%; border-radius: 999px; background: var(--accent); }
+.swim-board[data-earlier] .swim-plot::before, .swim-board[data-later] .swim-plot::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 8px;
+  background: linear-gradient(to right, var(--swim-fade), transparent);
+  pointer-events: none;
+}
+.swim-board[data-later] .swim-plot::after { left: auto; right: 0; transform: scaleX(-1); }
+.swim-track { height: calc(28px + var(--extra, 0px)); }
+.swim-track::before { content: ""; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--border-strong); opacity: .65; }
 .swim-undated { display: flex; align-items: center; gap: 10px; font: 12px var(--font-ui); }
-.swim-undated::before { position: static; border-top-style: dashed; flex: 1; }
-.swim-segment, .swim-marker, .swim-cap { position: absolute; top: 50%; transform: translateY(-50%); background: var(--col-tone); }
-.swim-segment { width: var(--span-width); height: 10px; border-radius: 2px; }
-.swim-segment[data-clip-start] { border-top-left-radius: 0; border-bottom-left-radius: 0; }
-.swim-segment[data-clip-end] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.swim-marker { top: calc(50% - var(--extra, 0px) / 2 + var(--offset, 0px)); width: 8px; height: 8px; transform: translate(-50%, -50%) rotate(45deg); z-index: 1; outline: 1px solid var(--bg-surface); }
-.swim-subpixel { background: var(--bg-surface); border: 2px solid var(--col-tone); }
-.swim-cap { transform: translate(-50%, -50%); width: 2px; height: 18px; background: var(--ink); }
+.swim-undated::before, .swim-undated::after { content: ""; position: static; border-top: 1px dashed var(--border-strong); flex: 1; }
+.swim-segment, .swim-marker, .swim-cap { position: absolute; top: 50%; transform: translateY(-50%); background: currentColor; color: var(--col-tone); }
+.swim-track [data-rejected="true"], .swim-tip-status[data-rejected="true"] { --col-tone: var(--st-rejected); }
+.swim-segment, .swim-marker { cursor: pointer; }
+.swim-segment { z-index: 1; width: var(--extent); height: 10px; border-radius: 2.5px; }
+.swim-segment + .swim-segment:not([data-clip-left]) { box-shadow: inset 1px 0 var(--swim-plot); }
+.swim-segment[data-clip-left] { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.swim-segment[data-clip-right] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.swim-segment::before { content: ""; position: absolute; inset: -7px 0; }
+.swim-track .swim-segment[data-active="true"] { z-index: 2; box-shadow: 0 0 0 1.5px var(--swim-plot), 0 0 0 3px currentColor; }
+.swim-marker, .swim-cap[data-around-marker] { top: calc(50% - var(--extra, 0px) / 2 + var(--offset, 0px)); }
+.swim-marker {
+  z-index: 3;
+  width: 9px;
+  height: 9px;
+  transform: translate(-50%, -50%) rotate(45deg) scale(var(--scale, 1));
+  border-radius: 1.5px;
+  box-shadow: 0 0 0 1.5px var(--swim-plot);
+}
+.swim-subpixel { background: var(--swim-plot); border: 2px solid currentColor; }
+.swim-marker::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 23px;
+  height: 23px;
+  transform: translate(-50%, -50%) rotate(-45deg) scale(calc(1 / var(--scale, 1)));
+}
+@media (pointer: coarse), (max-width: 520px) {
+  .swim-marker::before { width: 37px; height: 37px; }
+}
+.swim-marker[data-active="true"] { box-shadow: 0 0 0 2px var(--swim-plot), 0 0 0 3.5px currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .swim-tick { transition: opacity 90ms; }
+  .swim-marker[data-active="true"] { --scale: 1.22; }
+  .swim-marker:is([data-active="true"], :focus-visible) + .swim-cap[data-around-marker] {
+    height: 28px;
+    background: linear-gradient(to bottom, var(--ink) 0 3px, transparent 3px 25px, var(--ink) 25px);
+  }
+}
+.swim-cap { transform: translate(-50%, -50%); width: 2px; height: 16px; background: var(--ink); pointer-events: none; z-index: 2; }
+.swim-cap[data-around-marker] { height: 22px; background: linear-gradient(to bottom, var(--ink) 0 4px, transparent 4px 18px, var(--ink) 18px); }
+.swim-tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  overflow-y: auto;
+  max-width: min(320px, 100vw - 16px);
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+.swim-tip[data-pinned="true"] { pointer-events: auto; user-select: text; border-color: var(--accent); }
+.swim-tip-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.swim-tip-status { color: var(--col-tone); font-size: 12.5px; font-weight: 600; }
+.swim-tip-duration { font: 600 11px var(--font-mono); color: var(--ink-muted); }
+.swim-tip-time { margin-top: 4px; font: 11.5px/1.45 var(--font-mono); font-variant-numeric: tabular-nums; }
+.swim-tip-time > span { display: inline-block; max-width: 100%; }
+.swim-offset { color: var(--ink-muted); white-space: nowrap; }
+.swim-tip-note { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--tree-sep); font: 11px/1.35 var(--font-ui); color: var(--ink-muted); }
+.swim-instructions { padding: 8px 12px; font-size: 12px; color: var(--ink-muted); }
 .swim-note { color: var(--ink-muted); font-size: 11.5px; }
 @container swim (max-width: 540px) {
   .swim-axis, .swim-timeline .swim-card { grid-template-columns: minmax(0, 1fr); }
   .swim-axis > strong { display: none; }
   .swim-label { position: static; border-right: none; padding-bottom: 0; }
-  .swim-track { margin-block: 4px 8px; }
+  .swim-label:has(+ .swim-plot:hover) { box-shadow: none; }
+  .swim-plot:hover { border-top-color: var(--border-strong); }
+  .swim-plot { padding-block: 4px 8px; border-top: 1px dashed var(--tree-sep); }
 }
 .swim-card-open,
 .swim-parent-btn,
@@ -7122,7 +7242,7 @@ function swimCardHTML(t, laneIdx, focusKey, showProject, timeline) {
   `;
   return `
     <article class="swim-card task-item" data-selected="${store.treeSelection === k}" data-tree-key="${esc(k)}" data-swim-lane="${laneIdx}" data-swim-col="${esc(t.status)}">
-      ${timeline ? `<div class="swim-label">${label}</div>${swimTrack(history, timeline.scale)}` : label}
+      ${timeline ? `<div class="swim-label">${label}</div><div class="swim-plot"><div class="swim-gridlines" aria-hidden="true"><span class="swim-crosshair" hidden></span></div>${swimTrack(history, timeline.scale, rejected)}</div>` : label}
     </article>
   `;
 }
@@ -7261,15 +7381,66 @@ function zoomSwim(range, factor, fraction) {
   panSwim(range, start);
 }
 
-function swimTicks(range, width) {
-  if (!range) return "Status history";
+function swimTickTimes(range, width) {
   const { start, end, now } = range;
+  const span = end - start;
+  if (!span) return [start];
+  if (!Number.isFinite(width)) return [start, start + span / 2, end];
+  const gap = span * (width < 380 ? 84 : 104) / width;
+  const hour = 3600000;
+  const day = 24 * hour;
+  const steps = [1, 5, 10, 50, 100, 250, 500, 1000, 5000, 10000, 15000, 30000, 60000, 300000, 900000, 1800000,
+    hour, 3 * hour, 6 * hour, 12 * hour, day, 2 * day, 3 * day, 5 * day, 7 * day, 14 * day, 30 * day, 90 * day, 365 * day];
+  const step = steps.find(ms => ms >= gap);
+  const times = [start];
+  if (step) {
+    // Calendar ticks follow local clock changes, including days shorter or longer than 24 hours.
+    const date = new Date(start);
+    const months = step >= 365 * day ? 12 : step >= 90 * day ? 3 : step >= 30 * day ? 1 : 0;
+    if (step < hour) date.setTime(Math.floor(start / step) * step);
+    else if (step < day) date.setHours(Math.floor(date.getHours() / (step / hour)) * (step / hour), 0, 0, 0);
+    else {
+      date.setHours(0, 0, 0, 0);
+      if (months) date.setMonth(Math.floor(date.getMonth() / months) * months, 1);
+      else if (step >= 7 * day) date.setDate(date.getDate() - (date.getDay() + 6) % 7);
+    }
+    while (+date < end) {
+      if (months) date.setMonth(date.getMonth() + months);
+      else if (step >= day) date.setDate(date.getDate() + step / day);
+      else if (step >= hour) date.setHours(date.getHours() + step / hour);
+      else date.setTime(+date + step);
+      const left = times.length === 1 ? 64 * span / width : gap;
+      if (+date - times.at(-1) >= left && end - date >= (end === now ? 48 : 64) * span / width) times.push(+date);
+    }
+  }
+  return [...times, end];
+}
+
+function swimOffset(date) {
+  const minutes = -date.getTimezoneOffset();
+  const rest = Math.abs(minutes) % 60;
+  return "UTC" + (minutes < 0 ? "-" : "+") + Math.floor(Math.abs(minutes) / 60) +
+    (rest ? ":" + String(rest).padStart(2, "0") : "");
+}
+
+function swimNeedsOffset(start, end) {
+  if (start.getTimezoneOffset() !== end.getTimezoneOffset()) return true;
+  // A clock reading repeats when the other offset maps it to another valid instant.
+  return [start, end].some(date => [-86400000, 86400000].some(delta => {
+    const other = new Date(+date + delta).getTimezoneOffset();
+    const shift = other - date.getTimezoneOffset();
+    return shift && new Date(+date + shift * 60000).getTimezoneOffset() === other;
+  }));
+}
+
+function swimLabelFormatter(range, cursor) {
+  const { start, end } = range;
   const span = end - start;
   const year = new Date().getFullYear();
   const withYear = new Date(start).getFullYear() !== year || new Date(end).getFullYear() !== year;
-  const minutes = span < 4 * 86400000;
+  const minutes = span < (cursor ? 60 : 4) * 86400000;
+  const offsets = span < 4 * 86400000 && swimNeedsOffset(new Date(start), new Date(end));
   const seconds = span < 4 * 60000;
-  const count = !span ? 1 : width < 380 || span < 4 ? 2 : withYear || seconds || width < 640 ? 3 : 5;
   const dateLabel = new Intl.DateTimeFormat("en-GB", {
     day: "numeric", month: "short", year: withYear ? "numeric" : undefined,
   });
@@ -7277,23 +7448,48 @@ function swimTicks(range, width) {
     hour: "2-digit", minute: "2-digit", hourCycle: "h23", second: seconds ? "2-digit" : undefined,
     fractionalSecondDigits: span < 1000 ? 3 : span < 10000 ? 1 : undefined,
   });
-  let previous;
-  return Array.from({ length: count }, (_, i) => {
-    const fraction = i / Math.max(1, count - 1);
-    const stamp = start + span * fraction;
+  return (stamp, previous) => {
     const date = new Date(stamp);
     const day = dateLabel.format(date);
-    const label = minutes ? (day === previous ? "" : day + " ") + timeLabel.format(date) : day;
-    previous = day;
+    if (!minutes) return day;
+    const prefix = previous && previous.toDateString() === date.toDateString() ? "" : day + ", ";
+    const zone = offsets && (!previous || previous.getTimezoneOffset() !== date.getTimezoneOffset());
+    return prefix + timeLabel.format(date) + (zone ? " " + swimOffset(date) : "");
+  };
+}
+
+function swimTicks(range, width) {
+  if (!range) return "Status history";
+  return swimTickLabels(range, swimTickTimes(range, width));
+}
+
+function swimTickLabels(range, times) {
+  const { start, end, now } = range;
+  const span = end - start;
+  const format = swimLabelFormatter(range, false);
+  let previous = null;
+  return times.map(stamp => {
+    const fraction = span ? (stamp - start) / span : .5;
+    const date = new Date(stamp);
+    const label = format(stamp, previous);
+    previous = date;
     const live = stamp === now && now === range.max;
     return `<time class="swim-tick${live ? " swim-now" : ""}" datetime="${date.toISOString()}" style="left:${100 * fraction}%">${live ? "Now" : label}</time>`;
   }).join("");
 }
 
+function swimZoomable(range) {
+  return range && range.max - range.min > range.minSpan;
+}
+
 function swimAxis(range) {
-  const interactive = range && range.max - range.min > range.minSpan;
+  const interactive = swimZoomable(range);
   const controls = interactive ? ' tabindex="0" role="group" title="Scroll to zoom, drag to pan, double-click to reset" aria-label="Time axis. Scroll or use + and − to zoom. Drag or use Left and Right to pan. Double-click or press 0 to reset."' : "";
-  return `<div class="swim-axis"><strong>Task</strong><div class="swim-ticks"${controls}>${swimTicks(range, Infinity)}</div><span class="sr-only" role="status" aria-live="polite"></span></div>`;
+  return `<div class="swim-axis"><strong>Task</strong>
+    <div class="swim-axis-plot">
+      <div class="swim-ticks"${controls}>${swimTicks(range, Infinity)}<span class="swim-readout" aria-hidden="true" hidden></span></div>
+      <div class="swim-viewport" aria-hidden="true" hidden><span></span></div>
+    </div><span class="sr-only" role="status" aria-live="polite"></span></div>`;
 }
 
 const swimTimestamp = new Intl.DateTimeFormat("en-GB", {
@@ -7301,7 +7497,7 @@ const swimTimestamp = new Intl.DateTimeFormat("en-GB", {
   second: "2-digit", fractionalSecondDigits: 3, hourCycle: "h23", timeZoneName: "short",
 });
 
-function swimTrack(history, scale) {
+function swimTrack(history, scale, rejected) {
   const { changes, current, stamps } = history;
   if (!stamps.length) return '<div class="swim-track swim-undated">No timestamps</div>';
   const stamp = swimTimestamp.format;
@@ -7313,8 +7509,9 @@ function swimTrack(history, scale) {
     const end = ongoing ? scale.now : Date.parse(next?.recordedAt);
     const segment = end > start;
     const label = VOCAB.status[status].label + ", " + stamp(start) + (segment ? ` – ${stamp(end)}, ${BigInt(end - start) * 1000000n} ns` : "");
+    const terminal = !current && i === changes.length - 1;
     const bounds = segment ? ` data-end="${new Date(end).toISOString()}"` : "";
-    return `<span class="swim-${segment ? "segment" : "marker"}" data-status="${esc(status)}" data-start="${esc(recordedAt)}"${bounds}${ongoing ? " data-current" : ""} role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
+    return `<span class="swim-${segment ? "segment" : "marker"}" data-status="${esc(status)}" data-start="${esc(recordedAt)}"${bounds}${ongoing ? " data-current" : ""}${terminal ? ' data-terminal="true"' : ""}${terminal && status === "closed" && rejected ? ' data-rejected="true"' : ""} role="img" tabindex="-1" data-label="${esc(label)}" aria-label="${esc(label)}"></span>`;
   });
   if (!current) parts.push(`<span class="swim-cap" aria-hidden="true" data-start="${new Date(stamps.at(-1)).toISOString()}"></span>`);
   return `<div class="swim-track" role="group" aria-label="Status history">${parts.join("")}</div>`;
@@ -7436,6 +7633,9 @@ function renderTaskBoard(projectPath) {
         ${sections}
         ${tasks.length ? "" : taskEmptyHTML(projectPath)}
       </div>
+      ${tasks.length ? `<div class="swim-instructions">${swimZoomable(scale)
+        ? "Scroll or pinch lanes to zoom, drag to pan, double-click to fit. ↑ ↓ move, → inspect marks, Enter open."
+        : "↑ ↓ move, → inspect marks, Space for flow, Enter open."}</div>` : ""}
     </div>
   `;
 }
@@ -10658,7 +10858,7 @@ function cycleTuiTab(delta) {
    ========================================================= */
 function render() {
   const active = document.activeElement;
-  const keepRow = active?.dataset?.treeKey || null;
+  const keepRow = active?.dataset?.treeKey || active?.closest?.(".swim-plot")?.closest(".swim-card").dataset.treeKey || null;
   const keepSwimParent = active?.classList?.contains("swim-parent-btn") ? active.closest(".task-item")?.dataset?.treeKey || null : null;
   const restoreKey = store.treeReturn || store.swimParentReturn?.cardKey || keepRow || keepSwimParent;
   const previous = restoreKey && store.taskView !== "tree"
@@ -10823,6 +11023,8 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (!btn) {
+    if (e.target.closest(".swim-timeline .swim-card") && !e.target.closest(".swim-label")) return;
+    if (e.target.closest(".swim-label") && !window.getSelection().isCollapsed) return;
     const cardOpen = e.target.closest(".task-item")?.querySelector(".task-open");
     if (cardOpen) { cardOpen.click(); return; }
     if (e.target === $("drawer-scrim")) closeInspector();
@@ -11586,12 +11788,13 @@ function syncTaskBarHeight(bar) {
 }
 
 function layoutSwimMarkers(board, range, width) {
-  const pitch = 14;
+  const pitch = 16;
   const suffix = ", < 1px at current scale";
   const span = range.end - range.start;
-  const fraction = stamp => span ? (stamp - range.start) / span : 0;
+  const fraction = stamp => span ? (stamp - range.start) / span : .5;
   for (const strip of board.querySelectorAll(".swim-track:not(.swim-undated)")) {
     const levels = [];
+    let previous = null;
     for (const mark of strip.children) {
       const start = Date.parse(mark.dataset.start);
       const end = mark.dataset.end ? Date.parse(mark.dataset.end) : start;
@@ -11601,46 +11804,359 @@ function layoutSwimMarkers(board, range, width) {
       if (mark.hidden) continue;
       const left = fraction(Math.max(start, range.start));
       mark.style.left = left * 100 + "%";
-      if (mark.classList.contains("swim-cap")) continue;
+      if (mark.classList.contains("swim-cap")) {
+        const around = previous && previous.at === start;
+        if (around) mark.dataset.aroundMarker = "true";
+        else delete mark.dataset.aroundMarker;
+        mark.style.setProperty("--offset", around ? previous.offset : "0px");
+        continue;
+      }
       if (tiny !== mark.classList.contains("swim-subpixel")) {
         mark.className = tiny ? "swim-marker swim-subpixel" : "swim-segment";
-        mark.title = tiny ? mark.title + suffix : mark.title.slice(0, -suffix.length);
-        mark.setAttribute("aria-label", mark.title);
+        mark.setAttribute("aria-label", mark.dataset.label + (tiny ? suffix : ""));
       }
       if (segment) {
-        mark.style.setProperty("--span-width", (fraction(Math.min(end, range.end)) - left) * 100 + "%");
-        mark.toggleAttribute("data-clip-start", start < range.start);
-        mark.toggleAttribute("data-clip-end", end > range.end);
+        previous = null;
+        mark.style.setProperty("--extent", (fraction(Math.min(end, range.end)) - left) * 100 + "%");
+        mark.toggleAttribute("data-clip-left", start < range.start);
+        mark.toggleAttribute("data-clip-right", end > range.end);
         continue;
       }
       const x = left * width;
       const free = levels.findIndex(last => x - last >= pitch);
       const index = free < 0 ? levels.length : free;
       levels[index] = x;
-      mark.style.setProperty("--offset", index * pitch + "px");
+      previous = { at: start, offset: index * pitch + "px" };
+      mark.style.setProperty("--offset", previous.offset);
     }
     strip.style.setProperty("--extra", Math.max(0, levels.length - 1) * pitch + "px");
   }
 }
 
+function swimDuration(ms) {
+  for (const [size, unit, next, suffix] of [[86400000, "d", 3600000, "h"], [3600000, "h", 60000, "m"], [60000, "m", 1000, "s"]]) {
+    if (ms < size) continue;
+    const rest = Math.floor(ms % size / next);
+    return Math.floor(ms / size) + " " + unit + (rest ? " " + rest + " " + suffix : "");
+  }
+  if (ms >= 1000) return Number((ms / 1000).toFixed(2)) + " s";
+  if (ms >= 1) return ms + " ms";
+  if (ms >= .001) return ms * 1000 + " µs";
+  return Math.round(ms * 1000000) + " ns";
+}
+
+function swimTipContent(mark, range) {
+  const { status, rejected, start, end, terminal } = mark.dataset;
+  const state = VOCAB.status[rejected ? "rejected" : status];
+  const at = new Date(start);
+  const until = end && new Date(end);
+  const ms = until && until - at;
+  const duration = ms ? swimDuration(ms) : terminal ? "Ended" : "Instant";
+  const year = new Date().getFullYear();
+  const day = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "short", year: at.getFullYear() !== year || until && until.getFullYear() !== year ? "numeric" : undefined,
+  });
+  const clock = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    fractionalSecondDigits: at.getMilliseconds() || until && until.getMilliseconds() || ms && ms < 1000 ? 3 : undefined,
+  });
+  const offsets = swimNeedsOffset(at, until || at) ||
+    range.end - range.start < 4 * 86400000 && swimNeedsOffset(new Date(range.start), new Date(range.end));
+  const offset = date => offsets ? ' <span class="swim-offset">' + swimOffset(date) + '</span>' : "";
+  let times = "<span>" + day.format(at) + ", " + clock.format(at) + offset(at) + "</span>";
+  if (mark.hasAttribute("data-current")) times += ' → <span class="swim-now">Now (live)' + offset(until) + '</span>';
+  else if (until) times += " → <span>" + (at.toDateString() === until.toDateString() ? "" : day.format(until) + ", ") + clock.format(until) + offset(until) + "</span>";
+  const tiny = mark.classList.contains("swim-subpixel");
+  const notes = [];
+  if (tiny && ms < 1000 || ms >= 1000 && ms < 60000 && ms % 10) notes.push((BigInt(ms) * 1000000n).toLocaleString("en-GB") + " ns");
+  if (tiny) notes.push("Narrower than 1 px at this scale · Zoom in to expand");
+  if (terminal) notes.push("History ended here");
+  const note = notes.join(" · ");
+  return `<div class="swim-tip-head"><span class="swim-tip-status" data-status="${esc(status)}"${rejected ? ' data-rejected="true"' : ""}>${state.glyph} ${state.label}</span>
+    <span class="swim-tip-duration">${duration}</span></div><div class="swim-tip-time">${times}</div>${note ? `<div class="swim-tip-note">${note}</div>` : ""}`;
+}
+
 function bindSwimTimeline(ticks, range) {
   const board = ticks.closest(".swim-board");
   const bar = document.querySelector(".task-toolbar + .bulk-bar");
-  const project = () => {
-    if (bar) syncTaskBarHeight(bar);
+  const viewport = board.querySelector(".swim-viewport");
+  const status = board.querySelector('.swim-axis [role="status"]');
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const plotSelector = ".swim-plot, .swim-axis-plot";
+  const markSelector = ".swim-marker:not([hidden]), .swim-segment:not([hidden])";
+  const tip = document.createElement("div");
+  tip.className = "swim-tip";
+  tip.popover = "manual";
+  tip.setAttribute("role", "tooltip");
+  board.append(tip);
+  const readout = ticks.querySelector(".swim-readout");
+  const lines = board.querySelectorAll(".swim-crosshair");
+  const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
+  const fraction = x => {
+    const box = ticks.getBoundingClientRect();
+    return clamp((x - box.left) / box.width, 0, 1);
+  };
+  let drag = null;
+  let pinch = null;
+  let active = null;
+  let suppressed = null;
+  let hitFullAt = -Infinity;
+  let announce = null;
+  let formatCursor = null;
+  let keyboardTop = null;
+
+  function hideTip() {
+    if (!active) return;
+    delete active.dataset.active;
+    active = null;
+    keyboardTop = null;
+    delete tip.dataset.pinned;
+    tip.hidePopover();
+  }
+
+  function hideCursor() {
+    if (readout.hidden) return;
+    readout.hidden = true;
+    for (const tick of ticks.querySelectorAll("[data-occluded]")) delete tick.dataset.occluded;
+    for (const line of lines) line.hidden = true;
+  }
+
+  function clear() {
+    hideTip();
+    hideCursor();
+  }
+
+  function showTip(mark, x, pin) {
+    hideTip();
+    hideTreeHint();
+    active = mark;
+    mark.dataset.active = "true";
+    if (pin) tip.dataset.pinned = "true";
+    tip.showPopover();
+    placeTip(mark, x);
+    if (!pin && active && x === null) keyboardTop = mark.getBoundingClientRect().top;
+  }
+
+  function placeTip(mark, x) {
+    const box = mark.getBoundingClientRect();
+    const center = x !== null && mark.classList.contains("swim-segment") ? clamp(x, box.left, box.right) : box.left + box.width / 2;
+    const heading = mark.closest(".swim-lane").querySelector(".swim-lane-head");
+    const top = Math.max(0, ticks.getBoundingClientRect().bottom, heading.getBoundingClientRect().bottom);
+    const above = box.top - top - 16;
+    const below = innerHeight - box.bottom - 16;
+    if (!box.width || box.top < top || box.bottom > innerHeight || Math.max(above, below) < 64) {
+      hideTip();
+      if (mark === document.activeElement) returnToTitle(mark);
+      return;
+    }
+    tip.style.left = tip.style.top = tip.style.maxHeight = "";
+    tip.innerHTML = swimTipContent(mark, range);
+    const height = tip.offsetHeight;
+    const useAbove = height <= above || height > below && above >= below;
+    tip.style.maxHeight = (useAbove ? above : below) + "px";
+    tip.style.left = clamp(center - tip.offsetWidth / 2, 8, innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = (useAbove ? box.top - tip.getBoundingClientRect().height - 8 : box.bottom + 8) + "px";
+  }
+
+  function markAt(event) {
+    const mark = event.target.closest(markSelector);
+    if (!mark) return null;
+    let nearest = null;
+    let segment = null;
+    let best = Infinity;
+    const radius = matchMedia("(pointer: coarse), (max-width: 520px)").matches ? 18.5 : 11.5;
+    for (const candidate of mark.parentElement.querySelectorAll(markSelector)) {
+      const box = candidate.getBoundingClientRect();
+      const dy = Math.abs(event.clientY - box.top - box.height / 2);
+      if (candidate.classList.contains("swim-segment")) {
+        if (dy <= 7 && event.clientX >= box.left && event.clientX < box.right) segment = candidate;
+        continue;
+      }
+      const dx = Math.abs(event.clientX - box.left - box.width / 2);
+      if (dx + dy <= 8) return candidate;
+      const distance = dx * dx + dy * dy;
+      if (Math.max(dx, dy) <= radius && distance < best) {
+        best = distance;
+        nearest = candidate;
+      }
+    }
+    return segment || nearest || mark;
+  }
+
+  function hover(event) {
+    if (event.pointerType !== "mouse" || event.buttons || pinch || drag || matchMedia("(hover: none)").matches) return;
+    keyboardTop = null;
+    if (!event.target.closest(plotSelector)) {
+      if (!tip.dataset.pinned) hideTip();
+      return;
+    }
+    const mark = markAt(event);
+    if (!tip.dataset.pinned && active !== mark) {
+      if (mark) showTip(mark, event.clientX, false);
+      else hideTip();
+    }
+    if (!range || range.max === range.min) return;
+    const snap = mark?.classList.contains("swim-marker");
+    const part = snap ? parseFloat(mark.style.left) / 100 : fraction(event.clientX);
+    const ms = snap ? Date.parse(mark.dataset.start) : range.start + part * (range.end - range.start);
+    for (const line of lines) {
+      line.hidden = false;
+      line.style.left = part * 100 + "%";
+    }
+    readout.hidden = false;
+    readout.textContent = formatCursor(ms, null);
+    readout.style.left = clamp(part * ticks.clientWidth - readout.offsetWidth / 2, 0, ticks.clientWidth - readout.offsetWidth) + "px";
+    const bounds = readout.getBoundingClientRect();
+    for (const tick of ticks.querySelectorAll(".swim-tick")) {
+      const box = tick.getBoundingClientRect();
+      if (box.right >= bounds.left - 6 && box.left <= bounds.right + 6) tick.dataset.occluded = "true";
+      else delete tick.dataset.occluded;
+    }
+  }
+
+  board.addEventListener("pointermove", hover, { signal });
+  board.addEventListener("pointerout", event => {
+    if (!event.target.closest(plotSelector)) return;
+    if (!event.relatedTarget?.closest?.(plotSelector)) hideCursor();
+    if (keyboardTop === null && !tip.dataset.pinned && event.target.matches(markSelector) && !event.relatedTarget?.matches?.(markSelector)) hideTip();
+  }, { signal });
+  document.addEventListener("click", event => {
+    if (tip.contains(event.target)) return;
+    if (suppressed !== null && event.pointerId === suppressed) {
+      suppressed = null;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const mark = board.contains(event.target) && markAt(event);
+    if (mark && (mark !== active || !tip.dataset.pinned)) showTip(mark, event.clientX, true);
+    else hideTip();
+    if (swimZoomable(range) && event.target.closest(".swim-axis-plot")) {
+      if (event.pointerType === "mouse") ticks.dataset.pointerFocus = "true";
+      ticks.focus({ preventScroll: true });
+    }
+  }, { signal, capture: true });
+  ticks.addEventListener("blur", () => { delete ticks.dataset.pointerFocus; }, { signal });
+  document.addEventListener("scroll", event => {
+    if (tip.contains(event.target) || keyboardTop !== null && active.getBoundingClientRect().top === keyboardTop) return;
+    clear();
+  }, { signal, capture: true });
+  document.addEventListener("beforetoggle", event => {
+    if (event.target.id === "task-tag-picker" && event.newState === "open") clear();
+  }, { signal, capture: true });
+  document.addEventListener("pointerover", event => {
+    if (keyboardTop === null && event.target.closest(".tree-flow")) clear();
+  }, { signal });
+  document.addEventListener("focusin", event => {
+    if (!tip.contains(event.target) && !event.target.matches(markSelector)) hideTip();
+  }, { signal });
+
+  function returnToTitle(mark) {
+    mark.closest(".swim-card").querySelector(".swim-card-open").focus({ preventScroll: true });
+    hideTreeHint();
+  }
+  document.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const { target, key } = event;
+    const mark = board.contains(target) && target.matches(markSelector);
+    if (key === "Escape" && (active || mark)) {
+      event.preventDefault();
+      event.stopPropagation();
+      clear();
+      if (mark) returnToTitle(target);
+      return;
+    }
+    if (!board.contains(target) || !mark && !(key === "ArrowRight" && target.matches(".swim-card-open"))) return;
+    if (key === "Tab") return hideTip();
+    if (!["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clear();
+    if (key === "ArrowUp" || key === "ArrowDown") return returnToTitle(target);
+    const marks = [...target.closest(".swim-card").querySelectorAll(markSelector)];
+    if (!marks.length) return;
+    const index = marks.indexOf(target) + (key === "ArrowRight" ? 1 : -1);
+    const next = marks[clamp(index, 0, marks.length - 1)];
+    next.focus({ preventScroll: true });
+    showTip(next, null, false);
+  }, { signal, capture: true });
+
+  let projectedWidth;
+  function project() {
     if (!range) return;
     const width = ticks.getBoundingClientRect().width;
-    board.toggleAttribute("data-zoomed", swimZoomed(range));
-    ticks.innerHTML = swimTicks(range, width);
+    projectedWidth = width;
+    const full = range.max - range.min;
+    const zoomed = swimZoomed(range);
+    board.toggleAttribute("data-zoomed", zoomed);
+    board.toggleAttribute("data-earlier", range.start > range.min);
+    board.toggleAttribute("data-later", range.end < range.max);
+    viewport.hidden = !zoomed;
+    if (zoomed) {
+      const track = viewport.getBoundingClientRect().width;
+      const span = range.end - range.start;
+      const size = Math.min(track, Math.max(12, track * span / full));
+      viewport.firstElementChild.style.width = size + "px";
+      viewport.firstElementChild.style.left = (track - size) * (range.start - range.min) / (full - span) + "px";
+    }
+    formatCursor = swimLabelFormatter(range, true);
+    const times = swimTickTimes(range, width);
+    // Removing a date or offset boundary changes the next label's width.
+    for (;;) {
+      ticks.innerHTML = swimTickLabels(range, times);
+      const boxes = [...ticks.children].map(tick => tick.getBoundingClientRect());
+      const overlap = boxes.findIndex((box, i) => i && box.left < boxes[i - 1].right + 8);
+      if (overlap < 0 || times.length <= 2) break;
+      times.splice(Math.min(overlap, times.length - 2), 1);
+    }
+    ticks.append(readout);
+    const grid = [...ticks.querySelectorAll(".swim-tick")].map(tick =>
+      `<i class="${tick.classList.contains("swim-now") ? "swim-now" : ""}" style="left:${tick.style.left}"></i>`).join("");
+    for (const line of lines) {
+      const layer = line.parentElement;
+      layer.innerHTML = grid;
+      layer.append(line);
+    }
+    const focused = document.activeElement;
     layoutSwimMarkers(board, range, width);
-  };
-  const observer = new ResizeObserver(project);
+    if (focused.hidden && focused.matches(".swim-marker,.swim-segment")) returnToTitle(focused);
+  }
+  function resize(event) {
+    if (bar) syncTaskBarHeight(bar);
+    // The initial observer callback can arrive after keyboard inspection starts.
+    const changed = ticks.getBoundingClientRect().width !== projectedWidth;
+    if (!changed && event.type !== "resize") return;
+    hideCursor();
+    if (!tip.dataset.pinned) hideTip();
+    if (changed) project();
+    if (active) placeTip(active, null);
+  }
+  const observer = new ResizeObserver(resize);
   observer.observe(ticks);
   if (bar) observer.observe(bar);
+  window.addEventListener("resize", resize, { signal });
+  if (bar) syncTaskBarHeight(bar);
   project();
 
-  let drag = null;
-  let suppressed = null;
+  function update(immediate) {
+    clear();
+    project();
+    clearTimeout(announce);
+    const speak = () => {
+      status.textContent = swimZoomed(range)
+        ? `Showing ${swimTimestamp.format(range.start)} – ${swimTimestamp.format(range.end)}` : "Full loaded range";
+    };
+    if (immediate) speak();
+    else announce = setTimeout(speak, 250);
+  }
+
+  function reset() {
+    range.start = range.min;
+    range.end = range.max;
+    update(true);
+  }
+
   function finish() {
     if (!drag) return;
     drag.events.abort();
@@ -11649,95 +12165,127 @@ function bindSwimTimeline(ticks, range) {
     drag = null;
   }
 
-  function update() {
-    project();
-    board.querySelector('[role="status"]').textContent = swimZoomed(range)
-      ? `Showing ${swimTimestamp.format(range.start)} – ${swimTimestamp.format(range.end)}` : "Full loaded range";
-  }
-
-  function reset() {
-    range.start = range.min;
-    range.end = range.max;
-    update();
-  }
-
   function move(e) {
     if (e.pointerId !== drag.id) return;
     if (e.buttons !== 1) return finish();
     const dx = e.clientX - drag.x;
     if (!drag.active) {
-      if (Math.abs(dx) < 5 || Math.abs(dx) < Math.abs(e.clientY - drag.y)) return;
+      if (Math.abs(dx) < 4 || Math.abs(dx) < Math.abs(e.clientY - drag.y)) return;
       board.setPointerCapture(drag.id);
-      board.setAttribute("data-panning", "");
+      if (range && swimZoomed(range)) board.dataset.panning = "true";
       drag.active = true;
+      suppressed = drag.id;
+      clear();
     }
-    panSwim(range, drag.start - dx / drag.width * drag.duration);
-    update();
-  }
-
-  function stop(e) {
-    if (e.pointerId !== drag.id) return;
-    if (drag.active && e.type === "pointerup") suppressed = drag.id;
-    finish();
+    if (range && swimZoomed(range)) {
+      panSwim(range, drag.start - dx / drag.width * drag.duration);
+      update(false);
+    }
   }
 
   const modified = e => e.metaKey || e.ctrlKey || e.altKey;
-  if (ticks.hasAttribute("tabindex")) {
-    ticks.addEventListener("wheel", e => {
-      if (modified(e) || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || drag) return;
-      const rect = ticks.getBoundingClientRect();
-      const fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const step = e.deltaMode === 1 || Math.abs(e.deltaY) >= 50;
-      const factor = step ? 1.25 ** Math.sign(e.deltaY) : Math.exp(e.deltaY * 0.004);
+  document.addEventListener("pointerdown", () => { suppressed = null; }, { signal, capture: true });
+  board.addEventListener("pointerdown", e => {
+    if (drag || pinch || modified(e) || e.shiftKey || e.pointerType !== "mouse" || e.button !== 0 ||
+        !e.target.closest(plotSelector)) return;
+    const events = new AbortController();
+    drag = { events, id: e.pointerId, x: e.clientX, y: e.clientY, width: ticks.getBoundingClientRect().width,
+      start: range?.start, duration: range && range.end - range.start, active: false };
+    const options = { signal: events.signal };
+    window.addEventListener("pointermove", move, options);
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      window.addEventListener(name, end => { if (end.pointerId === drag.id) finish(); }, options);
+    }
+  }, { signal });
+  board.addEventListener("mousedown", e => { if (drag) e.preventDefault(); }, { signal });
+  window.addEventListener("blur", () => {
+    pinch = null;
+    clear();
+    finish();
+  }, { signal });
+
+  if (swimZoomable(range)) {
+    board.addEventListener("wheel", e => {
+      const plot = e.target.closest(plotSelector);
+      if (!plot || e.metaKey || e.altKey) return;
+      if (pinch || drag) {
+        e.preventDefault();
+        return;
+      }
+      const { deltaX, deltaY } = e;
+      const horizontal = Math.abs(deltaX) > Math.abs(deltaY);
+      if (!e.ctrlKey && (e.shiftKey || horizontal)) {
+        if (!swimZoomed(range)) return;
+        e.preventDefault();
+        const delta = horizontal ? deltaX : deltaY;
+        panSwim(range, range.start + delta * (range.end - range.start) / ticks.getBoundingClientRect().width);
+      } else {
+        if (!e.ctrlKey && Math.abs(deltaX) === Math.abs(deltaY)) return;
+        if (!e.ctrlKey && plot.matches(".swim-plot") && !swimZoomed(range) && deltaY > 0 &&
+            performance.now() - hitFullAt > 350) return;
+        e.preventDefault();
+        const discrete = e.deltaMode === 1 || Math.abs(deltaY) >= 50;
+        const factor = discrete ? 1.25 ** Math.sign(deltaY) : Math.exp(clamp(deltaY, -120, 120) * (e.ctrlKey ? .01 : .0055));
+        const zoomed = swimZoomed(range);
+        zoomSwim(range, factor, fraction(e.clientX));
+        if (zoomed && !swimZoomed(range)) hitFullAt = performance.now();
+      }
+      update(false);
+    }, { signal, passive: false });
+    board.addEventListener("gesturestart", e => {
+      if (!e.target.closest(plotSelector) || e.touches?.length || e.altKey || e.metaKey || matchMedia("(pointer: coarse)").matches) return;
       e.preventDefault();
-      zoomSwim(range, factor, fraction);
-      update();
-    }, { passive: false });
-    ticks.addEventListener("dblclick", e => {
-      if (!modified(e) && !e.shiftKey && e.button === 0) reset();
-    });
+      if (drag || pinch) return;
+      clear();
+      pinch = { start: range.start, end: range.end, anchor: fraction(e.clientX) };
+    }, { signal, passive: false });
+    board.addEventListener("gesturechange", e => {
+      if (!pinch) return;
+      e.preventDefault();
+      if (!(e.scale > 0)) return;
+      const zoomed = swimZoomed(range);
+      range.start = pinch.start;
+      range.end = pinch.end;
+      zoomSwim(range, 1 / e.scale, pinch.anchor);
+      if (zoomed && !swimZoomed(range)) hitFullAt = performance.now();
+      update(false);
+    }, { signal, passive: false });
+    board.addEventListener("gestureend", e => {
+      if (!pinch) return;
+      e.preventDefault();
+      pinch = null;
+    }, { signal, passive: false });
+    board.addEventListener("dblclick", e => {
+      if (!drag && !pinch && !modified(e) && !e.shiftKey && e.button === 0 && e.target.closest(plotSelector) && !markAt(e)) reset();
+    }, { signal });
     ticks.addEventListener("keydown", e => {
-      if (modified(e) || drag) return;
-      const span = range.end - range.start;
-      const step = span * (e.shiftKey ? 0.5 : 0.2);
+      delete ticks.dataset.pointerFocus;
+      if (modified(e) || e.isComposing) return;
+      if (drag || pinch) {
+        if (["+", "=", "-", "_", "ArrowLeft", "ArrowRight", "Home", "End", "0"].includes(e.key)) e.preventDefault();
+        return;
+      }
+      const step = (range.end - range.start) * (e.shiftKey ? 0.5 : 0.2);
       switch (e.key) {
         case "+": case "=": zoomSwim(range, 1 / 1.5, 0.5); break;
         case "-": case "_": zoomSwim(range, 1.5, 0.5); break;
         case "ArrowLeft": panSwim(range, range.start - step); break;
         case "ArrowRight": panSwim(range, range.start + step); break;
         case "Home": panSwim(range, range.min); break;
-        case "End": panSwim(range, range.max - span); break;
+        case "End": panSwim(range, range.max); break;
         case "0": reset(); e.preventDefault(); return;
         default: return;
       }
       e.preventDefault();
-      update();
-    });
-    board.addEventListener("pointerdown", e => {
-      suppressed = null;
-      if (!swimZoomed(range) || modified(e) || e.shiftKey || e.pointerType !== "mouse" || e.button !== 0) return;
-      const strip = e.target.closest(".swim-ticks, .swim-track:not(.swim-undated)");
-      if (!strip) return;
-      const events = new AbortController();
-      drag = { events, id: e.pointerId, x: e.clientX, y: e.clientY, width: strip.getBoundingClientRect().width,
-        start: range.start, duration: range.end - range.start, active: false };
-      const options = { signal: events.signal };
-      window.addEventListener("pointermove", move, options);
-      window.addEventListener("pointerup", stop, options);
-      window.addEventListener("pointercancel", stop, options);
-      window.addEventListener("blur", finish, options);
-      board.addEventListener("lostpointercapture", stop, options);
-    });
-    board.addEventListener("mousedown", e => { if (drag) e.preventDefault(); });
-    board.addEventListener("click", e => {
-      if (suppressed === e.pointerId) {
-        suppressed = null;
-        e.stopPropagation();
-      } else if (e.target.closest(".swim-ticks")) ticks.focus({ preventScroll: true });
-    }, true);
+      update(true);
+    }, { signal });
   }
   return () => {
+    lifetime.abort();
     finish();
+    clearTimeout(announce);
+    clear();
+    tip.remove();
     observer.disconnect();
   };
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { mousePress, pressKey } from "./support/input.mjs";
+import { mouseClick, mousePress, pressKey } from "./support/input.mjs";
 import { OWNER, pageProbes } from "./support/page.mjs";
 import { adminApi, calls, finishSuite, methodPath, pageProgress, portalSession, readRequest, registerProject, startFixture, withParkedProjects } from "./support/portal.mjs";
 
@@ -33,6 +33,9 @@ const TRACK = ".swim-track";
 const TICKS = AXIS + " time.swim-tick[datetime]";
 const ZONE = "#view [data-zone]:not([hidden])";
 const HINT = ".flow-hint:popover-open";
+const TIP = ".swim-tip[role=tooltip]:popover-open";
+const PIN = TIP + '[data-pinned="true"]';
+const MARK = ":is(.swim-marker,.swim-segment)";
 const DIALOG = "#modal[open]";
 const ALERT = ".workspace-read-error";
 const route = (base, project) => base + "?" + new URLSearchParams(project ? { view: "project", project, tab: "tasks" } : { view: "tasks" });
@@ -83,6 +86,167 @@ async function zoom(fraction) {
 const mouse = (type, x, y, clickCount) => cdp("Input.dispatchMouseEvent",
   { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount });
 const rect = selector => node(selector, "getBoundingClientRect().toJSON()");
+const move = point => cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+
+async function center(selector) {
+  const box = await rect(selector);
+  const x = Math.round(box.left + box.width / 2), y = Math.round(box.top + box.height / 2);
+  assert(await evaluate(`(() => {
+    const el = document.querySelector(${js(selector)}), hit = document.elementFromPoint(${x},${y});
+    return el.contains(hit) || el.matches(".swim-marker") && el.closest(".swim-track").contains(hit);
+  })()`),
+    "Uncovered " + selector + " at " + js({ x, y }));
+  return { x, y };
+}
+
+async function inspectMark(selector, pattern) {
+  const point = await center(selector);
+  await move(point);
+  await shown(TIP);
+  assert.match(await text(TIP), pattern);
+  assert.equal(await attr(selector, "title"), null);
+  assert.equal(await attr(selector, "tabindex"), "-1");
+  assert.equal(await attr(selector, "data-active"), "true");
+  const tip = await rect(TIP);
+  assert(tip.left >= 7 && tip.right <= await evaluate("innerWidth") - 7);
+  assert(tip.top >= 0 && tip.bottom <= await evaluate("innerHeight"));
+  assert(tip.bottom < point.y || tip.top > point.y, "Tooltip leaves its target exposed");
+  return point;
+}
+
+async function inspectHistory(reopened, closed) {
+  const selected = () => node(OPEN + "[aria-current]", "dataset.focus");
+  const before = await selected();
+  const instant = card(closed) + " .swim-marker[data-status=closed]";
+  const bar = card(reopened) + " .swim-segment[data-current]";
+  const point = await inspectMark(instant, /History ended here/);
+  const cap = await rect(card(closed) + " .swim-cap[data-around-marker=true]");
+  assert(Math.abs(cap.top + cap.height / 2 - point.y) < 1);
+  const cursor = card(closed) + " .swim-crosshair";
+  await move({ x: point.x + 7, y: point.y });
+  assert(Math.abs((await rect(cursor)).left - point.x) < 2, "Diamond apron snaps the crosshair to the instant");
+  await shown(".swim-readout");
+  await mouseClick(cdp, point);
+  await shown(PIN);
+  await move(await center(title(reopened)));
+  assert(!await visible(cursor) && !await visible(".swim-readout"));
+  assert(await visible(PIN));
+  await mouseClick(cdp, await center(bar));
+  assert.match(await text(PIN), /Now \(live\)/i);
+  await press("Escape");
+  await gone(TIP);
+  await move(await center(title(reopened)));
+  const live = await inspectMark(bar, /In progress/i);
+  await mouseClick(cdp, live);
+  await shown(PIN);
+  const track = await rect(card(closed) + " " + TRACK);
+  const empty = { x: track.right - 20, y: track.top + track.height / 2 };
+  assert(await evaluate(`document.elementFromPoint(${empty.x},${empty.y}).matches(".swim-track")`));
+  await mouseClick(cdp, empty);
+  await gone(TIP);
+  assert(!await exists(DIALOG));
+  assert.equal(await selected(), before, "Inspecting history never selects the task");
+
+  await focus(title(closed));
+  for (const status of ["planned", "in-progress", "paused", "closed"]) {
+    await press("ArrowRight");
+    assert(await active(card(closed) + " " + MARK + "[data-status=" + status + "]"));
+    assert(await visible(TIP));
+  }
+  await press("ArrowLeft");
+  assert(await active(".swim-marker[data-status=paused]"));
+  await press("Escape");
+  assert(await active(title(closed)));
+  await gone(TIP);
+
+  await press("ArrowRight");
+  await frame();
+  assert(await visible(TIP) && await active(card(closed) + " .swim-segment[data-status=planned]"));
+  const axis = await rect(RULER);
+  await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: axis.right - 10, y: axis.top + 5, deltaX: 0, deltaY: -100 });
+  await wait(() => exists(card(closed) + " .swim-segment[data-status=planned][hidden]"), "Clip the focused span");
+  await frame();
+  assert(await active(title(closed)) && !await visible(TIP) && !await visible(HINT));
+  assert.equal(await selected(), before);
+  await focus(RULER);
+  await axisKey("0");
+}
+
+async function plotGestures(reopened, closed) {
+  const [start, end] = await range();
+  const axis = await rect(RULER);
+  const plot = card(closed) + " .swim-plot";
+  const padding = { x: (await rect(plot)).left + 4, y: (await center(plot)).y };
+  const span = card(reopened) + " .swim-segment[data-current]";
+  const live = await center(span);
+  assert(await evaluate(`document.elementFromPoint(${padding.x},${padding.y}).matches(".swim-plot")`));
+  await mouseClick(cdp, padding);
+  assert(!await exists(DIALOG));
+  const wheel = props => node(plot, `dispatchEvent(new WheelEvent("wheel", { bubbles:true, cancelable:true, ...${js(props)} }))`);
+  await mouse("mousePressed", live.x, live.y, 1);
+  await mouse("mouseMoved", live.x + 8, live.y, 1);
+  assert(!await exists("[data-panning=true]"), "No grab when fitted");
+  await mouse("mouseReleased", live.x + 8, live.y, 1);
+  assert(!await exists(PIN) && !await exists(DIALOG));
+  assert.deepEqual(await range(), [start, end]);
+  const reset = async () => {
+    await focus(RULER);
+    await axisKey("0");
+    assert.deepEqual(await range(), [start, end]);
+    assert(!await visible(".swim-viewport"));
+  };
+  for (const [point, deltaY, modifiers, factor] of [[padding, -100, 0, 0.8], [live, -100, 0, 0.8], [live, -5, 2, Math.exp(-0.05)]]) {
+    await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY, modifiers });
+    await shown(".swim-viewport");
+    const [left, right] = await range();
+    const fraction = Math.max(0, (point.x - axis.left) / axis.width);
+    assert(Math.abs((right - left) - (end - start) * factor) < 3);
+    assert(Math.abs((left - start) / (end - start) - fraction * (1 - factor)) * axis.width < 1);
+    await reset();
+  }
+  const gesture = (type, scale) => node(span, `dispatchEvent(Object.assign(new Event("${type}",
+    { bubbles:true, cancelable:true }), { scale:${scale}, clientX:${live.x}, clientY:${live.y} }))`);
+  assert(!await gesture("gesturestart", 1));
+  assert(!await gesture("gesturechange", 2));
+  const [a, b] = await range();
+  assert(Math.abs((b - a) * 2 - (end - start)) <= 2);
+  for (const input of [{ ctrlKey: true, deltaY: -5 }, { deltaX: 24 }, { shiftKey: true, deltaY: 24 }]) {
+    assert(!await wheel(input));
+    assert.deepEqual(await range(), [a, b], "A competing wheel cannot change the pinch range: " + js(input));
+  }
+  assert(!await gesture("gestureend", 2));
+  assert(!await wheel({ deltaX: 24 }));
+  assert(Math.abs(((await range())[0] - a) * axis.width / (b - a) - 24) < 1);
+  assert(!await wheel({ shiftKey: true, deltaY: -24 }));
+  assert.deepEqual(await range(), [a, b]);
+  const thumb = await rect(".swim-viewport > span");
+  assert.equal(thumb.height, 3);
+  assert.equal((await rect(".swim-viewport")).width, (await rect(".swim-axis-plot")).width);
+  assert(Math.abs(thumb.width * 2 - (await rect(".swim-viewport")).width) < 2);
+  await mouse("mousePressed", padding.x, padding.y, 1);
+  await mouse("mouseMoved", padding.x + 25, padding.y, 1);
+  assert(await exists("[data-panning=true]"));
+  assert(!await visible(".swim-readout") && !await visible(TIP));
+  const dragging = await range();
+  assert(!await wheel({ deltaY: -100 }));
+  assert.deepEqual(await range(), dragging);
+  assert(await active(RULER));
+  await axisKey("0");
+  assert.deepEqual(await range(), dragging, "Ruler reset cannot interrupt a drag");
+  await mouse("mouseReleased", padding.x + 25, padding.y, 1);
+  assert(Math.abs((a - (await range())[0]) * axis.width / (b - a) - 25) < 1);
+  assert(!await exists(DIALOG) && !await exists(PIN));
+  for (const target of [span, card(closed) + " " + TRACK]) {
+    const { x, y } = await center(target);
+    for (const clicks of [1, 2]) {
+      await mouse("mousePressed", x, y, clicks);
+      await mouse("mouseReleased", x, y, clicks);
+    }
+    assert.equal(await visible(".swim-viewport"), target === span);
+  }
+  assert.deepEqual(await range(), [start, end]);
+  await wait(() => wheel({ deltaY: 5 }), "Fitted plot resumes native page scroll after zoom momentum");
+}
 
 async function navigation(reopened, closed) {
   const [start, now] = await range();
@@ -96,15 +260,19 @@ async function navigation(reopened, closed) {
   const original = await attr(last, "aria-label");
   const route = await evaluate("location.href");
   const requests = await captureRequests(async () => {
+    assert(await node(track, 'dispatchEvent(new WheelEvent("wheel", { bubbles:true, cancelable:true, deltaY:5 }))'),
+      "A fitted plot passes downward scroll through at rest");
+    await inspectHistory(reopened, closed);
+    await plotGestures(reopened, closed);
     assert(await evaluate(`(() => {
       const wheel = (node, props) => node.dispatchEvent(new WheelEvent("wheel", {bubbles:true, cancelable:true, deltaY:-5, ...props}));
       const ticks = document.querySelector(".swim-ticks");
-      return [{ctrlKey:true}, {metaKey:true}, {altKey:true}, {shiftKey:true}, {deltaX:10}].every(props=>wheel(ticks, props))
-        && [".swim-label", ".swim-track", ".swim-lane-head"].every(s=>wheel(document.querySelector(s), {}));
-    })()`), "Modified or horizontal wheel and wheel outside the ruler stay native");
+      return [{metaKey:true}, {altKey:true}, {shiftKey:true}, {deltaX:10}].every(props=>wheel(ticks, props))
+        && [".swim-label", ".swim-lane-head"].every(s=>wheel(document.querySelector(s), {}));
+    })()`), "Alt/Meta, fitted pan and wheel outside the plot stay native");
     assert.deepEqual(await range(), [start, now]);
-    for (const [deltaMode, factor] of [[0, Math.exp(-0.02)], [1, 0.8]]) {
-      await node(RULER, `dispatchEvent(new WheelEvent("wheel", {deltaMode:${deltaMode}, deltaY:-5, cancelable:true}))`);
+    for (const [deltaMode, factor] of [[0, Math.exp(-5 * 0.0055)], [1, 0.8]]) {
+      await node(RULER, `dispatchEvent(new WheelEvent("wheel", {deltaMode:${deltaMode}, deltaY:-5, bubbles:true, cancelable:true}))`);
       const [a, b] = await range();
       assert(Math.abs(b - a - (now - start) * factor) <= 2, "Continuous and line wheel scaling");
       await focus(RULER);
@@ -116,6 +284,7 @@ async function navigation(reopened, closed) {
         for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, axis.left + 10, axis.top + 5, count);
       }
       assert.deepEqual(await range(), [start, now]);
+      assert(await active(RULER + "[data-pointer-focus=true]"));
     }
     await focus(title(reopened));
     const [a, b] = await zoom(0.5);
@@ -128,8 +297,10 @@ async function navigation(reopened, closed) {
     const strip = await rect(track);
     const x = strip.left + strip.width / 2, y = strip.top + strip.height / 2;
     await mouse("mousePressed", x, y, 1);
-    await mouse("mouseMoved", x + 4, y, 1);
+    await mouse("mouseMoved", x + 3, y, 1);
     assert.deepEqual(await range(), [a, b]);
+    await mouse("mouseMoved", x + 4, y, 1);
+    assert(await exists("[data-panning=true]"));
     await mouse("mouseMoved", x + 5, y, 1);
     assert(Math.abs((a - (await range())[0]) / (b - a) * strip.width - 5) < 1);
     await mouse("mouseMoved", x + strip.width / 3, y, 1);
@@ -193,8 +364,8 @@ async function navigation(reopened, closed) {
   await frame();
   const strip = await rect(track);
   const scrollY = await evaluate("scrollY");
-  await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: strip.left + 10, y: strip.top + 10, deltaX: 0, deltaY: 60 });
-  await wait(async () => await evaluate("scrollY") > scrollY, "Wheel on the strip scrolls the page");
+  await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: strip.left - 40, y: strip.top + 10, deltaX: 0, deltaY: 60 });
+  await wait(async () => await evaluate("scrollY") > scrollY, "Wheel on the legend scrolls the page");
   assert.deepEqual(await range(), zoomed);
   for (const action of ["collapse", "expand"]) {
     await click(".swim-lane-head .disc");
@@ -206,6 +377,8 @@ async function navigation(reopened, closed) {
   assert.deepEqual(await range(), zoomed);
   await viewport(1440, 900);
   await click(track);
+  assert(!await exists(DIALOG));
+  await click(card(reopened) + " .swim-label .chip");
   await openAndReturn(title(reopened), reopened);
   await focus(RULER);
   await axisKey("0");
@@ -246,13 +419,21 @@ async function refreshedRange(api, project, item) {
 
 async function checkTracks(stacked) {
   await frame();
+  assert.equal(await count(".swim-card > .swim-plot > .swim-track"), await count(".swim-card"));
   const result = await evaluate(`(()=>{
     const axis = document.querySelector(".swim-ticks").getBoundingClientRect();
+    const ticks = [...document.querySelectorAll(".swim-axis .swim-tick")];
     const cards = document.querySelectorAll(".swim-card");
     if (!cards.length || axis.width <= 0) return "Empty timeline";
     for (const card of cards) {
       const label = card.querySelector(".swim-label").getBoundingClientRect();
+      const plot = card.querySelector(".swim-plot").getBoundingClientRect();
       const track = card.querySelector(".swim-track").getBoundingClientRect();
+      if (Math.abs(track.left - plot.left - 16) > 1 || Math.abs(plot.right - track.right - 16) > 1)
+        return {plot:plot.toJSON(), track:track.toJSON()};
+      const lines = [...card.querySelectorAll(".swim-gridlines i")];
+      if (ticks.length !== lines.length || lines.some((line,i)=>line.style.left !== ticks[i].style.left))
+        return {grid:lines.map(l=>l.style.left),ticks:ticks.map(t=>t.style.left)};
       const fits = ${stacked} ? label.bottom <= track.top + 1 : label.right <= track.left + 1;
       if (!fits || !track.height || Math.abs(track.left - axis.left) > 1 || Math.abs(track.right - axis.right) > 1)
         return {task:card.dataset.taskId, label:label.toJSON(), track:track.toJSON(), axis:axis.toJSON()};
@@ -361,7 +542,7 @@ async function preciseTimes(page, change) {
   const tiny = card(second.id) + " .swim-marker.swim-subpixel";
   assert.equal(await count(tiny), 2);
   const label = await attr(tiny, "aria-label");
-  assert.equal(label, await attr(tiny, "title"));
+  assert.equal(await attr(tiny, "title"), null);
   assert.match(label, /\.000000001.*\.000000002.*\b1 ns\b.*< 1px at current scale/);
   const marks = await evaluate(`[...document.querySelectorAll(${js(card(second.id) + " .swim-marker")})]
     .map(e=>({start:e.dataset.start,box:e.getBoundingClientRect().toJSON(),fill:getComputedStyle(e).backgroundColor}))`);
@@ -371,9 +552,16 @@ async function preciseTimes(page, change) {
   for (const { box } of marks) assert(box.width > 1 && box.height > 1 && Math.abs(box.left + box.width / 2 - left) < 1);
   assert.equal(new Set(marks.map(m => m.box.top)).size, 3, "Markers at the same pixel remain distinguishable");
   assert.equal(await count(card(second.id) + " .swim-segment"), 0);
+  await node(tiny, 'scrollIntoView({ block: "center" })');
+  await frame();
+  const hit = await inspectMark(tiny, /1 ns/);
+  assert.match(await text(TIP), /1 px.*Zoom in/i);
+  await mouseClick(cdp, hit);
+  await shown(PIN);
   await shown(card(third.id) + " .swim-subpixel");
   await focus(RULER);
   await axisKey("+");
+  await gone(TIP);
   await press("Home");
   await shown(card(third.id) + " .swim-segment");
   await axisKey("0");
@@ -413,10 +601,67 @@ async function preciseTimes(page, change) {
     const [a, b] = await range();
     assert.equal(b - a, duration >= 1000 ? 1000 : 1, "Minimum zoom duration");
     assert.equal(await count(".swim-marker:not([hidden]),.swim-cap:not([hidden])"), 0);
+    await press("End");
+    const thumb = await rect(".swim-viewport > span");
+    assert(thumb.width >= 12 && Math.abs(thumb.right - (await rect(".swim-viewport")).right) < 1);
   }
   await reload([completed(first, [change("planned", blocked), change("closed", planned)])]);
   assert.equal(await attr(RULER, "tabindex"), null);
   assert.notEqual(await text(TICKS), await text(TICKS + ":last-child"));
+
+  await reload([completed(first, [change("closed", blocked)])]);
+  assert.equal(await count(TICKS), 1);
+  assert.equal(await attr(TICKS, "datetime"), blocked);
+  assert.equal(await attr(RULER, "tabindex"), null);
+  const ruler = await rect(RULER);
+  for (const selector of [TICKS, ".swim-marker"]) {
+    const box = await rect(selector);
+    assert(Math.abs(box.left + box.width / 2 - ruler.left - ruler.width / 2) < 1, "Single instant is centered");
+  }
+
+  await cdp("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
+  try {
+    await reload([completed(first, [change("planned", "2024-03-06T17:00:00Z"), change("closed", "2024-03-14T16:00:00Z")])]);
+    const ticks = await evaluate(`[...document.querySelectorAll(${js(TICKS)})].slice(1,-1).map(t=>new Date(t.dateTime).getHours())`);
+    assert(ticks.length > 1 && ticks.every(hour => hour === 0), "Daily ticks stay on local midnight across DST: " + js(ticks));
+    const axis = await rect(RULER);
+    await move({ x: axis.left + 4, y: axis.top + 5 });
+    await shown(".swim-readout");
+    assert.match(await text(".swim-readout"), /\d\d:\d\d/);
+    assert(await exists(TICKS + "[data-occluded=true]"));
+    assert.equal(await count(".swim-gridlines i"), await count(TICKS));
+    await move(await center(title(first.id)));
+    assert(!await exists(TICKS + "[data-occluded=true]"));
+
+    await reload([completed(first, [change("planned", "2025-11-02T05:50:00.000001000Z"),
+      change("closed", "2025-11-02T06:10:00.000002000Z")])]);
+    const labels = await evaluate(`[...document.querySelectorAll(${js(TICKS)})].map(t=>t.textContent).join(" ")`);
+    assert.deepEqual(labels.match(/UTC-\d/g), ["UTC-4", "UTC-5"]);
+    await inspectMark(".swim-segment", /01:50.*UTC-4.*01:10.*UTC-5/s);
+    await move({ x: axis.right - 10, y: axis.top + 5 });
+    assert.match(await text(".swim-readout"), /UTC-5/);
+
+    await reload([completed(first, [change("planned", "2025-11-03T04:00:00Z"),
+      change("blocked", "2025-11-03T04:56:00Z"), change("closed", "2025-11-03T05:00:00Z")])]);
+    const short = ".swim-segment[data-status=blocked]";
+    await mouseClick(cdp, await inspectMark(short, /Blocked/));
+    await shown(PIN);
+    assert.doesNotMatch(await text(PIN), /UTC[+-]/);
+    await viewport(320, 900);
+    await frame();
+    assert(await visible(PIN));
+    const tip = await rect(PIN), bar = await rect(short);
+    assert(tip.left >= 7 && tip.right <= 313 && (tip.bottom <= bar.top - 7 || tip.top >= bar.bottom + 7));
+    await press("Escape");
+    const y = bar.top + bar.height / 2;
+    await move({ x: bar.left + 3, y });
+    assert.match(await text(TIP), /Blocked/);
+    await move({ x: bar.right, y });
+    assert.match(await text(TIP), /Closed/);
+    await viewport(1440, 900);
+  } finally {
+    await cdp("Emulation.setTimezoneOverride", { timezoneId: "" });
+  }
 
   const leap = "2016-12-31T23:59:60.000000000Z";
   const midnight = "2017-01-01T00:00:00.000Z";
@@ -512,6 +757,13 @@ async function history(base, api, project) {
     assert.equal(await count(card(missing) + " :is(.swim-segment,.swim-marker)"), 0);
     const desktop = await checkScale(start, renderedAfter);
     await navigation(reopened, closed);
+    const undatedTrack = card(missing) + " .swim-undated";
+    await click(undatedTrack);
+    assert(!await exists(DIALOG));
+    await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", ...await center(undatedTrack), deltaX: 0, deltaY: -100 });
+    await shown(".swim-viewport");
+    await focus(RULER);
+    await axisKey("0");
     await viewport(320, 760);
     await checkTracks(true);
     assert(await checkScale(start, renderedAfter) < desktop, "A narrow axis uses fewer ticks");
@@ -697,8 +949,10 @@ async function scope(base, project, ids) {
     await openAndReturn(root, ids.root);
     await focus(title(ids.root));
     await press("ArrowRight");
-    assert(await active(title(ids.root)));
-    await press("ArrowLeft");
+    assert(await active(card(ids.root) + " " + MARK));
+    await shown(TIP);
+    await press("ArrowUp");
+    await gone(TIP);
     assert(await active(title(ids.root)));
     await press("ArrowDown");
     assert(await active(title(ids.milestone)));
@@ -726,6 +980,16 @@ async function scope(base, project, ids) {
   await press(" ");
   assert(await exists(box + ":checked"));
   await focus(title(ids.pass_child));
+  await press("ArrowRight");
+  await shown(TIP);
+  await press("Escape");
+  await gone(TIP);
+  assert(await exists(box + ":checked") && await active(title(ids.pass_child)));
+  await press(" ");
+  await shown(HINT);
+  await press("Escape");
+  await gone(HINT);
+  assert(await exists(box + ":checked"));
   await press("Enter");
   await openAndReturn(title(ids.pass_child), ids.pass_child);
   assert(await exists(box + ":checked"));
@@ -780,7 +1044,16 @@ async function liveReturn(base, api, project) {
   await shown(DIALOG + " [data-dialog=task][data-task=" + js(second) + "]");
   await api("task_update", { project, task: second, status: "paused", author: OWNER });
   await shown(title(second) + '[data-status="paused"]');
-  await shown(card(second) + " .swim-segment[data-status=paused][data-current]");
+  const track = card(second) + " " + TRACK;
+  const paused = track + " [data-status=paused][data-current][data-end]";
+  await shown(paused);
+  assert.equal(await count(paused), 1);
+  const [start, now] = await range();
+  const from = Date.parse(await attr(paused, "data-start"));
+  assert(start <= from && from < now);
+  assert.equal(await attr(paused, "data-end"), await attr(AXIS + " time.swim-now", "datetime"));
+  const pixels = (now - from) * (await rect(track)).width / (now - start);
+  assert(await visible(paused + (pixels < 1 ? ".swim-marker.swim-subpixel" : ".swim-segment")), "Paused span: " + pixels + "px");
   await press("Escape");
   await gone(DIALOG);
   await frame();

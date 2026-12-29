@@ -139,7 +139,7 @@ export function createSelection(ui, root, state, files) {
 
   function escape(event) {
     if (!state.active || event.defaultPrevented || event.isComposing || event.key !== "Escape" ||
-      doc.querySelector(".flow-hint:popover-open, .tag-popover:popover-open, [data-sheet=open]")) return;
+      doc.querySelector(".flow-hint:popover-open, .tag-popover:popover-open, .swim-tip:popover-open, [data-sheet=open]")) return;
     const layer = doc.querySelector("dialog[open]");
     if (!bar.isConnected || (layer && !layer.contains(bar))) return;
     event.preventDefault();

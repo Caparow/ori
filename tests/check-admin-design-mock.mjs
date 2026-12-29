@@ -20,7 +20,7 @@ function loadMock() {
   };
   const mock = runInNewContext(script.replace("// Boot!\nrender();",
     "render = renderTUI; toast = () => {}; return { store, renderTUI, renderInspector, renderWebTimeline, renderWebTaskTree, fmtSize, tagList, getFilteredTasks, mutateCreateTask, mutateMoveTask, renderWebFiles, " +
-    "bulkKey, bulkSelection, bulkReview, applyBulkEdits, bulkPreview, applyDeletion, filePin, swimScale, " +
+    "bulkKey, bulkSelection, bulkReview, applyBulkEdits, bulkPreview, applyDeletion, filePin, swimScale, swimTicks, " +
     "zoom: zoomSwim, pan: panSwim, layoutSwimMarkers };"), {
     document, window: { addEventListener() {} }, getComputedStyle: el => el.style,
     setInterval() {}, matchMedia: () => ({ matches: true, addEventListener() {} }),
@@ -429,6 +429,7 @@ test("Swimlanes offers one focusable time ruler only when the range can zoom", (
     ];
     const ruler = axis();
     assert.equal(ruler.includes('tabindex="0"'), duration > 1 && duration !== 1000);
+    if (!duration) assert.equal(ruler.match(/<time /g).length, 1);
     const last = [...ruler.matchAll(/<time [^>]*>([^<]*)<\/time>/g)].at(-1)[1];
     if (duration === 500) assert.equal(last, "01:00:00.500");
     if (duration === 5000) assert.equal(last, "01:00:05.0");
@@ -443,10 +444,10 @@ test("Swimlanes shows hollow diamonds only at their exact starts, including the 
   const { layoutSwimMarkers } = loadMock();
   const stamp = ms => new Date(ms).toISOString();
   const marks = [[-50, 50], [0, 0], [100000, 100100], [100001, 100001]].map(([start, end]) => ({
-    dataset: { start: stamp(start), end: stamp(end) },
+    dataset: { start: stamp(start), end: stamp(end), label: "History" },
     className: start === end ? "swim-marker" : "swim-segment",
     classList: { contains: () => false },
-    style: { setProperty() {} }, setAttribute() {}, title: "History",
+    style: { setProperty() {} }, setAttribute(name, value) { this[name] = value; },
   }));
   const strip = { children: marks, style: { setProperty() {} } };
   layoutSwimMarkers({ querySelectorAll: () => [strip] }, { start: 0, end: 100000 }, 500);
@@ -455,6 +456,8 @@ test("Swimlanes shows hollow diamonds only at their exact starts, including the 
   assert.equal(marks[1].style.left, "0%");
   assert.equal(marks[2].className, "swim-marker swim-subpixel");
   assert.equal(marks[2].style.left, "100%");
+  assert.match(marks[2]["aria-label"], /History.*< 1px/);
+  assert.equal(marks[2].title, undefined);
 });
 
 test("Swimlanes clamps zoom, preserves its anchor and reconciles loaded bounds", () => {
@@ -493,6 +496,7 @@ test("Swimlanes puts one dated track per match under a shared axis, in visual or
   for (const scope of [null, project]) {
     const html = renderWebTaskTree(scope);
     assert.equal(html.match(/class="swim-axis"/g)?.length, 1);
+    assert.match(html, /class="swim-axis-plot"[^]*class="swim-ticks"[^]*class="swim-readout"[^]*class="swim-viewport"/);
     assert.match(html, /<time class="swim-tick[^"]*" datetime="/);
     assert.match(html, /<time class="[^"]*swim-now"[^>]*>Now</);
     assert.doesNotMatch(html, /data-swim-status|swim-col-heads/);
@@ -501,6 +505,15 @@ test("Swimlanes puts one dated track per match under a shared axis, in visual or
     assert.equal(new Set(ids).size, ids.length);
     assert.equal(cards.filter(card => /task-open" tabindex="0"/.test(card)).length, 1);
     assert(cards.every(card => card.includes('class="swim-label"') && card.includes('class="swim-track')));
+    for (const card of cards) {
+      assert.match(card, /class="swim-label"[^]*class="swim-plot"[^]*class="swim-track/);
+      assert.match(card, /class="swim-gridlines"[^]*class="swim-crosshair"/);
+      for (const [mark] of card.matchAll(/<span class="swim-(?:marker|segment)\b[^>]*>/g)) {
+        assert.match(mark, /tabindex="-1"/);
+        assert.match(mark, /aria-label="[^"]+"/);
+        assert.doesNotMatch(mark, / title=/);
+      }
+    }
     assert(ids.indexOf("BCN-S-4") < ids.indexOf("BCN-D-3"));
     const closed = cards[ids.indexOf("BCN-T-1")].match(/<span class="swim-segment" data-status="closed"[^>]+>/)[0];
     const [start, end] = [...closed.matchAll(/data-(?:start|end)="([^"]+)"/g)].map(m => Date.parse(m[1]));
@@ -524,7 +537,7 @@ test("Swimlanes puts one dated track per match under a shared axis, in visual or
 });
 
 test("Swimlanes shows local years on historical and cross-year axes", () => {
-  const { store, renderWebTaskTree } = loadMock();
+  const { store, renderWebTaskTree, swimScale, swimTicks } = loadMock();
   const task = store.data.tasks.find(t => t.id === "BCN-T-6");
   store.taskView = "swimlanes";
   store.taskSegment = "archived";
@@ -546,6 +559,11 @@ test("Swimlanes shows local years on historical and cross-year axes", () => {
   assert(across.at(-1).includes(String(year)));
   const local = ticks(new Date(year, 0, 1), new Date(year, 0, 8));
   assert(local.every(label => !label.includes(String(year))));
+  const stamps = [+new Date(year, 0, 1, 12), +new Date(year, 0, 11, 12)];
+  const ruler = swimTicks(swimScale([{ stamps, current: false }], null), 505);
+  const dates = Array.from(ruler.matchAll(/datetime="([^"]+)"/g), m => new Date(m[1]));
+  assert.deepEqual([+dates[0], +dates.at(-1)], stamps);
+  assert([4, 5].includes(dates.length) && dates.slice(1, -1).every(d => d.getHours() === 0), ruler);
 });
 
 test("Swimlanes stops at a closed ancestor and never fills a gap in the history", () => {

@@ -208,7 +208,11 @@ Switching views reuses the loaded pages without fetching more data. It preserves
 - **Kanban** groups tasks by status on one board. In All tasks each card names its project.
 - **Swimlanes** compares task status histories on one time scale. Expand a project or, within a project, a root task to see matches in order of their earliest retained timestamp. Tasks without timestamps come last. The separate **Timeline** view lists events.
 
-In Swimlanes, each strip shows the time between recorded status changes. Diamonds mark instants, including a final closure. Only current tasks extend to **Now**. A solid cap marks the last recorded change for other tasks, including archived work and tasks under a closed parent. **History truncated** means older changes precede the 32 shown. **Missing timestamps** marks gaps, and **No timestamps** marks an undated task.
+In Swimlanes, each bar shows the time between recorded status changes. Filled diamonds mark instants, including a final closure. Hollow diamonds mark intervals narrower than one pixel at the current zoom. Only current tasks extend to **Now**. An end cap marks the last recorded change for other tasks, including archived work and tasks under a closed parent. **History truncated** means older changes precede the 32 shown. **Missing timestamps** marks gaps, and **No timestamps** marks an undated task.
+
+Click the task legend beside the chart to open a task. Hover over a bar or diamond to see its status and timing. Click or tap the mark to pin the details for copying. Click outside or press `Esc` to dismiss them. From a task title, press `→` to inspect the first visible mark, `←` or `→` to step through marks and `Esc` to return to the title.
+
+Scroll the wheel or pinch the trackpad over the chart or ruler to zoom around the pointer. Drag horizontally, swipe sideways on the trackpad or hold `Shift` while scrolling to pan. Double-click the ruler or empty chart space to fit the loaded history. With the ruler focused, use `+` or `-` to zoom, `←` or `→` to pan, `Home` or `End` to jump to either edge and `0` to fit.
 
 Use `↑` and `↓` or `k` and `j` to move through visible rows or along a Kanban column. `Home` and `End` reach the first and last task. In Kanban, use `←` and `→` to move across columns. On narrow screens, choose a status above Kanban to focus on it without changing your filters. Swimlanes stacks each task above its strip on narrow screens. Press `Space` to see a task's flow and `Enter` to open the task.
 

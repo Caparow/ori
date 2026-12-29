@@ -83,8 +83,11 @@ export function createTaskItems(root, panel, load, { activate, onTagClick, tagFi
     const target = event.target;
     const item = itemAt(target);
     if (!item || hint.contains(target)) return;
+    const area = layout.openArea && item.article.querySelector(layout.openArea);
+    if (area && !area.contains(target)) return;
     const tag = target.closest("button.task-tag");
     if (tag) return onTagClick(tag.dataset.taskTag);
+    if (area && !target.closest("button") && panel.ownerDocument.getSelection().toString()) return;
     const link = item.link?.contains(target);
     const row = link ? item.above : item.row;
     (link ? item.link : item.title).focus({ preventScroll: true });
@@ -95,6 +98,10 @@ export function createTaskItems(root, panel, load, { activate, onTagClick, tagFi
   panel.addEventListener("keydown", event => {
     if (event.altKey || event.metaKey || event.ctrlKey || !event.target.matches(layout.title)) return;
     const item = itemAt(event.target);
+    if (event.key === "ArrowRight" && layout.inspect?.(item)) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === " ") {
       event.preventDefault();
       select(item.row);
@@ -118,7 +125,7 @@ export function createTaskItems(root, panel, load, { activate, onTagClick, tagFi
   // Save visible order before replacing the nodes. A removed opener can disappear while the drawer owns focus.
   function beforeRender() {
     const focused = panel.ownerDocument.activeElement;
-    const restore = panel.contains(focused) ? focused.dataset.focus : null;
+    const restore = panel.contains(focused) ? focused.dataset.focus ?? itemAt(focused)?.title.dataset.focus : null;
     const y = restore && itemAt(focused) ? focused.getBoundingClientRect().top : null;
     const order = visible();
     const index = order.indexOf(stop);
