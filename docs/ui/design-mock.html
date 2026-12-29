@@ -325,6 +325,12 @@ mark {
   font-weight: 600;
 }
 
+.ctrl-btn.danger {
+  color: var(--st-blocked);
+  border-color: var(--st-blocked);
+  background: var(--st-blocked-bg);
+}
+
 .ctrl-btn:disabled {
   background: var(--bg-raised);
   color: var(--ink-faint);
@@ -334,12 +340,6 @@ mark {
 
 .ctrl-btn.primary:hover:not(:disabled) {
   filter: brightness(1.08);
-}
-
-.ctrl-btn.danger {
-  color: var(--st-blocked);
-  border-color: var(--st-blocked);
-  background: var(--st-blocked-bg);
 }
 
 .ctrl-select {
@@ -782,7 +782,7 @@ code.inline-code {
   50% { opacity: 0.5; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .flow-dot, .tree-dot { animation: none !important; }
+  .flow-dot, .tree-dot, .bulk-export-opt[aria-busy="true"] .bulk-export-opt-head::before { animation: none !important; }
 }
 
 .sev-tag {
@@ -1119,19 +1119,189 @@ code.inline-code {
 .file-pick { display: flex; align-items: center; }
 .file-pick .file-row { flex: 1; min-width: 0; }
 .file-pick .bulk-check { padding-inline: 4px; }
+.bulk-bar > .ctrl-btn, .bulk-export-status [data-export-cancel] { height: 26px; padding: 0 9px; }
+.bulk-export { anchor-name: --bulk-export-btn; white-space: nowrap; }
+.bulk-export::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.bulk-export[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+@position-try --export-below-right { position-area: bottom span-right; margin: 6px 0 0; }
+@position-try --export-below-center { position-area: bottom center; margin: 6px 0 0; }
+@position-try --export-above-left { position-area: top span-left; margin: 0 0 6px; }
+@position-try --export-above-right { position-area: top span-right; margin: 0 0 6px; }
+@position-try --export-above-center { position-area: top center; margin: 0 0 6px; }
+.bulk-export-panel {
+  margin: 0;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(460px, 70dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  padding: 8px;
+}
+.bulk-export-panel:has(.bulk-export-status:not([hidden])) {
+  padding-bottom: 0;
+  scroll-padding-bottom: 36px;
+}
+.bulk-export-panel:not(:popover-open) { display: none; }
+.bulk-export-panel:popover-open {
+  position-anchor: --bulk-export-btn;
+  position-area: bottom span-left;
+  position-try-fallbacks: --export-below-right, --export-below-center, --export-above-left, --export-above-right, --export-above-center;
+  margin: 6px 0 0;
+}
+.bulk-export-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 8px 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.bulk-export-summary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bulk-export-panel .close-x {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-content: center;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--ink-muted);
+  flex: none;
+  transition: background-color 0.12s, color 0.12s;
+}
+.bulk-export-panel .close-x:hover { background: var(--bg-raised); color: var(--ink); }
+.bulk-export-error { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.bulk-export-error:empty { display: none; }
+.bulk-export-panel .refusal {
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--st-blocked-bg);
+  border: 1px solid color-mix(in srgb, var(--st-blocked) 25%, transparent);
+  font-size: 12.5px;
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bulk-export-panel .refusal b { color: var(--st-blocked); }
+.bulk-export-panel .refusal details { min-width: 0; }
+.bulk-export-panel .refusal summary { cursor: pointer; color: var(--ink-muted); font-weight: 500; }
+.bulk-export-panel .refusal pre {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bulk-export-options { display: grid; gap: 6px; }
+.bulk-export-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  text-align: left;
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: background-color 0.12s, border-color 0.12s, opacity 0.12s;
+}
+.bulk-export-opt:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border); }
+.bulk-export-opt:disabled:not([aria-busy="true"]) { background: var(--bg-raised); color: var(--ink-muted); cursor: not-allowed; }
+.bulk-export-opt[aria-busy="true"] { cursor: progress; opacity: 0.82; background: var(--bg-hover); border-color: var(--border-strong); color: var(--ink); }
+.bulk-export-opt-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; width: 100%; min-width: 0; font-size: 13px; }
+.bulk-export-opt[aria-busy="true"] .bulk-export-opt-head::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  animation: bulk-export-spin 0.7s linear infinite;
+}
+@keyframes bulk-export-spin { to { transform: rotate(360deg); } }
+.bulk-export-opt > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+.bulk-export-status {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 0;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.bulk-export-status[hidden] { display: none; }
+.bulk-export-status [role="status"] { min-width: 0; flex: 1 1 140px; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .bulk-export-panel .close-x { width: 40px; height: 40px; }
+}
 @media (max-width: 520px) {
   :has(> .bulk-bar) { display: flex; flex-direction: column; }
   :has(> .bulk-bar) > * { flex: none; }
   .bulk-bar { order: 1; top: auto; bottom: 0; max-height: 42dvh; overflow: auto; }
   .bulk-info { flex-basis: 100%; }
-  .bulk-bar button { padding-inline: 8px; min-width: 40px; }
+  .bulk-bar > .ctrl-btn, .bulk-bar > button { padding-inline: 8px; min-width: 40px; height: auto; min-height: 40px; }
   .bulk-check, .bulk-select { min-width: 40px; min-height: 40px; }
+  .bulk-export-panel:popover-open {
+    position: fixed;
+    position-anchor: auto;
+    position-area: none;
+    position-try-fallbacks: none;
+    inset: auto 8px calc(var(--export-bar-offset, var(--bulk-height, 56px)) + 8px) 8px;
+    width: auto;
+    max-height: min(65dvh, calc(100dvh - var(--export-bar-offset, var(--bulk-height, 56px)) - 24px));
+    margin: 0;
+  }
+  .bulk-export-panel .close-x { width: 40px; height: 40px; min-width: 40px; min-height: 40px; padding: 0; }
+  .bulk-export-panel .refusal summary { padding-block: 10px; }
+  .bulk-export-options { gap: 8px; }
+  .bulk-export-opt { min-height: 48px; min-width: 40px; padding: 8px 10px; height: auto; }
+  .bulk-export-status [data-export-cancel] { height: auto; min-height: 40px; min-width: 40px; padding-inline: 10px; }
   #modal-scrim:has([data-dialog^="bulk-"]) { padding: 0; }
   #modal-host[data-dialog^="bulk-"] { width: 100%; height: 100%; max-height: none; border-radius: 0; }
   .bulk-body .bulk-scope { display: grid; }
   .bulk-check input { width: 18px; height: 18px; }
   .tree-row:has(.bulk-check) .tree-cell { min-height: 40px; }
-  .bulk-bar button, .bulk-scope label, .file-tools button, [data-dialog^="bulk-"] :is(button, .ctrl-select, .inline-input) { min-height: 40px; }
+  .bulk-bar > button, .bulk-scope label, .file-tools button, [data-dialog^="bulk-"] :is(button, .ctrl-select, .inline-input) { min-height: 40px; }
   .bulk-body > label, .bulk-targets label { flex-direction: column; align-items: stretch; }
   .bulk-body > label > :is(.ctrl-select,.inline-input), .bulk-targets input { width: 100%; }
 }
@@ -3615,17 +3785,16 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   #web-shell { grid-template-columns: minmax(0, 1fr); }
   .mobile-menu-btn { display: inline-flex; }
   :root[data-mode="tui"] .mobile-menu-btn { display: none; }
-  .web-sidebar {
+  .web-sidebar { display: none; }
+  .web-sidebar.open {
+    display: flex;
     position: fixed;
     top: 46px;
     left: 0;
     bottom: 0;
-    width: 256px;
-    transform: translateX(-105%);
-    transition: transform 0.18s ease;
+    width: min(256px, 90vw);
     box-shadow: var(--shadow-lg);
   }
-  .web-sidebar.open { transform: translateX(0); }
   .web-main { padding: 0 14px 14px; }
   .web-inner { padding-top: 14px; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
@@ -3636,6 +3805,10 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   .ctrl-btn { padding: 0 7px; }
   #btn-palette span, #btn-search span { display: none; }
   .proto-brand > span:first-of-type { display: none; }
+}
+@media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
+  .web-sidebar.open { animation: sheet-in 0.16s ease-out; }
+  @keyframes sheet-in { from { transform: translateX(-24px); opacity: 0.6; } }
 }
 @media (max-width: 520px) {
   /* W13: every control of the web portal is at least 40px high at phone widths */
@@ -3734,6 +3907,7 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
       <option value="error">State: Project Read Error</option>
       <option value="errors">State: Three Unreadable Projects</option>
       <option value="conflict">State: Revision Conflict</option>
+      <option value="offline">State: Daemon Offline</option>
       <option value="unregistered">State: Terminal in Unregistered Folder</option>
       <option value="still">State: Terminal Animation Off</option>
     </select>
@@ -3955,6 +4129,7 @@ const INITIAL_DATA = {
       severity: "high", blocking: true, findingStatus: "Open", affected: "src/http/pool.rs",
       tags: ["http", "release"],
       evidence: "lsof dump captured 142 CLOSE_WAIT sockets during fault run #9",
+      evidencePin: '["BCN-D-3","envoy-502-trace",1]',
       blockReason: "Needs staging TLS proxy credentials to reproduce against real Envoy.",
       notes: [
         { text: "Reproduced locally with mock proxy, awaiting staging credentials.", author: { kind: "agent", agent: "net-agent", session: "net-04" }, recordedAt: minsAgo(18) },
@@ -4877,6 +5052,7 @@ function setMobileMenu(open) {
 }
 
 function navigate(view, project = null, projectTab = "tasks") {
+  teardownBulkExport(store.bulk);
   store.bulk = null;
   store.historyStack.push({ view: store.view, project: store.project, projectTab: store.projectTab });
   if (store.view === "needs" && view !== "needs") store.keptDecisions.clear();
@@ -4958,6 +5134,7 @@ function closeModal() {
 function setMode(mode) {
   if (store.modal?.kind === "bulk") store.modal = null;
   if (store.inspector) store.inspector.bulk = null;
+  teardownBulkExport(store.bulk);
   store.bulk = null;
   store.mode = mode;
   if (store.modal?.kind === "search") store.modal.facet = null;
@@ -5252,8 +5429,8 @@ function renderWebSidebar() {
 
     <div class="side-footer">
       <div class="daemon-pill">
-        <span class="dot-live ${store.simState === "error" ? "err" : ""}"></span>
-        <span>ori serve :${store.data.daemon.port}</span>
+        <span class="dot-live ${store.simState === "error" || store.simState === "offline" ? "err" : ""}"></span>
+        <span>${store.simState === "offline" ? "Daemon offline" : `ori serve :${store.data.daemon.port}`}</span>
       </div>
       <div class="faint">v${store.data.daemon.version} · Vectors ${store.data.daemon.semanticSearch ? "on" : "off"}</div>
     </div>
@@ -5757,6 +5934,533 @@ function bulkTools(owner, files) {
   return "";
 }
 
+const EXPORT_FORMATS = {
+  summary: { label: "Summary", ext: ".md", subtitle: "Single Markdown handoff" },
+  handoff: { label: "Handoff", ext: ".zip", subtitle: "Complete ZIP with linked files" },
+  snapshot: { label: "Snapshot", ext: ".zip", subtitle: "Ori import archive (unzip before ori project import)" },
+};
+
+function ensureExportState(bulk) {
+  if (!bulk || bulk.files) return null;
+  return bulk.export ??= {
+    open: false,
+    busy: false,
+    format: null,
+    phase: "",
+    statusVisible: false,
+    statusText: "",
+    error: null,
+    errorId: 0,
+    detailsOpen: false,
+    requestId: 0,
+    lastFormat: null,
+    pendingFocus: null,
+    viewKey: "",
+    timers: [],
+  };
+}
+
+function taskExportViewKey() {
+  const path = store.view === "project" ? store.project : null;
+  return JSON.stringify([
+    store.view, path, store.taskView, store.taskSegment,
+    store.taskQuery, store.taskType, store.taskStatus, store.taskFlow,
+    store.taskTags, store.taskRootsOnly, store.taskSorts.get(path) || "",
+    [...store.collapsedGroups].sort(), [...store.collapsedRootLanes].sort(),
+    store.swimNarrowStatus,
+  ]);
+}
+
+function clearExportTimers(exp) {
+  if (!exp?.timers?.length) return;
+  if (typeof clearTimeout === "function") for (const id of exp.timers) clearTimeout(id);
+  exp.timers = [];
+}
+
+function teardownBulkExport(bulk) {
+  document.documentElement?.style?.removeProperty("--bulk-height");
+  const exp = bulk?.export;
+  if (!exp) return;
+  exp.requestId++;
+  clearExportTimers(exp);
+  exp.busy = false;
+  exp.open = false;
+  exp.format = null;
+  exp.phase = "";
+  exp.statusVisible = false;
+  exp.statusText = "";
+  exp.error = null;
+  exp.detailsOpen = false;
+  exp.pendingFocus = null;
+  const panel = document.querySelector("#bulk-export-panel");
+  if (panel?.matches?.(":popover-open")) panel.hidePopover();
+}
+
+function exportDisabledReason(state, picks) {
+  if (store.simState === "offline") return "Daemon is offline. Reconnect to export.";
+  if (store.simState === "loading") return "Tasks are loading.";
+  if (!picks.size) return "Select one or more tasks to export.";
+  const proj = state.project ? getEffectiveProjects().find(p => p.path === state.project) : null;
+  if (proj?.error) return "Project could not be read.";
+  if (state.stale.length > 0) return "Resolve hidden or stale selections before exporting.";
+  return "";
+}
+
+function formatPinLabel(pin) {
+  try {
+    const [owner, name, rev] = JSON.parse(pin);
+    return `${owner || "Project"} · ${name} · r${rev}`;
+  } catch {
+    return String(pin);
+  }
+}
+
+function snapshotRefusalPin(project, items) {
+  const files = [...store.data.artifacts, ...store.retired].filter(a => a.project === project);
+  for (const pick of items) {
+    const task = findTask(project, pick.id) || pick;
+    const refs = [
+      task.evidencePin ? { kind: "evidence", pin: task.evidencePin } : null,
+      ...(task.logs || []).filter(lg => lg.pin).map(lg => ({ kind: "log", pin: lg.pin })),
+    ].filter(Boolean);
+    for (const ref of refs) {
+      let parsed;
+      try { parsed = JSON.parse(ref.pin); } catch { continue; }
+      const [owner, name, rev] = parsed;
+      const file = files.find(a => (a.taskId || null) === (owner || null) && a.name === name);
+      const ver = file?.versions?.find(v => v.revision === rev);
+      if (!file || !ver) {
+        return { taskId: task.id, kind: ref.kind, owner: owner || null, name, revision: rev, missing: true };
+      }
+      if ((ver.source || file.source) === "linked") {
+        return { taskId: task.id, kind: ref.kind, owner: file.taskId, name: file.name, revision: rev, location: file.location };
+      }
+    }
+  }
+  return null;
+}
+
+function syntheticExportBytes(format, items) {
+  const project = items[0]?.project;
+  const ids = new Set(items.map(t => t.id));
+  const summaryBytes = items.reduce((sum, t) => sum + 320 + (t.title?.length || 0) + (t.desc?.length || 0) + (t.notes?.length || 0) * 140, 280);
+  if (format === "summary") return summaryBytes;
+  const files = store.data.artifacts.filter(a => a.project === project && (a.source === "stored" || (!a.url && typeof a.size === "number")) && (a.taskId === null || ids.has(a.taskId)));
+  const fileBytes = files.reduce((sum, a) => sum + (a.size || 0), 0);
+  return (format === "handoff" ? summaryBytes * 2 : Math.round(summaryBytes * 1.4)) + fileBytes;
+}
+
+function positionExportPanel(panel, trigger) {
+  if (!panel || !trigger) return;
+  const isPhone = matchMedia("(max-width: 520px)").matches;
+  if (isPhone) {
+    panel.style.removeProperty("top");
+    panel.style.removeProperty("left");
+    panel.style.removeProperty("right");
+    panel.style.removeProperty("bottom");
+    const bar = panel.closest(".bulk-bar") || trigger.closest(".bulk-bar");
+    const rect = bar?.getBoundingClientRect?.();
+    if (rect && rect.height > 0 && Number.isFinite(rect.top)) {
+      const offset = Math.ceil(Math.max(0, window.innerHeight - rect.top));
+      panel.style.setProperty("--export-bar-offset", offset + "px");
+    } else {
+      panel.style.removeProperty("--export-bar-offset");
+    }
+    return;
+  }
+  panel.style.removeProperty("--export-bar-offset");
+  const supportsAnchor = typeof CSS !== "undefined" && CSS.supports?.("position-area: bottom");
+  if (supportsAnchor) {
+    panel.style.removeProperty("top");
+    panel.style.removeProperty("left");
+    panel.style.removeProperty("right");
+    panel.style.removeProperty("bottom");
+    return;
+  }
+  const tr = trigger.getBoundingClientRect();
+  const pr = panel.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const pad = 8;
+  const gap = 6;
+  let left = tr.right - pr.width;
+  if (left < pad) left = Math.min(tr.left, vw - pr.width - pad);
+  left = Math.max(pad, Math.min(left, vw - pr.width - pad));
+  let top = tr.bottom + gap;
+  if (top + pr.height > vh - pad && tr.top - gap - pr.height >= pad) top = tr.top - gap - pr.height;
+  top = Math.max(pad, Math.min(top, vh - pr.height - pad));
+  panel.style.top = Math.round(top) + "px";
+  panel.style.left = Math.round(left) + "px";
+  panel.style.right = "auto";
+  panel.style.bottom = "auto";
+}
+
+function focusExportReturn(bar, preferDrop = false) {
+  const drop = bar?.querySelector('[data-bulk="drop"]');
+  const trigger = bar?.querySelector('[data-bulk="export"]');
+  const done = bar?.querySelector('[data-bulk="done"]');
+  const target = (preferDrop && drop && !drop.hidden && !drop.disabled) ? drop
+    : (trigger && !trigger.disabled) ? trigger
+    : (drop && !drop.hidden && !drop.disabled) ? drop
+    : done;
+  target?.focus({ preventScroll: true });
+}
+
+function revealInExportPanel(panel, el) {
+  if (!panel || !el || panel.scrollHeight <= panel.clientHeight) return;
+  const pr = panel.getBoundingClientRect();
+  const er = el.getBoundingClientRect();
+  const status = panel.querySelector(".bulk-export-status:not([hidden])");
+  const bottomLimit = status ? status.getBoundingClientRect().top - 4 : pr.bottom - 8;
+  const topLimit = pr.top + 8;
+  if (er.top < topLimit) panel.scrollTop -= (topLimit - er.top);
+  else if (er.bottom > bottomLimit) panel.scrollTop += (er.bottom - bottomLimit);
+}
+
+function syncExportPanel(bar, state, preservedFocus = null, preservedScrollTop = null) {
+  const bulk = store.bulk;
+  const exp = ensureExportState(bulk);
+  if (!exp) return;
+  const trigger = bar.querySelector('[data-bulk="export"]');
+  const panel = bar.querySelector("#bulk-export-panel");
+  if (!trigger || !panel) return;
+  const reason = exportDisabledReason(state, bulk.picks);
+  const eligible = !reason;
+  const viewKey = taskExportViewKey();
+  const viewChanged = exp.open && exp.viewKey && exp.viewKey !== viewKey;
+  const activeEl = document.activeElement;
+  const focusInfo = preservedFocus || (panel.contains(activeEl)
+    ? (activeEl.dataset?.exportFormat ? { kind: "format", format: activeEl.dataset.exportFormat }
+      : activeEl.hasAttribute?.("data-export-close") ? { kind: "close" }
+      : activeEl.hasAttribute?.("data-export-cancel") ? { kind: "cancel" }
+      : activeEl.closest?.(".refusal details") ? { kind: "details" }
+      : { kind: "panel" })
+    : null);
+  const wasInside = Boolean(focusInfo);
+  const cleanIdle = !exp.busy && !exp.error && exp.phase !== "cancelled";
+  const autoClose = exp.open && !exp.busy && (!bulk.picks.size || (cleanIdle && (viewChanged || !eligible)));
+
+  if (autoClose) {
+    exp.open = false;
+    exp.phase = "";
+    exp.statusVisible = false;
+    exp.statusText = "";
+    exp.error = null;
+    exp.detailsOpen = false;
+    exp.pendingFocus = null;
+  }
+
+  if (exp.open) exp.viewKey = viewKey;
+  trigger.disabled = !exp.busy && !eligible;
+  trigger.setAttribute("aria-expanded", String(exp.open));
+  trigger.setAttribute("aria-description", exp.busy ? "" : reason);
+  trigger.title = exp.busy ? "" : reason;
+
+  const summary = panel.querySelector(".bulk-export-summary");
+  const countText = quantity(bulk.picks.size, "task");
+  const archText = state.archived.length ? ` (${state.archived.length} archived)` : "";
+  summary.textContent = bulk.picks.size && state.project
+    ? `Export ${countText}${archText} · ${projName(state.project)}`
+    : `Export ${countText}`;
+
+  const errEl = panel.querySelector(".bulk-export-error");
+  if (exp.error) {
+    const errKey = String(exp.errorId || 0);
+    const existingDetails = errEl.querySelector("details");
+    if (existingDetails && errEl.dataset.errorKey === errKey) {
+      exp.detailsOpen = existingDetails.open;
+    }
+    if (errEl.dataset.errorKey !== errKey) {
+      errEl.dataset.errorKey = errKey;
+      errEl.innerHTML = `<div class="refusal"><b>${esc(exp.error.title)}</b><div>${esc(exp.error.cause)}</div>${exp.error.fix ? `<div>${esc(exp.error.fix)}</div>` : ""}${exp.error.details ? `<details${exp.detailsOpen ? " open" : ""}><summary>Details</summary><pre>${esc(exp.error.details)}</pre></details>` : ""}</div>`;
+    } else if (existingDetails && existingDetails.open !== Boolean(exp.detailsOpen)) {
+      existingDetails.open = Boolean(exp.detailsOpen);
+    }
+  } else {
+    delete errEl.dataset.errorKey;
+    errEl.innerHTML = "";
+  }
+
+  for (const opt of panel.querySelectorAll(".bulk-export-opt")) {
+    const isBusyOpt = exp.busy && exp.format === opt.dataset.exportFormat;
+    opt.disabled = exp.busy || !eligible;
+    if (isBusyOpt) opt.setAttribute("aria-busy", "true");
+    else opt.removeAttribute("aria-busy");
+  }
+
+  const statusWrap = panel.querySelector(".bulk-export-status");
+  const statusSpan = statusWrap.querySelector('[role="status"]');
+  const cancelBtn = statusWrap.querySelector("[data-export-cancel]");
+  statusWrap.hidden = !exp.statusVisible;
+  statusSpan.textContent = exp.statusText || "";
+  cancelBtn.hidden = !(exp.busy && exp.statusVisible);
+  cancelBtn.disabled = !exp.busy;
+
+  if (exp.open) {
+    if (!panel.matches?.(":popover-open") && typeof panel.showPopover === "function") panel.showPopover();
+    positionExportPanel(panel, trigger);
+    if (preservedScrollTop != null) panel.scrollTop = preservedScrollTop;
+    const closeBtn = panel.querySelector("[data-export-close]");
+    const focusCloseAtTop = () => {
+      panel.scrollTop = 0;
+      closeBtn?.focus({ preventScroll: true });
+    };
+    if (exp.pendingFocus) {
+      const target = exp.pendingFocus;
+      exp.pendingFocus = null;
+      if (target === "first") {
+        panel.scrollTop = 0;
+        (panel.querySelector(".bulk-export-opt:enabled") || closeBtn)?.focus({ preventScroll: true });
+      } else if (target === "cancel") {
+        (cancelBtn.hidden ? closeBtn : cancelBtn)?.focus({ preventScroll: true });
+      } else if (target === "close") {
+        focusCloseAtTop();
+      } else if (target === "format") {
+        const opt = exp.lastFormat ? panel.querySelector(`.bulk-export-opt[data-export-format="${exp.lastFormat}"]:enabled`) : null;
+        if (opt) {
+          revealInExportPanel(panel, opt);
+          opt.focus({ preventScroll: true });
+        } else {
+          focusCloseAtTop();
+        }
+      }
+    } else if (focusInfo) {
+      if (focusInfo.kind === "format") {
+        const opt = panel.querySelector(`.bulk-export-opt[data-export-format="${focusInfo.format}"]:enabled`);
+        if (opt) {
+          if (preservedFocus) opt.focus({ preventScroll: true });
+        } else if (exp.busy) {
+          if (!cancelBtn.hidden) cancelBtn.focus({ preventScroll: true });
+          else if (preservedFocus) closeBtn?.focus({ preventScroll: true });
+        } else {
+          focusCloseAtTop();
+        }
+      } else if (focusInfo.kind === "details") {
+        const detailsSummary = panel.querySelector(".refusal details > summary");
+        if (detailsSummary) {
+          if (preservedFocus || document.activeElement !== detailsSummary) detailsSummary.focus({ preventScroll: true });
+        } else {
+          focusCloseAtTop();
+        }
+      } else if (focusInfo.kind === "close") {
+        if (preservedFocus) closeBtn?.focus({ preventScroll: true });
+      } else if (focusInfo.kind === "cancel") {
+        if (!cancelBtn.hidden) {
+          if (preservedFocus) cancelBtn.focus({ preventScroll: true });
+        } else if (preservedFocus) {
+          focusCloseAtTop();
+        }
+      } else if (preservedFocus) {
+        closeBtn?.focus({ preventScroll: true });
+      }
+    }
+  } else if (panel.matches?.(":popover-open")) {
+    panel.hidePopover();
+  }
+  if (autoClose && wasInside && !viewChanged) focusExportReturn(bar, state.stale.length > 0);
+}
+
+function openExportPanel() {
+  const bulk = store.bulk;
+  const exp = ensureExportState(bulk);
+  if (!exp || exp.busy) return;
+  const bar = $("web-main").querySelector(".bulk-bar");
+  const trigger = bar?.querySelector('[data-bulk="export"]');
+  if (!bar || !trigger || trigger.disabled) return;
+  if (exp.phase === "cancelled") {
+    exp.phase = "";
+    exp.statusText = "";
+    exp.statusVisible = false;
+  }
+  exp.open = true;
+  exp.viewKey = taskExportViewKey();
+  exp.pendingFocus = exp.error ? "close" : "first";
+  syncBulk(store);
+}
+
+function closeExportPanel(restoreFocus = true) {
+  const bulk = store.bulk;
+  const exp = ensureExportState(bulk);
+  if (!exp || !exp.open || exp.busy) return;
+  exp.open = false;
+  exp.phase = "";
+  exp.statusVisible = false;
+  exp.statusText = "";
+  exp.error = null;
+  exp.detailsOpen = false;
+  exp.pendingFocus = null;
+  syncBulk(store);
+  if (restoreFocus) focusExportReturn($("web-main").querySelector(".bulk-bar"));
+}
+
+function toggleExportPanel() {
+  const exp = ensureExportState(store.bulk);
+  if (!exp || exp.busy) return;
+  if (exp.open) closeExportPanel(true);
+  else openExportPanel();
+}
+
+function cancelExport(keepOpen = true) {
+  const bulk = store.bulk;
+  const exp = ensureExportState(bulk);
+  if (!exp || !exp.busy) return;
+  exp.requestId++;
+  clearExportTimers(exp);
+  const cancelledFormat = exp.format || exp.lastFormat;
+  exp.busy = false;
+  exp.format = null;
+  exp.error = null;
+  exp.detailsOpen = false;
+  if (keepOpen) {
+    exp.phase = "cancelled";
+    exp.statusVisible = true;
+    exp.statusText = "Export cancelled.";
+    exp.lastFormat = cancelledFormat;
+    exp.pendingFocus = "format";
+    syncBulk(store);
+  } else {
+    exp.open = false;
+    exp.phase = "";
+    exp.statusVisible = false;
+    exp.statusText = "";
+    exp.pendingFocus = null;
+    syncBulk(store);
+  }
+}
+
+function startExport(format) {
+  const bulk = store.bulk;
+  const exp = ensureExportState(bulk);
+  if (!exp || exp.busy || !EXPORT_FORMATS[format]) return;
+  const state = syncBulk(store);
+  if (!state || exportDisabledReason(state, bulk.picks)) return;
+  const meta = EXPORT_FORMATS[format];
+  const items = [...bulk.picks.values()];
+  const reqId = ++exp.requestId;
+  clearExportTimers(exp);
+  exp.open = true;
+  exp.busy = true;
+  exp.format = format;
+  exp.lastFormat = format;
+  exp.error = null;
+  exp.detailsOpen = false;
+  exp.phase = "preparing";
+  exp.statusVisible = false;
+  exp.statusText = "";
+  exp.viewKey = taskExportViewKey();
+  syncBulk(store);
+
+  const isCurrent = () => store.bulk === bulk && bulk.export === exp && exp.requestId === reqId && exp.busy;
+  const fail = (error) => {
+    clearExportTimers(exp);
+    exp.busy = false;
+    exp.format = null;
+    exp.phase = "";
+    exp.statusVisible = false;
+    exp.statusText = "";
+    exp.error = error;
+    exp.errorId = (exp.errorId || 0) + 1;
+    exp.detailsOpen = false;
+    exp.pendingFocus = "close";
+    syncBulk(store);
+  };
+
+  exp.timers.push(setTimeout(() => {
+    if (!isCurrent()) return;
+    exp.statusVisible = true;
+    exp.phase = "preparing";
+    exp.statusText = `Preparing ${meta.label}…`;
+    exp.pendingFocus = "cancel";
+    syncBulk(store);
+  }, 250));
+
+  exp.timers.push(setTimeout(() => {
+    if (!isCurrent()) return;
+    if (store.simState === "offline") {
+      fail({
+        title: "Daemon could not be reached.",
+        cause: "Export did not complete.",
+        fix: "Reconnect the daemon and try again.",
+        details: `Format: ${format}\nDaemon: 127.0.0.1:${store.data.daemon.port} (unreachable)`,
+      });
+      return;
+    }
+    const proj = getEffectiveProjects().find(p => p.path === state.project);
+    if (proj?.error) {
+      fail({
+        title: `Ori could not export ${meta.label}.`,
+        cause: proj.error,
+        fix: "Restore project access and retry.",
+        details: `Format: ${format}\nProject: ${state.project}\nError: ${proj.error}`,
+      });
+      return;
+    }
+    if (store.simState === "conflict") {
+      const targetPick = items.at(-1);
+      const liveRow = store.data.tasks.find(t => t.project === targetPick.project && t.id === targetPick.id);
+      const oldRev = targetPick.revision;
+      if (liveRow) liveRow.revision++;
+      const savedRev = liveRow ? liveRow.revision : oldRev + 1;
+      fail({
+        title: `Ori could not export ${meta.label}.`,
+        cause: `${targetPick.id} changed on the server (expected r${oldRev}, now r${savedRev}).`,
+        fix: "Drop hidden/stale selections or reselect the updated task, then retry.",
+        details: `Format: ${format}\nTask: ${targetPick.id} (expected r${oldRev}, saved r${savedRev})\nProject: ${state.project}`,
+      });
+      return;
+    }
+    if (format === "snapshot") {
+      const ref = snapshotRefusalPin(state.project, items);
+      if (ref) {
+        const pinSource = ref.kind === "evidence" ? "finding evidence" : "a log entry";
+        fail({
+          title: "Ori could not export Snapshot.",
+          cause: ref.missing
+            ? `${ref.taskId} pins unavailable file ${ref.name} (r${ref.revision}) as ${pinSource}, which Snapshot cannot package.`
+            : `${ref.taskId} pins linked file ${ref.name} (r${ref.revision}) as ${pinSource}; Snapshot cannot reproduce verified pin-time bytes from a linked reference.`,
+          fix: `Deselect ${ref.taskId}, replace the pinned evidence with a stored file, or export Summary (.md) or Handoff (.zip) instead.`,
+          details: `Format: snapshot\nTask: ${ref.taskId}\nPinned file: ${ref.owner || "Project"} · ${ref.name} · r${ref.revision}\nSource: ${ref.missing ? "missing" : `linked (${ref.location || "external"})`}\nProject: ${state.project}`,
+        });
+        return;
+      }
+    }
+    const bytes = syntheticExportBytes(format, items);
+    exp.phase = "downloading";
+    exp.statusVisible = true;
+    exp.statusText = `Downloading ${meta.label} (${fmtSize(bytes)})…`;
+    syncBulk(store);
+  }, 650));
+
+  exp.timers.push(setTimeout(() => {
+    if (!isCurrent()) return;
+    if (store.simState === "offline") {
+      fail({
+        title: "Daemon could not be reached.",
+        cause: "Export did not complete.",
+        fix: "Reconnect the daemon and try again.",
+        details: `Format: ${format}\nDaemon: 127.0.0.1:${store.data.daemon.port} (unreachable)`,
+      });
+      return;
+    }
+    clearExportTimers(exp);
+    const count = items.length;
+    exp.busy = false;
+    exp.open = false;
+    exp.format = null;
+    exp.phase = "";
+    exp.statusVisible = false;
+    exp.statusText = "";
+    exp.error = null;
+    exp.detailsOpen = false;
+    exp.pendingFocus = null;
+    syncBulk(store);
+    focusExportReturn($("web-main").querySelector(".bulk-bar"));
+    toast(format === "snapshot"
+      ? `Exported Snapshot for ${quantity(count, "task")}. Unzip before running ori project import.`
+      : `Exported ${meta.label} for ${quantity(count, "task")}.`);
+  }, 1050));
+}
+
 function bulkBar(owner) {
   if (!owner.bulk) return "";
   const { files, retired } = owner.bulk;
@@ -5770,6 +6474,24 @@ function bulkBar(owner) {
     <button type="button" class="ctrl-btn" data-bulk="drop" hidden>Drop hidden/stale</button>
     <button type="button" class="ctrl-btn" data-bulk="archived" hidden>Deselect archived</button>
     ${!retired ? `<button type="button" class="ctrl-btn" data-bulk="edit">${files ? "Rename" : "Edit"}</button>` : ""}
+    ${!files ? `<button type="button" class="ctrl-btn bulk-export" data-bulk="export" aria-expanded="false" aria-controls="bulk-export-panel">Export</button>
+    <div id="bulk-export-panel" class="bulk-export-panel" popover="manual" role="region" aria-label="Export selected tasks">
+      <div class="bulk-export-head">
+        <span class="bulk-export-summary"></span>
+        <button type="button" class="close-x" data-export-close aria-label="Close export options">✕</button>
+      </div>
+      <div class="bulk-export-error" role="alert"></div>
+      <div class="bulk-export-options">
+        ${Object.entries(EXPORT_FORMATS).map(([key, meta]) => `<button type="button" class="bulk-export-opt" data-export-format="${key}">
+          <span class="bulk-export-opt-head"><strong>${meta.label}</strong><span class="mono muted">${meta.ext}</span></span>
+          <span class="muted">${meta.subtitle}</span>
+        </button>`).join("")}
+      </div>
+      <div class="bulk-export-status" hidden>
+        <span role="status" aria-live="polite"></span>
+        <button type="button" class="ctrl-btn" data-export-cancel hidden>Cancel</button>
+      </div>
+    </div>` : ""}
     <button type="button" class="ctrl-btn danger" data-bulk="delete">Delete</button>
     <button type="button" class="ctrl-btn" data-bulk="clear">Clear</button>
     <button type="button" class="ctrl-btn" data-bulk="done">Done</button>
@@ -5790,9 +6512,12 @@ function bulkSelection(bulk, visible) {
   const available = [];
   const stale = [];
   const archived = [];
+  let missing = 0;
   for (const [key, item] of bulk.picks) {
     const row = rows.get(key);
-    if (!visible.has(key) || bulkChanged(item, row)) stale.push(key);
+    const hidden = !visible.has(key);
+    if (hidden) missing++;
+    if (hidden || bulkChanged(item, row)) stale.push(key);
     if (row && (bulk.files ? row.taskId && findTask(row.project, row.taskId)?.archived !== false : row.archived)) archived.push(key);
   }
   for (const key of visible) {
@@ -5800,10 +6525,10 @@ function bulkSelection(bulk, visible) {
     if (row && (!project || row.project === project)) available.push(row);
   }
   const ambiguous = new Set(available.map(row => row.project)).size > 1;
-  return { available, project, stale, archived, ambiguous };
+  return { available, project, stale, missing, archived, ambiguous };
 }
 
-function syncBulk(owner) {
+function syncBulk(owner, preservedFocus = null, preservedScrollTop = null) {
   if (!owner?.bulk) return;
   const root = $(owner === store ? "web-main" : "drawer-host");
   const bar = root.querySelector(".bulk-bar");
@@ -5811,28 +6536,39 @@ function syncBulk(owner) {
   const inputs = [...root.querySelectorAll("[data-pick]")];
   const visible = new Set(inputs.filter(input => input.checkVisibility()).map(input => input.dataset.pick));
   const { picks, files, retired } = owner.bulk;
+  const exp = !files && owner === store ? ensureExportState(owner.bulk) : null;
+  const busy = Boolean(exp?.busy);
+  const offline = store.simState === "offline";
+  const loading = store.simState === "loading";
   const state = bulkSelection(owner.bulk, visible);
-  const { project, stale, archived, available, ambiguous } = state;
+  const { project, stale, missing, archived, available, ambiguous } = state;
   for (const input of inputs) {
-    input.disabled = Boolean(project && JSON.parse(input.dataset.pick)[0] !== project);
-    input.setAttribute("aria-description", input.disabled ? "Clear the selection to choose another project." : "");
+    input.disabled = busy || loading || Boolean(project && JSON.parse(input.dataset.pick)[0] !== project);
+    input.setAttribute("aria-description", input.disabled && !busy && !loading ? "Clear the selection to choose another project." : "");
     input.checked = picks.has(input.dataset.pick);
   }
   const button = action => bar.querySelector(`[data-bulk="${action}"]`);
   bar.querySelector(".bulk-count").textContent = picks.size + " selected";
   bar.querySelector(".bulk-project").textContent = project ? projName(project) : "";
-  button("visible").disabled = ambiguous || !available.some(row => !picks.has(bulkKey(row)));
-  button("drop").hidden = !stale.length;
-  button("archived").hidden = !archived.length;
-  button("delete").disabled = !picks.size || stale.length > 0;
+  button("visible").disabled = busy || loading || ambiguous || !available.some(row => !picks.has(bulkKey(row)));
+  button("drop").hidden = loading || !stale.length;
+  button("drop").disabled = busy;
+  button("archived").hidden = loading || !archived.length;
+  button("archived").disabled = busy;
+  button("delete").disabled = busy || loading || offline || !picks.size || stale.length > 0;
   if (button("edit")) button("edit").disabled = button("delete").disabled || archived.length > 0;
-  button("clear").disabled = !picks.size;
+  button("clear").disabled = busy || !picks.size;
+  const changed = stale.length - missing;
   bar.querySelector(".bulk-hint").textContent = [
-    ambiguous ? "Check a task to choose one project." : project && !files && owner.view === "tasks" ? "Other projects are disabled." : "",
-    stale.length ? stale.length + " hidden or stale. Resolve before saving." : "",
-    retired ? "Retired history only. Linked targets stay untouched." : archived.length ? "Archived items cannot be edited." : "",
+    ambiguous ? "Pick one task to choose a project." : project && !files && owner.view === "tasks" ? "Clear to change project." : "",
+    !loading && missing ? missing + " hidden." : "",
+    !loading && changed ? changed + " stale." : "",
+    retired ? "Retired history only. External files stay untouched." : archived.length ? (files ? "Files on archived tasks cannot be renamed." : "Archived tasks cannot be edited.") : "",
   ].filter(Boolean).join(" ");
-  if (!files) syncTaskBarHeight(bar);
+  if (!files) {
+    syncTaskBarHeight(bar);
+    syncExportPanel(bar, state, preservedFocus, preservedScrollTop);
+  }
   return state;
 }
 
@@ -5847,6 +6583,7 @@ function changePicks(owner, action) {
     for (const key of action === "drop" ? stale : archived) bulk.picks.delete(key);
   }
   if (action === "done") {
+    if (owner === store) teardownBulkExport(owner.bulk);
     owner.bulk = null;
     render();
   } else syncBulk(owner);
@@ -5862,13 +6599,13 @@ function bulkPreview(items, files, keepCurrent) {
   const versions = new Set();
   let names = 0;
   let error = "";
-  const pins = new Set(store.data.tasks.filter(t => t.project === project && !tasks.has(t)).flatMap(t => t.logs.map(log => log.pin)));
+  const pins = new Set(store.data.tasks.filter(t => t.project === project && !tasks.has(t)).flatMap(t => [...(t.logs || []).map(log => log.pin), t.evidencePin].filter(Boolean)));
   for (const row of targets) {
     const before = versions.size;
     for (const version of row.versions) {
       const pinned = pins.has(filePin(row, version.revision));
       if (keepCurrent && (pinned || version.revision === row.revision)) continue;
-      if (pinned) error = "A surviving log pins this file. Keep the pinned revision.";
+      if (pinned) error = "A log or finding pins a revision of this file. Exclude this file from deletion.";
       versions.add(version);
     }
     if (versions.size > before) names++;
@@ -6084,13 +6821,22 @@ function handleBulkClick(btn) {
   }
   if (action === "apply" || action === "refresh") return finishBulk(store.modal, action === "refresh");
   const owner = btn.closest("#drawer-host") ? store.inspector : store;
+  if (action === "export") { toggleExportPanel(); return; }
   if (action === "select" || action === "retired") {
     owner.bulk = { files: btn.dataset.kind === "files", retired: action === "retired", picks: new Map() };
     render();
     const root = $(owner === store ? "web-main" : "drawer-host");
     root.querySelector(".bulk-bar :is(input:checked, button:enabled)").focus();
-  } else if (action === "edit" || action === "delete") openBulk(owner, action === "delete");
-  else changePicks(owner, action);
+  } else if (action === "edit" || action === "delete") {
+    if (owner === store && store.bulk?.export?.open && !store.bulk.export.busy) closeExportPanel(false);
+    openBulk(owner, action === "delete");
+  } else {
+    if (owner === store && store.bulk?.export?.open && !store.bulk.export.busy &&
+      !((action === "drop" || action === "archived") && (store.bulk.export.error || store.bulk.export.phase === "cancelled"))) {
+      if (action !== "done") closeExportPanel(false);
+    }
+    changePicks(owner, action);
+  }
 }
 
 function bulkInput(el) {
@@ -6985,7 +7731,11 @@ function renderWebMain() {
   $("web-main").innerHTML = `<div class="web-inner">${html}</div>`;
   syncTableSize();
   syncTabBars();
-  syncBulk(store);
+  const exportFocus = store._exportFocus || null;
+  const exportScrollTop = store._exportScrollTop ?? null;
+  store._exportFocus = null;
+  store._exportScrollTop = null;
+  syncBulk(store, exportFocus, exportScrollTop);
   const ticks = document.querySelector(".swim-ticks");
   if (!ticks) store.swimScale = null;
   store.swimLayout = ticks ? bindSwimTimeline(ticks, store.swimScale) : null;
@@ -7091,7 +7841,7 @@ function renderInspector() {
         ` : ""}
 
         ${t.acceptance ? `<div class="section-block"><div class="section-head"><h2>Acceptance</h2></div><div class="muted">${esc(t.acceptance)}</div></div>` : ""}
-        ${t.evidence ? `<div class="section-block"><div class="section-head"><h2>Evidence</h2></div><div class="muted mono" style="font-size:12px">${esc(t.evidence)}</div></div>` : ""}
+        ${t.evidence || t.evidencePin ? `<div class="section-block"><div class="section-head"><h2>Evidence</h2></div>${t.evidence ? `<div class="muted mono" style="font-size:12px">${esc(t.evidence)}</div>` : ""}${t.evidencePin ? `<div class="muted" style="font-size:12px;margin-top:4px">Pinned file: <span class="mono">${esc(formatPinLabel(t.evidencePin))}</span></div>` : ""}</div>` : ""}
 
         <div class="section-block">
           <div class="section-head">
@@ -9915,6 +10665,23 @@ function render() {
   const keepTaskView = active?.dataset?.taskView || null;
   const keepFilter = active?.closest?.(".task-toolbar") ? active : null;
   const keepSwimStatus = active?.hasAttribute?.("data-swim-status") ? active.dataset.swimStatus : null;
+  const keepBulk = active?.closest?.(".bulk-bar") && !active.closest?.("#bulk-export-panel") ? active.dataset.bulk || null : null;
+  const keepPick = active?.dataset?.pick || null;
+  const exportPanel = document.querySelector("#bulk-export-panel");
+  if (store.bulk?.export && exportPanel) {
+    const detailsEl = exportPanel.querySelector(".refusal details");
+    if (detailsEl) store.bulk.export.detailsOpen = detailsEl.open;
+    store._exportScrollTop = exportPanel.scrollTop;
+  } else {
+    store._exportScrollTop = null;
+  }
+  store._exportFocus = active?.closest?.("#bulk-export-panel")
+    ? (active.dataset.exportFormat ? { kind: "format", format: active.dataset.exportFormat }
+      : active.hasAttribute("data-export-close") ? { kind: "close" }
+      : active.hasAttribute("data-export-cancel") ? { kind: "cancel" }
+      : active.closest?.(".refusal details") ? { kind: "details" }
+      : { kind: "panel" })
+    : null;
   hideTreeHint();
   renderWebSidebar();
   renderWebMain();
@@ -9989,6 +10756,13 @@ function render() {
     const pill = document.querySelector(`[data-swim-status="${CSS.escape(keepSwimStatus)}"]`);
     if (pill && pill.offsetParent !== null) pill.focus();
     else focusSwimFallback();
+  } else if (keepBulk) {
+    const bulkBtn = document.querySelector(`#web-main .bulk-bar [data-bulk="${CSS.escape(keepBulk)}"]:enabled`);
+    if (bulkBtn && !bulkBtn.hidden) bulkBtn.focus({ preventScroll: true });
+    else focusExportReturn($("web-main").querySelector(".bulk-bar"));
+  } else if (keepPick) {
+    const pickEl = [...document.querySelectorAll("#web-main [data-pick]")].find(el => el.dataset.pick === keepPick && !el.disabled);
+    if (pickEl) pickEl.focus({ preventScroll: true });
   }
   if (rowTop !== undefined && document.activeElement.closest(".task-item")) {
     const opener = document.activeElement.closest(".task-item").querySelector(".task-open");
@@ -10002,9 +10776,18 @@ function render() {
    EVENT DELEGATION (CLICKS, INPUTS, FORMS, KEYBOARD)
    ========================================================= */
 document.addEventListener("click", (e) => {
+  const exportClose = e.target.closest("[data-export-close]");
+  if (exportClose) { closeExportPanel(true); return; }
+  const exportCancel = e.target.closest("[data-export-cancel]");
+  if (exportCancel) { cancelExport(true); return; }
+  const exportOpt = e.target.closest("[data-export-format]");
+  if (exportOpt) { startExport(exportOpt.dataset.exportFormat); return; }
+  if (e.target.closest("#bulk-export-panel")) return;
   if (e.target.closest(".bulk-check")) return;
   const action = e.target.closest("[data-bulk]");
   if (action) return handleBulkClick(action);
+  if (e.target.closest("#sim-state")) return;
+  if (store.bulk?.export?.open && !store.bulk.export.busy) closeExportPanel(false);
   const flowInfo = e.target.closest(".tree-flow");
   if (flowInfo) {
     if (treeHint.pinned === flowInfo) hideTreeHint(); else showTreeHint(flowInfo, true);
@@ -10098,7 +10881,7 @@ document.addEventListener("click", (e) => {
     store.inspector = null; navigate(btn.dataset.nav); return;
   }
   if (btn.hasAttribute("data-open-proj")) { store.inspector = null; navigate("project", btn.dataset.openProj, "tasks"); return; }
-  if (btn.hasAttribute("data-proj-tab")) { store.bulk = null; store.projectTab = btn.dataset.projTab; store.tuiCursor = 0; render(); return; }
+  if (btn.hasAttribute("data-proj-tab")) { teardownBulkExport(store.bulk); store.bulk = null; store.projectTab = btn.dataset.projTab; store.tuiCursor = 0; render(); return; }
   if (btn.hasAttribute("data-insp-tab")) { if (store.inspector) selectInspectorTab(btn.dataset.inspTab); return; }
   if (btn.hasAttribute("data-toggle-exp")) {
     e.stopPropagation();
@@ -10504,7 +11287,8 @@ document.addEventListener("change", (e) => {
       const row = bulkRows(bulk).find(row => bulkKey(row) === key);
       if (el.checked) bulk.picks.set(key, { ...row });
       else bulk.picks.delete(key);
-      syncBulk(owner);
+      if (owner === store && bulk.export?.open && !bulk.export.busy && !bulk.export.error && bulk.export.phase !== "cancelled") closeExportPanel(false);
+      else syncBulk(owner);
     }
     return;
   }
@@ -10787,8 +11571,11 @@ function sortTaskTable(sort, field) {
 }
 
 function syncTaskBarHeight(bar) {
+  document.documentElement?.style?.setProperty("--bulk-height", bar.offsetHeight + "px");
   const timeline = bar.parentElement.querySelector(".swim-timeline");
   if (timeline) timeline.style.setProperty("--selection-height", getComputedStyle(bar).top === "auto" ? "0px" : bar.offsetHeight + "px");
+  const exportPanel = bar.querySelector("#bulk-export-panel");
+  if (exportPanel?.matches?.(":popover-open")) positionExportPanel(exportPanel, bar.querySelector('[data-bulk="export"]'));
 }
 
 function layoutSwimMarkers(board, range, width) {
@@ -10975,6 +11762,8 @@ swimPhoneMedia.addEventListener("change", () => {
     const [project, id] = tags.closest(".task-item").dataset.treeKey.split("::");
     tags.outerHTML = taskTagsHTML(findTask(project, id), "tree");
   }
+  const bar = document.querySelector(".task-toolbar + .bulk-bar");
+  if (bar) syncTaskBarHeight(bar);
 });
 function markTabBarEdges(bar) {
   bar.classList.toggle("more-left", bar.scrollLeft > 1);
@@ -11153,8 +11942,25 @@ document.addEventListener("focusin", (e) => {
 });
 document.addEventListener("focusout", (e) => {
   if ((e.target.classList?.contains("tree-row") || e.target.classList?.contains("task-open")) && !treeHint.pinned) hideTreeHint();
+  if (e.target.closest?.("#bulk-export-panel") && store.bulk?.export?.open && !store.bulk.export.busy && !store.bulk.export.error && store.bulk.export.phase !== "cancelled") {
+    const next = e.relatedTarget;
+    if (next && !next.closest?.("#bulk-export-panel") && !next.closest?.('[data-bulk="export"]')) closeExportPanel(false);
+  }
 });
-document.addEventListener("scroll", (e) => { if (e.target !== treeHint.el) hideTreeHint(); }, true);
+document.addEventListener("toggle", (e) => {
+  if (e.target.matches?.("#bulk-export-panel .refusal details") && store.bulk?.export) {
+    store.bulk.export.detailsOpen = e.target.open;
+  }
+}, true);
+window.addEventListener("pagehide", () => { if (store.bulk?.export) teardownBulkExport(store.bulk); });
+document.addEventListener("scroll", (e) => {
+  if (e.target !== treeHint.el) hideTreeHint();
+  if (store.bulk?.export?.open && !e.target?.closest?.("#bulk-export-panel")) {
+    const bar = document.querySelector(".task-toolbar + .bulk-bar");
+    const panel = bar?.querySelector("#bulk-export-panel");
+    if (panel?.matches?.(":popover-open")) positionExportPanel(panel, bar.querySelector('[data-bulk="export"]'));
+  }
+}, true);
 
 function handleTaskOpenKey(e) {
   const card = e.target;
@@ -11248,8 +12054,51 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const owner = store.inspector || store;
+  if (!store.modal && owner === store && store.bulk && !store.bulk.files) {
+    const exp = store.bulk.export;
+    if (e.target.closest?.('[data-bulk="export"]') && e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      if (exp?.open) document.querySelector("#bulk-export-panel .bulk-export-opt:enabled, #bulk-export-panel [data-export-close]")?.focus();
+      else openExportPanel();
+      return;
+    }
+    if (exp?.open) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (exp.busy) cancelExport(true);
+        else closeExportPanel(true);
+        return;
+      }
+      if (e.target.closest?.("#bulk-export-panel")) {
+        if (!exp.busy && !exp.error && exp.phase !== "cancelled" && !e.altKey && !e.ctrlKey && !e.metaKey && e.key === "Tab" && e.shiftKey && e.target.closest?.("[data-export-close]")) {
+          const trigger = e.target.closest(".bulk-bar")?.querySelector('[data-bulk="export"]');
+          if (trigger && !trigger.disabled) {
+            e.preventDefault();
+            closeExportPanel(true);
+            return;
+          }
+        }
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          const opts = [...document.querySelectorAll("#bulk-export-panel .bulk-export-opt:enabled")];
+          if (opts.length) {
+            e.preventDefault();
+            const idx = opts.indexOf(e.target);
+            const next = e.key === "Home" ? opts[0]
+              : e.key === "End" ? opts.at(-1)
+              : e.key === "ArrowDown" ? opts[(idx + 1 + opts.length) % opts.length]
+              : opts[(idx <= 0 ? opts.length : idx) - 1];
+            next.focus();
+          }
+          return;
+        }
+        return;
+      }
+    }
+  }
   if (e.key === "Escape" && !store.modal && owner.bulk) {
     e.preventDefault();
+    if (e.repeat) return;
     changePicks(owner, owner.bulk.picks.size ? "clear" : "done");
     return;
   }

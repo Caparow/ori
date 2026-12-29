@@ -3,13 +3,13 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, SecondsFormat};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Header {
     pub version: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "record", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::ledger) enum Record {
     Entry(Box<Entry>),
@@ -18,7 +18,9 @@ pub(in crate::ledger) enum Record {
         owner: String,
         text: String,
         author: Author,
+        #[serde(skip_serializing_if = "Option::is_none")]
         recorded_at: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         artifact: Option<String>,
     },
     Note {
@@ -30,16 +32,22 @@ pub(in crate::ledger) enum Record {
     Flow {
         owner: String,
         state: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         checkpoint: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         wait: Option<Wait>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         outcome: Option<String>,
     },
     Budget {
         owner: String,
         initial: i64,
         used: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
         cap: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         deadline: Option<String>,
     },
     Pass {
@@ -47,11 +55,12 @@ pub(in crate::ledger) enum Record {
         round: i64,
         key: String,
         assignment: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         outcome: Option<String>,
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::ledger) struct Entry {
     pub id: String,
@@ -59,24 +68,34 @@ pub(in crate::ledger) struct Entry {
     pub kind: String,
     pub title: String,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
     pub author: Author,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub requirements: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub disposition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub finding: Option<Finding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<Transition>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::ledger) struct Artifact {
     pub author: Author,
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     pub name: String,
     pub path: String,
@@ -84,32 +103,35 @@ pub(in crate::ledger) struct Artifact {
     pub sha256: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::ledger) struct Transition {
     pub status: String,
     pub recorded_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub author: Author,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::ledger) struct Decision {
     pub options: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<Answer>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::ledger) struct Answer {
     pub value: Choice,
     pub author: Author,
     pub recorded_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub(in crate::ledger) enum Choice {
     Text(String),

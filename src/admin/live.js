@@ -43,6 +43,16 @@ export function createLive(window, api, clock, { refresh, statusChanged, interac
     generations: new Map(),
     events: null,
   };
+  const online = () => connection.eventsOpen && connection.fetchOk;
+  const listeners = new Set();
+  let reported = online();
+
+  function reportStatus(lost) {
+    statusChanged(lost);
+    if (reported === online()) return;
+    reported = online();
+    for (const listener of listeners) listener();
+  }
 
   async function retryConnection() {
     if (connection.overview === null) {
@@ -69,7 +79,7 @@ export function createLive(window, api, clock, { refresh, statusChanged, interac
     connection.settings = null;
     connection.fetchOk = false;
     connection.lossSeen = true;
-    statusChanged(true);
+    reportStatus(true);
   }
 
   /** Apply a fetched overview; false when the fetch could not reach the daemon. */
@@ -87,7 +97,7 @@ export function createLive(window, api, clock, { refresh, statusChanged, interac
     connection.lastData = clock.date(clock.now()).toISOString();
     connection.names = projectNames(overview.status.projects.map((row) => row.project));
     connection.summaries = new Map(overview.status.projects.map((row) => [row.project, row]));
-    statusChanged(false);
+    reportStatus(false);
     return true;
   }
 
@@ -96,7 +106,7 @@ export function createLive(window, api, clock, { refresh, statusChanged, interac
     connection.settings = null;
     connection.generations = new Map(rows.filter((row) => "generation" in row).map((row) => [row.project, row.generation]));
     if (connection.overview !== null) {
-      statusChanged(false);
+      reportStatus(false);
       refresh(null, true);
       return;
     }
@@ -138,7 +148,7 @@ export function createLive(window, api, clock, { refresh, statusChanged, interac
     events.addEventListener("open", () => {
       if (connection.events !== events) return;
       connection.eventsOpen = true;
-      statusChanged(false);
+      reportStatus(false);
     });
     events.addEventListener("snapshot", (event) => {
       if (connection.events === events) onSnapshot(JSON.parse(event.data).projects);
@@ -153,14 +163,18 @@ export function createLive(window, api, clock, { refresh, statusChanged, interac
       if (connection.events !== events) return;
       connection.eventsOpen = false;
       connection.lossSeen = true;
-      statusChanged(true);
+      reportStatus(true);
     });
   }
 
   return {
     loadOverview, offline, retryConnection, watch, disconnect: () => connection.events?.close(),
     overview: () => connection.overview,
-    online: () => connection.eventsOpen && connection.fetchOk,
+    online,
+    onStatus(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     lossSeen: () => connection.lossSeen,
     lastData: () => connection.lastData,
     name: (path) => connection.names.get(path) ?? path,

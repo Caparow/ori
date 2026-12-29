@@ -9,12 +9,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub(in crate::ledger) const CHUNK: usize = crate::limits::ARTIFACT_CHUNK;
+pub(in crate::ledger) const MAX_LABEL_BYTES: usize = 255;
 const DIR_MODE: Mode = Mode::RWXU;
 
 pub(in crate::ledger) fn label(s: &str) -> Result<&str> {
     ensure!(
         !s.is_empty()
-            && s.len() <= 255
+            && s.len() <= MAX_LABEL_BYTES
             && s != "."
             && s != ".."
             && !s.contains(['/', '\\'])

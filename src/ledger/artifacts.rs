@@ -127,7 +127,12 @@ pub(super) fn remember_addresses(db: &Connection, owners: &[i64]) -> Result<()> 
 const LISTED_VERSIONS: u64 = 20;
 
 /// Author and time of the event that published public revision `number`; null when absent.
-fn change_author(db: &Connection, owner: i64, name: &str, number: i64) -> Result<(Value, Value)> {
+pub(super) fn change_author(
+    db: &Connection,
+    owner: i64,
+    name: &str,
+    number: i64,
+) -> Result<(Value, Value)> {
     let sql = if owner == 0 {
         "SELECT json_extract(event,'$.author'),json_extract(event,'$.recorded_at') FROM project_events
         WHERE ?1=0 AND json_extract(event,'$.artifact_change.name')=?2
@@ -384,7 +389,7 @@ impl Ledger {
         Ok(self)
     }
 
-    fn artifact_source<'a>(&self, project: &str, file: &'a str) -> Result<&'a Path> {
+    pub(super) fn artifact_source<'a>(&self, project: &str, file: &'a str) -> Result<&'a Path> {
         let path = Path::new(file);
         ensure!(
             path.is_absolute()
@@ -404,7 +409,7 @@ impl Ledger {
         Ok(path)
     }
 
-    fn open_artifact_source(&self, path: &Path) -> Result<File> {
+    pub(super) fn open_artifact_source(&self, path: &Path) -> Result<File> {
         let home = self.cache.metadata()?;
         let mut excluded = HashSet::from([(home.dev(), home.ino())]);
         self.read_registry(|db| {

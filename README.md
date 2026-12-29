@@ -175,6 +175,29 @@ Query text takes 1–4096 UTF-8 bytes. Set `--limit` to 1–100 results (default
 
 Pass the hit and owning project to MCP `search_read` with `{"project":"/absolute/project","hit":"HIT"}`. Replace `HIT` with the returned token. Omitting the offset centers the window on the match. Use `--offset 0` for the beginning and `next_offset` to continue. Reads default to 8192 bytes and accept a limit of 1–65536 bytes. Restart the query after a stale hit or cursor.
 
+## Export selected tasks
+
+In **All tasks** or a project's **Tasks** tab, choose **Select**, check rows in one project and choose **Export**. Each download covers exactly those tasks and their directly attached decisions. Select any other descendants explicitly. Archived rows are eligible. If a task changed, refresh and select it again. File changes can leave task revisions unchanged. Ori uses the current file list in the same read as the task data.
+
+- **Summary** downloads `ori-summary.md` with the selected tasks, their requirements, next steps, decisions, links, current flows and evidence inventory. It reads no attached file contents.
+- **Handoff** downloads `ori-handoff.zip`. Read `handoff.md` for full fields, findings, reviews, notes, logs, history, flows and passes. Its index maps generated paths under `files/` to owners, names, revisions, authors, sizes, SHA-256 hashes and pins. It includes current files and older pinned versions. URLs stay text. Linked files contain the bytes available at export time.
+- **Snapshot** downloads `ori-snapshot.zip` in the [version 1 import format](docs/storage.md#import-a-static-project-snapshot). Extract the entire ZIP into a fresh physical directory. Register an empty project separately, then import the directory containing `snapshot.jsonl`.
+
+```bash
+mkdir snapshot destination
+unzip ori-snapshot.zip -d snapshot
+ori project add destination --key DEST
+ori project import snapshot --project destination
+```
+
+Ori assigns new IDs and revisions on import. Snapshot preserves authors, requirements, tags, supported finding fields, selected affected targets, decisions, notes and attributable chronological status history. Closed decisions use the answer event's author, time and reason. Optional history without a reliable source or chronological order is omitted. Top-level task logs retain exact evidence pins. Timed logs on other entries become attributed notes. Only current flows and complete budgets with all rounds on selected current flows under the same selected root transfer. Use Handoff for other fields, links, review data, log metadata, previous flows and partial budgets.
+
+Snapshot detaches entries whose parents are absent. Include all ancestors through the actual archived task root for archived work. Ori refuses a projection that would reactivate hidden work, produce an invalid archive, disposition or completed branch, or lose required attribution or a pin. A rejected parent can retain open decisions. See `ori project import --help` for the full format.
+
+Local links become stored files in Snapshot. Unpinned URLs are omitted. Older stored pins keep their original owner and name when the current version also transfers. Retired names, replacements by URLs and evidence from unselected owners use distinct project names under `export/OWNER/rREVISION/` with the original logical name. Ori splits owner IDs longer than 255 bytes across path components. Join the components between `export/` and the revision without separators to recover the ID. Snapshot refuses linked pins because Ori cannot verify their original bytes. Choose Handoff for current linked content.
+
+Both ZIP formats require verifiable evidence. Ori refuses unavailable, ambiguous, unsafe or changed files. Local links must resolve to single-link regular files inside the selected project, outside nested projects, daemon data and `.ori` directories, without symlinks or parent traversal. Restore the named file or choose Summary.
+
 ## Interactive clients
 
 In each new web portal document, **All tasks** and a project's **Tasks** tab default to **Tree**. Type to filter tasks or choose **Open**, **All** or **Archived**. Expand **Filters** for status, type, flow, tags and top-level tasks. The number beside Filters counts active categories, with all selected tags counting as one. Clear returns to Open and resets the filters. **Select** adds a sticky selection bar below the toolbar or at the bottom on phones. You can still search, filter and change views while selecting tasks.

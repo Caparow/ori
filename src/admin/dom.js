@@ -20,6 +20,9 @@ export const INPUT_DEBOUNCE_MS = 150;
 const MINUTE = 60000;
 const HOUR_MINUTES = 60;
 const DAY_HOURS = 24;
+const BYTES_PER_UNIT = 1000;
+const SIZE_UNITS = Object.freeze(["B", "KB", "MB"]);
+const TENTHS = 10;
 /** The book's word for a flow state (S7); `words` is the served `flows` vocabulary. */
 export function flowStateWord(words, state) {
   if (!Object.hasOwn(words, state)) throw new RangeError("Unknown flow state: " + state);
@@ -405,6 +408,18 @@ export function waitLabel(wait, formatKey) {
 
 export function plural(count, singular, multiple) {
   return count === 1 ? singular : multiple;
+}
+
+export function fileSize(bytes, locale) {
+  const rounded = unit => Math.round(bytes * TENTHS / BYTES_PER_UNIT ** unit) / TENTHS;
+  let unit = 0;
+  let amount = rounded(unit);
+  while (amount >= BYTES_PER_UNIT && unit < SIZE_UNITS.length - 1) {
+    unit += 1;
+    amount = rounded(unit);
+  }
+  const display = amount + " " + SIZE_UNITS[unit];
+  return { display, title: bytes.toLocaleString(locale) + " bytes" };
 }
 
 export function statusOptions(vocabulary) {

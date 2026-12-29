@@ -21,7 +21,6 @@ const hooks = registerHooks({
 });
 const { parseRoute, routeHref, createRouter } = await import("../src/admin/router.js");
 const { projectIsEmpty } = await import("../src/admin/project.js");
-const { fileSize } = await import("../src/admin/files.js");
 const { mountTasks, mountFlows, mountProjects } = await import("../src/admin/workspace.js");
 const { mountTree } = await import("../src/admin/tree.js");
 const { decisionCard, decisionInspector, decisionDetail } = await import("../src/admin/decision_card.js");
@@ -31,7 +30,7 @@ const { timelinePanel, mountTimeline } = await import("../src/admin/timeline.js"
 const { mountNeeds } = await import("../src/admin/needs.js");
 const { openSearch } = await import("../src/admin/search.js");
 const { openCommands } = await import("../src/admin/commands.js");
-const { parseMarkdown } = await import("../src/admin/dom.js");
+const { fileSize, parseMarkdown } = await import("../src/admin/dom.js");
 const { parseTagList, routeTags, toggleTag } = await import("../src/admin/tags.js");
 const { readContinuation, readLeadingPages, readListPages, readPages } = await import("../src/admin/paging.js");
 const { createStorage } = await import("../src/admin/shell.js");
@@ -41,6 +40,24 @@ const { retryRead } = await import("../src/admin/read_errors.js");
 const { createLayerRefresh } = await import("../src/admin/layers.js");
 const { fileList, openArtifactDialog } = await import("../src/admin/files.js");
 hooks.deregister();
+
+test("Live status subscriptions track online transitions until disposal", () => {
+  const stream = new EventTarget();
+  const window = { EventSource: class { constructor() { return stream; } } };
+  const live = createLive(window, {}, {}, { statusChanged() {} });
+  const changes = [];
+  const unsubscribe = live.onStatus(() => changes.push(live.online()));
+  live.watch();
+  stream.dispatchEvent(new Event("open"));
+  stream.dispatchEvent(new Event("error"));
+  stream.dispatchEvent(new Event("open"));
+  assert.deepEqual(changes, [true, false, true]);
+  unsubscribe();
+  live.offline();
+  stream.dispatchEvent(new Event("open"));
+  assert.equal(live.online(), false);
+  assert.deepEqual(changes, [true, false, true]);
+});
 
 test("Storage keeps unrelated entries and tolerates denied reads and writes", () => {
   const data = new Map();

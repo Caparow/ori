@@ -3,7 +3,11 @@ use super::api::{Api, Error};
 fn invalid(message: impl ToString) -> Error {
     Error::new(crate::error::ErrorCode::InvalidArgument, message)
 }
-use crate::{limits::ARTIFACT_CHUNK, store::Store};
+use crate::{
+    export::{ExportFormat, ExportRequest, Object},
+    limits::ARTIFACT_CHUNK,
+    store::Store,
+};
 use axum::{
     Json,
     body::{Body, Bytes},
@@ -15,7 +19,54 @@ use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{fs::File, io::Read, path::Path};
+
+pub(super) async fn export_tasks(
+    State(store): State<Store>,
+    axum::Extension(stopping): axum::Extension<tokio::sync::watch::Receiver<bool>>,
+    Json(Object(request)): Json<Object<ExportRequest>>,
+) -> Api<Response> {
+    let format = request.format;
+    let (cancelled, _request) = tokio::sync::oneshot::channel();
+    let file = store.export_tasks(request, cancelled, stopping).await?;
+    export_response(file, format)
+}
+
+fn export_response(file: File, format: ExportFormat) -> Api<Response> {
+    let (media, filename) = match format {
+        ExportFormat::Summary => ("text/markdown; charset=utf-8", "ori-summary.md"),
+        ExportFormat::Handoff => ("application/zip", "ori-handoff.zip"),
+        ExportFormat::Snapshot => ("application/zip", "ori-snapshot.zip"),
+    };
+    let size = file
+        .metadata()
+        .map_err(|e| Error::classify(e.into()))?
+        .len();
+    let stream = stream::try_unfold((file, size), |(mut file, remaining)| async move {
+        if remaining == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        tokio::task::spawn_blocking(move || {
+            let length = remaining.min(ARTIFACT_CHUNK as u64);
+            let mut bytes = vec![0; length as usize];
+            file.read_exact(&mut bytes)?;
+            Ok(Some((Bytes::from(bytes), (file, remaining - length))))
+        })
+        .await?
+    });
+    Ok((
+        [
+            (header::CONTENT_TYPE, media.to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CONTENT_LENGTH, size.to_string()),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
 
 #[derive(Deserialize)]
 pub(super) struct Artifact {
@@ -267,6 +318,102 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use axum::{body::to_bytes, http::StatusCode};
+
+    #[test]
+    fn export_requires_named_objects_and_a_format_string() {
+        for body in [
+            r#"["p","summary",[{"task":"T-1","if_revision":1}]]"#,
+            r#"{"project":"p","format":"summary","items":[["T-1",1]]}"#,
+            r#"{"project":"p","format":{"summary":null},"items":[]}"#,
+            r#"{"project":"p","project":"q","format":"summary","items":[]}"#,
+            r#"{"project":"p","format":"summary","items":[{"task":"a","task":"b","if_revision":1}]}"#,
+        ] {
+            let result = Json::<Object<ExportRequest>>::from_bytes(body.as_bytes());
+            assert!(
+                matches!(result, Err(e) if e.status() == StatusCode::UNPROCESSABLE_ENTITY),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_export_drains_the_worker_before_shutdown() -> Result<()> {
+        use std::time::Duration;
+        use tokio::{sync::oneshot, time::timeout};
+
+        const WAIT: Duration = Duration::from_secs(5);
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().canonicalize()?.join("work");
+        std::fs::create_dir(&project)?;
+        let ledger = crate::ledger::Ledger::open(tmp.path().join("home"))?;
+        let project = ledger.register(project.to_str().unwrap())?;
+        let task = ledger.native_call(
+            &project,
+            "task_add",
+            &json!({"type":"task","title":"Work","author":{"kind":"owner"}}),
+        )?;
+        let request = serde_json::from_value(json!({
+            "project":project, "format":"summary",
+            "items":[{"task":task["id"],"if_revision":task["revision"]}],
+        }))?;
+        let (started, reading) = oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        *ledger.after_read.lock().unwrap() = Some(Box::new(move |_, _| {
+            started.send(()).unwrap();
+            blocked.recv_timeout(WAIT)?;
+            Ok(())
+        }));
+        let store = Store::with_search(ledger, crate::search::SearchOptions::default().factory());
+        let (shutdown, stopping) = tokio::sync::watch::channel(false);
+        let pending = tokio::spawn(export_tasks(
+            State(store),
+            axum::Extension(stopping),
+            Json(request),
+        ));
+        timeout(WAIT, reading).await??;
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+        shutdown.send_replace(true);
+        assert!(!shutdown.is_closed());
+        release.send(())?;
+        timeout(WAIT, shutdown.closed()).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn export_releases_the_file_on_eof_disconnect_and_read_failure() -> Result<()> {
+        use std::fs::TryLockError;
+
+        let open = || -> Result<_> {
+            let temp = tempfile::NamedTempFile::new()?;
+            let probe = temp.reopen()?;
+            let file = temp.into_file();
+            file.set_len(ARTIFACT_CHUNK as u64 + 1)?;
+            file.lock()?;
+            let response = export_response(file, ExportFormat::Handoff)?;
+            let stream = response.into_body().into_data_stream();
+            assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
+            Ok((stream, probe))
+        };
+
+        let (mut stream, probe) = open()?;
+        assert_eq!(stream.next().await.unwrap()?.len(), ARTIFACT_CHUNK);
+        assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
+        assert_eq!(stream.next().await.unwrap()?.len(), 1);
+        assert!(stream.next().await.is_none());
+        probe.try_lock()?;
+
+        let (mut stream, probe) = open()?;
+        stream.next().await.unwrap()?;
+        drop(stream);
+        probe.try_lock()?;
+
+        let (mut stream, probe) = open()?;
+        probe.set_len(0)?;
+        assert!(stream.next().await.unwrap().is_err());
+        probe.try_lock()?;
+        Ok(())
+    }
 
     async fn setup(root: &Path) -> Result<(Store, String)> {
         let project = root.canonicalize()?.join("project");

@@ -176,7 +176,7 @@ const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const STYLESHEET: &str = "text/css; charset=utf-8";
 
 /// Portal assets: served path, content type and body.
-static ASSETS: [(&str, &str, &str); 32] = [
+static ASSETS: [(&str, &str, &str); 33] = [
     (
         "/api/browser.mjs",
         JAVASCRIPT,
@@ -240,6 +240,11 @@ static ASSETS: [(&str, &str, &str); 32] = [
         include_str!("admin/selection.js"),
     ),
     ("/admin/bulk.js", JAVASCRIPT, include_str!("admin/bulk.js")),
+    (
+        "/admin/export.js",
+        JAVASCRIPT,
+        include_str!("admin/export.js"),
+    ),
     (
         "/admin/task_items.js",
         JAVASCRIPT,
@@ -385,6 +390,7 @@ pub(crate) fn router(
         )
         .route(crate::daemon::UPLOAD, post(transfer::upload))
         .route(crate::daemon::DOWNLOAD, get(transfer::artifact))
+        .route(crate::daemon::EXPORT, post(transfer::export_tasks))
         .route(
             "/api/{service}/{method}",
             post(crate::transport::http::<crate::rpc::Services<Store>>),
@@ -464,6 +470,33 @@ mod changes_tests {
         assert_eq!(frames.next().await.unwrap()?, snapshot(committed));
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn export_refuses_new_requests_during_shutdown() -> anyhow::Result<()> {
+    use axum::extract::connect_info::MockConnectInfo;
+
+    let root = tempfile::tempdir()?;
+    let store = Store::for_test(root.path().join("home"))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let origin = crate::daemon::origin(port);
+    let (_shutdown, stopping) = tokio::sync::watch::channel(true);
+    let app =
+        router(port, store, None, stopping).layer(MockConnectInfo(shutdown::Dispatched::default()));
+    let request = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .no_proxy()
+        .build()?
+        .post(format!("{origin}{}", crate::daemon::EXPORT))
+        .header(header::ORIGIN, origin)
+        .json(&json!({"project":"/p","format":"summary","items":[]}));
+    let response = tokio::select! {
+        result = axum::serve(listener, app) => panic!("server exited early: {result:?}"),
+        response = request.send() => response?,
+    };
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    Ok(())
 }
 
 #[test]

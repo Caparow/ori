@@ -142,8 +142,6 @@ impl Source {
     }
 
     pub(super) fn manifest(&self, db: &Connection) -> Result<String> {
-        db.execute_batch("CREATE TABLE snapshot_rows(line INTEGER PRIMARY KEY,phase INTEGER,raw TEXT,local TEXT UNIQUE,owner INTEGER,pin TEXT,path TEXT);
-            CREATE INDEX snapshot_order ON snapshot_rows(phase,line)")?;
         let mut reader = BufReader::new(self.file(MANIFEST)?);
         let mut sha = Sha256::new();
         let mut raw = String::new();
@@ -177,42 +175,27 @@ impl Source {
             return Ok(());
         }
         let record: Record = serde_json::from_str(raw)?;
-        let (phase, local, path) = match &record {
-            Record::Entry(e) => (2, Some(&e.id), None),
-            Record::Artifact(a) => {
-                files::name(&a.name)?;
-                files::name(&a.path)?;
-                ensure!(
-                    a.path.starts_with("files/") && self.items.contains_key(&a.path),
-                    "invalid or missing artifact path {}",
-                    a.path
-                );
-                ensure!(
-                    a.size == u64::try_from(self.items[&a.path].size)?,
-                    "artifact size mismatch"
-                );
-                ensure!(
-                    a.sha256.len() == 64
-                        && a.sha256
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-                    "expected lowercase SHA-256"
-                );
-                (1, Some(&a.id), Some(&a.path))
-            }
-            Record::Flow { .. } | Record::Budget { .. } => (3, None, None),
-            _ => (4, None, None),
-        };
-        ensure!(local.is_none_or(|s| !s.trim().is_empty()), "empty local id");
-        db.prepare_cached(
-            "INSERT INTO snapshot_rows(line,phase,raw,local,path) VALUES(?,?,?,?,?)",
-        )?
-        .execute(params![line, phase, raw, local, path])
-        .context("duplicate snapshot id")?;
-        if let Record::Entry(e) = record {
-            snapshot::entry(db, &e)?;
+        if let Record::Artifact(a) = &record {
+            files::name(&a.name)?;
+            files::name(&a.path)?;
+            ensure!(
+                a.path.starts_with("files/") && self.items.contains_key(&a.path),
+                "invalid or missing artifact path {}",
+                a.path
+            );
+            ensure!(
+                a.size == u64::try_from(self.items[&a.path].size)?,
+                "artifact size mismatch"
+            );
+            ensure!(
+                a.sha256.len() == 64
+                    && a.sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "expected lowercase SHA-256"
+            );
         }
-        Ok(())
+        crate::ledger::snapshot_stage::insert(db, line, raw, &record)
     }
 
     fn artifacts(

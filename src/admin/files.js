@@ -1,5 +1,5 @@
 // Project and task file lists and artifact details.
-import { bindShortcut, listKeys, actor, ancestorPath, button, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, operationError, relativeTime, zoneLabel } from "/admin/dom.js";
+import { bindShortcut, listKeys, actor, ancestorPath, button, factsGrid, arrangeChildren, copyText, ico, renderMarkdown, dialogHead, disclosure, el, fileSize, operationError, relativeTime, zoneLabel } from "/admin/dom.js";
 import { CURSOR_STALE, readLeadingPages, readListPages } from "/admin/paging.js";
 import { createSelection, emptySelection } from "/admin/selection.js";
 
@@ -12,9 +12,6 @@ const READ_ONLY = "Files are read-only here. Use Select to rename or permanently
 const WEB_LINK = /^(https?|ftp|mailto):/i;
 const MARKDOWN = /\.(md|markdown)$/i;
 const TEXT = /\.(txt|text|csv|tsv|log|jsonl?|toml|ya?ml|ini|xml|html?|css|m?js|jsx|tsx?|py|rs|go|java|c|h|cpp|sh|sql|diff|patch)$/i;
-const BYTES_PER_UNIT = 1000;
-const SIZE_UNITS = Object.freeze(["B", "KB", "MB"]);
-const TENTHS = 10;
 
 function argsFor(scope) {
   return scope.task === null ? { project: scope.project } : { project: scope.project, task: scope.task };
@@ -22,18 +19,6 @@ function argsFor(scope) {
 
 function label(file) {
   return file.source === "stored" ? "Stored by Ori" : file.url ? "Linked URL" : "Linked path";
-}
-
-export function fileSize(bytes, locale) {
-  const rounded = unit => Math.round(bytes * TENTHS / BYTES_PER_UNIT ** unit) / TENTHS;
-  let unit = 0;
-  let amount = rounded(unit);
-  while (amount >= BYTES_PER_UNIT && unit < SIZE_UNITS.length - 1) {
-    unit += 1;
-    amount = rounded(unit);
-  }
-  const display = amount + " " + SIZE_UNITS[unit];
-  return { display, title: bytes.toLocaleString(locale) + " bytes" };
 }
 
 function size(bytes, locale) {

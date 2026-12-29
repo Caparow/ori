@@ -126,7 +126,7 @@ const { cdp, evaluate, wait, navigate, clickByName, interceptRequests } = sessio
 const problems = [];
 
 const query = (selector) => "document.querySelector(" + js(selector) + ")";
-const { visible, shown: ready } = pageProbes(evaluate, wait);
+const { exists, visible, shown: ready } = pageProbes(evaluate, wait);
 const form = (kind) => MODAL + " [data-form=" + kind + "]";
 const card = (id) => ".dcard[data-task-id=" + js(id) + "]";
 const file = (name) => "[data-file=" + js(name) + "]";
@@ -402,7 +402,15 @@ async function referenceContext(width, scheme) {
   const nav = async (selector) => {
     if (mobile) await click("#btn-mobile-menu");
     await click("#web-sidebar " + selector);
-    await ready("#web-sidebar " + selector + ".active");
+    const active = "#web-sidebar " + selector + ".active";
+    if (!mobile) return ready(active);
+    assert(await exists(active));
+    assert(await visible('#btn-mobile-menu[aria-expanded="false"]'));
+    assert(!await visible("#web-sidebar"));
+    assert(!await visible("#sidebar-scrim"));
+    await click("#btn-mobile-menu");
+    await ready(active);
+    await click("#btn-mobile-menu");
   };
   const view = (name) => nav("[data-nav=" + name + "]");
   const project = () => nav('[data-open-proj$="/beacon"]');
@@ -966,7 +974,7 @@ async function bulkCaptures(width, scheme, fixture) {
   await shot("whole-file");
   await cancel();
   await act(page, "clear");
-  const oldName = mock ? "envoy-502-trace" : (width === PHONE[0] ? fixture.artifacts.url : fixture.artifacts.path).name;
+  const oldName = mock ? "release-checklist.md" : (width === PHONE[0] ? fixture.artifacts.url : fixture.artifacts.path).name;
   await pick(page, oldName);
   await act(page, "edit");
   await fill(dialog + " [name=newName]", width === PHONE[0] ? "Lantern charts" : "Lantern survey", "input");
@@ -1577,7 +1585,7 @@ async function reviewIndex() {
     const stem = file.slice(0, -"-portal.png".length);
     const mock = stem + "-mock.png";
     const link = (src, label) => `<a href="${src}"><img loading="lazy" src="${src}" alt="${label} ${stem}"></a>`;
-    const metrics = measurements.has(stem) ? ` · <a href="${stem}.json">Measurements</a>` : "";
+    const metrics = captures.has(mock) && measurements.has(stem) ? ` · <a href="${stem}.json">Measurements</a>` : "";
     return `<section id="${stem}"><h2><a href="#${stem}">${stem}</a>${metrics}</h2>
       <div>${captures.has(mock) ? link(mock, "Reference") : "Portal only"}${link(file, "Portal")}</div></section>`;
   });

@@ -1,5 +1,6 @@
 use crate::{
     error::{ErrorCode, OriError},
+    export::ExportRequest,
     ledger::Ledger,
     operations::{self, Operation},
     search::{SearchEngine, SearchSource},
@@ -132,6 +133,20 @@ impl Store {
         let lease = self.0.ledger.workers.acquire().await;
         self.run(move |ledger| ledger.import_project(&project, &snapshot, lease.count()))
             .await
+    }
+
+    pub(crate) async fn export_tasks(
+        &self,
+        request: ExportRequest,
+        cancelled: tokio::sync::oneshot::Sender<()>,
+        stopping: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<std::fs::File, OriError> {
+        self.run(move |ledger| {
+            // Dropping the HTTP future detaches the blocking worker. Drain it on shutdown.
+            let _drain = stopping;
+            ledger.export_tasks(&request, || cancelled.is_closed())
+        })
+        .await
     }
 
     async fn run<T: Send + 'static>(

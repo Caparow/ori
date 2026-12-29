@@ -80,7 +80,7 @@ fn historical_ancestor(db: &Connection, owner: i64) -> Result<bool> {
     Ok(parent != 0 && historical(db, parent)?)
 }
 
-pub(super) fn fields(db: &Connection, owner: i64, item: &mut Value) -> Result<()> {
+pub(in crate::ledger) fn fields(db: &Connection, owner: i64, item: &mut Value) -> Result<()> {
     let (options, answer): (String, Option<String>) = db
         .prepare_cached(concat!(
             "SELECT q.options,q.answer,",

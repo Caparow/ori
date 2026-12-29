@@ -87,10 +87,7 @@ impl Ledger {
             || monitor.pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0));
         let initial = data_version()?;
         let target = self.read_native(&project, |db| Target::capture(db, &base))?;
-        let mut stage = Connection::open("")?;
-        database::project_functions(&stage)?;
-        stage.execute_batch("PRAGMA foreign_keys=ON")?;
-        stage.execute_batch(database::PROJECT)?;
+        let mut stage = super::snapshot_stage::open()?;
         let tx = stage.transaction()?;
         super::init_project(&tx, &project, Some(&target.key))?;
         let input_error = |err: anyhow::Error| {
@@ -116,7 +113,7 @@ impl Ledger {
         }
         source
             .prepare(&tx, &base, &target.token, workers, || {
-                apply_records(&tx)?;
+                super::snapshot_stage::apply_records(&tx, || Ok(()))?;
                 source.verify()
             })
             .map_err(input_error)?;
@@ -145,18 +142,6 @@ impl Ledger {
             Ok(result)
         })
     }
-}
-
-fn apply_records(db: &Connection) -> Result<()> {
-    let mut stmt =
-        db.prepare("SELECT line,raw FROM snapshot_rows WHERE phase<>1 ORDER BY phase,line")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let line: i64 = row.get(0)?;
-        let record: Record = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
-        snapshot::apply(db, record).with_context(|| format!("line {line}"))?;
-    }
-    snapshot::validate(db)
 }
 
 // Only fixed, application-owned tables cross the boundary. Target triggers generate IDs and index changes.

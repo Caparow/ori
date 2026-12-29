@@ -173,27 +173,46 @@ impl Imported {
             };
             insert.execute(params![self.digest, part, sha])?;
         }
-        super::files::name(name)?;
-        let address = if owner == 0 {
-            serde_json::json!([])
-        } else {
-            serde_json::json!(crate::ledger::owners::identifier(db, owner)?)
-        };
-        let project: String =
-            db.query_row("SELECT project FROM project_state", [], |r| r.get(0))?;
-        super::bind(
+        bind_stored(
             db,
-            &project,
-            super::Binding {
-                owner,
-                address: &address,
-                name,
-                source: "stored",
-                location: &self.location,
-                size: Some(self.size),
-                sha: Some(&self.digest),
-                author,
-            },
+            owner,
+            name,
+            author,
+            &self.location,
+            self.size,
+            &self.digest,
         )
     }
+}
+
+pub(in crate::ledger) fn bind_stored(
+    db: &Connection,
+    owner: i64,
+    name: &str,
+    author: &crate::vocabulary::Author,
+    location: &str,
+    size: u64,
+    digest: &str,
+) -> Result<serde_json::Value> {
+    super::files::name(name)?;
+    let address = if owner == 0 {
+        serde_json::json!([])
+    } else {
+        serde_json::json!(crate::ledger::owners::identifier(db, owner)?)
+    };
+    let project: String = db.query_row("SELECT project FROM project_state", [], |r| r.get(0))?;
+    super::bind(
+        db,
+        &project,
+        super::Binding {
+            owner,
+            address: &address,
+            name,
+            source: "stored",
+            location,
+            size: Some(size),
+            sha: Some(digest),
+            author,
+        },
+    )
 }

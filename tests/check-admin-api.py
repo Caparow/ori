@@ -39,7 +39,7 @@ CSS_ORDER = ("tokens", "base", "shell", "tree", "task_table", "swimlanes", "proj
              "forms", "files", "selection", "bulk", "search")
 MODULES = ("app", "commands", "api", "dom", "rail", "tree", "task_items", "task_table", "swimlanes", "project", "decision", "needs", "workspace", "timeline",
            "task", "forms", "files", "search", "refresh", "paging", "read_errors", "shell", "tags", "layers",
-           "live", "router", "decision_card", "selection", "bulk")
+           "live", "router", "decision_card", "selection", "export", "bulk")
 # Plan 3.3 import graph; vocabulary is the daemon's /admin/vocabulary.js.
 IMPORTS = {
     "app": {"api", "dom", "paging", "shell", "read_errors", "router", "layers", "live", "project", "needs",
@@ -49,7 +49,8 @@ IMPORTS = {
     "dom": set(),
     "rail": {"dom", "timeline"},
     "tree": {"tags", "dom", "paging", "swimlanes", "task_table", "selection"},
-    "selection": {"dom"},
+    "selection": {"dom", "export"},
+    "export": {"dom"},
     "bulk": {"dom", "tags", "paging"},
     "task_items": {"dom"},
     "task_table": {"dom", "task_items"},
@@ -118,6 +119,9 @@ HOMES = {
     ".metric": "needs", ".metrics": "needs",
     ".toast": "shell",
     ".toast-close": "shell",
+    **{name: "selection" for name in (".bulk-export", ".bulk-export-panel", ".bulk-export-head",
+                                      ".bulk-export-summary", ".bulk-export-error", ".bulk-export-options",
+                                      ".bulk-export-opt", ".bulk-export-opt-head", ".bulk-export-status")},
     **{name: "dialog" for name in ("#modal", ".drawer-context", ".task-relation", ".task-links", ".task-section", ".task-section-head",
                                    ".task-form", ".task-errors", ".task-work", ".dlg-frame", ".dlg-head", ".dlg-title", ".dlg-sub", ".dlg-body",
                                    ".dlg-foot")},

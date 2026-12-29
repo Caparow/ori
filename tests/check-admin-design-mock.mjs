@@ -34,6 +34,7 @@ test("Select isolates task checks from inspection, filtered context and other pr
   const other = store.data.tasks.find(t => t.id === "ORI-T-1");
   store.view = "tasks";
   assert.doesNotMatch(renderWebTaskTree(), /data-pick=/);
+  assert.doesNotMatch(renderWebTaskTree(), /data-bulk="export"/);
   store.bulk = { files: false, retired: false, picks: new Map() };
   const visible = new Set([bulkKey(task), bulkKey(other)]);
   assert(bulkSelection(store.bulk, visible).ambiguous);
@@ -48,11 +49,15 @@ test("Select isolates task checks from inspection, filtered context and other pr
     assert.match(page, /aria-label="Select beacon · BCN-D-3" checked/);
     assert.doesNotMatch(page, /aria-label="Select beacon · BCN-T-1"/);
     assert.match(page, /data-bulk="visible"/);
+    assert.match(page, /data-bulk="edit"[^]*data-bulk="export"[^]*id="bulk-export-panel"[^]*data-bulk="delete"/);
   }
-  assert.deepEqual(Array.from(bulkSelection(store.bulk, new Set()).stale), [bulkKey(task)]);
+  const hidden = bulkSelection(store.bulk, new Set());
+  assert.deepEqual(Array.from(hidden.stale), [bulkKey(task)]);
+  assert.equal(hidden.missing, 1);
   task.revision++;
   task.archived = true;
   const refreshed = bulkSelection(store.bulk, visible);
+  assert.equal(refreshed.missing, 0);
   assert.deepEqual(Array.from(refreshed.stale), [bulkKey(task)]);
   assert.deepEqual(Array.from(refreshed.archived), [bulkKey(task)]);
 });
@@ -117,6 +122,15 @@ test("Rename keeps old history, actual owners and retired scope separate", () =>
   assert(!retired.includes(projectFile.name));
   assert(!retired.includes("final.md"));
   assert.doesNotMatch(retired, /data-bulk="edit"/);
+  assert.doesNotMatch(retired, /data-bulk="export"|bulk-export-panel/);
+  const trace = store.retired[1];
+  const finding = store.data.tasks.find(t => t.id === trace.taskId);
+  assert.equal(trace.source, "linked");
+  assert.equal(finding.logs.length, 0);
+  const deletion = { owner: store.inspector, items: [trace], deleting: true, keepCurrent: false };
+  assert(bulkReview(deletion).error);
+  delete finding.evidencePin;
+  assert.equal(bulkReview(deletion).error, "");
 });
 
 test("Prune skips pins and current, counts only eligible names and invalidates an unchanged file revision", () => {

@@ -3,6 +3,9 @@ import * as api from "../../api/browser.mjs";
 const PREVIEW_BYTES = 65536;
 const TIMEOUT_MS = 30000;
 const DOWNLOAD = "/admin/api/artifacts/download";
+const EXPORT = "/admin/api/tasks/export";
+const EXPORT_NAMES = Object.freeze({ summary: "ori-summary.md", handoff: "ori-handoff.zip", snapshot: "ori-snapshot.zip" });
+const COMPLETE = 200;
 /** The one spelling of the code for a daemon that cannot be reached. */
 const DAEMON_UNREACHABLE = "daemon_unreachable";
 /** The banner's sentence; also the reason a write is refused while the daemon cannot be reached. */
@@ -50,8 +53,10 @@ export function isWorkspaceConflict(error) {
 }
 
 /**
+ * @typedef {{project: string, format: "summary"|"handoff"|"snapshot", items: {task:string, if_revision:number}[]}} ExportRequest
  * @typedef {{call(name: string, args: object): Promise<object>, isError(value: unknown, code: string|null): boolean,
  *   isUnreachable(value: unknown): boolean, isNotFound(value: unknown): boolean, notFound(message: string): ApiError,
+ *   exportTasks(request: ExportRequest, signal: AbortSignal, onDownload: (length:number, filename:string) => void): Promise<Blob>,
  *   blockWrites(blocked: boolean): void,
  *   preview(url: string, size: number): Promise<{bytes: ArrayBuffer, truncated: boolean}>,
  *   downloadUrl(scope: {project: string, task: string|null}, name: string, revision: number): string,
@@ -132,6 +137,15 @@ export function createApi(fetch) {
       detail: null,
     }, response.status);
   }
+  function refusal(response, text) {
+    let failure;
+    try {
+      failure = api.decodeFailure(text);
+    } catch {
+      return statusError(response);
+    }
+    return new ApiError(view(failure, ""), response.status);
+  }
   async function request(service, method, body) {
     let response;
     let text;
@@ -148,13 +162,49 @@ export function createApi(fetch) {
       throw unreachable(NO_RESPONSE_STATUS);
     }
     if (response.ok) return text;
-    let failure;
-    try {
-      failure = api.decodeFailure(text);
-    } catch {
-      throw statusError(response);
+    throw refusal(response, text);
+  }
+  async function exportTasks(request, signal, onDownload) {
+    const { format, items } = request;
+    if (!Object.hasOwn(EXPORT_NAMES, format)) throw new RangeError("Unknown export format");
+    if (items.some(item => !Number.isSafeInteger(item.if_revision) || item.if_revision < 1)) {
+      throw new RangeError("Invalid export revision");
     }
-    throw new ApiError(view(failure, ""), response.status);
+    const body = JSON.stringify(request);
+    let response;
+    try {
+      response = await fetch(EXPORT, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal });
+      if (!response.ok) throw refusal(response, await response.text());
+    } catch (cause) {
+      if (cause instanceof TypeError) throw unreachable(NO_RESPONSE_STATUS);
+      throw cause;
+    }
+    signal.throwIfAborted();
+    const incomplete = () => new ApiError({
+      code: INTERNAL,
+      message: "Ori returned an incomplete or unexpected export.",
+      fix: "Retry the export. If it fails again, check the daemon connection.",
+      detail: null,
+    }, response.status);
+    const expected = format === "summary" ? "text/markdown" : "application/zip";
+    const media = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+    const raw = response.headers.get("Content-Length");
+    const length = Number(raw);
+    if (response.status !== COMPLETE || media !== expected || !/^\d+$/.test(raw) || !Number.isSafeInteger(length) || length < 1) {
+      if (response.body) await response.body.cancel();
+      throw incomplete();
+    }
+    const filename = EXPORT_NAMES[format];
+    const disposition = response.headers.get("Content-Disposition");
+    const match = disposition && /^attachment;\s*filename="([^"]+)"$/i.exec(disposition);
+    onDownload(length, match && match[1] === filename ? match[1] : filename);
+    const blob = await response.blob().catch(cause => {
+      if (cause instanceof TypeError) throw unreachable(NO_RESPONSE_STATUS);
+      throw cause;
+    });
+    signal.throwIfAborted();
+    if (blob.size !== length) throw incomplete();
+    return blob;
   }
   async function call(name, args) {
     if (writesBlocked && WRITE_TOOLS.includes(name)) {
@@ -188,7 +238,7 @@ export function createApi(fetch) {
     notFound(message) {
       return new ApiError({ code: NOT_FOUND, message, fix: null, detail: null }, NOT_FOUND_STATUS);
     },
-    call,
+    call, exportTasks,
     blockWrites(blocked) {
       writesBlocked = blocked;
     },

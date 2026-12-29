@@ -169,6 +169,8 @@ export function boot(window) {
     }),
     live: Object.freeze({
       online: live.online,
+      offline: live.offline,
+      onStatus: live.onStatus,
       refreshPanel(panel) {
         enqueue({ fetch: false, projects: new Set(), view: false, layers: new Set(), panels: new Set([panel]) })
           .catch((error) => window.reportError(error));

@@ -1,10 +1,11 @@
 import { el } from "/admin/dom.js";
+import { createExport } from "/admin/export.js";
 
 export function emptySelection() {
   return { active: false, picks: new Map() };
 }
 
-/** Row selection for writes is independent of the task chosen for inspection. */
+/** Row selection for batch actions is independent of the task chosen for inspection. */
 export function createSelection(ui, root, state, files) {
   const { picks } = state;
   const doc = root.ownerDocument;
@@ -17,6 +18,7 @@ export function createSelection(ui, root, state, files) {
   const info = el("div", { class: "bulk-info", role: "status", "aria-live": "polite", "aria-atomic": "true" }, count, project, hint);
   let disposed = false;
   let onLeave = null;
+  let unsubscribe = null;
   let loading = false;
   let visible = new Map();
   let stale = [];
@@ -42,7 +44,14 @@ export function createSelection(ui, root, state, files) {
   const clear = action("clear", "Clear", () => remove([...picks.keys()]), "btn small");
   const done = action("done", "Done", finish, "btn small");
   const bar = el("div", { class: "bulk-bar", role: "group", "aria-label": isFile ? "File selection" : "Task selection" });
-  const controls = [info, add, drop, exclude, edit, erase, clear, done];
+  const exporter = isFile ? null : createExport(ui, {
+    sync, drop, done,
+    request(format) {
+      const items = Array.from(picks.values(), row => ({ task: row.id, if_revision: row.revision }));
+      return { project: firstProject(), format, items };
+    },
+  });
+  const controls = [info, add, drop, exclude, edit, ...(isFile ? [] : [exporter.trigger, exporter.panel]), erase, clear, done];
   const drawer = isFile && files.drawer;
   const resize = new doc.defaultView.ResizeObserver(() => {
     if (state.active && !disposed) {
@@ -58,6 +67,7 @@ export function createSelection(ui, root, state, files) {
   function open(deleting) {
     sync();
     if (disposed || !bar.isConnected || !state.active || (deleting ? erase : edit).disabled) return;
+    if (!isFile) exporter.close(false);
     ui.dialogs.openBulk({
       deleting, isFile, retired: isFile && files.retired(), project: firstProject(), rows: [...picks.values()],
       current: () => !disposed && state.active,
@@ -92,12 +102,21 @@ export function createSelection(ui, root, state, files) {
     select.hidden = true;
     bar.parentElement.classList.add("selecting");
     bar.replaceChildren(...(isFile ? [files.switcher] : []), ...controls);
+    if (!isFile) {
+      unsubscribe = ui.live.onStatus(sync);
+      exporter.mount();
+    }
     doc.addEventListener("keydown", escape);
     resize.observe(bar);
   }
 
   function leave() {
     onLeave?.();
+    if (unsubscribe) {
+      unsubscribe();
+      unsubscribe = null;
+      exporter.dispose();
+    }
     doc.removeEventListener("keydown", escape);
     resize.disconnect();
     const port = drawer ? root.closest(".dlg-body") : doc.documentElement;
@@ -125,6 +144,10 @@ export function createSelection(ui, root, state, files) {
     if (!bar.isConnected || (layer && !layer.contains(bar))) return;
     event.preventDefault();
     if (event.repeat) return;
+    if (!isFile && exporter.escape()) {
+      event.stopPropagation();
+      return;
+    }
     if (picks.size) remove([...picks.keys()]);
     else finish();
   }
@@ -170,6 +193,7 @@ export function createSelection(ui, root, state, files) {
   function sync() {
     if (!state.active || disposed) return;
     if (!bar.firstChild) mount();
+    const busy = !isFile && exporter.busy();
     const locked = firstProject();
     const retired = isFile && files.retired();
     const projects = new Set();
@@ -180,8 +204,9 @@ export function createSelection(ui, root, state, files) {
       if (!label.firstChild) label.append(input(item));
       const box = label.firstChild;
       box.checked = picks.has(key);
-      box.disabled = loading || Boolean(locked && locked !== row.project);
-      label.title = box.disabled && !loading ? "Clear the selection to choose another project." : "";
+      box.disabled = busy || loading || Boolean(locked && locked !== row.project);
+      label.title = busy ? "Cancel the export to change the selection." :
+        box.disabled && !loading ? "Clear the selection to choose another project." : "";
       box.setAttribute("aria-description", label.title);
       if (label.checkVisibility()) {
         projects.add(row.project);
@@ -197,7 +222,8 @@ export function createSelection(ui, root, state, files) {
     for (const [key, row] of picks) {
       const latest = visible.get(key);
       if (!latest) missing += 1;
-      if (!latest || latest.revision !== row.revision || latest.version_count !== row.version_count) stale.push(key);
+      if (!latest || latest.revision !== row.revision || latest.version_count !== row.version_count ||
+          !isFile && (!Number.isSafeInteger(row.revision) || row.revision < 1)) stale.push(key);
       if (!isFile && row.archived) archived.push(key);
       if (isFile && !retired && row.task_id !== null) {
         selectedOwners.add(row.task_id);
@@ -224,13 +250,21 @@ export function createSelection(ui, root, state, files) {
     project.textContent = locked ? ui.projects.name(locked) : "";
     project.title = locked ?? "";
     hint.textContent = notices.join(" ");
-    add.disabled = loading || ambiguous || ![...visible].some(([key, row]) => (!locked || row.project === locked) && !picks.has(key));
-    clear.disabled = !size;
+    add.disabled = busy || loading || ambiguous || ![...visible].some(([key, row]) => (!locked || row.project === locked) && !picks.has(key));
+    clear.disabled = busy || !size;
+    drop.disabled = exclude.disabled = busy;
     drop.hidden = !stale.length;
     exclude.hidden = !archived.length;
-    erase.disabled = loading || !size || stale.length > 0;
+    erase.disabled = busy || loading || !size || stale.length > 0;
     edit.disabled = erase.disabled || retired || checking || unknown || archived.length > 0;
     edit.title = edit.disabled ? hint.textContent : "";
+    if (!isFile) {
+      const reason = !ui.live.online() ? "Daemon is offline. Reconnect to export." :
+        loading ? "Wait for the task list to load." :
+        !size ? "Select one or more tasks to export." :
+        stale.length ? "Resolve hidden or stale selections before exporting." : "";
+      exporter.update(reason, size, archived.length, project.textContent);
+    }
   }
 
   return {

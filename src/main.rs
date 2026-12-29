@@ -8,6 +8,7 @@ mod daemon;
 #[cfg(test)]
 mod dependency_tests;
 mod error;
+mod export;
 mod filesystem;
 mod human;
 mod ledger;
