@@ -478,7 +478,6 @@ async function checkScale(start, renderedAfter) {
     assert(label && box.height && box.width && Math.abs(box.left + box.width / 2 - x(at)) < 1,
       "Instant markers align with their recorded times: " + js({ at, label, box }));
   }
-  return ticks.length;
 }
 
 async function interruptedDrag(track) {
@@ -621,7 +620,8 @@ async function preciseTimes(page, change) {
 
   await cdp("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
   try {
-    await reload([completed(first, [change("planned", "2024-03-06T17:00:00Z"), change("closed", "2024-03-14T16:00:00Z")])]);
+    const from = "2024-03-06T17:00:00Z", to = "2024-03-14T16:00:00Z";
+    await reload([completed(first, [change("planned", from), change("closed", to)])]);
     const ticks = await evaluate(`[...document.querySelectorAll(${js(TICKS)})].slice(1,-1).map(t=>new Date(t.dateTime).getHours())`);
     assert(ticks.length > 1 && ticks.every(hour => hour === 0), "Daily ticks stay on local midnight across DST: " + js(ticks));
     const axis = await rect(RULER);
@@ -632,6 +632,16 @@ async function preciseTimes(page, change) {
     assert.equal(await count(".swim-gridlines i"), await count(TICKS));
     await move(await center(title(first.id)));
     assert(!await exists(TICKS + "[data-occluded=true]"));
+
+    const visibleTicks = () => evaluate(`[...document.querySelectorAll(${js(TICKS)})].filter(t=>t.checkVisibility()).map(t=>t.dateTime)`);
+    const desktop = await visibleTicks();
+    await viewport(320, 760);
+    await frame();
+    const narrow = await visibleTicks();
+    for (const scale of [desktop, narrow]) assert.deepEqual([scale[0], scale.at(-1)], [from, to]);
+    assert(narrow.length < desktop.length, "A narrow axis uses fewer ticks");
+    await viewport(1440, 900);
+    await frame();
 
     await reload([completed(first, [change("planned", "2025-11-02T05:50:00.000001000Z"),
       change("closed", "2025-11-02T06:10:00.000002000Z")])]);
@@ -755,7 +765,7 @@ async function history(base, api, project) {
     assert.match(await text(card(later)), /History truncated/);
     assert.match(await text(card(missing)), /No timestamps/);
     assert.equal(await count(card(missing) + " :is(.swim-segment,.swim-marker)"), 0);
-    const desktop = await checkScale(start, renderedAfter);
+    await checkScale(start, renderedAfter);
     await navigation(reopened, closed);
     const undatedTrack = card(missing) + " .swim-undated";
     await click(undatedTrack);
@@ -766,7 +776,7 @@ async function history(base, api, project) {
     await axisKey("0");
     await viewport(320, 760);
     await checkTracks(true);
-    assert(await checkScale(start, renderedAfter) < desktop, "A narrow axis uses fewer ticks");
+    await checkScale(start, renderedAfter);
     await focus(title(reopened));
     for (const id of order.slice(1)) {
       await press("j");
