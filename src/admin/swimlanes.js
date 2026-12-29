@@ -7,6 +7,9 @@ const STATUS = ".swim-narrow-btn";
 const FOCUS = "swim:";
 const GAP = 8;
 const MARKER_PITCH = 14;
+const DRAG_THRESHOLD = 5;
+const WHEEL_STEP = 1.25;
+const KEY_STEP = 1.5;
 
 /** Parents precede children. Recomputing families promotes a root when a later page brings its first match. */
 export function projectLanes(rows) {
@@ -31,14 +34,6 @@ export function projectLanes(rows) {
   return lanes;
 }
 
-function instant(clock, iso) {
-  if (/T\d\d:\d\d:60/.test(iso)) return null;
-  // Keep the fractional digits below the millisecond precision of the shared clock.
-  const fraction = /\.(\d+)/.exec(iso);
-  const nanos = fraction ? fraction[1].slice(3).padEnd(6, "0") : "0";
-  return { iso, at: BigInt(clock.date(iso).getTime()) * 1000000n + BigInt(nanos), fraction: fraction ? fraction[0] : "" };
-}
-
 function leapNote(changes, index) {
   const raw = changes[index].recorded_at;
   const before = changes[index - 1]?.recorded_at;
@@ -51,15 +46,139 @@ function leapNote(changes, index) {
     el("span", { class: "sr" }, reason));
 }
 
-function createTimeline({ clock, vocabulary }, groups, axis) {
-  const now = instant(clock, clock.date(clock.now()).toISOString());
+function clamp(value, low, high) {
+  return value < low ? low : value > high ? high : value;
+}
+
+function bindRuler(board, ticks, view, redraw) {
+  const win = board.ownerDocument.defaultView;
+  const { start, end, minimum } = view;
+  const full = end - start;
+  const lifetime = new win.AbortController();
+  const { signal } = lifetime;
+  const modified = event => event.ctrlKey || event.altKey || event.metaKey;
+  const portion = (duration, fraction) => fraction === 1 ? duration : BigInt(Math.round(Number(duration) * fraction));
+  function show(left, span) {
+    const from = clamp(left, start, end - span);
+    if (view.from === from && view.span === span) return;
+    view.from = from;
+    view.span = span;
+    redraw();
+  }
+  function zoom(factor, anchor) {
+    const span = clamp(portion(view.span, factor), minimum, full);
+    if (factor > 1 && span * 1000n >= full * 995n) show(start, full);
+    else show(view.from + portion(view.span - span, anchor), span);
+  }
+  ticks.tabIndex = 0;
+  ticks.role = "group";
+  ticks.dataset.focus = FOCUS + "axis";
+  ticks.title = "Scroll to zoom, drag to pan, double-click to reset";
+  ticks.ariaLabel = "Time axis. Scroll or use + and − to zoom. Drag or use Left and Right to pan. Double-click or press 0 to reset.";
+  ticks.addEventListener("wheel", event => {
+    const { deltaMode, deltaX, deltaY } = event;
+    if (modified(event) || event.shiftKey || Math.abs(deltaY) <= Math.abs(deltaX)) return;
+    event.preventDefault();
+    const rect = ticks.getBoundingClientRect();
+    const factor = deltaMode === 1 || Math.abs(deltaY) >= 50 ? WHEEL_STEP ** Math.sign(deltaY) :
+      Math.exp(clamp(deltaY, -120, 120) * 0.004);
+    zoom(factor, clamp((event.clientX - rect.left) / rect.width, 0, 1));
+  }, { passive: false, signal });
+  ticks.addEventListener("dblclick", event => {
+    if (!modified(event) && !event.shiftKey) show(start, full);
+  }, { signal });
+  ticks.addEventListener("keydown", event => {
+    if (modified(event) || event.isComposing) return;
+    const { key, shiftKey } = event;
+    const { from, span } = view;
+    if (key === "+" || key === "=") zoom(1 / KEY_STEP, 0.5);
+    else if (key === "-" || key === "_") zoom(KEY_STEP, 0.5);
+    else if (key === "0") show(start, full);
+    else if (key === "Home") show(start, span);
+    else if (key === "End") show(end - span, span);
+    else if (key === "ArrowLeft" || key === "ArrowRight") {
+      const distance = span / (shiftKey ? 2n : 5n);
+      show(from + (key === "ArrowRight" ? distance : -distance), span);
+    } else return;
+    event.preventDefault();
+  }, { signal });
+
+  let finish = null;
+  let dragged = null;
+  board.addEventListener("pointerdown", event => {
+    dragged = null;
+    if (view.span === full || event.pointerType !== "mouse" || event.button || modified(event) || event.shiftKey) return;
+    const target = event.target.closest(".swim-ticks,.swim-track:not(.swim-undated)");
+    if (!target) return;
+    const { pointerId, clientX, clientY } = event;
+    const { from, span } = view;
+    const width = target.getBoundingClientRect().width;
+    const gesture = new win.AbortController();
+    const options = { signal: gesture.signal };
+    finish = () => {
+      gesture.abort();
+      finish = null;
+      board.removeAttribute("data-panning");
+      if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    };
+    win.addEventListener("pointermove", move => {
+      if (move.pointerId !== pointerId) return;
+      if (move.buttons !== 1) return finish();
+      const dx = move.clientX - clientX;
+      if (dragged === null) {
+        if (Math.abs(dx) < DRAG_THRESHOLD || Math.abs(dx) < Math.abs(move.clientY - clientY)) return;
+        target.setPointerCapture(pointerId);
+        board.dataset.panning = "true";
+        dragged = pointerId;
+      }
+      show(from - portion(span, dx / width), span);
+    }, options);
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      win.addEventListener(name, end => {
+        if (end.pointerId === pointerId) finish();
+      }, options);
+    }
+    win.addEventListener("blur", finish, options);
+  }, { signal });
+  // Keep the current focus until a click, including while dragging across other cards.
+  board.addEventListener("mousedown", event => {
+    if (finish) event.preventDefault();
+  }, { signal });
+  board.addEventListener("click", event => {
+    if (dragged !== null && event.pointerId === dragged) {
+      dragged = null;
+      event.stopPropagation();
+      event.preventDefault();
+    } else if (ticks.contains(event.target)) ticks.focus({ preventScroll: true });
+  }, { capture: true, signal });
+  return () => {
+    if (finish) finish();
+    lifetime.abort();
+  };
+}
+
+function createTimeline({ clock, vocabulary }, groups, board, axis, query, previous) {
+  const MILLISECOND = 1000000n;
+  const SECOND = 1000n * MILLISECOND;
+  const MINUTE = 60n * SECOND;
+  const DAY = 24n * 60n * MINUTE;
+
+  function instant(iso) {
+    if (/T\d\d:\d\d:60/.test(iso)) return null;
+    // Keep the fractional digits below the millisecond precision of the shared clock.
+    const fraction = /\.(\d+)/.exec(iso);
+    const nanos = fraction ? fraction[1].slice(3).padEnd(6, "0") : "0";
+    return { iso, at: BigInt(clock.date(iso).getTime()) * MILLISECOND + BigInt(nanos), fraction: fraction ? fraction[0] : "" };
+  }
+
+  const now = instant(clock.date(clock.now()).toISOString());
   const records = new Map();
   let start = null;
   let end = null;
   for (const { matches } of groups) {
     for (const row of matches) {
       const { changes, current } = row.status_history;
-      const points = changes.map(change => change.recorded_at ? instant(clock, change.recorded_at) : null);
+      const points = changes.map(change => change.recorded_at ? instant(change.recorded_at) : null);
       let first = null;
       for (const point of points) {
         if (!point) continue;
@@ -79,42 +198,61 @@ function createTimeline({ clock, vocabulary }, groups, axis) {
     });
   }
 
-  function position(point) {
-    return end.at === start.at ? 0 : 100 * Number(point.at - start.at) / Number(end.at - start.at);
+  const full = start ? end.at - start.at : 0n;
+  const minimum = full >= SECOND ? SECOND : MILLISECOND;
+  const view = { start: start?.at, end: end?.at, minimum, from: start?.at, span: full };
+  if (previous && previous.query === query && previous.span >= minimum && previous.span < full) {
+    view.span = previous.span;
+    const latest = end.at - view.span;
+    view.from = previous.pinned && end === now ? latest : clamp(previous.from, start.at, latest);
+  }
+  function position(at) {
+    return view.span ? 100 * Number(at - view.from) / Number(view.span) : 0;
   }
   const ticks = el("div", { class: "swim-ticks" });
+  const announcement = el("span", { class: "sr", "aria-live": "polite", "aria-atomic": "true" });
+  if (!start) ticks.textContent = "Status history";
+  axis.replaceChildren(el("span", { class: "swim-axis-title" }, "Task"), ticks, announcement);
+  function pointAt(at) {
+    if (at === end.at) return end;
+    if (at === start.at) return start;
+    const nanos = (at % MILLISECOND + MILLISECOND) % MILLISECOND;
+    const iso = clock.date(Number((at - nanos) / MILLISECOND)).toISOString();
+    return instant(iso.replace("Z", String(nanos).padStart(6, "0") + "Z"));
+  }
   const localYear = point => clock.date(point.iso).toLocaleDateString(clock.locale, { year: "numeric", timeZone: clock.zone });
   const localDay = point => dayKey(clock.date(point.iso), clock.zone);
-  function tick(point, format, year) {
-    const sameDay = year && format === "datetime" && point.at !== start.at && localDay(point) === localDay(start);
-    const label = time(point.iso, clock, { format: sameDay ? "clock" : format, year });
-    label.className = "swim-tick";
-    label.style.left = position(point) + "%";
-    if (point === now) {
-      label.classList.add("swim-now");
-      label.textContent = "Now";
-    }
-    ticks.append(label);
-  }
-  if (start) {
+  function drawTicks(width) {
+    const { from, span } = view;
+    const first = pointAt(from);
+    const last = pointAt(from + span);
     const currentYear = localYear(now);
-    const year = localYear(start) !== currentYear || localYear(end) !== currentYear ? "numeric" : undefined;
-    const span = end.at - start.at;
-    const minutes = Number(span) / 60000000000;
-    const format = minutes >= 4 * 24 * 60 ? "date" : "datetime";
-    if (span) {
-      tick(start, format, year);
-      if (minutes >= 4) {
-        const intervals = year ? 2n : 4n;
-        for (let index = 1n; index < intervals; index++) {
-          const at = start.at + span * index / intervals;
-          tick({ at, iso: clock.date(Number(at / 1000000n)).toISOString() }, format, year);
-        }
+    const year = localYear(first) !== currentYear || localYear(last) !== currentYear ? "numeric" : undefined;
+    const seconds = span < 4n * MINUTE;
+    const digits = span < MILLISECOND ? 9 : span < SECOND ? 3 : span < 10n * SECOND ? 1 : 0;
+    const intervals = width < 380 || span < 4n * MILLISECOND ? 1n : width < 640 || year || seconds ? 2n : 4n;
+    let previousDay = null;
+    ticks.replaceChildren();
+    for (let index = span ? 0n : intervals; index <= intervals; index++) {
+      const point = pointAt(from + span * index / intervals);
+      const day = localDay(point);
+      const format = span >= 4n * DAY ? "date" : day === previousDay ? "clock" : "datetime";
+      const label = time(point.iso, clock, { format, year });
+      previousDay = day;
+      label.className = "swim-tick";
+      label.style.left = position(point.at) + "%";
+      label.title = stamp(point);
+      if (point === now) {
+        label.classList.add("swim-now");
+        label.textContent = "Now";
+      } else if (seconds) {
+        const second = local.formatToParts(clock.date(point.iso)).find(part => part.type === "second");
+        label.append(":" + second.value);
+        if (digits) label.append("." + point.fraction.slice(1).padEnd(digits, "0").slice(0, digits));
       }
+      ticks.append(label);
     }
-    tick(end, format, year);
-  } else ticks.textContent = "Status history";
-  axis.replaceChildren(el("span", { class: "swim-axis-title" }, "Task"), ticks);
+  }
 
   const local = new axis.ownerDocument.defaultView.Intl.DateTimeFormat(clock.locale, {
     timeZone: clock.zone, dateStyle: "medium", timeStyle: "long", hourCycle: "h23",
@@ -151,17 +289,13 @@ function createTimeline({ clock, vocabulary }, groups, axis) {
       const mark = el("span", { class: span ? "swim-segment" : "swim-marker", role: "img",
         "data-status": status, "data-start": point.iso, "data-end": span && next.iso, "data-current": next === now,
         "aria-label": text, title: text });
-      const left = position(point);
       const duration = span ? next.at - point.at : 0n;
-      const extent = span ? Number(duration) / Number(end.at - start.at) : 0;
-      mark.style.left = left + "%";
-      if (span) mark.style.setProperty("--extent", extent * 100 + "%");
-      marks.push({ mark, left, duration, extent, text });
+      marks.push({ mark, at: point.at, duration, text });
       strip.append(mark);
     });
     if (!live && (points.at(-1) || !changes.at(-1).recorded_at)) {
       const cap = el("span", { class: "swim-cap", "aria-hidden": "true" });
-      cap.style.left = position(points.findLast(Boolean)) + "%";
+      marks.push({ mark: cap, at: points.findLast(Boolean).at, duration: 0n });
       strip.append(cap);
     }
     return strip;
@@ -169,18 +303,35 @@ function createTimeline({ clock, vocabulary }, groups, axis) {
 
   // Stack colliding diamonds without shifting their time coordinate or widening a short span.
   function resize() {
+    if (!start) return;
     const width = ticks.getBoundingClientRect().width;
+    drawTicks(width);
+    board.toggleAttribute("data-zoomed", view.span < full);
+    const { from, span } = view;
+    const to = from + span;
     for (const [strip, marks] of tracks) {
       const levels = [];
-      for (const { mark, left, duration, extent, text } of marks) {
+      for (const { mark, at, duration, text } of marks) {
+        const until = at + duration;
+        const tiny = duration > 0n && Number(duration) / Number(span) * width < 1;
+        mark.hidden = duration && !tiny ? until <= from || at >= to : at < from || at > to;
+        if (mark.hidden) continue;
+        const left = position(at < from ? from : at);
+        mark.style.left = left + "%";
+        if (mark.classList.contains("swim-cap")) continue;
         if (duration) {
-          const tiny = extent * width < 1;
           if (tiny !== mark.classList.contains("swim-subpixel")) {
             mark.className = tiny ? "swim-marker swim-subpixel" : "swim-segment";
             mark.title = tiny ? text + ", " + duration + " ns, < 1px at current scale" : text;
             mark.setAttribute("aria-label", mark.title);
           }
-          if (!tiny) continue;
+          if (!tiny) {
+            const right = position(until > to ? to : until);
+            mark.style.setProperty("--extent", right - left + "%");
+            mark.toggleAttribute("data-clip-left", at < from);
+            mark.toggleAttribute("data-clip-right", until > to);
+            continue;
+          }
         }
         const x = left * width / 100;
         const slot = levels.findIndex(previous => x - previous >= MARKER_PITCH);
@@ -191,7 +342,17 @@ function createTimeline({ clock, vocabulary }, groups, axis) {
       strip.style.setProperty("--extra", Math.max(0, levels.length - 1) * MARKER_PITCH + "px");
     }
   }
-  return { track, resize };
+  const unbind = full > minimum && bindRuler(board, ticks, view, () => {
+    resize();
+    announcement.textContent = "Showing " + stamp(pointAt(view.from)) + " – " + stamp(pointAt(view.from + view.span));
+  });
+  function dispose() {
+    if (unbind) unbind();
+    board.removeAttribute("data-zoomed");
+    if (view.span === full) return null;
+    return { query, from: view.from, span: view.span, pinned: end === now && view.from + view.span === end.at };
+  }
+  return { track, resize, dispose };
 }
 
 function navigate(cards, current, key, stacked, kanban) {
@@ -295,7 +456,7 @@ export function createSwimlanes(ui, root, options) {
     item: ".swim-card", title: TITLE, prefix: FOCUS,
     navigate: (titles, current, key) => navigate(titles, current, key, narrowLayout, kanban),
     reveal(target) {
-      if (!narrow.contains(target)) reveal(target, scroll, bar());
+      if (!narrow.contains(target) && !axis.contains(target)) reveal(target, scroll, bar());
     },
     anchor(delta) {
       const win = doc.defaultView;
@@ -413,7 +574,8 @@ export function createSwimlanes(ui, root, options) {
     const entries = [];
     const groups = lanes.map(lane => ({ lane, above: parentRows(lane.rows), matches: lane.rows.filter(row => !row.context) }))
       .filter(({ lane, matches }) => kanban || matches.length || lane.warning);
-    timeline = kanban ? null : createTimeline(ui, groups, axis);
+    const previousRange = timeline?.dispose();
+    timeline = kanban ? null : createTimeline(ui, groups, board, axis, JSON.stringify(query), previousRange);
     const track = kanban ? null : timeline.track;
     const sections = groups.map(({ lane, above, matches }, index) => {
       const grid = el("div", { class: "swim-grid", id: "swim-grid-" + index });
@@ -487,6 +649,7 @@ export function createSwimlanes(ui, root, options) {
     folded.clear();
     cards.reset();
     pill = "";
+    timeline?.dispose();
     timeline = null;
     narrowLayout = false;
     delete scroll.dataset.cols;

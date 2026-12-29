@@ -20,7 +20,8 @@ function loadMock() {
   };
   const mock = runInNewContext(script.replace("// Boot!\nrender();",
     "render = renderTUI; toast = () => {}; return { store, renderTUI, renderInspector, renderWebTimeline, renderWebTaskTree, fmtSize, tagList, getFilteredTasks, mutateCreateTask, mutateMoveTask, renderWebFiles, " +
-    "bulkKey, bulkSelection, bulkReview, applyBulkEdits, bulkPreview, applyDeletion, filePin };"), {
+    "bulkKey, bulkSelection, bulkReview, applyBulkEdits, bulkPreview, applyDeletion, filePin, swimScale, " +
+    "zoom: zoomSwim, pan: panSwim, layoutSwimMarkers };"), {
     document, window: { addEventListener() {} }, getComputedStyle: el => el.style,
     setInterval() {}, matchMedia: () => ({ matches: true, addEventListener() {} }),
   });
@@ -371,9 +372,16 @@ test("Tasks discloses secondary filters, counts categories and keeps the view wh
     assert.match(page(), /data-task-filters[^>]*aria-expanded="false"[^>]*>Filters</);
     assert.match(page(), /id="task-subfilters" hidden/);
     assert.doesNotMatch(page(), /data-clear-filters/);
+    store.taskQuery = "502";
+    assert.match(page(), /data-clear-filters[^]*data-task-filters[^>]*>Filters</);
+    store.taskQuery = "";
+    store.taskRootsOnly = true;
+    assert.match(page(), /data-clear-filters[^]*data-task-filters[^>]*>Filters \(1\)</);
+    store.taskRootsOnly = false;
     click(disclosure);
     store.taskSegment = "all";
-    assert.match(page(), /data-clear-filters[^>]*>Clear(?: filters)?<[^]*data-bulk="select"[^]*data-task-view="tree"/);
+    const toolbar = page().split('class="tree-subfilters"')[0];
+    assert.match(toolbar, /id="inp-task-q"[^]*data-task-seg="archived"[^]*data-task-view="tree"[^]*data-task-view="swimlanes"[^]*data-clear-filters[^>]*>Clear(?: filters)?<\/button>\s*<button[^>]*data-task-filters[^]*data-bulk="select"/);
     assert.equal(page().match(/data-clear-filters>([^<]+)/)[1], scope ? "Clear" : "Clear filters");
     store.taskQuery = "502";
     store.taskStatus = "blocked";
@@ -387,6 +395,80 @@ test("Tasks discloses secondary filters, counts categories and keeps the view wh
     assert.equal(store.taskView, "table");
     assert.doesNotMatch(page(), /data-clear-filters/);
   }
+});
+
+test("Swimlanes offers one focusable time ruler only when the range can zoom", () => {
+  const { store, renderWebTaskTree } = loadMock();
+  store.taskView = "swimlanes";
+  const task = store.data.tasks.find(t => t.id === "BCN-T-6");
+  store.taskSegment = "archived";
+  const axis = () => renderWebTaskTree(task.project).match(/class="swim-axis"[^]*?<\/div>/)[0];
+  assert.match(axis(), /class="swim-ticks"[^>]*tabindex="0"/);
+  assert.match(axis(), /aria-label="Time axis[^"]*zoom[^"]*pan[^"]*reset\."/);
+  assert.match(axis(), /title="[^"]*zoom/);
+  assert.doesNotMatch(axis(), /<button/);
+  const start = new Date(2024, 7, 19, 1, 0, 0);
+  for (const duration of [0, 1, 1000, 5000, 15000, 500, 240000]) {
+    task.statusHistory.changes = [
+      { status: "planned", recordedAt: start.toISOString() },
+      { status: "closed", recordedAt: new Date(+start + duration).toISOString() },
+    ];
+    const ruler = axis();
+    assert.equal(ruler.includes('tabindex="0"'), duration > 1 && duration !== 1000);
+    const last = [...ruler.matchAll(/<time [^>]*>([^<]*)<\/time>/g)].at(-1)[1];
+    if (duration === 500) assert.equal(last, "01:00:00.500");
+    if (duration === 5000) assert.equal(last, "01:00:05.0");
+    if (duration === 15000) assert.equal(last, "01:00:15");
+    if (duration === 240000) assert.equal(last, "01:04");
+  }
+  task.statusHistory.changes = [];
+  assert.doesNotMatch(axis(), /tabindex|<time/);
+});
+
+test("Swimlanes shows hollow diamonds only at their exact starts, including the right endpoint", () => {
+  const { layoutSwimMarkers } = loadMock();
+  const stamp = ms => new Date(ms).toISOString();
+  const marks = [[-50, 50], [0, 0], [100000, 100100], [100001, 100001]].map(([start, end]) => ({
+    dataset: { start: stamp(start), end: stamp(end) },
+    className: start === end ? "swim-marker" : "swim-segment",
+    classList: { contains: () => false },
+    style: { setProperty() {} }, setAttribute() {}, title: "History",
+  }));
+  const strip = { children: marks, style: { setProperty() {} } };
+  layoutSwimMarkers({ querySelectorAll: () => [strip] }, { start: 0, end: 100000 }, 500);
+  assert.deepEqual(marks.map(mark => mark.hidden), [true, false, false, true]);
+  assert.equal(marks[1].className, "swim-marker");
+  assert.equal(marks[1].style.left, "0%");
+  assert.equal(marks[2].className, "swim-marker swim-subpixel");
+  assert.equal(marks[2].style.left, "100%");
+});
+
+test("Swimlanes clamps zoom, preserves its anchor and reconciles loaded bounds", () => {
+  const { swimScale, zoom, pan } = loadMock();
+  const scale = (a, b, previous) => swimScale([{ stamps: [a, b], current: false }], previous);
+  const range = scale(1000, 11000, null);
+  const ends = r => [r.start, r.end];
+  assert.deepEqual(ends(range), [1000, 11000]);
+  zoom(range, 1 / 1.25, 0.25);
+  assert.deepEqual(ends(range), [1500, 9500]);
+  assert.deepEqual(ends(scale(0, 12000, range)), [1500, 9500]);
+  assert.deepEqual(ends(scale(2400, 12000, range)), [2400, 10400]);
+  assert.deepEqual(ends(scale(0, 6000, range)), [0, 6000]);
+  pan(range, 5000);
+  assert.deepEqual(ends(range), [3000, 11000]);
+  pan(range, -1000);
+  assert.deepEqual(ends(range), [1000, 9000]);
+  zoom(range, 0.01, 0.5);
+  assert.deepEqual(ends(range), [4500, 5500]);
+  zoom(range, 9.95, 0.5);
+  assert.deepEqual(ends(range), [1000, 11000]);
+  const short = scale(0, 800, null);
+  zoom(short, 0.001, 0.5);
+  assert.equal(short.end - short.start, 1);
+  const pinned = { ...range, start: 9000, now: range.end };
+  const live = swimScale([{ stamps: [1000], current: true }], pinned);
+  assert.deepEqual(ends(live), [live.now - 2000, live.now]);
+  assert.deepEqual(ends(scale(1000, 14000, pinned)), [9000, 11000]);
 });
 
 test("Swimlanes puts one dated track per match under a shared axis, in visual order", () => {

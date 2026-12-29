@@ -463,9 +463,9 @@ export function taskTreeControls(ui, root, route, config) {
       type: "button", "data-task-view": mode, "data-focus": "task-view:" + mode,
       "aria-pressed": String(ui.taskView.mode === mode), onClick: () => switchView(mode),
     }, label)));
-  const actions = el("div", { class: "tree-actions" }, clear, bulk.select);
-  const toolbar = el("div", { class: "tree-tools" }, inputWrap.wrap, show, disclosure,
-    el("div", { class: "tree-end" }, actions, picker));
+  const actions = el("div", { class: "tree-actions" }, clear, disclosure, bulk.select);
+  const toolbar = el("div", { class: "tree-tools" }, inputWrap.wrap, show,
+    el("div", { class: "tree-end" }, picker, actions));
   function updateFilters() {
     const count = [query.status, query.type, query.flow, query.tags.length, query.roots].filter(Boolean).length;
     disclosure.textContent = count ? "Filters (" + count + ")" : "Filters";

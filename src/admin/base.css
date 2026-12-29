@@ -223,24 +223,26 @@ a.btn:hover{text-decoration:none}
   .rail-title small{font-weight:var(--w-regular);color:var(--faint);overflow-wrap:anywhere}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
-.tree-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:var(--sp-2)}
-.tree-tools .input-wrap{flex:1 1 140px;min-width:140px}
+.tree-tools{display:flex;gap:6px;align-items:center;margin-bottom:var(--sp-2)}
+.tree-tools .input-wrap{flex:1 1 140px;min-width:140px;max-width:220px}
 .tree-tools input{font-size:var(--text-sm)}
-.tree-tools .seg button{padding-inline:8px;justify-content:center}
-.tree-tools [data-task-filters]{width:88px;padding-inline:6px}
+.tree-tools>.seg{min-width:160px}
+.tree-tools .seg button{flex:auto;padding-inline:6px;justify-content:center}
+.tree-tools [data-task-filters]{grid-column:2;padding-inline:6px}
 .tree-tools [data-task-filters]::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-1px) rotate(45deg)}
 .tree-tools [data-task-filters][aria-expanded=true]::after{transform:translateY(1px) rotate(225deg)}
-.tree-tools :is(.tree-end,.tree-actions){display:flex;gap:6px;align-items:center}
-.tree-tools .tree-end{margin-inline-start:auto}
-.tree-tools .tree-actions{justify-content:flex-end;min-width:150px;min-height:var(--ctrl-h)}
-.tree-tools .link-btn{min-height:var(--ctrl-h);padding:0 4px;border-radius:var(--r-sm);white-space:nowrap}
+.tree-tools .tree-end{display:flex;flex:auto;gap:6px;align-items:center}
+.tree-tools .tree-actions{display:grid;grid-template-columns:1fr 88px 60px;min-width:244px;margin-inline-start:auto;gap:6px;align-items:center}
+.tree-tools .link-btn{justify-self:end;min-height:var(--ctrl-h);padding:0 4px;border-radius:var(--r-sm);white-space:nowrap}
 .tree-tools .bulk-select{padding-inline:var(--sp-2)}
-@container tree (max-width:450px){
-  .tree-tools{display:grid;grid-template-columns:minmax(140px,1fr) auto}
+@container tree (width < 800px){
+  .tree-tools{flex-wrap:wrap}
+  .tree-tools .input-wrap{max-width:none}
+  .tree-tools .tree-end{flex-basis:100%}
+}
+@container tree (max-width:520px){
+  .tree-tools{display:grid}
   .tree-tools .tree-end{display:contents}
-  .tree-tools .tree-actions{min-width:0}
-  .tree-tools .task-view{grid-column:1/-1}
-  .tree-tools .task-view button{flex:auto}
 }
 @container tree (max-width:340px){
   .tree-tools .seg button{padding-inline:2px;font-size:var(--text-compact)}

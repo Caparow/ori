@@ -525,13 +525,14 @@ kbd {
 .web-main {
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 22px 28px 40px;
+  padding: 0 28px 40px;
   position: relative;
 }
 
 /* Page Header & Metrics */
 .web-inner {
   max-width: 1260px;
+  padding-top: 22px;
   margin: 0 auto;
   width: 100%;
 }
@@ -1141,16 +1142,25 @@ code.inline-code {
 }
 .task-toolbar:has(+ .bulk-bar) { margin-bottom: 6px; }
 .task-toolbar + .bulk-bar { padding: 4px 8px; z-index: 5; }
-.tree-tools, .tree-end, .tree-actions, .tree-subfilters:not([hidden]) {
+.tree-tools, .tree-end, .tree-subfilters:not([hidden]) {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 .tree-subfilters { margin-top: 6px; }
-.tree-end { margin-left: auto; }
-.tree-actions { min-width: 150px; justify-content: flex-end; min-height: 32px; }
-.tree-actions .link-sm { min-height: 32px; padding: 0 4px; white-space: nowrap; }
+.tree-tools > .seg-group { min-width: 160px; }
+.tree-end { flex: auto; flex-wrap: nowrap; }
+.tree-actions {
+  display: grid;
+  grid-template-columns: 1fr 88px 60px;
+  align-items: center;
+  gap: 6px;
+  min-width: 244px;
+  margin-left: auto;
+}
+.tree-actions .link-sm { justify-self: end; min-height: 32px; padding: 0 4px; white-space: nowrap; }
+.tree-actions [data-task-filters] { grid-column: 2; justify-content: center; padding-inline: 6px; }
 .tree-actions .bulk-select { padding-inline: 8px; }
 .tree-tools [data-task-filters]::after {
   content: "";
@@ -1167,8 +1177,10 @@ code.inline-code {
   align-items: center;
   flex: 1 1 140px;
   min-width: 140px;
+  max-width: 220px;
 }
 .task-query svg { position: absolute; left: 10px; color: var(--ink-faint); pointer-events: none; }
+.task-query .inline-input:focus-visible { outline: 2px solid var(--focus); }
 .task-query .inline-input {
   height: 32px;
   padding: 0 10px 0 30px;
@@ -1177,7 +1189,9 @@ code.inline-code {
   font-size: 12.5px;
 }
 .task-toolbar .seg-btn {
-  padding: 0 8px;
+  flex: auto;
+  justify-content: center;
+  padding: 0 6px;
   font-size: 12.5px;
 }
 .task-toolbar .ctrl-select {
@@ -1567,20 +1581,18 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
 .compact .task-table td:first-child { grid-column: 1 / -1; }
 .compact .task-table .cell-label { display: block; color: var(--ink-muted); font-size: 11px; margin-bottom: 2px; }
 
-@container task-tools (max-width: 450px) {
-  .tree-tools { display: grid; grid-template-columns: minmax(140px, 1fr) auto; }
-  .tree-end { display: contents; }
-  .tree-actions { min-width: 0; }
-  .tree-tools [data-task-filters] { justify-self: start; }
-  .tree-tools .task-view-seg { grid-column: 1/-1; }
-  .tree-tools .task-view-seg .seg-btn { flex: auto; justify-content: center; }
+@container task-tools (width < 800px) {
+  .tree-tools .task-query { max-width: none; }
+  .tree-end { flex-basis: 100%; }
 }
 @container task-tools (max-width: 340px) {
   .tree-tools .seg-btn { padding-inline: 2px; font-size: 12px; min-width: 40px; justify-content: center; }
 }
 @container task-tools (max-width: 520px) {
-  .tree-tools .seg-group { height: auto; }
-  .tree-tools button, .tree-tools .inline-input, .tree-subfilters :is(button, select) { min-height: 40px; }
+  .tree-tools { display: grid; }
+  .tree-end { display: contents; }
+}
+@media (max-width: 520px) {
   .tree-tools button { min-width: 40px; }
 }
 
@@ -1887,6 +1899,8 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   position: sticky;
   top: var(--selection-height, 0px);
   height: var(--swim-head-h);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px var(--tree-sep);
   z-index: 4;
   font-weight: 600;
   font-size: 12.5px;
@@ -1913,13 +1927,25 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   font: 11px/24px var(--font-mono);
   color: var(--ink-muted);
 }
-.swim-ticks { container: ticks / inline-size; }
-.swim-tick { position: absolute; white-space: nowrap; transform: translateX(-50%); }
+.swim-ticks { height: 100%; display: flex; align-items: center; line-height: 14px; }
+.swim-ticks[tabindex] { cursor: zoom-in; user-select: none; }
+.swim-ticks:focus-visible { outline: none; }
+.swim-ticks:focus-visible::before {
+  content: "";
+  position: absolute;
+  inset: 4px 0;
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  pointer-events: none;
+}
+.swim-board[data-zoomed] :is(.swim-ticks, .swim-track:not(.swim-undated)) { cursor: grab; user-select: none; }
+.swim-board[data-panning], .swim-board[data-panning] * { cursor: grabbing; user-select: none; }
+.swim-tick { position: absolute; width: max-content; max-width: 49%; transform: translateX(-50%); }
 .swim-tick::after { content: ""; position: absolute; left: 50%; top: 80%; height: 6px; border-left: 1px solid var(--border-strong); }
 .swim-tick:first-child::after { left: 0; }
 .swim-tick:last-child:not(:first-child)::after { left: 100%; }
 .swim-tick:first-child { transform: none; }
-.swim-tick:last-child:not(:first-child) { transform: translateX(-100%); }
+.swim-tick:last-child:not(:first-child) { transform: translateX(-100%); text-align: right; }
 .swim-now { color: var(--accent); font-weight: 600; }
 .swim-track { height: calc(24px + var(--extra, 0px)); }
 .swim-track::before { content: ""; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--border-strong); }
@@ -1927,16 +1953,12 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
 .swim-undated::before { position: static; border-top-style: dashed; flex: 1; }
 .swim-segment, .swim-marker, .swim-cap { position: absolute; top: 50%; transform: translateY(-50%); background: var(--col-tone); }
 .swim-segment { width: var(--span-width); height: 10px; border-radius: 2px; }
+.swim-segment[data-clip-start] { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.swim-segment[data-clip-end] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .swim-marker { top: calc(50% - var(--extra, 0px) / 2 + var(--offset, 0px)); width: 8px; height: 8px; transform: translate(-50%, -50%) rotate(45deg); z-index: 1; outline: 1px solid var(--bg-surface); }
 .swim-subpixel { background: var(--bg-surface); border: 2px solid var(--col-tone); }
 .swim-cap { transform: translate(-50%, -50%); width: 2px; height: 18px; background: var(--ink); }
 .swim-note { color: var(--ink-muted); font-size: 11.5px; }
-@container ticks (width < 380px) {
-  .swim-tick:not(:first-child, :last-child) { display: none; }
-}
-@container ticks (380px <= width < 640px) {
-  .swim-ticks:has(> :nth-child(5)) .swim-tick:nth-child(even) { display: none; }
-}
 @container swim (max-width: 540px) {
   .swim-axis, .swim-timeline .swim-card { grid-template-columns: minmax(0, 1fr); }
   .swim-axis > strong { display: none; }
@@ -3604,7 +3626,8 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
     box-shadow: var(--shadow-lg);
   }
   .web-sidebar.open { transform: translateX(0); }
-  .web-main { padding: 14px; }
+  .web-main { padding: 0 14px 14px; }
+  .web-inner { padding-top: 14px; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .facts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rail-stack { grid-template-columns: minmax(0, 1fr); }
@@ -3643,6 +3666,7 @@ button.tree-disc:hover { background: var(--bg-raised); color: var(--ink); }
   .task-table-panel .tree-flow { height: 40px; width: 40px; }
   .task-table-panel .tree-flow::after { inset: 0; }
   .swim-panel { --swim-narrow-h: 58px; }
+  .swim-timeline { --swim-head-h: 40px; }
   .swim-lane-head { min-height: 40px; }
   .swim-lane-head .tree-disc { height: 40px; margin-right: 4px; }
   .swim-lane-head button.tree-disc::after { content: ""; position: absolute; inset: 0 -12px; }
@@ -4178,6 +4202,7 @@ const store = {
   taskSorts: new Map(),
   swimNarrowStatus: "",
   swimLayout: null,
+  swimScale: null,
   flowSegment: "active",
   projSegment: "open",
   tlCategories: new Set(DEFAULT_CATEGORIES),
@@ -6443,34 +6468,79 @@ function swimHistory(task) {
   };
 }
 
-function swimScale(histories) {
+function swimScale(histories, previous) {
   const stamps = histories.flatMap(h => h.stamps);
-  if (!stamps.length) return { ticks: "Status history", now: null };
-  const clock = new Date();
-  const now = histories.some(h => h.current) ? clock.getTime() : null;
-  const start = Math.min(...stamps);
-  const end = Math.max(...stamps, now ?? start);
+  if (!stamps.length) return null;
+  const now = histories.some(h => h.current) ? Date.now() : null;
+  const min = Math.min(...stamps);
+  const max = Math.max(...stamps, now ?? min);
+  const span = max - min;
+  const minSpan = span >= 1000 ? 1000 : Math.min(span, 1);
+  const range = { min, max, now, minSpan, start: min, end: max };
+  if (previous && swimZoomed(previous)) {
+    const duration = previous.end - previous.start;
+    if (duration >= minSpan && duration < span) {
+      range.end = min + duration;
+      const follow = previous.end === previous.now && now === max;
+      panSwim(range, follow ? max - duration : previous.start);
+    }
+  }
+  return range;
+}
+
+function swimZoomed(range) {
+  return range.start > range.min || range.end < range.max;
+}
+
+function panSwim(range, start) {
+  const duration = range.end - range.start;
+  range.start = Math.max(range.min, Math.min(start, range.max - duration));
+  range.end = range.start + duration;
+}
+
+function zoomSwim(range, factor, fraction) {
+  const full = range.max - range.min;
+  const duration = range.end - range.start;
+  let next = Math.max(range.minSpan, duration * factor);
+  if (factor > 1 && next >= full * 0.995) next = full;
+  const start = range.start + (duration - next) * fraction;
+  range.end = range.start + next;
+  panSwim(range, start);
+}
+
+function swimTicks(range, width) {
+  if (!range) return "Status history";
+  const { start, end, now } = range;
   const span = end - start;
-  const at = stamp => (span ? (stamp - start) / span * 100 : 0) + "%";
-  const first = new Date(start);
-  const last = new Date(end);
-  const withYear = first.getFullYear() !== clock.getFullYear() || last.getFullYear() !== clock.getFullYear();
-  const maxTicks = withYear ? 3 : 5;
-  const count = span === 0 ? 1 : span < 4 * 60000 ? 2 : maxTicks;
+  const year = new Date().getFullYear();
+  const withYear = new Date(start).getFullYear() !== year || new Date(end).getFullYear() !== year;
+  const minutes = span < 4 * 86400000;
+  const seconds = span < 4 * 60000;
+  const count = !span ? 1 : width < 380 || span < 4 ? 2 : withYear || seconds || width < 640 ? 3 : 5;
   const dateLabel = new Intl.DateTimeFormat("en-GB", {
     day: "numeric", month: "short", year: withYear ? "numeric" : undefined,
   });
-  const ticks = Array.from({ length: count }, (_, i) => {
-    const stamp = start + span * i / Math.max(1, count - 1);
+  const timeLabel = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", second: seconds ? "2-digit" : undefined,
+    fractionalSecondDigits: span < 1000 ? 3 : span < 10000 ? 1 : undefined,
+  });
+  let previous;
+  return Array.from({ length: count }, (_, i) => {
+    const fraction = i / Math.max(1, count - 1);
+    const stamp = start + span * fraction;
     const date = new Date(stamp);
-    let label = dateLabel.format(date);
-    if (span < 4 * 86400000) {
-      const sameDay = withYear && i > 0 && first.toDateString() === date.toDateString();
-      label = sameDay ? clockTime(date) : label + (withYear ? ", " : " ") + clockTime(date);
-    }
-    return `<time class="swim-tick${stamp === now ? " swim-now" : ""}" datetime="${date.toISOString()}" style="left:${at(stamp)}">${stamp === now ? "Now" : label}</time>`;
+    const day = dateLabel.format(date);
+    const label = minutes ? (day === previous ? "" : day + " ") + timeLabel.format(date) : day;
+    previous = day;
+    const live = stamp === now && now === range.max;
+    return `<time class="swim-tick${live ? " swim-now" : ""}" datetime="${date.toISOString()}" style="left:${100 * fraction}%">${live ? "Now" : label}</time>`;
   }).join("");
-  return { ticks, now, at, span };
+}
+
+function swimAxis(range) {
+  const interactive = range && range.max - range.min > range.minSpan;
+  const controls = interactive ? ' tabindex="0" role="group" title="Scroll to zoom, drag to pan, double-click to reset" aria-label="Time axis. Scroll or use + and − to zoom. Drag or use Left and Right to pan. Double-click or press 0 to reset."' : "";
+  return `<div class="swim-axis"><strong>Task</strong><div class="swim-ticks"${controls}>${swimTicks(range, Infinity)}</div><span class="sr-only" role="status" aria-live="polite"></span></div>`;
 }
 
 const swimTimestamp = new Intl.DateTimeFormat("en-GB", {
@@ -6491,10 +6561,9 @@ function swimTrack(history, scale) {
     const segment = end > start;
     const label = VOCAB.status[status].label + ", " + stamp(start) + (segment ? ` – ${stamp(end)}, ${BigInt(end - start) * 1000000n} ns` : "");
     const bounds = segment ? ` data-end="${new Date(end).toISOString()}"` : "";
-    const width = segment ? `;--span-width:${100 * (end - start) / scale.span}%` : "";
-    return `<span class="swim-${segment ? "segment" : "marker"}" data-status="${esc(status)}" data-start="${esc(recordedAt)}"${bounds}${ongoing ? " data-current" : ""} style="left:${scale.at(start)}${width}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
+    return `<span class="swim-${segment ? "segment" : "marker"}" data-status="${esc(status)}" data-start="${esc(recordedAt)}"${bounds}${ongoing ? " data-current" : ""} role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
   });
-  if (!current) parts.push(`<span class="swim-cap" aria-hidden="true" style="left:${scale.at(stamps.at(-1))}"></span>`);
+  if (!current) parts.push(`<span class="swim-cap" aria-hidden="true" data-start="${new Date(stamps.at(-1)).toISOString()}"></span>`);
   return `<div class="swim-track" role="group" aria-label="Status history">${parts.join("")}</div>`;
 }
 
@@ -6551,7 +6620,11 @@ function renderTaskBoard(projectPath) {
 
   const tasks = lanes.flatMap(lane => lane.tasks);
   const histories = new Map(tasks.map(task => [task, swimHistory(task)]));
-  const scale = swimScale([...histories.values()]);
+  const scope = JSON.stringify([projectPath, store.taskSegment, ...tuiTaskFilters()]);
+  const previous = store.swimScale;
+  const scale = swimScale([...histories.values()], previous?.scope === scope ? previous : null);
+  if (scale) scale.scope = scope;
+  store.swimScale = scale;
   const timeline = { histories, scale };
   for (const lane of lanes) lane.tasks.sort((a, b) => histories.get(a).first - histories.get(b).first);
   const focusKey = treeFocusKey(lanes.filter(lane => lane.open).flatMap(lane => lane.tasks.map(task => ({ task }))));
@@ -6606,7 +6679,7 @@ function renderTaskBoard(projectPath) {
   return `
     <div class="panel swim-panel swim-timeline">
       <div class="swim-board" role="region" aria-label="${projectPath ? "Project tasks" : "All tasks"} swimlanes">
-        ${tasks.length ? `<div class="swim-axis"><strong>Task</strong><div class="swim-ticks">${scale.ticks}</div></div>` : ""}
+        ${tasks.length ? swimAxis(scale) : ""}
         ${sections}
         ${tasks.length ? "" : taskEmptyHTML(projectPath)}
       </div>
@@ -6615,6 +6688,7 @@ function renderTaskBoard(projectPath) {
 }
 
 function renderWebTaskTree(projectPath = null) {
+  if (store.taskView !== "swimlanes") store.swimScale = null;
   const rows = projectPath && store.taskView === "tree" ? getFilteredTasks(projectPath) : [];
   const flat = store.taskView === "kanban" || store.taskView === "table";
   const treeFiltered = tuiTaskFilters().length > 0;
@@ -6642,16 +6716,16 @@ function renderWebTaskTree(projectPath = null) {
             <button type="button" class="seg-btn ${store.taskSegment === k ? "active" : ""}" aria-pressed="${store.taskSegment === k}" data-task-seg="${k}">${lbl}</button>
           `).join("")}
         </div>
-        <button type="button" class="filter-toggle-btn ${secondary || expanded ? "active" : ""}" data-task-filters aria-expanded="${expanded}" aria-controls="task-subfilters">Filters${secondary ? " (" + secondary + ")" : ""}</button>
         <div class="tree-end">
-          <div class="tree-actions">
-            ${treeFiltered || store.taskSegment !== "open" ? `<button type="button" class="link-sm" id="btn-task-clear" data-clear-filters>${projectPath ? "Clear" : "Clear filters"}</button>` : ""}
-            ${bulkTools(store, false)}
-          </div>
           <div class="seg-group task-view-seg task-view" role="group" aria-label="Task view">
             ${[["tree","Tree"],["table","Table"],["kanban","Kanban"],["swimlanes","Swimlanes"]].map(([k, lbl]) => `
               <button type="button" class="seg-btn ${store.taskView === k ? "active" : ""}" aria-pressed="${store.taskView === k}" data-task-view="${k}">${lbl}</button>
             `).join("")}
+          </div>
+          <div class="tree-actions">
+            ${treeFiltered || store.taskSegment !== "open" ? `<button type="button" class="link-sm" id="btn-task-clear" data-clear-filters>${projectPath ? "Clear" : "Clear filters"}</button>` : ""}
+            <button type="button" class="filter-toggle-btn ${secondary || expanded ? "active" : ""}" data-task-filters aria-expanded="${expanded}" aria-controls="task-subfilters">Filters${secondary ? " (" + secondary + ")" : ""}</button>
+            ${bulkTools(store, false)}
           </div>
         </div>
       </div>
@@ -6907,17 +6981,14 @@ function renderWebMain() {
   else if (store.view === "flows") html = renderWebFlows();
   else if (store.view === "projects") html = renderWebProjects();
   else if (store.view === "project") html = renderWebProjectPage();
+  store.swimLayout?.();
   $("web-main").innerHTML = `<div class="web-inner">${html}</div>`;
   syncTableSize();
   syncTabBars();
   syncBulk(store);
-  store.swimLayout?.disconnect();
   const ticks = document.querySelector(".swim-ticks");
-  if (ticks) {
-    layoutSwimMarkers(ticks.getBoundingClientRect().width);
-    store.swimLayout ??= new ResizeObserver(([entry]) => layoutSwimMarkers(entry.contentRect.width));
-    store.swimLayout.observe(ticks);
-  }
+  if (!ticks) store.swimScale = null;
+  store.swimLayout = ticks ? bindSwimTimeline(ticks, store.swimScale) : null;
 }
 
 /* =========================================================
@@ -9838,6 +9909,7 @@ function render() {
   const index = previous.findIndex(el => el.dataset.treeKey === restoreKey);
   const rowTop = previous[index]?.getBoundingClientRect().top;
   const keepSwimRoot = active?.dataset?.swimRoot || null;
+  const keepRuler = active?.classList?.contains("swim-ticks");
   const keepGroup = active?.dataset?.toggleGroup || null;
   const keepLane = active?.dataset?.toggleLane || null;
   const keepTaskView = active?.dataset?.taskView || null;
@@ -9891,6 +9963,10 @@ function render() {
     const parentBtn = cardOpen?.closest(".task-item")?.querySelector(".swim-parent-btn");
     if (cardOpen && parentBtn && parentBtn.offsetParent !== null) { syncTaskRoving(cardOpen); parentBtn.focus(); }
     else if (!focusTreeRow(keepSwimParent)) focusSwimFallback();
+  } else if (keepRuler) {
+    const ticks = document.querySelector(".swim-ticks[tabindex]");
+    if (ticks) ticks.focus({ preventScroll: true });
+    else focusSwimFallback();
   } else if (keepSwimRoot) {
     const rootBtn = [...document.querySelectorAll("[data-swim-root]")].find((b) => b.dataset.swimRoot === keepSwimRoot && b.offsetParent !== null);
     if (rootBtn) rootBtn.focus();
@@ -10715,27 +10791,161 @@ function syncTaskBarHeight(bar) {
   if (timeline) timeline.style.setProperty("--selection-height", getComputedStyle(bar).top === "auto" ? "0px" : bar.offsetHeight + "px");
 }
 
-function layoutSwimMarkers(width) {
+function layoutSwimMarkers(board, range, width) {
   const pitch = 14;
   const suffix = ", < 1px at current scale";
-  for (const strip of document.querySelectorAll(".swim-track")) {
-    for (const mark of strip.querySelectorAll("[data-end]")) {
-      const tiny = parseFloat(mark.style.getPropertyValue("--span-width")) * width / 100 < 1;
-      if (tiny === mark.classList.contains("swim-subpixel")) continue;
-      mark.className = tiny ? "swim-marker swim-subpixel" : "swim-segment";
-      mark.title = tiny ? mark.title + suffix : mark.title.slice(0, -suffix.length);
-      mark.setAttribute("aria-label", mark.title);
-    }
+  const span = range.end - range.start;
+  const fraction = stamp => span ? (stamp - range.start) / span : 0;
+  for (const strip of board.querySelectorAll(".swim-track:not(.swim-undated)")) {
     const levels = [];
-    for (const marker of strip.querySelectorAll(".swim-marker")) {
-      const x = parseFloat(marker.style.left) * width / 100;
+    for (const mark of strip.children) {
+      const start = Date.parse(mark.dataset.start);
+      const end = mark.dataset.end ? Date.parse(mark.dataset.end) : start;
+      const tiny = end > start && (end - start) * width < span;
+      const segment = end > start && !tiny;
+      mark.hidden = segment ? end <= range.start || start >= range.end : start < range.start || start > range.end;
+      if (mark.hidden) continue;
+      const left = fraction(Math.max(start, range.start));
+      mark.style.left = left * 100 + "%";
+      if (mark.classList.contains("swim-cap")) continue;
+      if (tiny !== mark.classList.contains("swim-subpixel")) {
+        mark.className = tiny ? "swim-marker swim-subpixel" : "swim-segment";
+        mark.title = tiny ? mark.title + suffix : mark.title.slice(0, -suffix.length);
+        mark.setAttribute("aria-label", mark.title);
+      }
+      if (segment) {
+        mark.style.setProperty("--span-width", (fraction(Math.min(end, range.end)) - left) * 100 + "%");
+        mark.toggleAttribute("data-clip-start", start < range.start);
+        mark.toggleAttribute("data-clip-end", end > range.end);
+        continue;
+      }
+      const x = left * width;
       const free = levels.findIndex(last => x - last >= pitch);
       const index = free < 0 ? levels.length : free;
       levels[index] = x;
-      marker.style.setProperty("--offset", index * pitch + "px");
+      mark.style.setProperty("--offset", index * pitch + "px");
     }
     strip.style.setProperty("--extra", Math.max(0, levels.length - 1) * pitch + "px");
   }
+}
+
+function bindSwimTimeline(ticks, range) {
+  const board = ticks.closest(".swim-board");
+  const bar = document.querySelector(".task-toolbar + .bulk-bar");
+  const project = () => {
+    if (bar) syncTaskBarHeight(bar);
+    if (!range) return;
+    const width = ticks.getBoundingClientRect().width;
+    board.toggleAttribute("data-zoomed", swimZoomed(range));
+    ticks.innerHTML = swimTicks(range, width);
+    layoutSwimMarkers(board, range, width);
+  };
+  const observer = new ResizeObserver(project);
+  observer.observe(ticks);
+  if (bar) observer.observe(bar);
+  project();
+
+  let drag = null;
+  let suppressed = null;
+  function finish() {
+    if (!drag) return;
+    drag.events.abort();
+    if (board.hasPointerCapture(drag.id)) board.releasePointerCapture(drag.id);
+    board.removeAttribute("data-panning");
+    drag = null;
+  }
+
+  function update() {
+    project();
+    board.querySelector('[role="status"]').textContent = swimZoomed(range)
+      ? `Showing ${swimTimestamp.format(range.start)} – ${swimTimestamp.format(range.end)}` : "Full loaded range";
+  }
+
+  function reset() {
+    range.start = range.min;
+    range.end = range.max;
+    update();
+  }
+
+  function move(e) {
+    if (e.pointerId !== drag.id) return;
+    if (e.buttons !== 1) return finish();
+    const dx = e.clientX - drag.x;
+    if (!drag.active) {
+      if (Math.abs(dx) < 5 || Math.abs(dx) < Math.abs(e.clientY - drag.y)) return;
+      board.setPointerCapture(drag.id);
+      board.setAttribute("data-panning", "");
+      drag.active = true;
+    }
+    panSwim(range, drag.start - dx / drag.width * drag.duration);
+    update();
+  }
+
+  function stop(e) {
+    if (e.pointerId !== drag.id) return;
+    if (drag.active && e.type === "pointerup") suppressed = drag.id;
+    finish();
+  }
+
+  const modified = e => e.metaKey || e.ctrlKey || e.altKey;
+  if (ticks.hasAttribute("tabindex")) {
+    ticks.addEventListener("wheel", e => {
+      if (modified(e) || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || drag) return;
+      const rect = ticks.getBoundingClientRect();
+      const fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const step = e.deltaMode === 1 || Math.abs(e.deltaY) >= 50;
+      const factor = step ? 1.25 ** Math.sign(e.deltaY) : Math.exp(e.deltaY * 0.004);
+      e.preventDefault();
+      zoomSwim(range, factor, fraction);
+      update();
+    }, { passive: false });
+    ticks.addEventListener("dblclick", e => {
+      if (!modified(e) && !e.shiftKey && e.button === 0) reset();
+    });
+    ticks.addEventListener("keydown", e => {
+      if (modified(e) || drag) return;
+      const span = range.end - range.start;
+      const step = span * (e.shiftKey ? 0.5 : 0.2);
+      switch (e.key) {
+        case "+": case "=": zoomSwim(range, 1 / 1.5, 0.5); break;
+        case "-": case "_": zoomSwim(range, 1.5, 0.5); break;
+        case "ArrowLeft": panSwim(range, range.start - step); break;
+        case "ArrowRight": panSwim(range, range.start + step); break;
+        case "Home": panSwim(range, range.min); break;
+        case "End": panSwim(range, range.max - span); break;
+        case "0": reset(); e.preventDefault(); return;
+        default: return;
+      }
+      e.preventDefault();
+      update();
+    });
+    board.addEventListener("pointerdown", e => {
+      suppressed = null;
+      if (!swimZoomed(range) || modified(e) || e.shiftKey || e.pointerType !== "mouse" || e.button !== 0) return;
+      const strip = e.target.closest(".swim-ticks, .swim-track:not(.swim-undated)");
+      if (!strip) return;
+      const events = new AbortController();
+      drag = { events, id: e.pointerId, x: e.clientX, y: e.clientY, width: strip.getBoundingClientRect().width,
+        start: range.start, duration: range.end - range.start, active: false };
+      const options = { signal: events.signal };
+      window.addEventListener("pointermove", move, options);
+      window.addEventListener("pointerup", stop, options);
+      window.addEventListener("pointercancel", stop, options);
+      window.addEventListener("blur", finish, options);
+      board.addEventListener("lostpointercapture", stop, options);
+    });
+    board.addEventListener("mousedown", e => { if (drag) e.preventDefault(); });
+    board.addEventListener("click", e => {
+      if (suppressed === e.pointerId) {
+        suppressed = null;
+        e.stopPropagation();
+      } else if (e.target.closest(".swim-ticks")) ticks.focus({ preventScroll: true });
+    }, true);
+  }
+  return () => {
+    finish();
+    observer.disconnect();
+  };
 }
 
 function syncSwimViewport() {
@@ -10832,7 +11042,7 @@ window.addEventListener("keydown", () => { pointerDown = false; }, true);
 function revealSwimFocus(el) {
   if (pointerDown || store.mode !== "web" || store.inspector || store.modal) return;
   if (!el || el.nodeType !== 1) return;
-  const panel = el.closest(".swim-panel, .task-table-panel");
+  const panel = el.closest(".swim-panel, .task-table-panel, .task-toolbar");
   if (!panel || el.closest(".swim-narrow-bar, .swim-col-heads")) return;
   const scroll = panel.querySelector(".swim-scroll");
   const main = $("web-main");
@@ -10840,7 +11050,7 @@ function revealSwimFocus(el) {
   const colHeads = panel.querySelector(".swim-col-heads, .swim-axis, .task-table thead");
   const topBar = [narrowBar, colHeads].find((b) => b && getComputedStyle(b).display !== "none" && getComputedStyle(b).position === "sticky");
   const selectionHeight = parseFloat(getComputedStyle(panel).getPropertyValue("--selection-height")) || 0;
-  const topBarH = topBar ? topBar.getBoundingClientRect().height + selectionHeight : 0;
+  const topBarH = topBar && !topBar.contains(el) ? topBar.getBoundingClientRect().height + selectionHeight : selectionHeight;
   const inLaneHead = Boolean(el.closest(".swim-lane-head"));
   const laneHead = inLaneHead ? null : el.closest(".swim-lane")?.querySelector(".swim-lane-head");
   const laneHeadH = laneHead && getComputedStyle(laneHead).position === "sticky" ? laneHead.getBoundingClientRect().height : 0;
@@ -10870,11 +11080,10 @@ function revealSwimFocus(el) {
     const docked = panel.parentElement.querySelector(".bulk-bar");
     const innerBottom = docked && getComputedStyle(docked).bottom !== "auto"
       ? Math.min(innerTop + port.clientHeight, docked.getBoundingClientRect().top) : innerTop + port.clientHeight;
-    const portPadTop = stickyTop > 0 ? (parseFloat(getComputedStyle(port).paddingTop) || 0) : 0;
     const cr = card ? card.getBoundingClientRect() : null;
     const er = el.getBoundingClientRect();
     const dy = axisDelta(
-      innerTop + portPadTop + stickyTop,
+      innerTop + stickyTop,
       innerBottom,
       topPad,
       PAD,
@@ -10926,7 +11135,7 @@ function revealSwimFocus(el) {
 }
 
 document.addEventListener("focusin", (e) => {
-  if (e.target.closest?.(".swim-panel")) revealSwimFocus(e.target);
+  if (e.target.closest?.(".swim-panel, .task-toolbar")) revealSwimFocus(e.target);
   const parentBtn = e.target.closest?.(".swim-parent-btn");
   if (parentBtn && parentBtn === e.target) {
     const ownOpen = parentBtn.closest(".task-item")?.querySelector(".task-open");

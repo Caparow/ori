@@ -940,8 +940,10 @@ async function filtersAndTotals(fixture) {
   await wait(async () => (await query()).sstatus === "closed", "Status Closed is applied");
   assert.equal((await query()).sclosed ?? "", "", "Choosing Closed while closed tasks are hidden shows them");
   assert.equal(await pressed(control("closed-shown")), "true");
+  await idle();
   await click(control("sstatus-planned"));
   await wait(async () => (await query()).sstatus === "closed,planned", "A second status is added");
+  await idle();
   await click(control("closed-hidden"));
   await wait(async () => (await query()).sclosed === "hidden", "Hide closed is applied");
   assert.equal((await query()).sstatus, "planned", "Hide closed removes Closed from the status filter");

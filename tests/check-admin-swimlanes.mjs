@@ -28,6 +28,7 @@ const STOP = OPEN + '[tabindex="0"]';
 const LOAD = ".swim-load";
 const FILTERS = "button[data-task-filters]";
 const AXIS = ".swim-axis";
+const RULER = ".swim-ticks";
 const TRACK = ".swim-track";
 const TICKS = AXIS + " time.swim-tick[datetime]";
 const ZONE = "#view [data-zone]:not([hidden])";
@@ -52,6 +53,195 @@ async function switchTo(picker) {
 async function oneStop() {
   assert.equal(await count(STOP), 1);
   assert(await visible(STOP));
+}
+
+async function range() {
+  return evaluate(`(() => {
+    const ticks = document.querySelectorAll(${js(TICKS)});
+    return [Date.parse(ticks[0].dateTime), Date.parse(ticks[ticks.length - 1].dateTime)];
+  })()`);
+}
+
+async function axisKey(key, modifiers) {
+  for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key, modifiers });
+}
+
+async function zoom(fraction) {
+  const [start, end] = await range();
+  const { left, width } = await node(RULER, "getBoundingClientRect().toJSON()");
+  const { top, height } = await node(AXIS, "getBoundingClientRect().toJSON()");
+  const x = Math.round(left + width * fraction);
+  await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x, y: top + 2, deltaX: 0, deltaY: -100 });
+  await frame();
+  const [a, b] = await range();
+  assert(Math.abs(b - a - (end - start) / 1.25) <= 2, "Plain wheel anywhere on the ruler zooms by one step");
+  const instant = start + (x - left) / width * (end - start);
+  assert(Math.abs((instant - a) / (b - a) * width - (x - left)) <= 1, "Zoom preserves pointer time");
+  return [a, b];
+}
+
+const mouse = (type, x, y, clickCount) => cdp("Input.dispatchMouseEvent",
+  { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount });
+const rect = selector => node(selector, "getBoundingClientRect().toJSON()");
+
+async function navigation(reopened, closed) {
+  const [start, now] = await range();
+  const axis = await rect(RULER);
+  assert.equal(axis.height, (await rect(AXIS)).height);
+  assert.match(await attr(RULER, "aria-label"), /zoom.*pan.*reset/);
+  assert.match(await attr(RULER, "title"), /drag/i);
+  const track = card(reopened) + " " + TRACK;
+  const last = track + " [data-current]";
+  const cap = card(closed) + " .swim-cap";
+  const original = await attr(last, "aria-label");
+  const route = await evaluate("location.href");
+  const requests = await captureRequests(async () => {
+    assert(await evaluate(`(() => {
+      const wheel = (node, props) => node.dispatchEvent(new WheelEvent("wheel", {bubbles:true, cancelable:true, deltaY:-5, ...props}));
+      const ticks = document.querySelector(".swim-ticks");
+      return [{ctrlKey:true}, {metaKey:true}, {altKey:true}, {shiftKey:true}, {deltaX:10}].every(props=>wheel(ticks, props))
+        && [".swim-label", ".swim-track", ".swim-lane-head"].every(s=>wheel(document.querySelector(s), {}));
+    })()`), "Modified or horizontal wheel and wheel outside the ruler stay native");
+    assert.deepEqual(await range(), [start, now]);
+    for (const [deltaMode, factor] of [[0, Math.exp(-0.02)], [1, 0.8]]) {
+      await node(RULER, `dispatchEvent(new WheelEvent("wheel", {deltaMode:${deltaMode}, deltaY:-5, cancelable:true}))`);
+      const [a, b] = await range();
+      assert(Math.abs(b - a - (now - start) * factor) <= 2, "Continuous and line wheel scaling");
+      await focus(RULER);
+      await axisKey("0");
+    }
+    for (const fraction of [0.1, 0.9]) {
+      await zoom(fraction);
+      for (const count of [1, 2]) {
+        for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, axis.left + 10, axis.top + 5, count);
+      }
+      assert.deepEqual(await range(), [start, now]);
+    }
+    await focus(title(reopened));
+    const [a, b] = await zoom(0.5);
+    assert(await active(title(reopened)));
+    assert(!await exists(".swim-now"));
+    assert(await visible(cap));
+    const bar = await rect(last);
+    assert(Math.abs(bar.right - axis.right) < 1, "A crossing span clips at the window end");
+    assert.equal(await attr(last, "aria-label"), original, "Clipping preserves the recorded endpoints");
+    const strip = await rect(track);
+    const x = strip.left + strip.width / 2, y = strip.top + strip.height / 2;
+    await mouse("mousePressed", x, y, 1);
+    await mouse("mouseMoved", x + 4, y, 1);
+    assert.deepEqual(await range(), [a, b]);
+    await mouse("mouseMoved", x + 5, y, 1);
+    assert(Math.abs((a - (await range())[0]) / (b - a) * strip.width - 5) < 1);
+    await mouse("mouseMoved", x + strip.width / 3, y, 1);
+    assert.equal((await range())[0], start);
+    await mouse("mouseMoved", x - strip.width / 3, y, 1);
+    await mouse("mouseReleased", x - strip.width / 3, y, 1);
+    assert.equal((await range())[1], now);
+    assert(await visible(".swim-now"));
+    assert(!await visible(cap));
+    assert(!await visible(track + " [data-status=planned]"));
+    assert(!await exists(DIALOG));
+    assert(await active(title(reopened)));
+    for (const cancel of ["blur", "pointercancel", "lostpointercapture"]) {
+      await mouse("mousePressed", x, y, 1);
+      await mouse("mouseMoved", x + 8, y, 1);
+      assert(await exists("[data-panning]"));
+      await evaluate(`window.dispatchEvent(new PointerEvent(${js(cancel)}, {pointerId:1}))`);
+      assert(!await exists("[data-panning]"));
+      const stopped = await range();
+      await mouse("mouseMoved", x + 48, y, 1);
+      await mouse("mouseReleased", x + 48, y, 1);
+      assert.deepEqual(await range(), stopped);
+      assert(!await exists(DIALOG));
+    }
+    await focus(RULER);
+    await press("End");
+    await axisKey("=");
+    const [left, right] = await range();
+    assert(Math.abs((b - a) / 1.5 - (right - left)) <= 2);
+    assert(Math.abs(left + right - ((now - (b - a)) + now)) <= 3);
+    await press("Home");
+    assert.equal((await range())[0], start);
+    const ruler = await rect(RULER);
+    const middle = ruler.top + ruler.height / 2;
+    await mouse("mousePressed", x, middle, 1);
+    await mouse("mouseMoved", x - 20, middle, 1);
+    await mouse("mouseReleased", x - 20, middle + 80, 1);
+    assert(!await exists("[data-panning]"));
+    assert(!await exists(DIALOG));
+    assert((await range())[0] > start, "A ruler drag can end outside the ruler");
+    await press("Home");
+    await press("ArrowRight");
+    await pressKey(cdp, "ArrowRight", 8);
+    assert(Math.abs((await range())[0] - start - 0.7 * (right - left)) <= 2);
+    await press("ArrowLeft");
+    assert(Math.abs((await range())[0] - start - 0.5 * (right - left)) <= 2);
+    await press("End");
+    assert.equal((await range())[1], now);
+    await axisKey("-");
+    assert(Math.abs((await range())[1] - (await range())[0] - (b - a)) <= 2);
+    await axisKey("0");
+    assert.deepEqual(await range(), [start, now]);
+    assert.match(await text(".swim-panel [aria-live=polite]"), /Showing.*Now/);
+    await oneStop();
+  });
+  assert.deepEqual(requests.map(r => r.url), []);
+  assert.equal(await evaluate("location.href"), route);
+  const zoomed = await zoom(0.5);
+  await viewport(1440, 520);
+  await node(track, 'scrollIntoView({ block: "center" })');
+  await frame();
+  const strip = await rect(track);
+  const scrollY = await evaluate("scrollY");
+  await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: strip.left + 10, y: strip.top + 10, deltaX: 0, deltaY: 60 });
+  await wait(async () => await evaluate("scrollY") > scrollY, "Wheel on the strip scrolls the page");
+  assert.deepEqual(await range(), zoomed);
+  for (const action of ["collapse", "expand"]) {
+    await click(".swim-lane-head .disc");
+    assert.deepEqual(await range(), zoomed, action);
+  }
+  await viewport(320, 760);
+  await frame();
+  assert((await rect(RULER)).height >= 40);
+  assert.deepEqual(await range(), zoomed);
+  await viewport(1440, 900);
+  await click(track);
+  await openAndReturn(title(reopened), reopened);
+  await focus(RULER);
+  await axisKey("0");
+}
+
+async function refreshedRange(api, project, item) {
+  const refresh = async titleText => {
+    item.title = titleText;
+    await api("task_update", { project, task: item.id, title: titleText, author: OWNER });
+    await wait(async () => await text(title(item.id)) === titleText, "Refresh task on the current time scale");
+    assert(await active(RULER));
+  };
+  await focus(RULER);
+  await axisKey("+");
+  const unpinned = await range();
+  await refresh("Updated history");
+  assert.deepEqual(await range(), unpinned);
+  await press("End");
+  const [from, to] = await range();
+  await refresh("Another update");
+  const [a, b] = await range();
+  assert(b > to && a > from && b - a === to - from, "Only the pinned live endpoint follows Now");
+  const fitted = async () => !await exists(".swim-board[data-zoomed]") && await visible(".swim-now");
+  await focus(".tree-tools input");
+  await cdp("Input.insertText", { text: "history" });
+  await wait(fitted, "A search change resets the time range");
+  assert(await active(".tree-tools input"));
+  await focus(RULER);
+  await axisKey("+");
+  await click(card(item.id) + " .task-tag");
+  await wait(fitted, "An inline tag resets the time range");
+  await focus(RULER);
+  await axisKey("+");
+  await switchTo(TREE);
+  await switchTo(BOARD);
+  assert(await fitted(), "Changing representation resets the time range");
 }
 
 async function checkTracks(stacked) {
@@ -110,6 +300,29 @@ async function checkScale(start, renderedAfter) {
   return ticks.length;
 }
 
+async function interruptedDrag(track) {
+  const strip = await rect(track);
+  const x = Math.floor(strip.left + strip.width / 2), y = Math.floor(strip.top + strip.height / 2);
+  await viewport(1440, y + 2);
+  await frame();
+  assert(await evaluate(`document.querySelector(${js(track)}).contains(document.elementFromPoint(${x}, ${y}))`));
+  const before = await range();
+  for (const middle of [true, false]) {
+    await mouse("mousePressed", x, y, 1);
+    await mouse("mouseMoved", x, y + 4, 1);
+    if (middle) {
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", button: "middle", buttons: 5, x, y: y + 4, clickCount: 1 });
+      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", buttons: 4, x, y: y + 4, clickCount: 1 });
+    }
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", button: middle ? "middle" : "none",
+      buttons: middle ? 4 : 0, x: x + 60, y: y - 6 });
+    assert.deepEqual(await range(), before, middle ? "Middle button alone cannot pan" : "A missed mouseup ends the drag");
+    assert(!await exists("[data-panning]"));
+    if (middle) await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", button: "middle", buttons: 0, x, y });
+  }
+  await viewport(1440, 900);
+}
+
 async function preciseTimes(page, change) {
   const [first, second, third] = page.items;
   const start = "2024-01-01T00:00:00.000Z";
@@ -159,11 +372,51 @@ async function preciseTimes(page, change) {
   assert.equal(new Set(marks.map(m => m.box.top)).size, 3, "Markers at the same pixel remain distinguishable");
   assert.equal(await count(card(second.id) + " .swim-segment"), 0);
   await shown(card(third.id) + " .swim-subpixel");
+  await focus(RULER);
+  await axisKey("+");
+  await press("Home");
+  await shown(card(third.id) + " .swim-segment");
+  await axisKey("0");
+  await shown(card(third.id) + " .swim-subpixel");
   await viewport(1440, 900);
   await shown(card(third.id) + " .swim-segment");
   await checkYears(true);
   assert(await node(card(third.id) + " .swim-segment", "getBoundingClientRect().width") >= 1);
   assert.equal(await count(card(third.id) + " .swim-subpixel"), 0);
+
+  const edge = "2024-01-01T00:00:01.000500000Z";
+  const stop = "2024-01-01T00:00:06.003Z";
+  await reload([
+    completed(first, [change("planned", start), change("blocked", "2024-01-01T00:00:01.000Z"),
+      change("paused", "2024-01-01T00:00:01.001Z"), change("closed", stop)]),
+    completed(second, [change("planned", start), change("closed", stop)]),
+    completed(third, [change("closed", edge)]),
+  ]);
+  await shown(card(first.id) + " .swim-subpixel");
+  await focus(RULER);
+  await axisKey("=");
+  assert.equal(await attr(TICKS, "datetime"), edge);
+  await interruptedDrag(card(first.id) + " " + TRACK);
+  assert(!await visible(card(first.id) + " .swim-subpixel"), "A hollow diamond stays at its exact start outside the window");
+  const axis = await rect(RULER);
+  const crossing = await rect(card(second.id) + " .swim-segment");
+  assert(Math.abs(crossing.left - axis.left) < 1 && Math.abs(crossing.right - axis.right) < 1);
+  const instant = await rect(card(third.id) + " .swim-marker");
+  assert(Math.abs(instant.left + instant.width / 2 - axis.left) < 1, "An instant exactly on the edge stays visible");
+
+  for (const [duration, precision] of [[120000, /:\d\d:\d\d$/], [5000, /:\d\d:\d\d\.\d$/], [200, /:\d\d:\d\d\.\d{3}$/]]) {
+    const stop = new Date(Date.parse(start) + duration).toISOString();
+    await reload([completed(first, [change("planned", start), change("closed", stop)])]);
+    assert.match(await text(TICKS), precision);
+    await focus(RULER);
+    for (let n = 0; n < 14; n++) await axisKey("+");
+    const [a, b] = await range();
+    assert.equal(b - a, duration >= 1000 ? 1000 : 1, "Minimum zoom duration");
+    assert.equal(await count(".swim-marker:not([hidden]),.swim-cap:not([hidden])"), 0);
+  }
+  await reload([completed(first, [change("planned", blocked), change("closed", planned)])]);
+  assert.equal(await attr(RULER, "tabindex"), null);
+  assert.notEqual(await text(TICKS), await text(TICKS + ":last-child"));
 
   const leap = "2016-12-31T23:59:60.000000000Z";
   const midnight = "2017-01-01T00:00:00.000Z";
@@ -201,6 +454,7 @@ async function history(base, api, project) {
   for (const title of names) await api("task_add", { project, type: "task", title, author: OWNER });
   const page = await api.wire("task_list", { project, view: "all", exclude_decisions: true, include_status_history: true, limit: 256 });
   const [missing, later, earlier, tie, reopened, closed, gap] = page.items.map(item => item.id);
+  page.items[4].tags = ["history"];
   assert.equal(page.items.length, names.length);
   const hour = 60 * 60 * 1000;
   const start = Math.floor(Date.now() / hour) * hour - 8 * hour;
@@ -257,6 +511,7 @@ async function history(base, api, project) {
     assert.match(await text(card(missing)), /No timestamps/);
     assert.equal(await count(card(missing) + " :is(.swim-segment,.swim-marker)"), 0);
     const desktop = await checkScale(start, renderedAfter);
+    await navigation(reopened, closed);
     await viewport(320, 760);
     await checkTracks(true);
     assert(await checkScale(start, renderedAfter) < desktop, "A narrow axis uses fewer ticks");
@@ -268,6 +523,9 @@ async function history(base, api, project) {
     }
     await press("k");
     assert(await active(title(later)));
+    await viewport(1440, 900);
+    await refreshedRange(api, project, page.items[4]);
+    await viewport(320, 760);
     const undated = page.items[0];
     await preciseTimes(page, change);
     page.items = [undated];
@@ -277,6 +535,7 @@ async function history(base, api, project) {
     await shown("#view .timeline-mini-meta time");
     await switchTo(BOARD);
     assert.equal(await count(TICKS), 0);
+    assert.equal(await attr(RULER, "tabindex"), null);
     assert.equal(await count(".swim-panel time"), 0);
     assert.match(await text(TRACK), /No timestamps/);
     assert.equal(await count(ZONE), 1, "Recent changes still shows a time outside the undated lane");
@@ -706,9 +965,14 @@ async function paged(base, api, project) {
   assert.deepEqual(first, chronological(firstPage.items));
   await oneStop();
   const stop = await node(STOP, "dataset.focus");
+  await focus(RULER);
+  await axisKey("+");
+  const zoomed = await range();
+  assert(await exists(".swim-board[data-zoomed]"));
   await focus(LOAD);
   await press("Enter");
   await wait(async () => await count(OPEN) === 100, "Second workspace page");
+  assert.deepEqual(await range(), zoomed, "Paging preserves the unpinned window");
   assert(await active(LOAD));
   const both = await identities();
   assert.deepEqual(both, chronological([...firstPage.items, ...secondPage.items]));

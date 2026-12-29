@@ -1596,6 +1596,27 @@ async function desktopToolbar(name) {
   stable(await measure("Cleared", false, false));
 }
 
+function toolbarRows(controls, panel, where) {
+  const rows = panel.width >= 800 ? [controls] : panel.width > 520 ? [controls.slice(0, 4), controls.slice(4)] :
+    [controls.slice(0, 1), controls.slice(1, 4), controls.slice(4, 8), controls.slice(8)];
+  let bottom = panel.top;
+  for (const row of rows) {
+    same(row.map(c => c.y), where + " aligned toolbar row");
+    let left = panel.left;
+    for (const c of row) {
+      assert(c.top >= bottom && c.left >= left && c.right <= panel.right, where + " visual order " + js(c));
+      left = c.right;
+    }
+    bottom = Math.max(...row.map(c => c.top + c.height));
+  }
+  const [picker, clear, filter, select] = controls.slice(-4);
+  near(select.right, panel.right, where + " actions right-aligned");
+  near(filter.left - clear.right, select.left - filter.right, where + " Clear beside Filters");
+  const search = controls[0].right - controls[0].left;
+  assert(search >= 140 && (panel.width < 800 || search <= 220), where + " search width " + search);
+  if (panel.width === TASK_PANEL_WIDTH) assert(clear.left - picker.right > filter.left - clear.right, where + " gap after picker");
+}
+
 async function taskToolbar(base, fixture) {
   const pages = [
     ["All tasks", 1180, { view: "tasks" }, { wq: "a", wstatus: "closed" }],
@@ -1610,23 +1631,26 @@ async function taskToolbar(base, fixture) {
     await navigate(base + "?" + new URLSearchParams({ ...scope, ...filters }));
     await wait(() => exists(".tree-tools [data-clear-filters]:not([hidden])"), name + " Clear control");
     const primary = [scope.project ? "Filter tasks" : "Filter tasks in all projects", "Open", "All", "Archived",
-      "Filters (1)", scope.project ? "Clear" : "Clear filters", "Select", "Tree", "Table", "Kanban", "Swimlanes"];
+      "Tree", "Table", "Kanban", "Swimlanes", scope.project ? "Clear" : "Clear filters", "Filters (1)", "Select"];
     const secondary = ["All statusesPlannedIn progressBlockedPausedClosed",
       "All typesBacklog itemDefectMilestonePull requestSubtaskTask", "Any flowClosedPausedRunningWaiting", "Tag", "Top-level only"];
-    for (const width of [desktop, 1024, 521, ...TOOLBAR_TOUCH_WIDTHS]) {
+    const panelWidths = new Map([[desktop, TASK_PANEL_WIDTH], [desktop - TASK_PANEL_WIDTH + 800, 800],
+      [desktop - TASK_PANEL_WIDTH + 799, 799], [549, 521], [548, 520]]);
+    for (const width of [...panelWidths.keys(), 1024, 521, ...TOOLBAR_TOUCH_WIDTHS]) {
       await viewport(width, 900);
       for (const expanded of [false, true]) {
         const where = name + " at " + width + (expanded ? " expanded" : " collapsed");
         const inventory = await evaluate(`(()=>{
           const trigger=document.querySelector(${js(TASK_FILTERS)}),secondary=document.querySelector(".tree-subfilters");
+          const panel=document.querySelector(".tree-tools").getBoundingClientRect();
           const controls=[...document.querySelectorAll(":is(.tree-tools,.tree-subfilters) :is(input,button,select)")]
             .filter(e=>e.checkVisibility()).map(e=>{
               const r=e.getBoundingClientRect();
               return {kind:e.localName,label:e.getAttribute("aria-label")||e.textContent.trim(),height:r.height,
-                inputClear:e.matches(".input-clear"),top:r.top,segment:e.closest(".seg")?.ariaLabel,
+                inputClear:e.matches(".input-clear"),top:r.top,y:r.top+r.height/2,left:r.left,right:r.right,segment:e.closest(".seg")?.ariaLabel,
                 fits:r.left>=0&&r.right<=innerWidth&&(!e.matches("button")||e.scrollWidth<=e.clientWidth)};
             });
-          return {controls,expanded:trigger.ariaExpanded,linked:document.getElementById(trigger.getAttribute("aria-controls"))===secondary,
+          return {controls,panel:panel.toJSON(),expanded:trigger.ariaExpanded,linked:document.getElementById(trigger.getAttribute("aria-controls"))===secondary,
             visible:secondary.checkVisibility(),overflow:document.documentElement.scrollWidth>innerWidth};
         })()`);
         assert.equal(inventory.expanded, String(expanded), where);
@@ -1642,6 +1666,19 @@ async function taskToolbar(base, fixture) {
         }
         for (const group of ["Show", "Task view"]) {
           same(controls.filter(c => c.segment === group).map(c => c.top), where + " " + group + " stays on one line");
+        }
+        if (panelWidths.has(width)) assert.equal(inventory.panel.width, panelWidths.get(width), where);
+        toolbarRows(controls.slice(0, primary.length), inventory.panel, where);
+        if (!expanded && (width === desktop || width === 320)) {
+          await evaluate('document.querySelector(".tree-tools input").focus()');
+          for (const c of inventory.controls.slice(1)) {
+            await key("Tab");
+            const active = await evaluate(`(() => {
+              const e=document.querySelector(".tree-tools :focus-visible");
+              return e && (e.ariaLabel || e.textContent.trim());
+            })()`);
+            assert.equal(active, c.label, where + " Tab order");
+          }
         }
         if (expanded) await key(" ");
         else await press(TASK_FILTERS);
