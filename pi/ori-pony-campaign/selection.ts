@@ -127,7 +127,9 @@ export async function statusFor(client: Clients, binding: Binding, receipts: Rev
 export async function guidance(client: Clients, tools: string[], project: string, binding: Binding | undefined, receipts: Review) {
   const access = tools.includes("mcp__ori__task_list") ? "Use mcp__ori__ tools." :
     tools.includes("tool_search") ? "Discover mcp__ori__ tools with tool_search." : "Check Ori tool availability.";
-  const common = access + " Use ori-ledger. Start with recap, search task_list and search_query, check assignment and reuse existing work.";
+  const common = "Ori is the project ledger even without a campaign link. Cuckoo tracks session objectives, not project outcomes. " +
+    access + " Use ori-ledger. For project work, start with recap, search task_list and search_query, and check assignments. " +
+    "Reuse matching work. When authorized, create a task if needed and record outcomes in Ori. Don't create tasks for pure Q&A.";
   if (!binding) return common + " No campaign selected. The user can link a top-level task with /ori-campaign TASK.";
   const { task } = binding;
   const { flow, logs, queued } = await snapshot(client, binding, receipts, "prompt");

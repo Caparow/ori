@@ -88,7 +88,9 @@ Use `ori task list` or the `/ori` workbench to find an active top-level task in 
 | `/ori-campaign off` | Stop collection and submission. Hold pending writes for their original task. Already submitted writes may have committed. |
 | `/ori-campaign retry` | Retry pending writes for the selected task, including unconfirmed submissions. |
 
-Before selection, guidance in a registered project helps the coordinator search for and reuse a task. After selection, prompts include the task, available flow checkpoint, next step or wait condition and open passes. Configure [Ori MCP](#answer-notifications) on the same daemon for full recap, history, decisions and logs. Use direct tools or discover deferred tools with `tool_search`. Give workers explicit briefs under the same parent task. Workers receive no campaign hooks.
+Even without a campaign link, guidance in a registered project directs the coordinator to use Ori for project work and outcomes. Cuckoo tracks session objectives. Check assignments and reuse existing tasks. When authorized, create a task if needed and record the outcome in Ori. Pure Q&A needs no task. Linking remains explicit.
+
+After selection, prompts include the task, available flow checkpoint, next step or wait condition and open passes. Configure [Ori MCP](#answer-notifications) on the same daemon for full recap, history, decisions and logs. Use direct tools or discover deferred tools with `tool_search`. Give workers explicit briefs under the same parent task. Workers receive no campaign hooks.
 
 Pi can defer saving a new session until conversation starts. An unsaved link cannot survive restart. When resuming or navigating the session tree, check status before dispatch. A fork needs its own explicit link. To continue in a different session, select the same task and check its latest goal evidence and current flow checkpoint. The link grants no budget or permission to dispatch work.
 
