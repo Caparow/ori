@@ -81,12 +81,16 @@ function session(t, ...timers) {
   const other = join(dir, "worktree");
   const git = join(root, ".git");
   for (const path of [cwd, other, git]) mkdirSync(path, { recursive: true });
-  const notices = [], log = [], runs = [];
+  const notices = [], levels = [], log = [], runs = [];
   const sessionManager = { getSessionId: () => "s" };
-  const ctx = { mode: "tui", hasUI: true, cwd, sessionManager, ui: { notify: text => notices.push(text) } };
+  const ui = {
+    theme: { fg: (role, text) => `<${role}>${text}</${role}>` },
+    notify(text, level) { notices.push(text); levels.push(level); },
+  };
+  const ctx = { mode: "tui", hasUI: true, cwd, sessionManager, ui };
   let stream;
   const f = {
-    notices, log, runs, root, cwd, other, git, ctx, dir, connections: 0,
+    notices, levels, log, runs, root, cwd, other, git, ctx, dir, connections: 0,
     resolve: async () => ({ root, registered: true }),
     project: () => git,
     boundProject: git,
@@ -196,9 +200,15 @@ function denyStat(t, directory, code) {
 }
 
 function assertSkipped(f, current, ...skipped) {
-  assert.equal(f.notices.length, 1);
-  for (const path of [current, ...skipped]) assert(f.notices[0].includes(path), f.notices[0]);
-  assert.doesNotMatch(f.notices[0], /EPERM|EACCES/);
+  assert.deepEqual(f.levels, ["info"]);
+  const lines = f.notices[0].split("\n");
+  assert.equal(lines.length, 2);
+  const faintOff = "\x1b[22m";
+  assert.equal(lines[0], faintOff + "<warning>[Ori]</warning>");
+  assert.match(lines[1], /^<dim>  \S.*<\/dim>$/);
+  assert.doesNotMatch(lines[1], /^<dim>  (?:Ori Inbox|Warning):/);
+  for (const path of [current, ...skipped]) assert(lines[1].includes(path), lines[1]);
+  assert.doesNotMatch(lines[1], /EPERM|EACCES|[\p{Cc}\p{Cf}]/u);
 }
 
 test("a sandbox-denied unrelated registration does not prevent sync or hide a readable conflict", async t => {
@@ -218,7 +228,8 @@ test("a sandbox-denied unrelated registration does not prevent sync or hide a re
   assert.equal(f.notices.length, 1);
   f.snapshot(f.root, f.other, f.cwd);
   await until(() => f.notices.length === 2, "shared project");
-  assert.match(f.notices[1], /Multiple Ori/);
+  assert.equal(f.levels[1], "warning");
+  assert.match(f.notices[1], /^Ori Inbox: .*Multiple Ori/);
   assert.equal(f.runs.length, 2);
 });
 
@@ -226,7 +237,7 @@ for (const wrapped of [false, true]) test((wrapped ? "wrapped" : "direct") +
   " permission failures during Git discovery and stat are reported together after independent sync", async t => {
   const f = session(t);
   git(f, "init", "-q", f.root);
-  const sibling = join(f.dir, "sibling");
+  const sibling = join(f.dir, "sib\nling\x1b[31m\u202e");
   denyStat(t, sibling, "EPERM");
   f.project = path => {
     if (path === f.other) {
@@ -239,7 +250,7 @@ for (const wrapped of [false, true]) test((wrapped ? "wrapped" : "direct") +
   f.snapshot(f.root, f.other, sibling);
   await setImmediate();
   assert.equal(f.runs.length, 1);
-  assertSkipped(f, f.root, f.other, sibling);
+  assertSkipped(f, f.root, f.other, join(f.dir, "sib ling [31m "));
   f.project = () => f.git;
   f.generation = "2";
   f.tick();

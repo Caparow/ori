@@ -8,6 +8,7 @@ import { contains, worktrees } from "./worktrees.js";
 
 const POLL_MS = 1000; // Same cadence as /inbox.
 const PRIVATE = 0o700;
+const FAINT_OFF = "\x1b[22m"; // Pi's system theme makes the entire info status faint.
 
 function metadataPath(agentDir: string) {
   const dir = join(agentDir, "ori-pony-inbox");
@@ -36,8 +37,12 @@ function lookupDenied(error: unknown) {
   return typeof path === "string" && (syscall === "stat" || syscall === "lstat" || syscall === "realpath" || syscall === "readlink");
 }
 
+function sanitize(message: string) {
+  return message.replace(/[\p{Cc}\p{Cf}]/gu, " ");
+}
+
 export function notify(ctx: ExtensionContext, message: string) {
-  ctx.ui.notify("Ori Inbox: " + message.replace(/[\p{Cc}\p{Cf}]/gu, " "), "warning");
+  ctx.ui.notify("Ori Inbox: " + sanitize(message), "warning");
 }
 
 export function watch(ctx: ExtensionContext, daemon: Daemon, inbox: Inbox, agentDir: string, Mirror: typeof Sync) {
@@ -170,8 +175,12 @@ export function watch(ctx: ExtensionContext, daemon: Daemon, inbox: Inbox, agent
       failure = undefined;
       const newlySkipped = bound.denied.filter(path => !skipped.has(path));
       skipped = new Set(bound.denied);
-      if (newlySkipped.length)
-        warn(`Sync continued for ${root}. Skipped inaccessible Ori projects: ${newlySkipped.join(", ")}.`);
+      if (newlySkipped.length && current()) {
+        const { theme } = ctx.ui;
+        const body = sanitize(`  Sync continued for ${root}. Skipped inaccessible Ori projects: ${newlySkipped.join(", ")}.`);
+        // Pi prefixes warning notifications with “Warning:”; use one status for the whole section.
+        ctx.ui.notify(FAINT_OFF + theme.fg("warning", "[Ori]") + "\n" + theme.fg("dim", body), "info");
+      }
     } catch (error) {
       if (!signal.aborted) {
         retry = true;
