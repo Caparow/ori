@@ -10,10 +10,7 @@ pub(super) fn excerpt(text: &str, start: usize, limit: usize) -> Result<(&str, u
         start <= text.len() && text.is_char_boundary(start),
         "invalid_argument: UTF-8 offset"
     );
-    let mut end = start.saturating_add(limit).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1
-    }
+    let end = text.floor_char_boundary(start.saturating_add(limit));
     ensure!(
         end > start || start == text.len(),
         "invalid_argument: limit must fit the next UTF-8 character"
