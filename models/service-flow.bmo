@@ -43,6 +43,29 @@ root service FlowService {
     data err { error: Failure }
   )
 
+  def flowStartPass (
+    data in {
+      assignment: str
+      author: Author
+      cap: opt[i64]
+      deadline: opt[TextChange]
+      ifBudgetRevision: opt[i64]
+      ifFlowRevision: opt[i64]
+      ifTaskRevision: opt[i64]
+      key: str
+      project: str
+      requestKey: opt[str]
+      task: str
+      used: i64
+    }
+    data out {
+      project: str
+      flow: Flow
+      receipt: BudgetReceipt
+    }
+    data err { error: Failure }
+  )
+
   def flowPause (
     data in {
       author: Author
@@ -134,6 +157,7 @@ root service FlowService {
       project: str
       requestKey: opt[str]
       task: str
+      ifFlowStartEvent: opt[str]
     }
     data out {
       receipt: BudgetReceipt
@@ -153,8 +177,33 @@ root service FlowService {
       project: str
       requestKey: opt[str]
       task: str
+      ifFlowStartEvent: opt[str]
     }
     data out {
+      receipt: BudgetReceipt
+    }
+    data err { error: Failure }
+  )
+
+  def flowPassAdvance (
+    data in {
+      assignment: str
+      author: Author
+      ifBudgetRevision: opt[i64]
+      ifFlowRevision: opt[i64]
+      ifTaskRevision: opt[i64]
+      key: str
+      next: opt[TextChange]
+      nextKey: str
+      note: opt[str]
+      outcome: str
+      project: str
+      requestKey: opt[str]
+      task: str
+    }
+    data out {
+      project: str
+      flow: Flow
       receipt: BudgetReceipt
     }
     data err { error: Failure }

@@ -1,4 +1,5 @@
 pub(super) mod batch;
+mod context;
 pub(super) mod decisions;
 pub(super) mod evidence;
 pub(super) mod flow;
@@ -93,7 +94,9 @@ fn flow_periods(db: &Connection) -> Result<()> {
 }
 
 pub(super) fn call(db: &Connection, project: &str, tool: &str, args: &Value) -> Result<Value> {
-    if tool.starts_with("task_") {
+    if tool == "task_context" {
+        context::read(db, project, args)
+    } else if tool.starts_with("task_") {
         tasks::call(db, project, tool, args)
     } else if tool.starts_with("flow_") {
         flow::call(db, project, tool, args)

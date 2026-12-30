@@ -47,6 +47,9 @@ operations! {
     (task show, Work, Read, Detail, "Read a task and its field continuations.", [
         PROJECT, TASK.form(Form::Positional)
     ]),
+    (task context, Work, Read, TaskContext, "Read task and flow revisions, decisions, blockers, findings, open passes and evidence in one snapshot. Use history_cursor with task_history and next_cursor here.", [
+        PROJECT, TASK.form(Form::Positional), CONTEXT_LIMIT.optional(), CURSOR.optional()
+    ]),
     (task list, Tasks, Read, Items, "List matching tasks in tree order.", [
         PROJECT.optional(), ALL.optional(), PROJECT_ORDER.form(Form::Repeat).optional(), PARENT.optional(), ROOT.optional(), TASK.optional(),
         TYPE.optional(), STATUS.optional(), LIST_TEXT.optional(), LIST_WORDS.optional(), LIST_TITLE.optional(), LIST_DESC.optional(),
@@ -194,6 +197,10 @@ operations! {
     (flow start, Flow, Mutation, Flow, "Start a flow.", [
         PROJECT, TASK.form(Form::Positional), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
+    (flow start_pass, Flow, Mutation, PassTransition, "Atomically start an absent root flow, adopt its budget and reserve the first pass. Retry with the same request_key and arguments.", [
+        PROJECT, TASK.form(Form::Positional), USED, CAP.optional(), DEADLINE.optional(), PASS_KEY, ASSIGNMENT,
+        IF_FLOW_REV.optional(), IF_BUDGET_REV.optional(), IF_TASK_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+    ]),
     (flow pause, Flow, Mutation, Flow, "Pause a flow and retain its handoff.", [
         PROJECT, TASK.form(Form::Positional), CHECKPOINT.optional(), NEXT.optional(),
         IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
@@ -215,11 +222,16 @@ operations! {
     ]),
     (flow pass reserve, Flow, Mutation, Flow, "Reserve a pass in the task budget.", [
         PROJECT, TASK.form(Form::Positional), PASS_KEY, ASSIGNMENT, IF_REV.optional(),
-        AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+        IF_FLOW_START_EVENT.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (flow pass finish, Flow, Mutation, Flow, "Finish a reserved pass.", [
         PROJECT, TASK.form(Form::Positional), PASS_KEY, OUTCOME, NOTE.optional(), NEXT.optional(),
-        IF_TASK_REV.optional(), IF_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+        IF_TASK_REV.optional(), IF_REV.optional(), IF_FLOW_START_EVENT.optional(),
+        AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
+    ]),
+    (flow pass advance, Flow, Mutation, PassTransition, "Finish an open pass and reserve next_key on the same task atomically. If reservation fails the source stays open. Retry with the same request_key and arguments.", [
+        PROJECT, TASK.form(Form::Positional), PASS_KEY, OUTCOME, NOTE.optional(), NEXT.optional(), NEXT_KEY, ASSIGNMENT,
+        IF_FLOW_REV.optional(), IF_BUDGET_REV.optional(), IF_TASK_REV.optional(), AUTHOR.form(Form::AuthorFlags), REQUEST.optional()
     ]),
     (flow pass assert_idle, Flow, Read, Flow, "Check for outstanding subtree passes.", [
         PROJECT, TASK.form(Form::Positional)

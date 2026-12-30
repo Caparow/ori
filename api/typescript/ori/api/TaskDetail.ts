@@ -68,8 +68,9 @@ export class TaskDetail implements BaboonGeneratedLatest {
     private readonly _ancestors: Array<TaskRef>;
     private readonly _ancestorsOmitted: bigint;
     private readonly _continuations: Array<Continuation> | undefined;
+    private readonly _flowStartEvent: string | undefined;
 
-    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, optionsTotal: bigint | undefined, archive: ArchiveInfo | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined) {
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, optionsTotal: bigint | undefined, archive: ArchiveInfo | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined, flowStartEvent: string | undefined) {
         this._lens = lens
         this._verdict = verdict
         this._revisionReviewed = revisionReviewed
@@ -126,6 +127,7 @@ export class TaskDetail implements BaboonGeneratedLatest {
         this._ancestors = ancestors
         this._ancestorsOmitted = ancestorsOmitted
         this._continuations = continuations
+        this._flowStartEvent = flowStartEvent
     }
 
     public get lens(): string | undefined {
@@ -296,6 +298,9 @@ export class TaskDetail implements BaboonGeneratedLatest {
     public get continuations(): Array<Continuation> | undefined {
         return this._continuations;
     }
+    public get flowStartEvent(): string | undefined {
+        return this._flowStartEvent;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
@@ -354,11 +359,12 @@ export class TaskDetail implements BaboonGeneratedLatest {
             branchCounts: this._branchCounts,
             ancestors: this._ancestors,
             ancestorsOmitted: this._ancestorsOmitted,
-            continuations: this._continuations !== undefined ? this._continuations : undefined
+            continuations: this._continuations !== undefined ? this._continuations : undefined,
+            flowStartEvent: this._flowStartEvent !== undefined ? this._flowStartEvent : undefined
         };
     }
 
-    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; parentTitle?: string | undefined; root?: TaskRef; createdAt?: string | undefined; updatedAt?: string | undefined; author?: Author | undefined; origin?: string | undefined; desc?: string | undefined; requirements?: Array<string> | undefined; acceptance?: string | undefined; next?: string | undefined; position?: string | undefined; assignee?: string | undefined; disposition?: string | undefined; workingRevision?: string | undefined; prUrl?: string | undefined; findingKind?: string | undefined; findingStatus?: string | undefined; affected?: string | undefined; blocking?: boolean | undefined; severity?: string | undefined; evidence?: string | undefined; artifact?: Artifact | undefined; notes?: Array<TaskNote> | undefined; notesPreview?: NotePreview | undefined; references?: Array<string> | undefined; options?: Array<string> | undefined; freeResponse?: boolean | undefined; reason?: string | undefined; answeredAt?: string | undefined; optionsTotal?: bigint | undefined; archive?: ArchiveInfo | undefined; resolution?: string | undefined; answer?: string | undefined; chosenOption?: bigint | undefined; answerer?: Author | undefined; ancestorHistorical?: boolean | undefined; historical?: boolean; needsInput?: boolean; pendingDecision?: PendingDecision | undefined; counts?: TaskCounts; branchCounts?: BranchCounts; ancestors?: Array<TaskRef>; ancestorsOmitted?: bigint; continuations?: Array<Continuation> | undefined}): TaskDetail {
+    public with(overrides: {lens?: string | undefined; verdict?: string | undefined; revisionReviewed?: string | undefined; project?: string; id?: string; parent?: string | undefined; type?: string; title?: string; tags?: Array<string>; status?: string; revision?: bigint; archived?: boolean; parentTitle?: string | undefined; root?: TaskRef; createdAt?: string | undefined; updatedAt?: string | undefined; author?: Author | undefined; origin?: string | undefined; desc?: string | undefined; requirements?: Array<string> | undefined; acceptance?: string | undefined; next?: string | undefined; position?: string | undefined; assignee?: string | undefined; disposition?: string | undefined; workingRevision?: string | undefined; prUrl?: string | undefined; findingKind?: string | undefined; findingStatus?: string | undefined; affected?: string | undefined; blocking?: boolean | undefined; severity?: string | undefined; evidence?: string | undefined; artifact?: Artifact | undefined; notes?: Array<TaskNote> | undefined; notesPreview?: NotePreview | undefined; references?: Array<string> | undefined; options?: Array<string> | undefined; freeResponse?: boolean | undefined; reason?: string | undefined; answeredAt?: string | undefined; optionsTotal?: bigint | undefined; archive?: ArchiveInfo | undefined; resolution?: string | undefined; answer?: string | undefined; chosenOption?: bigint | undefined; answerer?: Author | undefined; ancestorHistorical?: boolean | undefined; historical?: boolean; needsInput?: boolean; pendingDecision?: PendingDecision | undefined; counts?: TaskCounts; branchCounts?: BranchCounts; ancestors?: Array<TaskRef>; ancestorsOmitted?: bigint; continuations?: Array<Continuation> | undefined; flowStartEvent?: string | undefined}): TaskDetail {
         return new TaskDetail(
             'lens' in overrides ? overrides.lens! : this._lens,
             'verdict' in overrides ? overrides.verdict! : this._verdict,
@@ -415,11 +421,12 @@ export class TaskDetail implements BaboonGeneratedLatest {
             'branchCounts' in overrides ? overrides.branchCounts! : this._branchCounts,
             'ancestors' in overrides ? overrides.ancestors! : this._ancestors,
             'ancestorsOmitted' in overrides ? overrides.ancestorsOmitted! : this._ancestorsOmitted,
-            'continuations' in overrides ? overrides.continuations! : this._continuations
+            'continuations' in overrides ? overrides.continuations! : this._continuations,
+            'flowStartEvent' in overrides ? overrides.flowStartEvent! : this._flowStartEvent
         );
     }
 
-    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; parentTitle: string | undefined; root: TaskRef; createdAt: string | undefined; updatedAt: string | undefined; author: Author | undefined; origin: string | undefined; desc: string | undefined; requirements: Array<string> | undefined; acceptance: string | undefined; next: string | undefined; position: string | undefined; assignee: string | undefined; disposition: string | undefined; workingRevision: string | undefined; prUrl: string | undefined; findingKind: string | undefined; findingStatus: string | undefined; affected: string | undefined; blocking: boolean | undefined; severity: string | undefined; evidence: string | undefined; artifact: Artifact | undefined; notes: Array<TaskNote> | undefined; notesPreview: NotePreview | undefined; references: Array<string> | undefined; options: Array<string> | undefined; freeResponse: boolean | undefined; reason: string | undefined; answeredAt: string | undefined; optionsTotal: bigint | undefined; archive: ArchiveInfo | undefined; resolution: string | undefined; answer: string | undefined; chosenOption: bigint | undefined; answerer: Author | undefined; ancestorHistorical: boolean | undefined; historical: boolean; needsInput: boolean; pendingDecision: PendingDecision | undefined; counts: TaskCounts; branchCounts: BranchCounts; ancestors: Array<TaskRef>; ancestorsOmitted: bigint; continuations: Array<Continuation> | undefined}): TaskDetail {
+    public static fromPlain(obj: {lens: string | undefined; verdict: string | undefined; revisionReviewed: string | undefined; project: string; id: string; parent: string | undefined; type: string; title: string; tags: Array<string>; status: string; revision: bigint; archived: boolean; parentTitle: string | undefined; root: TaskRef; createdAt: string | undefined; updatedAt: string | undefined; author: Author | undefined; origin: string | undefined; desc: string | undefined; requirements: Array<string> | undefined; acceptance: string | undefined; next: string | undefined; position: string | undefined; assignee: string | undefined; disposition: string | undefined; workingRevision: string | undefined; prUrl: string | undefined; findingKind: string | undefined; findingStatus: string | undefined; affected: string | undefined; blocking: boolean | undefined; severity: string | undefined; evidence: string | undefined; artifact: Artifact | undefined; notes: Array<TaskNote> | undefined; notesPreview: NotePreview | undefined; references: Array<string> | undefined; options: Array<string> | undefined; freeResponse: boolean | undefined; reason: string | undefined; answeredAt: string | undefined; optionsTotal: bigint | undefined; archive: ArchiveInfo | undefined; resolution: string | undefined; answer: string | undefined; chosenOption: bigint | undefined; answerer: Author | undefined; ancestorHistorical: boolean | undefined; historical: boolean; needsInput: boolean; pendingDecision: PendingDecision | undefined; counts: TaskCounts; branchCounts: BranchCounts; ancestors: Array<TaskRef>; ancestorsOmitted: bigint; continuations: Array<Continuation> | undefined; flowStartEvent: string | undefined}): TaskDetail {
         return new TaskDetail(
             obj.lens,
             obj.verdict,
@@ -476,7 +483,8 @@ export class TaskDetail implements BaboonGeneratedLatest {
             obj.branchCounts,
             obj.ancestors,
             obj.ancestorsOmitted,
-            obj.continuations
+            obj.continuations,
+            obj.flowStartEvent
         );
     }
 
@@ -575,6 +583,7 @@ export class TaskDetail_JsonCodec {
             "ancestors": Array.from(value.ancestors).map(item => TaskRef_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
             "ancestorsOmitted": value.ancestorsOmitted.toString(),
             "continuations": value.continuations === undefined ? null : Array.from(value.continuations).map(item => Continuation_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "flowStartEvent": value.flowStartEvent === undefined ? null : value.flowStartEvent,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): TaskDetail {
@@ -640,6 +649,7 @@ export class TaskDetail_JsonCodec {
             (obj["ancestors"] as unknown[]).map(item => TaskRef_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
             BaboonInt64.read(obj["ancestorsOmitted"], "i64/u64"),
             obj["continuations"] === undefined || obj["continuations"] === null ? undefined : obj["continuations"] === undefined || obj["continuations"] === null ? undefined : (obj["continuations"] as unknown[]).map(item => Continuation_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            obj["flowStartEvent"] === undefined || obj["flowStartEvent"] === null ? undefined : obj["flowStartEvent"] === undefined || obj["flowStartEvent"] === null ? undefined : obj["flowStartEvent"] as string,
         )
     }
 
@@ -1499,6 +1509,22 @@ export class TaskDetail_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.flowStartEvent === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.flowStartEvent);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -1784,6 +1810,12 @@ export class TaskDetail_UEBACodec {
                     Continuation_UEBACodec.instance.encode(ctx, item, writer);
                 }
             }
+            if (value.flowStartEvent === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.flowStartEvent);
+            }
         }
     }
     
@@ -1792,8 +1824,8 @@ export class TaskDetail_UEBACodec {
             return TaskDetail_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 49);
-        if (ctx.useIndices && indexCount !== 49) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 50);
+        if (ctx.useIndices && indexCount !== 50) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const lens = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const verdict = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const revisionReviewed = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
@@ -1850,6 +1882,7 @@ export class TaskDetail_UEBACodec {
         const ancestors = Array.from({ length: BinTools.readI32(reader) }, () => TaskRef_UEBACodec.instance.decode(ctx, reader));
         const ancestorsOmitted = BinTools.readI64(reader);
         const continuations = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => Continuation_UEBACodec.instance.decode(ctx, reader)));
+        const flowStartEvent = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new TaskDetail(
             lens,
             verdict,
@@ -1907,6 +1940,7 @@ export class TaskDetail_UEBACodec {
             ancestors,
             ancestorsOmitted,
             continuations,
+            flowStartEvent,
         );
     }
 

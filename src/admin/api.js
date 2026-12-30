@@ -15,7 +15,7 @@ const DAEMON_UNREACHABLE_FIX = "Start it with ori serve; this page reconnects on
 const NO_RESPONSE_STATUS = 0;
 const WRITE_TOOLS = Object.freeze(["task_add", "task_update", "task_answer", "task_note", "task_log", "task_archive",
   "task_move", "task_link", "task_unlink", "task_reopen", "project_add", "artifact_add", "artifact_remove",
-  "task_update_bulk", "task_delete", "artifact_update", "artifact_delete"]);
+  "task_update_bulk", "task_delete", "artifact_update", "artifact_delete", "flow_start_pass", "flow_pass_advance"]);
 const INTERNAL = "internal";
 const SERVICE_UNAVAILABLE = 503;
 const NOT_FOUND = "not_found";
@@ -30,10 +30,12 @@ const TEXT_CHANGES = Object.freeze({
   taskUpdate: "lens verdict revisionReviewed assignee next position prUrl",
   taskUpdateBulk: "assignee",
   taskReopen: "next",
+  flowStartPass: "deadline",
   flowPause: "next",
   flowAwait: "next",
   flowBudgetAdopt: "deadline",
   flowPassFinish: "next",
+  flowPassAdvance: "next",
 });
 
 /** A refused or failed request: the daemon's envelope {code, message, fix, detail} and the HTTP status. */
@@ -110,6 +112,7 @@ function view(value, field) {
 
 function result(output) {
   const row = view(output, "");
+  if (row.flow && (row.task || row.receipt)) return row;
   if (row.mapping) return { ...row.task, mapping: row.mapping };
   if (row.artifact && Object.hasOwn(row, "next_cursor")) return { ...row.artifact, next_cursor: row.next_cursor };
   for (const key of ["task", "upload", "artifact", "flow", "receipt"]) {

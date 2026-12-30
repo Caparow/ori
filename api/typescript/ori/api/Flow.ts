@@ -20,8 +20,9 @@ export class Flow implements BaboonGeneratedLatest {
     private readonly _budgetRevision: bigint | undefined;
     private readonly _budget: Budget | undefined;
     private readonly _continuations: Array<Continuation> | undefined;
+    private readonly _flowStartEvent: string | undefined;
 
-    constructor(project: string, taskId: string, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass>, since: string | undefined, budgetRevision: bigint | undefined, budget: Budget | undefined, continuations: Array<Continuation> | undefined) {
+    constructor(project: string, taskId: string, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass>, since: string | undefined, budgetRevision: bigint | undefined, budget: Budget | undefined, continuations: Array<Continuation> | undefined, flowStartEvent: string | undefined) {
         this._project = project
         this._taskId = taskId
         this._state = state
@@ -36,6 +37,7 @@ export class Flow implements BaboonGeneratedLatest {
         this._budgetRevision = budgetRevision
         this._budget = budget
         this._continuations = continuations
+        this._flowStartEvent = flowStartEvent
     }
 
     public get project(): string {
@@ -80,6 +82,9 @@ export class Flow implements BaboonGeneratedLatest {
     public get continuations(): Array<Continuation> | undefined {
         return this._continuations;
     }
+    public get flowStartEvent(): string | undefined {
+        return this._flowStartEvent;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
@@ -96,11 +101,12 @@ export class Flow implements BaboonGeneratedLatest {
             since: this._since !== undefined ? this._since : undefined,
             budgetRevision: this._budgetRevision !== undefined ? this._budgetRevision : undefined,
             budget: this._budget !== undefined ? this._budget : undefined,
-            continuations: this._continuations !== undefined ? this._continuations : undefined
+            continuations: this._continuations !== undefined ? this._continuations : undefined,
+            flowStartEvent: this._flowStartEvent !== undefined ? this._flowStartEvent : undefined
         };
     }
 
-    public with(overrides: {project?: string; taskId?: string; state?: string; revision?: bigint; checkpoint?: string | undefined; next?: string | undefined; wait?: Wait | undefined; outcome?: string | undefined; previousState?: string | undefined; openPasses?: Array<OpenPass>; since?: string | undefined; budgetRevision?: bigint | undefined; budget?: Budget | undefined; continuations?: Array<Continuation> | undefined}): Flow {
+    public with(overrides: {project?: string; taskId?: string; state?: string; revision?: bigint; checkpoint?: string | undefined; next?: string | undefined; wait?: Wait | undefined; outcome?: string | undefined; previousState?: string | undefined; openPasses?: Array<OpenPass>; since?: string | undefined; budgetRevision?: bigint | undefined; budget?: Budget | undefined; continuations?: Array<Continuation> | undefined; flowStartEvent?: string | undefined}): Flow {
         return new Flow(
             'project' in overrides ? overrides.project! : this._project,
             'taskId' in overrides ? overrides.taskId! : this._taskId,
@@ -115,11 +121,12 @@ export class Flow implements BaboonGeneratedLatest {
             'since' in overrides ? overrides.since! : this._since,
             'budgetRevision' in overrides ? overrides.budgetRevision! : this._budgetRevision,
             'budget' in overrides ? overrides.budget! : this._budget,
-            'continuations' in overrides ? overrides.continuations! : this._continuations
+            'continuations' in overrides ? overrides.continuations! : this._continuations,
+            'flowStartEvent' in overrides ? overrides.flowStartEvent! : this._flowStartEvent
         );
     }
 
-    public static fromPlain(obj: {project: string; taskId: string; state: string; revision: bigint; checkpoint: string | undefined; next: string | undefined; wait: Wait | undefined; outcome: string | undefined; previousState: string | undefined; openPasses: Array<OpenPass>; since: string | undefined; budgetRevision: bigint | undefined; budget: Budget | undefined; continuations: Array<Continuation> | undefined}): Flow {
+    public static fromPlain(obj: {project: string; taskId: string; state: string; revision: bigint; checkpoint: string | undefined; next: string | undefined; wait: Wait | undefined; outcome: string | undefined; previousState: string | undefined; openPasses: Array<OpenPass>; since: string | undefined; budgetRevision: bigint | undefined; budget: Budget | undefined; continuations: Array<Continuation> | undefined; flowStartEvent: string | undefined}): Flow {
         return new Flow(
             obj.project,
             obj.taskId,
@@ -134,7 +141,8 @@ export class Flow implements BaboonGeneratedLatest {
             obj.since,
             obj.budgetRevision,
             obj.budget,
-            obj.continuations
+            obj.continuations,
+            obj.flowStartEvent
         );
     }
 
@@ -191,6 +199,7 @@ export class Flow_JsonCodec {
             "budgetRevision": value.budgetRevision === undefined ? null : value.budgetRevision.toString(),
             "budget": value.budget === undefined ? null : Budget_JsonCodec.instance.encode(BaboonCodecContext.Default, value.budget),
             "continuations": value.continuations === undefined ? null : Array.from(value.continuations).map(item => Continuation_JsonCodec.instance.encode(BaboonCodecContext.Default, item)),
+            "flowStartEvent": value.flowStartEvent === undefined ? null : value.flowStartEvent,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): Flow {
@@ -214,6 +223,7 @@ export class Flow_JsonCodec {
             obj["budgetRevision"] === undefined || obj["budgetRevision"] === null ? undefined : obj["budgetRevision"] === undefined || obj["budgetRevision"] === null ? undefined : BaboonInt64.read(obj["budgetRevision"], "i64/u64"),
             obj["budget"] === undefined || obj["budget"] === null ? undefined : obj["budget"] === undefined || obj["budget"] === null ? undefined : Budget_JsonCodec.instance.decode(BaboonCodecContext.Default, obj["budget"]),
             obj["continuations"] === undefined || obj["continuations"] === null ? undefined : obj["continuations"] === undefined || obj["continuations"] === null ? undefined : (obj["continuations"] as unknown[]).map(item => Continuation_JsonCodec.instance.decode(BaboonCodecContext.Default, item)),
+            obj["flowStartEvent"] === undefined || obj["flowStartEvent"] === null ? undefined : obj["flowStartEvent"] === undefined || obj["flowStartEvent"] === null ? undefined : obj["flowStartEvent"] as string,
         )
     }
 
@@ -448,6 +458,22 @@ export class Flow_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.flowStartEvent === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.flowStartEvent);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -516,6 +542,12 @@ export class Flow_UEBACodec {
                     Continuation_UEBACodec.instance.encode(ctx, item, writer);
                 }
             }
+            if (value.flowStartEvent === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.flowStartEvent);
+            }
         }
     }
     
@@ -524,8 +556,8 @@ export class Flow_UEBACodec {
             return Flow_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 13);
-        if (ctx.useIndices && indexCount !== 13) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 14);
+        if (ctx.useIndices && indexCount !== 14) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const project = BinTools.readString(reader);
         const taskId = BinTools.readString(reader);
         const state = BinTools.readString(reader);
@@ -540,6 +572,7 @@ export class Flow_UEBACodec {
         const budgetRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
         const budget = (BinTools.readByte(reader) === 0 ? undefined : Budget_UEBACodec.instance.decode(ctx, reader));
         const continuations = (BinTools.readByte(reader) === 0 ? undefined : Array.from({ length: BinTools.readI32(reader) }, () => Continuation_UEBACodec.instance.decode(ctx, reader)));
+        const flowStartEvent = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new Flow(
             project,
             taskId,
@@ -555,6 +588,7 @@ export class Flow_UEBACodec {
             budgetRevision,
             budget,
             continuations,
+            flowStartEvent,
         );
     }
 

@@ -163,7 +163,7 @@ pub async fn run(native: Native) -> Result<()> {
     } else {
         None
     };
-    let show_cursor = matches!(tool, "flow_list" | "search_query")
+    let show_cursor = matches!(tool, "flow_list" | "search_query" | "task_context")
         || args.get("versions") == Some(&Value::Bool(true))
         || ((args.contains_key("limit") || args.contains_key("cursor"))
             && !matches!(op.result, Output::Timeline | Output::Dashboard));

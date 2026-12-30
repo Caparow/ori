@@ -101,6 +101,9 @@ fn flow_schema(name: &str) -> Value {
         fields["previous_state"] = text;
         fields["continuations"] = continuations_schema();
     }
+    if name == "flow_status" {
+        fields["flow_start_event"] = nullable;
+    }
     // Receipts recorded before this field existed replay without it.
     if name == "flow_pass_finish" {
         fields["task_revision"] = integer;
@@ -109,7 +112,88 @@ fn flow_schema(name: &str) -> Value {
 }
 
 fn continuations_schema() -> Value {
-    json!({"type":"array","items":{"type":"object","required":["field","cursor"],"properties":{"field":{"type":"string"},"cursor":{"type":"string"}}}})
+    json!({"type":"array","items":{"type":"object","required":["field","offset","total","cursor"],
+        "properties":{"field":{"type":"string"},"encoding":{"type":["string","null"]},
+            "offset":{"type":"integer"},"total":{"type":"integer"},"cursor":{"type":"string"}}}})
+}
+
+fn pass_transition_schema() -> Value {
+    let project = json!({"type":"string"});
+    let mut flow = flow_schema("flow_status");
+    let mut receipt = flow_schema("flow_pass_reserve");
+    for record in [&mut flow, &mut receipt] {
+        record["properties"]["project"] = project.clone();
+        record["required"]
+            .as_array_mut()
+            .unwrap()
+            .push("project".into());
+    }
+    receipt["properties"]["task_revision"] = json!({"type":"integer"});
+    receipt["required"]
+        .as_array_mut()
+        .unwrap()
+        .push("task_revision".into());
+    json!({"type":"object","required":["project","flow","receipt"],
+        "properties":{"project":project,"flow":flow,"receipt":receipt}})
+}
+
+fn listed_link_schema() -> Value {
+    let text = json!({"type":"string"});
+    let nullable = json!({"type":["string","null"]});
+    json!({"type":"object","required":["edge","peer"],"properties":{
+        "edge":{"type":"object","required":["source","relation","target"],"properties":{"source":text,"relation":text,"target":text}},
+        "peer":{"type":"object","required":["id","title","type","status","archived","ancestor_historical"],
+            "properties":{"id":text,"title":{"type":"string","maxLength":crate::limits::PREVIEW_CHARS},"type":text,"status":text,"archived":{"type":"boolean"},
+                "ancestor_historical":{"type":"boolean"},"disposition":nullable,"resolution":nullable}}}})
+}
+
+fn task_context_schema() -> Value {
+    let text = json!({"type":"string"});
+    let nullable = json!({"type":["string","null"]});
+    let integer = json!({"type":"integer"});
+    let flag = json!({"type":"boolean"});
+    let task = json!({"type":"object",
+    "required":["id","root_id","type","title","status","historical","archived","revision","reason_truncated"],
+    "properties":{
+        "id":text,"parent":nullable,"root_id":text,"type":{"enum":KINDS},"title":text,
+        "status":{"enum":crate::vocabulary::STATUS_VALUES},"historical":flag,"archived":flag,
+        "revision":integer,"desc":nullable,"requirements":{"type":["array","null"],"items":text},
+        "acceptance":nullable,"assignee":nullable,"next":nullable,"working_revision":nullable,
+        "lens":nullable,"verdict":nullable,"revision_reviewed":nullable,"reason":nullable,
+        "recorded_at":nullable,"reason_truncated":flag,"continuations":continuations_schema()
+    }});
+    let status = flow_schema("flow_status");
+    let flow = json!({"type":"object","required":["state","revision","budget_root","budget_revision"],
+    "properties":{
+        "state":text,"revision":integer,"since":nullable,"wait":status["properties"]["wait"],
+        "checkpoint":nullable,"next":nullable,"outcome":nullable,"budget_root":text,
+        "budget_revision":integer,"budget":status["properties"]["budget"],"continuations":continuations_schema()
+    }});
+    let decisions = json!({"type":"array","items":{"type":"object",
+        "required":["id","revision","title","title_truncated","status","archived","ancestor_historical","answer_truncated"],
+        "properties":{"id":text,"revision":integer,"title":text,"title_truncated":flag,
+            "status":{"enum":crate::vocabulary::STATUS_VALUES},"archived":flag,"ancestor_historical":flag,
+            "resolution":nullable,"answer":nullable,"answer_truncated":flag}}});
+    let blockers = json!({"type":"array","items":{"type":"object","required":["link","title_truncated"],
+        "properties":{"link":listed_link_schema(),"title_truncated":flag}}});
+    let findings = json!({"type":"array","items":{"type":"object",
+        "required":["id","revision","title","title_truncated","affected","finding_kind","status"],
+        "properties":{"id":text,"revision":integer,"title":text,"title_truncated":flag,
+            "affected":text,"finding_kind":text,"status":text,"finding_status":nullable,
+            "severity":nullable,"blocking":{"type":["boolean","null"]}}}});
+    let passes = json!({"type":"array","items":{"type":"object",
+        "required":["round","key","key_truncated","assignment","assignment_truncated"],
+        "properties":{"round":integer,"key":text,"key_truncated":flag,"assignment":text,"assignment_truncated":flag}}});
+    let evidence = json!({"type":"array","items":{"type":"object",
+        "required":["task_id","event_id","type","truncated"],
+        "properties":{"task_id":text,"event_id":text,"type":text,"recorded_at":nullable,
+            "revision":{"type":["integer","null"]},"text":nullable,"evidence":nullable,"artifact_name":nullable,
+            "working_revision":nullable,"lens":nullable,"revision_reviewed":nullable,"verdict":nullable,"truncated":flag}}});
+    let properties = json!({"project":text,"generation":integer,"task":task,"flow":flow,
+        "decisions":decisions,"blockers":blockers,"findings":findings,"open_passes":passes,
+        "evidence":evidence,"history_cursor":text,"next_cursor":nullable});
+    let required: Vec<_> = properties.as_object().unwrap().keys().collect();
+    json!({"type":"object","properties":properties,"required":required})
 }
 
 impl Output {
@@ -173,6 +257,8 @@ impl Output {
                 ("revision", "integer"),
             ],
             Flow => return flow_schema(name),
+            PassTransition => return pass_transition_schema(),
+            TaskContext => return task_context_schema(),
             Upload => &[("upload", "string"), ("next_offset", "integer")],
             Artifact => &[
                 ("name", "string"),
@@ -274,7 +360,7 @@ impl Output {
             Timeline => &["items", "unavailable", "next_cursor"],
             Events => &["events"],
             Log => &["event_id", "task_id", "event", "revision"],
-            Flow => unreachable!(),
+            Flow | PassTransition | TaskContext => unreachable!(),
             Upload => &["upload", "next_offset"],
             Artifact => {
                 props.insert("source".into(), json!({"enum":["stored","linked"]}));
@@ -360,13 +446,7 @@ impl Output {
             }
         }
         if name == "task_links" {
-            let text = json!({"type":"string"});
-            let nullable = json!({"type":["string","null"]});
-            props.get_mut("items").unwrap()["items"] = json!({"type":"object","required":["edge","peer"],"properties":{
-                "edge":{"type":"object","required":["source","relation","target"],"properties":{"source":text,"relation":text,"target":text}},
-                "peer":{"type":"object","required":["id","title","type","status","archived","ancestor_historical"],
-                    "properties":{"id":text,"title":{"type":"string","maxLength":crate::limits::PREVIEW_CHARS},"type":text,"status":text,"archived":{"type":"boolean"},
-                        "ancestor_historical":{"type":"boolean"},"disposition":nullable,"resolution":nullable}}}});
+            props.get_mut("items").unwrap()["items"] = listed_link_schema();
         }
         if matches!(self, Item) {
             for (name, kind) in [
@@ -435,6 +515,7 @@ impl Output {
                 "acceptance",
                 "position",
                 "working_revision",
+                "flow_start_event",
                 "desc",
                 "lens",
                 "verdict",

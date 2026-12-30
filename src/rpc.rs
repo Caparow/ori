@@ -178,8 +178,11 @@ macro_rules! serve {
                             $(stringify!($method) => {
                                 use api::[<$service:lower>]::[<$method:lower>]::input::In;
                                 let input = match payload {
-                                    Payload::Json(bytes) if matches!(method, "taskUpdateBulk" | "taskDelete" | "artifactUpdate" | "artifactDelete") => {
-                                        let op = operations::lookup(stringify!([<$method:snake>])).expect("batch operation");
+                                    Payload::Json(bytes) if matches!(method,
+                                        "taskUpdateBulk" | "taskDelete" | "artifactUpdate" | "artifactDelete"
+                                        | "flowStartPass" | "flowPassAdvance" | "flowPassReserve" | "flowPassFinish"
+                                    ) => {
+                                        let op = operations::lookup(stringify!([<$method:snake>])).expect("write operation");
                                         let raw = serde_json::from_slice(bytes).map_err(invalid)?;
                                         projection::check_fields(op.fields, &raw, method).map_err(|e| refusal(e.into()))?;
                                         In::from_json_value(raw).map_err(invalid)?
@@ -233,7 +236,7 @@ impl Executor for TestExecutor {
 }
 
 #[tokio::test]
-async fn unknown_batch_fields_never_reach_the_executor() -> anyhow::Result<()> {
+async fn unknown_write_fields_never_reach_the_executor() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let store = TestExecutor {
         ledger: std::sync::Arc::new(crate::ledger::Ledger::open(temp.path().join("registry"))?),
@@ -243,6 +246,36 @@ async fn unknown_batch_fields_never_reach_the_executor() -> anyhow::Result<()> {
     let task = json!({"task":"APP-T-1","ifRevision":"7"});
     let file = json!({"taskId":"APP-T-1","name":"proof","ifRevision":"7"});
     for (service, method, mut request) in [
+        (
+            "FlowService",
+            "flowPassReserve",
+            json!({"task":"APP-T-1","key":"a","assignment":"Draft","if_flow_start_event":"start"}),
+        ),
+        (
+            "FlowService",
+            "flowPassFinish",
+            json!({"task":"APP-T-1","key":"a","outcome":"Done","flowStartEvent":"start"}),
+        ),
+        (
+            "FlowService",
+            "flowStartPass",
+            json!({"task":"APP-T-1","key":"a","used":"0","assignment":"Draft","ifRevision":"1"}),
+        ),
+        (
+            "FlowService",
+            "flowStartPass",
+            json!({"task":"APP-T-1","key":"a","used":"0","assignment":"Draft","deadline":{"date":"tomorrow"}}),
+        ),
+        (
+            "FlowService",
+            "flowPassAdvance",
+            json!({"task":"APP-T-1","key":"a","nextKey":"b","outcome":"Done","assignment":"Review","next":{"text":"Ship"}}),
+        ),
+        (
+            "FlowService",
+            "flowPassAdvance",
+            json!({"task":"APP-T-1","key":"a","nextKey":"b","outcome":"Done","assignment":"Review","author":{"kind":"owner","name":"Pat"}}),
+        ),
         (
             "ArtifactService",
             "artifactDelete",
@@ -371,6 +404,13 @@ async fn one_operation_per_project_lookup_and_hydrated_page() -> anyhow::Result<
             json!({"project":project,"task":child}),
             "/task/optionsTotal",
             json!("1"),
+        ),
+        (
+            "TaskService",
+            "taskContext",
+            json!({"project":project,"task":root}),
+            "/decisions/0/id",
+            child.clone(),
         ),
         (
             "DecisionService",

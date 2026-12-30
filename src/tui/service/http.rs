@@ -102,6 +102,9 @@ fn input(name: &str, args: Map<String, Value>) -> Value {
 }
 
 fn result(mut row: Value) -> Value {
+    if row["flow"].is_object() && (row["task"].is_object() || row["receipt"].is_object()) {
+        return row;
+    }
     for key in ["task", "artifact", "upload", "flow", "receipt"] {
         if row[key].is_object() {
             let mut inner = row[key].take();

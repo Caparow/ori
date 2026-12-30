@@ -7,7 +7,7 @@ macro_rules! declare {
             ProjectService { projectAdd, projectRemove, projectResolve, projectList, projectStatus }
             ActivityService { recap, timeline }
             TaskService {
-                taskAdd, taskShow, taskList, taskProjects, taskTags, taskUpdate, taskUpdateBulk,
+                taskAdd, taskShow, taskContext, taskList, taskProjects, taskTags, taskUpdate, taskUpdateBulk,
                 taskDelete, taskNote, taskLog, taskHistory,
                 taskMove, taskArchive, taskReopen, taskLink, taskUnlink, taskLinks, taskRead
             }
@@ -19,8 +19,8 @@ macro_rules! declare {
                 artifactUploadStatus, artifactUploadFinish
             }
             FlowService {
-                flowList, flowStatus, flowStart, flowPause, flowAwait, flowResume, flowClose,
-                flowBudgetAdopt, flowPassReserve, flowPassFinish, flowPassAssertIdle
+                flowList, flowStatus, flowStart, flowStartPass, flowPause, flowAwait, flowResume, flowClose,
+                flowBudgetAdopt, flowPassReserve, flowPassFinish, flowPassAdvance, flowPassAssertIdle
             }
         }
     };

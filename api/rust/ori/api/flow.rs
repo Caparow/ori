@@ -19,6 +19,7 @@ pub struct Flow {
     pub budget_revision: Option<i64>,
     pub budget: Option<Budget>,
     pub continuations: Option<Vec<Continuation>>,
+    pub flow_start_event: Option<String>,
 }
 
 
@@ -111,6 +112,10 @@ impl Flow {
             serde_json::Value::Array(items)
         },
         });
+        obj.insert("flowStartEvent".to_string(), match &self.flow_start_event {
+            None => serde_json::Value::Null,
+            Some(v) => serde_json::to_value(&(*v)).map_err(|e| crate::any_opaque::BaboonCodecError::encoder_failure(format!("{}", e)))?,
+        });
         Ok(serde_json::Value::Object(obj))
     }
 
@@ -171,13 +176,17 @@ impl Flow {
                 items
             }),
             },
+            flow_start_event: match obj.get("flowStartEvent") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<String>(v.clone()).map_err(|e| crate::any_opaque::BaboonCodecError::decoder_failure(format!("Flow: {}", e)))?),
+            },
         })
     }
 }
 
 impl crate::baboon_runtime::BaboonBinCodecIndexed for Flow {
     fn index_elements_count(_ctx: &crate::baboon_runtime::BaboonCodecContext) -> u16 {
-        13
+        14
     }
 }
 
@@ -386,6 +395,22 @@ impl crate::baboon_runtime::BaboonBinEncode for Flow {
                 if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
                 crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
             }
+            {
+                let before = buffer.len();
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(before).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+                match &value.flow_start_event {
+                None => crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(&mut buffer, 1)?;
+                    v.encode_ueba(ctx, &mut buffer)?;
+                }
+            }
+                let after = buffer.len();
+                let length = after - before;
+                if !(length >= 1) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                if !(length <= 2147483647) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Invalid UEBA field length: {}", length))); }
+                crate::baboon_runtime::bin_tools::write_i32(writer, i32::try_from(length).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?)?;
+            }
             writer.write_all(&buffer)?;
         } else {
             crate::baboon_runtime::bin_tools::write_byte(writer, 0x00)?;
@@ -463,6 +488,13 @@ impl crate::baboon_runtime::BaboonBinEncode for Flow {
                     }
                 }
             }
+            match &value.flow_start_event {
+                None => crate::baboon_runtime::bin_tools::write_byte(writer, 0)?,
+                Some(v) => {
+                    crate::baboon_runtime::bin_tools::write_byte(writer, 1)?;
+                    v.encode_ueba(ctx, writer)?;
+                }
+            }
         }
         Ok(())
     }
@@ -521,6 +553,10 @@ impl crate::baboon_runtime::BaboonBinDecode for Flow {
             (0..count).map(|_| Ok(Continuation::decode_ueba(ctx, reader)?)).collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
         }) }
         };
+        let flow_start_event = {
+            let tag = crate::baboon_runtime::bin_tools::read_byte(reader)?;
+            if tag == 0 { None } else { Some(crate::baboon_runtime::bin_tools::read_string(reader)?) }
+        };
         Ok(Flow {
             project,
             task_id,
@@ -536,6 +572,7 @@ impl crate::baboon_runtime::BaboonBinDecode for Flow {
             budget_revision,
             budget,
             continuations,
+            flow_start_event,
         })
     }
 }

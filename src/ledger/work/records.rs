@@ -772,6 +772,22 @@ fn history_event(id: i64, address: &str, raw: &str) -> Result<Value> {
         .retain(|_, v| !v.is_null());
     Ok(event)
 }
+const HISTORY_START: i64 = i64::MAX;
+
+fn history_cursor(generation: i64, scope: &str, offset: i64) -> Value {
+    json!({"generation":generation,"scope":scope,"offset":offset})
+}
+
+pub(super) fn history_start(
+    db: &Connection,
+    project: &str,
+    task: &str,
+    generation: i64,
+) -> Result<Value> {
+    let scope = paging::page_scope(db, project, "task_history", &json!({"task":task}))?;
+    Ok(history_cursor(generation, &scope, HISTORY_START))
+}
+
 pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> Result<Value> {
     let TaskPage {
         limit,
@@ -784,7 +800,7 @@ pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> 
             .as_i64()
             .filter(|id| *id > 0)
             .context("cursor_invalid: invalid history offset")?,
-        None => i64::MAX,
+        None => HISTORY_START,
     };
     let statuses = args["status"].is_array();
     let source = if statuses { "status" } else { "event" };
@@ -797,8 +813,8 @@ pub(super) fn history(db: &Connection, project: &str, id: i64, args: &Value) -> 
     };
     let mut stmt = db.prepare(&query)?;
     let mut out = Vec::new();
-    let cursor = |offset: i64| json!({"generation":gen_id,"scope":scope,"offset":offset});
-    let mut envelope = json!({"project":project,"events":[],"next_cursor":cursor(i64::MAX)});
+    let cursor = |offset: i64| history_cursor(gen_id, &scope, offset);
+    let mut envelope = json!({"project":project,"events":[],"next_cursor":cursor(HISTORY_START)});
     if let Some(id) = args.get("task") {
         envelope["task_id"] = id.clone();
     }

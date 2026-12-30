@@ -3,6 +3,7 @@
 pub trait TaskService {
     async fn task_add(&self, arg: crate::ori::api::taskservice::taskadd::input::In) -> Result<crate::ori::api::taskservice::taskadd::out::Out, crate::ori::api::taskservice::taskadd::err::Err>;
     async fn task_show(&self, arg: crate::ori::api::taskservice::taskshow::input::In) -> Result<crate::ori::api::taskservice::taskshow::out::Out, crate::ori::api::taskservice::taskshow::err::Err>;
+    async fn task_context(&self, arg: crate::ori::api::taskservice::taskcontext::input::In) -> Result<crate::ori::api::taskservice::taskcontext::out::Out, crate::ori::api::taskservice::taskcontext::err::Err>;
     async fn task_list(&self, arg: crate::ori::api::taskservice::tasklist::input::In) -> Result<crate::ori::api::taskservice::tasklist::out::Out, crate::ori::api::taskservice::tasklist::err::Err>;
     async fn task_projects(&self, arg: crate::ori::api::taskservice::taskprojects::input::In) -> Result<crate::ori::api::taskservice::taskprojects::out::Out, crate::ori::api::taskservice::taskprojects::err::Err>;
     async fn task_tags(&self, arg: crate::ori::api::taskservice::tasktags::input::In) -> Result<crate::ori::api::taskservice::tasktags::out::Out, crate::ori::api::taskservice::tasktags::err::Err>;

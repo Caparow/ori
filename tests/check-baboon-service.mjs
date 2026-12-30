@@ -7,7 +7,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { BaboonBinWriter, BaboonCodecContext, Failure } from "../api/browser.mjs";
+import { BaboonBinReader, BaboonBinWriter, BaboonCodecContext, BinTools, Failure } from "../api/browser.mjs";
 import { startDaemon, stopProcess } from "./support/daemon.mjs";
 import { binding } from "./support/baboon.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,7 +23,11 @@ const agent = { kind: "agent", agent: "reviewer", session: "session-1" };
 
 async function daemon(folder, vectors, check) {
   const dir = await realpath(await mkdtemp(resolve(folder, "instance-")));
-  const { daemon: proc, base, log } = await startDaemon({ binary, home: dir + "/home", port: "0",
+  await serve(binary, dir, vectors, check);
+}
+
+async function serve(executable, dir, vectors, check) {
+  const { daemon: proc, base, log } = await startDaemon({ binary: executable, home: dir + "/home", port: "0",
     extraArguments: ["--search-vectors", vectors], wait: poll, name: "Ori" });
   try {
     await check(dir, new URL(base).origin);
@@ -84,7 +88,8 @@ function inputs(name, args) {
       (name === "task_update_bulk" && k === "assignee") ||
       (["task_add", "task_update"].includes(name) && ["assignee", "position", "next", "pr_url"].includes(k)) ||
       (name === "task_update" && ["lens", "verdict", "revision_reviewed"].includes(k)) ||
-      (name === "flow_pass_finish" && k === "next")
+      (["flow_budget_adopt", "flow_start_pass"].includes(name) && k === "deadline") ||
+      (["task_reopen", "flow_pause", "flow_await", "flow_pass_finish", "flow_pass_advance"].includes(name) && k === "next")
     )
       wire[camel(k)] = { value: v };
     else wire[camel(k)] = v;
@@ -118,6 +123,7 @@ function flatten(value, typed) {
 
 function decode(name, wire, typed) {
   const row = flatten(wire, typed);
+  if (["task_context", "flow_start_pass", "flow_pass_advance"].includes(name)) return row;
   if (name === "task_move") return { ...row.task, mapping: row.mapping };
   if (name.startsWith("task_") && row.task) return row.task;
   if (name === "artifact_show") return { ...row.artifact, next_cursor: row.next_cursor };
@@ -158,9 +164,11 @@ function normalize(value, dir, key, mcp) {
       "updated_at",
       "answered_at",
       "event_id",
+      "flow_start_event",
       "upload",
       "cursor",
       "next_cursor",
+      "history_cursor",
       "snapshot",
       "hit",
     ].includes(key)
@@ -341,6 +349,215 @@ async function cleanup(run, project, peer, format) {
   await remove("task_delete", removeTask, 1, 0, 0);
 }
 
+async function passTransitions(run, call, project, peer, format) {
+  const desc = "Check αβ\n".repeat(1000);
+  const { id: task } = await run("task_add", {project, type: "task", title: "Release", author: agent, desc, next: "Draft"});
+  const scope = {project, task};
+  const write = {...scope, author: agent};
+  const decision = await run("task_add", {project, type: "decision", title: "Go?", parent: task, author: owner});
+  const branch = await run("task_add", {project, type: "sub_task", title: "Alternative", parent: task, author: agent});
+  const older = await run("task_add", {project, type: "decision", title: "Use it?", parent: branch.id, author: owner});
+  await run("task_update", {project, task: branch.id, status: "closed", disposition: "rejected", author: owner});
+  const source = await run("task_add", {project, type: "task", title: "Dependency", author: agent});
+  await run("task_link", {project, task: source.id, targets: [task], relation: "block", author: agent});
+  const problem = await run("task_add", {project, type: "defect", title: "External finding", affected: task,
+    severity: "high", blocking: true, author: agent});
+  const log = await run("task_log", {...write, text: "Build report", evidence: "First build", working_revision: "r1"});
+  const initial = await run("task_context", scope);
+  assert.equal(initial.flow.state, "absent");
+  assert.equal(initial.flow.budget_root, task);
+  assert.equal(initial.flow.budget, null);
+  assert.deepEqual(initial.decisions.map(row => [row.id, row.resolution, row.status, row.archived, row.ancestor_historical]), [
+    [decision.id, "open", decision.status, false, false], [older.id, "open", older.status, false, true],
+  ]);
+  assert.equal(initial.blockers[0].link.peer.id, source.id);
+  assert.equal(initial.findings[0].id, problem.id);
+  assert.equal(initial.evidence[0].event_id, log.event_id);
+  const [part] = initial.task.continuations;
+  assert.equal(part.field, "/desc");
+  const tail = await call("task_read", {...scope, cursor: part.cursor, limit: 65536});
+  assert(tail.eof);
+  assert.equal(initial.task.desc + tail.text, desc);
+  const guards = page => ({if_flow_revision: page.flow.revision, if_budget_revision: page.flow.budget_revision,
+    if_task_revision: page.task.revision});
+  const start = {...write, ...guards(initial), used: 1, cap: 5, deadline: "2400-02-29T23:59:59Z",
+    key: "first", assignment: "Draft", request_key: "first-pass"};
+  const refusal = async (name, request, code) => {
+    await assert.rejects(call(name, request), error => {
+      const failure = peer ? error.failure : JSON.parse(error.message);
+      assert.equal(failure.code, code);
+      assert(failure.fix);
+      return true;
+    });
+  };
+  if (format === "json") {
+    for (const unknown of [{ifRevision: "1"}, {deadline: {text: start.deadline}}, {author: {...agent, user: "owner"}}]) {
+      const raw = JSON.stringify({...inputs("flow_start_pass", start), ...unknown});
+      await assert.rejects(peer.json("FlowService", "flowStartPass", raw), e => e.failure.code === "invalid_argument");
+    }
+  }
+  await refusal("flow_start_pass", {...start, deadline: "2000-02-29T00:00:00Z"}, "deadline_reached");
+  for (const [guard, revision] of Object.entries(guards(initial))) {
+    await refusal("flow_start_pass", {...start, [guard]: revision + 1}, "conflict");
+  }
+  assert.deepEqual(await call("task_context", scope), initial);
+  const first = await run("flow_start_pass", start);
+  assert.deepEqual(first.flow, await call("flow_status", scope));
+  assert.equal(first.receipt.used, 2);
+  assert.equal(first.receipt.deadline, start.deadline);
+  const running = await run("task_context", scope);
+  assert.equal(running.open_passes[0].key, start.key);
+  assert.equal(running.flow.budget_revision, first.receipt.revision);
+  const advance = {...write, ...guards(running), key: "first", outcome: "Drafted", next_key: "second",
+    assignment: "Review", request_key: "second-pass", next: "Inspect report", note: "Ready to review"};
+  if (format === "json") {
+    const raw = JSON.stringify({...inputs("flow_pass_advance", advance), next: {text: advance.next}});
+    await assert.rejects(peer.json("FlowService", "flowPassAdvance", raw), e => e.failure.code === "invalid_argument");
+  }
+  for (const [guard, revision] of Object.entries(guards(running))) {
+    await refusal("flow_pass_advance", {...advance, [guard]: revision + 1}, "conflict");
+  }
+  const second = await run("flow_pass_advance", advance);
+  assert.equal(second.receipt.key, advance.next_key);
+  assert.deepEqual(second.flow, await call("flow_status", scope));
+  const page = await run("task_context", {...scope, limit: 1});
+  assert.equal(page.task.revision, second.receipt.task_revision);
+  assert.equal(page.task.next, advance.next);
+  assert.equal(page.evidence[0].text, advance.note);
+  assert(page.next_cursor);
+  const more = await run("task_context", {...scope, limit: 1, cursor: page.next_cursor});
+  assert.equal(more.evidence[0].event_id, log.event_id);
+  assert.deepEqual(await run("task_history", {...scope, cursor: page.history_cursor}), await call("task_history", scope));
+  const assignment = "Check αβ ".repeat(1000);
+  const third = await run("flow_pass_advance", {...write, key: "second", outcome: "Reviewed", next_key: "third", assignment});
+  const [passes] = third.flow.continuations;
+  assert.equal(passes.field, "/open_passes");
+  const open = await call("task_read", {...scope, cursor: passes.cursor, limit: 65536});
+  assert(open.eof);
+  assert.equal(JSON.parse(open.text)[0].assignment, assignment);
+  assert.equal((await call("task_show", scope)).next, advance.next);
+  await run("flow_pass_advance", {...write, key: "third", outcome: "Checked", next_key: "last", assignment: "Verify", next: null});
+  assert.equal((await call("task_show", scope)).next, null);
+  await refusal("task_context", {...scope, cursor: page.next_cursor}, "cursor_stale");
+  const before = await call("task_context", scope);
+  await refusal("flow_pass_advance", {...write, key: "last", outcome: "Done", next_key: "excess", assignment: "One more"}, "budget_exhausted");
+  assert.deepEqual(await run("flow_start_pass", start), first);
+  assert.deepEqual(await run("flow_pass_advance", advance), second);
+  await refusal("flow_pass_advance", {...advance, next: null}, "conflict");
+  assert.deepEqual(await call("task_context", scope), before);
+  await run("flow_pass_finish", {...write, key: "last", outcome: "Done"});
+  const noDeadline = {project, task: source.id, author: owner, key: "empty", assignment: "Check", used: 0, request_key: "no-deadline"};
+  const cleared = await run("flow_start_pass", {...noDeadline, deadline: null});
+  assert.equal(cleared.receipt.deadline, null);
+  await refusal("flow_start_pass", noDeadline, "conflict");
+}
+
+async function guardedPasses(run, call, project, peer, format) {
+  const {id: task} = await run("task_add", {project, type: "task", title: "Guarded root", author: owner});
+  const scope = {project, task};
+  const write = {...scope, author: agent};
+  assert.equal((await run("task_show", scope)).flow_start_event ?? null, null);
+  await run("flow_start", write);
+  await run("flow_budget_adopt", {...write, used: 0});
+  const [start] = (await run("timeline", {...scope, event: ["flow_start"]})).items;
+  const [other] = (await call("timeline", {...scope, event: ["flow_budget_adopt"]})).items;
+  assert(start.event_id && other.event_id && start.event_id !== other.event_id);
+  const detail = await run("task_show", scope);
+  assert.equal(detail.flow_start_event, start.event_id);
+  const requests = [];
+  for (const [name, change] of [
+    ["flow_pass_reserve", {assignment: "Review"}],
+    ["flow_pass_finish", {outcome: "Reviewed", if_task_revision: detail.revision, note: "Proof", next: null}],
+  ]) {
+    const status = await run("flow_status", scope);
+    assert.equal(status.flow_start_event, detail.flow_start_event);
+    const request = {...write, ...change, key: "review", request_key: "guard-" + name, if_revision: status.budget_revision};
+    const before = await call("task_context", scope);
+    if (format === "json") {
+      const method = camel(name);
+      for (const bad of [{if_flow_start_event: other.event_id}, {ifFlowStartEvent: {id: start.event_id}}]) {
+        const raw = JSON.stringify({...inputs(name, request), ...bad});
+        await assert.rejects(peer.json("FlowService", method, raw), e => e.failure.code === "invalid_argument");
+      }
+    }
+    await assert.rejects(call(name, {...request, if_flow_start_event: other.event_id}), error => {
+      const failure = peer ? error.failure : JSON.parse(error.message);
+      return failure.code === "conflict" && !!failure.fix;
+    });
+    assert.deepEqual(await call("task_context", scope), before);
+    const guarded = {...request, if_flow_start_event: start.event_id};
+    requests.push([name, guarded, await run(name, guarded)]);
+  }
+  const after = await call("task_context", scope);
+  assert.equal(after.flow.budget.used, 1);
+  assert.equal(after.flow.budget.open, 0);
+  for (const [name, request, reply] of requests) assert.deepEqual(await run(name, request), reply);
+  assert.deepEqual(await call("task_context", scope), after);
+}
+
+async function previousPasses(folder, connection, previousBinary, previousBinding) {
+  const prior = await import(pathToFileURL(resolve(previousBinding)).href);
+  const dir = await realpath(await mkdtemp(resolve(folder, "previous-")));
+  const project = dir + "/project";
+  await mkdir(project);
+  const receipts = [];
+  await serve(resolve(previousBinary), dir, "off", async (_, origin) => {
+    const {call} = await control(origin);
+    await call("project_add", {project});
+    const {id: task, revision} = await call("task_add", {project, type: "task", title: "Original", author: owner});
+    const scope = {project, task};
+    const write = {...scope, author: agent};
+    await call("flow_start", write);
+    await call("flow_budget_adopt", {...write, used: 0});
+    const [start] = (await call("timeline", {...scope, event: ["flow_start"]})).items;
+    const peer = connection(origin, "http");
+    try {
+      for (const [name, change] of [
+        ["flow_pass_reserve", {assignment: "Review"}],
+        ["flow_pass_finish", {outcome: "Done", if_task_revision: revision, note: "Proof", next: "Publish"}],
+      ]) {
+        const before = await call("task_context", scope);
+        const method = camel(name);
+        const args = {...write, ...change, key: "check", if_revision: before.flow.budget_revision, request_key: name};
+        const wire = inputs(name, args);
+        const {In} = prior.FlowService.methods[method.toLowerCase()];
+        const writer = new prior.BaboonBinWriter();
+        const context = prior.BaboonCodecContext.Default;
+        In.binCodec().encode(context, In.jsonCodec().decode(context, wire), writer);
+        const prefix = writer.toBytes();
+        const guarded = encoded(method, {...wire, ifFlowStartEvent: start.event_id});
+        assert.deepEqual(guarded.slice(0, prefix.length), prefix);
+        const suffix = new BaboonBinReader(guarded.slice(prefix.length));
+        assert(BinTools.readBool(suffix));
+        assert.equal(BinTools.readString(suffix), start.event_id);
+        assert.equal(suffix.remaining(), 0);
+        await assert.rejects(peer.ueba("FlowService", method, guarded), e =>
+          e.failure.code === "invalid_argument" && e.status === 400);
+        assert.deepEqual(await call("task_context", scope), before);
+        // The prefix alone must be a valid write, not a refusal for unrelated reasons.
+        await peer.ueba("FlowService", method, prefix);
+        receipts.push([name, args, await call(name, args)]);
+      }
+    } finally {
+      peer.close();
+    }
+  });
+  await serve(binary, dir, "off", async (_, origin) => {
+    const peer = connection(origin, "http");
+    try {
+      for (const format of ["json", "ueba"]) {
+        for (const [name, args, receipt] of receipts) {
+          const replay = await remote(peer, format)(name, args);
+          assert.deepEqual(normalize(replay, dir, "", receipt), normalize(receipt, dir, ""));
+        }
+      }
+    } finally {
+      peer.close();
+    }
+  });
+  console.log("Guard suffix, previous daemon refusal and unguarded receipt replay verified");
+}
+
 async function rejectAuthors(peer, mcp, name, args) {
   const method = camel(name);
   const { service } = binding(method);
@@ -513,6 +730,10 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const flow = await run("flow_status", scope);
     assert.equal(flow.checkpoint.length, 4096);
     assert.equal(flow.continuations[0].field, "/checkpoint");
+    const paused = await run("task_context", scope);
+    const rest = await call("task_read", {...scope, cursor: paused.flow.continuations[0].cursor, limit: 65536});
+    assert(rest.eof);
+    assert.equal(paused.flow.checkpoint + rest.text, "x".repeat(24000));
     await run("flow_resume", write);
     await run("flow_await", { ...write, reason: "reason", wait_key: "waiting" });
     const [waitingFlow] = (await run("flow_list", { all: true, state: "active" })).items;
@@ -664,10 +885,12 @@ async function exercise(dir, origin, baseline, protocol, format, connection) {
     const historyByStatus = await run("task_history", { ...taggedScope, status: ["planned", "closed"] });
     assert.equal(historyByStatus.events[0].previous_disposition, "rejected");
     assert.equal(historyByStatus.events[1].patch.disposition, "rejected");
+    await passTransitions(run, call, project, peer, format);
+    await guardedPasses(run, call, project, peer, format);
     await cleanup(run, project, peer, format);
     assert.equal((await run("project_remove", { project: other })).removed, true);
     assert.deepEqual(checked, new Set(mcp.catalog));
-    if (checkAuthors) assert.equal(authored.size, 26);
+    if (checkAuthors) assert.equal(authored.size, 28);
     if (peer) assert.equal(index, baseline.length);
     console.log(protocol || "MCP", format, checked.size, "operations", index, "calls");
   } finally {
@@ -754,6 +977,11 @@ try {
   const examples = await buildConsumers(folder);
   const { connection } = examples;
   await checkBinaryFrames(connection);
+  const previous = process.argv.slice(3);
+  if (previous.length) {
+    assert.equal(previous.length, 2, "Supply both the previous daemon and its generated browser.mjs");
+    await previousPasses(folder, connection, ...previous);
+  }
   const baseline = [];
   await daemon(folder, "off", (dir, origin) => exercise(dir, origin, baseline, null, null, connection));
   for (const protocol of ["http", "ws"]) {

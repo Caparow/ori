@@ -47,6 +47,29 @@ root service TaskService {
     data err { error: Failure }
   )
 
+  def taskContext (
+    data in {
+      cursor: opt[str]
+      limit: opt[i64]
+      project: str
+      task: str
+    }
+    data out {
+      project: str
+      generation: i64
+      task: ContextTask
+      flow: ContextFlow
+      decisions: lst[ContextDecision]
+      blockers: lst[ContextBlocker]
+      findings: lst[ContextFinding]
+      openPasses: lst[ContextPass]
+      evidence: lst[ContextEvidence]
+      historyCursor: str
+      nextCursor: opt[str]
+    }
+    data err { error: Failure }
+  )
+
   def taskList (
     data in {
       active: opt[bit]

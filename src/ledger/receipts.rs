@@ -1,4 +1,4 @@
-use super::continuations::{bounded_as, flatten_review};
+use super::continuations::{bounded_as, field_scope, flatten_review};
 use crate::records::digest;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -57,13 +57,16 @@ pub(super) fn receipt(
             old == sig,
             "conflict: request key reused with different arguments"
         );
-        let result: Value = serde_json::from_str(&result)?;
+        let mut result: Value = serde_json::from_str(&result)?;
         if let Some(event) = result["log_receipt"].as_i64() {
             let mut reply = log_reply(db, project, event, Some(&result))?;
             if let Some(id) = result.get("task_id") {
                 reply["task_id"] = id.clone();
             }
             return Ok(reply);
+        }
+        if matches!(tool, "flow_start_pass" | "flow_pass_advance") {
+            rebind_flow_reply(db, project, &mut result)?;
         }
         return Ok(result);
     }
@@ -80,6 +83,40 @@ pub(super) fn receipt(
         params![key, sig, saved],
     )?;
     Ok(result)
+}
+
+fn rebind_flow_reply(db: &Connection, project: &str, result: &mut Value) -> Result<()> {
+    let flow = &mut result["flow"];
+    let original = flow["project"]
+        .as_str()
+        .context("missing flow receipt project")?;
+    if original == project {
+        return Ok(());
+    }
+    if flow["continuations"].is_array() {
+        let task = flow["task_id"]
+            .as_str()
+            .context("missing flow receipt task")?;
+        let owner: Option<i64> = db
+            .query_row(
+                "SELECT owner FROM task_ids WHERE public_id=?",
+                [task],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let original = original.to_owned();
+        if let Some(owner) = owner {
+            for cursor in flow["continuations"].as_array_mut().unwrap() {
+                // Preserve the saved content pin; rebind only for the original owner.
+                if cursor["scope"] == field_scope(&original, owner, cursor) {
+                    cursor["scope"] = field_scope(project, owner, cursor).into();
+                }
+            }
+        }
+    }
+    flow["project"] = project.into();
+    result["receipt"]["project"] = project.into();
+    Ok(())
 }
 
 pub(in crate::ledger) fn log_reply(

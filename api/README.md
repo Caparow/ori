@@ -30,6 +30,34 @@ The service and method together identify a call.
 - `timeline({project:"/work/app",groups:["decisions","flows"]})` selects groups before paging. Use either `event` or `groups`. Empty groups select nothing. Omission of both excludes logs. Recap accepts only exact events.
 - Artifact search hits identify `source` as `stored` or `linked`. Verbose task hits include `ancestors` and `ancestorsOmitted`, including an empty array and zero at a root. Artifact hits omit both.
 
+## Task context
+
+`TaskService.taskContext({project,task,limit?,cursor?})` reads a single project generation. `task` includes the task revision, ordered requirements and the current blocked reason and time when available. `flow` includes state, revision, wait, checkpoint, `budgetRoot`, `budgetRevision` and the shared `budget` (null before adoption). `task.next` and `flow.next` are independent. No current flow yields `state: "absent"` with a usable revision. Missing tasks and unavailable projects are failures.
+
+The five sections share a page cursor. Append each section separately and pass `nextCursor` unchanged until null. Empty sections can occur before the last page. `limit` is per section, default 3, maximum 200. The native page is at most 64 KiB. On a stale cursor, restart rather than joining snapshots. `historyCursor` starts unfiltered `taskHistory` for the same project and task from this snapshot.
+
+- `decisions` covers the subtree, open first. Check `status`, `archived` and `ancestorHistorical` alongside `resolution`: an unanswered question in a closed or archived branch is historical. `blockers` contains active incoming block links. `findings` includes external open findings targeting the active subtree; `affected` is the effective target. Follow truncated titles or answers with `taskShow` on the corresponding ID. Use `taskHistory` for a truncated blocked reason.
+- `openPasses` lists local passes by round. `flow.budget.open` counts the whole budget. Use `flowStatus` before acting on a truncated key or assignment.
+- `evidence` lists recent task notes, review and artifact evidence and root logs, newest first. These are historical records. Use `task.verdict` for the current task verdict, not the last non-null verdict in the list. For a truncated record, page `timeline` with the row's `taskId` as `task` and `event: [row.type]` (include logs explicitly). Match `eventId` in the results; it is not a filter. If that event is truncated, follow its detail cursor with `taskRead` and parse the complete JSON.
+
+Pass field continuations under `task` or `flow` to `taskRead` with the same project and task. Append text to the inline prefix. For `encoding: "json"` start at byte zero and parse the joined chunks, not the preview. Follow `nextCursor` through `eof`.
+
+## Atomic pass transitions
+
+`FlowService.flowStartPass` starts an absent root flow, adopts `used`, optional `cap` and UTC `deadline`, and reserves `key` with `assignment`. Existing adoption terms must match. `flowPassAdvance` finishes the open `key` with `outcome`, optional `note` and task `next`, then reserves a fresh `nextKey` with `assignment` on that same running task. `deadline` and `next` use `TextChange`. Both operations take `project`, `task`, `author` and optional `requestKey`. Unknown JSON input fields, including nested fields, are refused.
+
+Guard the pre-state with `ifFlowRevision`, `ifBudgetRevision` and `ifTaskRevision` from `flow.revision`, `flow.budgetRevision` (zero before adoption) and `task.revision` in the same context. Each guard is optional and independent. A successful call returns `{project, flow, receipt}` with final flow status and the new reservation's `BudgetReceipt`, including `taskRevision`. On an uncertain response, replay the exact request with its original key. A different payload conflicts. A refusal rolls back every step, including task edits; if another pass is not possible, use `flowPassFinish` alone.
+
+## Guarded pass writes
+
+`TaskService.taskShow` and `FlowService.flowStatus` expose `flowStartEvent` when the ledger can verify the current flow's local start. The final `flow` in each atomic pass transition carries the same field. Keep the ID from the task snapshot when linking work. A flow imported without a verifiable start or moved into the project requires manual accounting.
+
+Pass this ID as `ifFlowStartEvent` to `flowPassReserve` and `flowPassFinish` alongside the budget revision guard. A guarded write requires an active top-level task and the same verified flow. An existing pass must belong to that flow. Mismatches cause a conflict without a debit or completion. This distinguishes different starts, not two restores sharing the same start. Omission preserves manual pass semantics and existing request keys. Exact keyed retries return the original receipt before evaluating guards. Recheck the live task, flow and open pass before dispatch.
+
+The current JSON endpoints for `flowPassReserve` and `flowPassFinish` reject unknown input fields, including nested fields, even when the guard is omitted.
+
+**Use Compact UEBA for every automatic reserve, finish and retry.** Never fall back to JSON or an unguarded request. Earlier JSON decoders can silently discard a new field. The guard is the last field in each Compact request so the previous daemon rejects the trailing bytes. Use matching daemon and client builds even though the model version is unchanged.
+
 ## Generation
 
 Run from the repository root. The [Baboon action](../.mdl/defs/main.md) uses the
@@ -172,6 +200,8 @@ The [Rust](../examples/ledger.rs) and [TypeScript](../examples/ledger.ts) exampl
 mdl :build
 node tests/check-baboon-service.mjs target/debug/ori
 ```
+
+Run `python3 tests/check-flow-guard.py "$PWD/target/debug/ori"` to check restore and reparenting. To also compare the guarded Compact requests with the previous generated codecs and verify refusal by a daemon predating the guard, pass that binary and its matching `browser.mjs` as the second and third arguments to `tests/check-baboon-service.mjs`.
 
 For an existing **disposable** task, the Rust example takes the daemon origin, transport, encoding, project and task.
 

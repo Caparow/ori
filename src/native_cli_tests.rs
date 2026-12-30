@@ -425,6 +425,59 @@ fn finish_handoff_flags() -> Result<()> {
 }
 
 #[test]
+fn compound_pass_guards_and_handoff() -> Result<()> {
+    let start = command(&[
+        "flow",
+        "start-pass",
+        "A",
+        "--used",
+        "0",
+        "--key",
+        "one",
+        "--assignment",
+        "Draft",
+        "--if-budget-revision=0",
+        "--if-flow-revision=17",
+        "--if-task-revision=19",
+        "--deadline=",
+        "--author",
+        "reviewer",
+        "--session",
+        "s",
+    ])?;
+    assert!(matches!(start.action, Action::Call("flow_start_pass")));
+    assert_eq!(start.args["if_budget_revision"], 0);
+    assert_eq!(start.args["if_flow_revision"], 17);
+    assert_eq!(start.args["if_task_revision"], 19);
+    assert_eq!(start.args.get("deadline"), Some(&Value::Null));
+    assert_eq!(start.args["author"]["session"], "s");
+    let mut args = vec![
+        "flow",
+        "pass",
+        "advance",
+        "A",
+        "--key",
+        "one",
+        "--outcome",
+        "Drafted",
+        "--next-key",
+        "two",
+        "--assignment",
+        "Review",
+    ];
+    let advance = command(&args)?;
+    assert!(matches!(advance.action, Action::Call("flow_pass_advance")));
+    assert_eq!(advance.args["key"], "one");
+    assert_eq!(advance.args["next_key"], "two");
+    assert!(!advance.args.contains_key("next"));
+    args.push("--next=");
+    assert_eq!(command(&args)?.args.get("next"), Some(&Value::Null));
+    args.push("--if-revision=2");
+    assert!(command(&args).is_err());
+    Ok(())
+}
+
+#[test]
 fn review_metadata_flags() -> Result<()> {
     let add = command(&[
         "task",

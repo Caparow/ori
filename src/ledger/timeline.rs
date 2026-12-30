@@ -194,6 +194,11 @@ pub(super) fn merge(
     recent.truncate(OVERVIEW);
 }
 
+pub(super) const VISIBLE_EVENT: &str = "(json_array_length(e.event,'$.timeline_fields') IS NOT 0
+    OR json_extract(e.event,'$.tags_added') IS NOT NULL OR json_extract(e.event,'$.tags_removed') IS NOT NULL)";
+pub(super) const ACTION: &str =
+    "CASE WHEN kind='updated' AND old IS NOT new THEN 'status' ELSE kind END";
+
 fn local(
     db: &Connection,
     (index, project): (usize, &str),
@@ -223,14 +228,12 @@ fn local(
             json_extract(e.event,'$.previous_verdict') IS NOT json_extract(e.event,'$.new_verdict'),n.kind
         FROM work_events e JOIN work_nodes n ON n.id=e.owner LEFT JOIN entry_status_history h ON h.source_event=e.id
         WHERE e.id<=?1 AND (?2 IS NULL OR e.owner=?2 OR (?13 AND e.owner IN ({DESCENDANTS})))
-            AND (json_array_length(e.event,'$.timeline_fields') IS NOT 0
-                OR json_extract(e.event,'$.tags_added') IS NOT NULL OR json_extract(e.event,'$.tags_removed') IS NOT NULL)
+            AND {VISIBLE_EVENT}
         {project_events}),
         actions AS (
         SELECT CASE WHEN length(at)=10 THEN at||'T00:00:00.000000000Z'
                     WHEN length(at)=24 THEN substr(at,1,23)||'000000Z' ELSE at END instant, src,id,author,verdict_changed,task_kind,
-            CASE WHEN kind='updated' AND old IS NOT new THEN 'status'
-                ELSE kind END action FROM facts)
+            {ACTION} action FROM facts)
         SELECT instant,src,id,action FROM actions
         WHERE (?4 IS NULL OR instant>=?4) AND (?5 IS NULL OR (instant<>'' AND instant<?5))
             AND {predicate}

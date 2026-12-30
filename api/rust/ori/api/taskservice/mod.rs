@@ -2,6 +2,7 @@
 
 pub mod taskadd;
 pub mod taskarchive;
+pub mod taskcontext;
 pub mod taskdelete;
 pub mod taskhistory;
 pub mod tasklink;

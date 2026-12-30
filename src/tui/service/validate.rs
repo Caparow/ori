@@ -762,7 +762,8 @@ pub(in crate::tui) fn validate_operation(name: &str, data: &Value) -> Result<()>
         | Streams | ProjectList | TaskProjects | SearchRead | ArtifactAdd | ArtifactLink
         | ArtifactRemove | ArtifactUploadBegin | ArtifactUploadChunk | ArtifactUploadStatus
         | ArtifactUploadFinish | FlowStart | FlowPause | FlowAwait | FlowResume | FlowClose
-        | FlowBudgetAdopt | FlowPassReserve | FlowPassFinish => {
+        | FlowBudgetAdopt | FlowPassReserve | FlowPassFinish | FlowStartPass | FlowPassAdvance
+        | TaskContext => {
             anyhow::bail!("Unsupported TUI operation {name}")
         }
     }

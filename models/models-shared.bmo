@@ -312,6 +312,101 @@ data TaskDetail {
   ancestors: lst[TaskRef]
   ancestorsOmitted: i64
   continuations: opt[lst[Continuation]]
+  flowStartEvent: opt[str]
+}
+
+data ContextTask {
+  id: str
+  parent: opt[str]
+  rootId: str
+  type: str
+  title: str
+  status: str
+  historical: bit
+  archived: bit
+  revision: i64
+  desc: opt[str]
+  requirements: opt[lst[str]]
+  acceptance: opt[str]
+  assignee: opt[str]
+  next: opt[str]
+  workingRevision: opt[str]
+  lens: opt[str]
+  verdict: opt[str]
+  revisionReviewed: opt[str]
+  reason: opt[str]
+  recordedAt: opt[str]
+  reasonTruncated: bit
+  continuations: opt[lst[Continuation]]
+}
+
+data ContextFlow {
+  state: str
+  revision: i64
+  since: opt[str]
+  wait: opt[Wait]
+  checkpoint: opt[str]
+  next: opt[str]
+  outcome: opt[str]
+  budgetRoot: str
+  budgetRevision: i64
+  budget: opt[Budget]
+  continuations: opt[lst[Continuation]]
+}
+
+data ContextDecision {
+  id: str
+  revision: i64
+  title: str
+  titleTruncated: bit
+  status: str
+  archived: bit
+  ancestorHistorical: bit
+  resolution: opt[str]
+  answer: opt[str]
+  answerTruncated: bit
+}
+
+data ContextBlocker {
+  link: ListedLink
+  titleTruncated: bit
+}
+
+data ContextFinding {
+  id: str
+  revision: i64
+  title: str
+  titleTruncated: bit
+  affected: str
+  findingKind: str
+  status: str
+  findingStatus: opt[str]
+  severity: opt[str]
+  blocking: opt[bit]
+}
+
+data ContextPass {
+  round: i64
+  key: str
+  keyTruncated: bit
+  assignment: str
+  assignmentTruncated: bit
+}
+
+data ContextEvidence {
+  taskId: str
+  eventId: str
+  type: str
+  recordedAt: opt[str]
+  revision: opt[i64]
+  text: opt[str]
+  evidence: opt[str]
+  artifactName: opt[str]
+  workingRevision: opt[str]
+  lens: opt[str]
+  revisionReviewed: opt[str]
+  verdict: opt[str]
+  truncated: bit
 }
 
 data ReviewGate {
@@ -462,6 +557,7 @@ data Flow {
   budgetRevision: opt[i64]
   budget: opt[Budget]
   continuations: opt[lst[Continuation]]
+  flowStartEvent: opt[str]
 }
 
 data FlowSummary {

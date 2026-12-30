@@ -69,6 +69,22 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         Ok(decoded)
     }
     
+    pub async fn flow_start_pass(&self, arg: crate::ori::api::flowservice::flowstartpass::input::In) -> Result<crate::ori::api::flowservice::flowstartpass::out::Out, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
+        let resp = (self.transport_ueba)("FlowService", "flowStartPass", &buf).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut cursor = std::io::Cursor::new(resp);
+        Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
+    }
+    
+    pub async fn flow_start_pass_json(&self, arg: crate::ori::api::flowservice::flowstartpass::input::In) -> Result<crate::ori::api::flowservice::flowstartpass::out::Out, Box<dyn std::error::Error>> {
+        let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
+        let resp = (self.transport_json)("FlowService", "flowStartPass", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp)?;
+        let decoded: crate::ori::api::flowservice::flowstartpass::out::Out = <crate::ori::api::flowservice::flowstartpass::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
+        Ok(decoded)
+    }
+    
     pub async fn flow_pause(&self, arg: crate::ori::api::flowservice::flowpause::input::In) -> Result<crate::ori::api::flowservice::flowpause::out::Out, Box<dyn std::error::Error>> {
         let mut buf = Vec::new();
         BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
@@ -178,6 +194,22 @@ TU: Fn(&str, &str, &[u8]) -> std::pin::Pin<Box<dyn std::future::Future<Output = 
         let resp = (self.transport_json)("FlowService", "flowPassFinish", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
         let parsed: serde_json::Value = serde_json::from_str(&resp)?;
         let decoded: crate::ori::api::flowservice::flowpassfinish::out::Out = <crate::ori::api::flowservice::flowpassfinish::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
+        Ok(decoded)
+    }
+    
+    pub async fn flow_pass_advance(&self, arg: crate::ori::api::flowservice::flowpassadvance::input::In) -> Result<crate::ori::api::flowservice::flowpassadvance::out::Out, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        BaboonBinEncode::encode_ueba(&arg, &self.ctx, &mut buf)?;
+        let resp = (self.transport_ueba)("FlowService", "flowPassAdvance", &buf).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut cursor = std::io::Cursor::new(resp);
+        Ok(BaboonBinDecode::decode_ueba(&self.ctx, &mut cursor)?)
+    }
+    
+    pub async fn flow_pass_advance_json(&self, arg: crate::ori::api::flowservice::flowpassadvance::input::In) -> Result<crate::ori::api::flowservice::flowpassadvance::out::Out, Box<dyn std::error::Error>> {
+        let encoded = arg.encode_json(&crate::baboon_runtime::BaboonCodecContext::Compact)?.to_string();
+        let resp = (self.transport_json)("FlowService", "flowPassAdvance", &encoded).await.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp)?;
+        let decoded: crate::ori::api::flowservice::flowpassadvance::out::Out = <crate::ori::api::flowservice::flowpassadvance::out::Out>::decode_json(&crate::baboon_runtime::BaboonCodecContext::Compact, &parsed)?;
         Ok(decoded)
     }
     

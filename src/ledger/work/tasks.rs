@@ -116,6 +116,33 @@ fn identity(db: &Connection, owner: i64) -> Result<Identity> {
         })?)
 }
 
+pub(super) fn context_header(
+    db: &Connection,
+    project: &str,
+    owner: i64,
+    root: i64,
+) -> Result<(Value, bool)> {
+    let (raw, archived, parent): (String, bool, i64) = db
+        .prepare_cached(
+            "SELECT json_object('revision',revision,
+            'status',current_status,'title',data->'$.title','desc',data->'$.desc',
+            'requirements',data->'$.requirements','acceptance',data->'$.acceptance',
+            'assignee',data->'$.assignee','next',data->'$.next',
+            'working_revision',data->'$.working_revision','review',data->'$.review'), archived,parent
+         FROM work_nodes WHERE id=?",
+        )?
+        .query_row([owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let mut task = serde_json::from_str(&raw)?;
+    set_identity(&mut task, identity(db, owner)?);
+    crate::ledger::continuations::task_fields(&mut task);
+    let mut task = crate::ledger::continuations::bounded(project, owner, task)?;
+    let ancestor_historical = parent != 0 && historical(db, parent)?;
+    task["archived"] = archived.into();
+    task["historical"] = (ancestor_historical || archived || task["status"] == "closed").into();
+    task["root_id"] = identifier(db, root)?.into();
+    Ok((task, ancestor_historical))
+}
+
 pub(super) fn get(db: &Connection, project: &str, owner: i64) -> Result<Value> {
     let identity = identity(db, owner)?;
     let mut item = detail_fields(db, owner, identity)?;
@@ -146,6 +173,9 @@ pub(super) fn get(db: &Connection, project: &str, owner: i64) -> Result<Value> {
         result["archive"] = records::archive_info(db, owner, &result["disposition"])?;
     }
     records::attach_ancestors(db, owner, &mut result)?;
+    if let Some(event) = flow::start_event(db, owner)? {
+        result["flow_start_event"] = event.into();
+    }
     if !decision {
         result["created_at"] = db
             .prepare_cached(

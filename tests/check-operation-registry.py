@@ -41,7 +41,7 @@ def check_source_contract():
 
 def schema(binary, tools):
     assert "task_reconcile" not in tools
-    assert len(tools) == 52
+    assert len(tools) == 55
     for name in ("task_list", "search_query"):
         assert "conflicted" not in tools[name]["inputSchema"]["properties"]
     assert subprocess.run([binary, "task", "reconcile", "--help"], capture_output=True, timeout=15).returncode
@@ -72,13 +72,18 @@ def schema(binary, tools):
     task_read_fields = 111  # Project, task ID and byte positions.
     cleanup = 8_264  # Four batch operations and artifact_list.retired.
     status_history = 509  # task_list input and optional bounded history on each summary.
+    field_continuations = 7 * 110  # Encoding, offset and total in task_show and six flow responses.
+    task_context = 6_097  # Scoped context including decision history flags, section records and two cursors.
+    pass_transitions = 3_804 + 3_897  # Start and advance with independent guards, status and receipt.
+    flow_start_guard = 492  # Two guard inputs, task detail, flow status and two nested statuses.
     assert len(encoded) <= (51_500 + author_schemas + timeline_filters_and_detail
                             + flow_outputs + artifact_outputs + navigation_and_detail
                             + portal_read_fields + recap_tool + branch_counts
                             + search_hit_flow_fields + search_hit_disposition + task_tags + ergonomics
                             + status_and_file_contract + paged_lists + attention_and_words + daemon_read_fields
                             + flow_list_unavailable + answer_truncated
-                            + task_receipts + child_progress + task_read_fields + cleanup + status_history), len(encoded)
+                            + task_receipts + child_progress + task_read_fields + cleanup + status_history
+                            + field_continuations + task_context + pass_transitions + flow_start_guard), len(encoded)
     assert tools["artifact_list"]["inputSchema"]["properties"]["retired"]["type"] == "boolean"
     for name in ("task_update_bulk", "task_delete", "artifact_update", "artifact_delete"):
         tool = tools[name]
@@ -196,6 +201,17 @@ def schema(binary, tools):
     shown = tools["artifact_show"]["outputSchema"]
     assert {"versions","more","next_cursor"} <= shown["properties"].keys() - set(shown["required"])
     assert "next_cursor" not in tools["artifact_add"]["outputSchema"]["properties"]
+    guarded = {name for name, tool in tools.items() if "if_flow_start_event" in tool["inputSchema"]["properties"]}
+    assert guarded == {"flow_pass_reserve", "flow_pass_finish"}
+    for name in guarded:
+        request = tools[name]["inputSchema"]
+        assert "if_flow_start_event" not in request["required"]
+        assert request["properties"]["if_flow_start_event"]["minLength"] == 1
+    for name in ("task_show", "flow_status", "flow_start_pass", "flow_pass_advance"):
+        output = tools[name]["outputSchema"]["properties"]
+        if "flow" in output:
+            output = output["flow"]["properties"]
+        assert set(output["flow_start_event"]["type"]) == {"string", "null"}
     status_budget = tools["flow_status"]["outputSchema"]["properties"]["budget"]
     assert "open" in status_budget["required"] and "since" in tools["flow_status"]["outputSchema"]["properties"]
     assert "open" not in tools["flow_pass_reserve"]["outputSchema"]["properties"]
@@ -236,7 +252,7 @@ def schema(binary, tools):
         assert path not in paths; paths.add(path)
         assert t["annotations"]["readOnlyHint"] == (name in {
             "project_list","project_resolve","project_status","timeline","recap","task_show","task_list","task_projects","task_tags","task_decisions",
-            "task_history","task_links","task_read","search_query","search_read","flow_list","flow_status",
+            "task_context","task_history","task_links","task_read","search_query","search_read","flow_list","flow_status",
             "flow_pass_assert_idle","artifact_upload_status","artifact_list","artifact_show","artifact_read",
         }), name
         assert t["annotations"]["destructiveHint"] == (name in {
@@ -244,8 +260,9 @@ def schema(binary, tools):
             "project_remove", "task_update", "task_answer", "task_move", "task_archive", "task_reopen",
             "task_unlink", "artifact_add", "artifact_upload_finish",
             "artifact_link", "artifact_remove", "flow_start", "flow_pause", "flow_await",
-            "flow_resume", "flow_close", "flow_budget_adopt", "flow_pass_finish",
+            "flow_resume", "flow_close", "flow_budget_adopt", "flow_pass_finish", "flow_start_pass", "flow_pass_advance",
         }), (name, t["annotations"])
+        assert t["annotations"]["idempotentHint"] == (t["annotations"]["readOnlyHint"] or name == "project_add"), name
         assert t["outputSchema"]["type"]=="object" and t["outputSchema"]["properties"], name
         p=t["inputSchema"]["properties"]
         help_text=subprocess.check_output([binary,*path.split(),"--help"],text=True, timeout=15)
@@ -600,8 +617,8 @@ def verify(binary,root):
         assert matching(view="current")==[branch,child] and matching(active=True)==[branch,child]
         unregistered=root/"unregistered"
         unregistered.mkdir()
-        for tool in ("project_status","task_list","task_show","artifact_list","artifact_show"):
-            selectors={"task":rid} if tool=="task_show" else {"name":"unknown"} if tool=="artifact_show" else {}
+        for tool in ("project_status","task_list","task_show","task_context","artifact_list","artifact_show"):
+            selectors={"task":rid} if tool in ("task_show", "task_context") else {"name":"unknown"} if tool=="artifact_show" else {}
             reply=invalid(tool,"unregistered_project",project=str(unregistered),**selectors)
             assert "project add" in reply["fix"]
         tasks = client(m.url[:-4], TaskServiceClient)

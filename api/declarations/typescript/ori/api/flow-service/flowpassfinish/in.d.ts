@@ -13,7 +13,8 @@ export declare class In implements BaboonGeneratedLatest {
     private readonly _project;
     private readonly _requestKey;
     private readonly _task;
-    constructor(author: Author, ifRevision: bigint | undefined, ifTaskRevision: bigint | undefined, key: string, note: string | undefined, next: TextChange | undefined, outcome: string, project: string, requestKey: string | undefined, task: string);
+    private readonly _ifFlowStartEvent;
+    constructor(author: Author, ifRevision: bigint | undefined, ifTaskRevision: bigint | undefined, key: string, note: string | undefined, next: TextChange | undefined, outcome: string, project: string, requestKey: string | undefined, task: string, ifFlowStartEvent: string | undefined);
     get author(): Author;
     get ifRevision(): bigint | undefined;
     get ifTaskRevision(): bigint | undefined;
@@ -24,6 +25,7 @@ export declare class In implements BaboonGeneratedLatest {
     get project(): string;
     get requestKey(): string | undefined;
     get task(): string;
+    get ifFlowStartEvent(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         author?: Author;
@@ -36,6 +38,7 @@ export declare class In implements BaboonGeneratedLatest {
         project?: string;
         requestKey?: string | undefined;
         task?: string;
+        ifFlowStartEvent?: string | undefined;
     }): In;
     static fromPlain(obj: {
         author: Author;
@@ -48,6 +51,7 @@ export declare class In implements BaboonGeneratedLatest {
         project: string;
         requestKey: string | undefined;
         task: string;
+        ifFlowStartEvent: string | undefined;
     }): In;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

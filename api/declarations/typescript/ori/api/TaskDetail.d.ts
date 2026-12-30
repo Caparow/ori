@@ -67,7 +67,8 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
     private readonly _ancestors;
     private readonly _ancestorsOmitted;
     private readonly _continuations;
-    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, optionsTotal: bigint | undefined, archive: ArchiveInfo | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined);
+    private readonly _flowStartEvent;
+    constructor(lens: string | undefined, verdict: string | undefined, revisionReviewed: string | undefined, project: string, id: string, parent: string | undefined, type_: string, title: string, tags: Array<string>, status: string, revision: bigint, archived: boolean, parentTitle: string | undefined, root: TaskRef, createdAt: string | undefined, updatedAt: string | undefined, author: Author | undefined, origin: string | undefined, desc: string | undefined, requirements: Array<string> | undefined, acceptance: string | undefined, next: string | undefined, position: string | undefined, assignee: string | undefined, disposition: string | undefined, workingRevision: string | undefined, prUrl: string | undefined, findingKind: string | undefined, findingStatus: string | undefined, affected: string | undefined, blocking: boolean | undefined, severity: string | undefined, evidence: string | undefined, artifact: Artifact | undefined, notes: Array<TaskNote> | undefined, notesPreview: NotePreview | undefined, references: Array<string> | undefined, options: Array<string> | undefined, freeResponse: boolean | undefined, reason: string | undefined, answeredAt: string | undefined, optionsTotal: bigint | undefined, archive: ArchiveInfo | undefined, resolution: string | undefined, answer: string | undefined, chosenOption: bigint | undefined, answerer: Author | undefined, ancestorHistorical: boolean | undefined, historical: boolean, needsInput: boolean, pendingDecision: PendingDecision | undefined, counts: TaskCounts, branchCounts: BranchCounts, ancestors: Array<TaskRef>, ancestorsOmitted: bigint, continuations: Array<Continuation> | undefined, flowStartEvent: string | undefined);
     get lens(): string | undefined;
     get verdict(): string | undefined;
     get revisionReviewed(): string | undefined;
@@ -124,6 +125,7 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
     get ancestors(): Array<TaskRef>;
     get ancestorsOmitted(): bigint;
     get continuations(): Array<Continuation> | undefined;
+    get flowStartEvent(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         lens?: string | undefined;
@@ -182,6 +184,7 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
         ancestors?: Array<TaskRef>;
         ancestorsOmitted?: bigint;
         continuations?: Array<Continuation> | undefined;
+        flowStartEvent?: string | undefined;
     }): TaskDetail;
     static fromPlain(obj: {
         lens: string | undefined;
@@ -240,6 +243,7 @@ export declare class TaskDetail implements BaboonGeneratedLatest {
         ancestors: Array<TaskRef>;
         ancestorsOmitted: bigint;
         continuations: Array<Continuation> | undefined;
+        flowStartEvent: string | undefined;
     }): TaskDetail;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

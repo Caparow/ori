@@ -486,6 +486,7 @@ fn details(out: &mut impl Write, row: &Value) -> Result<()> {
     }
     for (key, label) in [
         ("desc", "Description"),
+        ("flow_start_event", "Flow start event"),
         ("assignee", "Assignee"),
         ("next", "Next"),
         ("disposition", "Disposition"),
@@ -561,6 +562,7 @@ fn continuations(
     let task = envelope["task_id"]
         .as_str()
         .or_else(|| envelope["id"].as_str())
+        .or_else(|| envelope["task"]["id"].as_str())
         .context("missing continuation task")?;
     let project = envelope["project"]
         .as_str()
@@ -596,6 +598,192 @@ fn fields(out: &mut impl Write, value: &Value, labels: &[(&str, &str)]) -> Resul
         }
     }
     Ok(())
+}
+
+fn flow(out: &mut impl Write, row: &Value) -> Result<()> {
+    fields(
+        out,
+        row,
+        &[
+            ("task_id", "Task"),
+            ("state", "Flow"),
+            ("flow_start_event", "Flow start event"),
+            ("revision", "Revision"),
+            ("used", "Used"),
+            ("cap", "Cap"),
+            ("deadline", "Deadline"),
+            ("key", "Pass"),
+            ("assignment", "Assignment"),
+            ("checkpoint", "Checkpoint"),
+            ("next", "Next"),
+            ("outcome", "Outcome"),
+            ("idle", "Idle"),
+            ("budget_root", "Budget root"),
+        ],
+    )?;
+    fields(
+        out,
+        &row["wait"],
+        &[("reason", "Waiting for"), ("key", "Wait key")],
+    )?;
+    if let Some(budget) = row.get("budget") {
+        if budget.is_null() {
+            writeln!(out, "Budget: not adopted")?;
+        } else {
+            fields(out, row, &[("budget_revision", "Budget revision")])?;
+            fields(
+                out,
+                budget,
+                &[
+                    ("adopted", "Adopted"),
+                    ("used", "Used"),
+                    ("cap", "Cap"),
+                    ("deadline", "Deadline"),
+                ],
+            )?;
+            if budget["cap"].is_null() {
+                writeln!(out, "Cap: unlimited")?;
+            }
+        }
+    }
+    if let Some(passes) = row["open_passes"].as_array() {
+        for pass in passes {
+            fields(
+                out,
+                pass,
+                &[("key", "Open pass"), ("assignment", "Assignment")],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn task_context(out: &mut impl Write, page: &Value, port: Option<u16>) -> Result<()> {
+    let row = &page["task"];
+    details(out, row)?;
+    if row["type"] != "decision" {
+        writeln!(
+            out,
+            "Current task verdict: {}",
+            row["verdict"].as_str().unwrap_or("none")
+        )?;
+    }
+    fields(
+        out,
+        row,
+        &[
+            ("revision", "Task revision"),
+            ("root_id", "Root"),
+            ("parent", "Parent"),
+            ("acceptance", "Acceptance"),
+            ("working_revision", "Working revision"),
+            ("reason", "Blocked"),
+            ("recorded_at", "Blocked since"),
+        ],
+    )?;
+    if row["historical"] == true || row["archived"] == true {
+        fields(
+            out,
+            row,
+            &[("historical", "Historical"), ("archived", "Archived")],
+        )?;
+    }
+    if row["reason_truncated"] == true {
+        writeln!(out, "Blocked reason truncated; see task history.")?;
+    }
+    continuations(out, page, row, port)?;
+    let state = &page["flow"];
+    flow(out, state)?;
+    fields(out, state, &[("since", "Flow state since")])?;
+    fields(out, &state["budget"], &[("open", "Open across budget")])?;
+    continuations(out, page, state, port)?;
+    for (key, title) in [
+        ("decisions", "Decisions"),
+        ("blockers", "Blocked by"),
+        ("findings", "Findings"),
+        ("open_passes", "Open passes"),
+        ("evidence", "Recent evidence (historical)"),
+    ] {
+        let items = page[key].as_array().context("missing context section")?;
+        if items.is_empty() {
+            continue;
+        }
+        writeln!(out, "\n{title}")?;
+        for item in items {
+            match key {
+                "decisions" => {
+                    writeln!(
+                        out,
+                        "{}  {}  {}  [{}{}{}]",
+                        text(item, "id"),
+                        text(item, "title"),
+                        text(item, "resolution"),
+                        presentation::status_label(text(item, "status")),
+                        if item["archived"] == true {
+                            ", archived"
+                        } else {
+                            ""
+                        },
+                        if item["ancestor_historical"] == true {
+                            ", historical ancestor"
+                        } else {
+                            ""
+                        }
+                    )?;
+                    fields(out, item, &[("answer", "  Answer")])?;
+                }
+                "blockers" => task(out, &item["link"]["peer"])?,
+                "findings" => {
+                    task(out, item)?;
+                    fields(
+                        out,
+                        item,
+                        &[
+                            ("affected", "  Affects"),
+                            ("severity", "  Severity"),
+                            ("blocking", "  Blocking"),
+                        ],
+                    )?;
+                }
+                "open_passes" => writeln!(
+                    out,
+                    "Round {}  {}  {}",
+                    item["round"],
+                    text(item, "key"),
+                    text(item, "assignment")
+                )?,
+                "evidence" => {
+                    event(out, item)?;
+                    fields(
+                        out,
+                        item,
+                        &[
+                            ("evidence", "  Evidence"),
+                            ("artifact_name", "  Artifact"),
+                            ("event_id", "  Event"),
+                        ],
+                    )?;
+                }
+                _ => unreachable!(),
+            }
+            if item
+                .as_object()
+                .context("invalid context row")?
+                .iter()
+                .any(|(field, value)| field.ends_with("truncated") && *value == true)
+            {
+                writeln!(out, "  Truncated preview")?;
+            }
+        }
+    }
+    fields(
+        out,
+        page,
+        &[
+            ("generation", "Generation"),
+            ("history_cursor", "Task history cursor"),
+        ],
+    )
 }
 
 fn list(out: &mut impl Write, value: &Value, tool: &str) -> Result<()> {
@@ -824,60 +1012,19 @@ pub(crate) fn render(
             event(out, value)?;
             continuations(out, value, &value["event"], port)?;
         }
+        Output::TaskContext => task_context(out, value, port)?,
         Output::Flow => {
-            fields(
-                out,
-                value,
-                &[
-                    ("task_id", "Task"),
-                    ("state", "Flow"),
-                    ("revision", "Revision"),
-                    ("used", "Used"),
-                    ("cap", "Cap"),
-                    ("deadline", "Deadline"),
-                    ("key", "Pass"),
-                    ("assignment", "Assignment"),
-                    ("checkpoint", "Checkpoint"),
-                    ("next", "Next"),
-                    ("outcome", "Outcome"),
-                    ("idle", "Idle"),
-                ],
-            )?;
-            fields(
-                out,
-                &value["wait"],
-                &[("reason", "Waiting for"), ("key", "Wait key")],
-            )?;
-            if let Some(budget) = value.get("budget") {
-                if budget.is_null() {
-                    writeln!(out, "Budget: not adopted")?;
-                } else {
-                    fields(out, value, &[("budget_revision", "Budget revision")])?;
-                    fields(
-                        out,
-                        budget,
-                        &[
-                            ("adopted", "Adopted"),
-                            ("used", "Used"),
-                            ("cap", "Cap"),
-                            ("deadline", "Deadline"),
-                        ],
-                    )?;
-                    if budget["cap"].is_null() {
-                        writeln!(out, "Cap: unlimited")?;
-                    }
-                }
-            }
-            if let Some(passes) = value["open_passes"].as_array() {
-                for pass in passes {
-                    fields(
-                        out,
-                        pass,
-                        &[("key", "Open pass"), ("assignment", "Assignment")],
-                    )?;
-                }
-            }
+            flow(out, value)?;
             continuations(out, value, value, port)?;
+        }
+        Output::PassTransition => {
+            flow(out, &value["flow"])?;
+            continuations(out, &value["flow"], &value["flow"], port)?;
+            fields(
+                out,
+                &value["receipt"],
+                &[("receipt", "Receipt"), ("task_revision", "Task revision")],
+            )?;
         }
         Output::Upload => fields(
             out,

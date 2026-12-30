@@ -42,12 +42,17 @@ Run `ori project resolve "$PWD" --json` to find the nearest project without regi
 Use `-` to read UTF-8 text from stdin for text arguments such as titles, notes and logs. For example, `ori task note ORI-T-1 -` reads the note up to EOF. To pass a literal argument beginning with `-`, use `--title=-draft` or put `--` before positional arguments.
 
 ```sh
+ori task context ORI-T-1
 ori task show ORI-T-1
 ori task note ORI-T-1 "Keep the original evidence."
 ori task update ORI-T-1 --status in-progress --reason "Review started"
 ori task log ORI-T-1 "Verified the release manifest."
 ori timeline --task ORI-T-1 --event log
 ```
+
+`ori task context ORI-T-1 --json` (MCP `task_context`) reads one project snapshot. It returns the task, ordered requirements, assignment and blocked reason, flow and shared budget, subtree decisions, active tasks blocking this task, open findings affecting the active subtree, local open passes and recent evidence including root logs. `task.next` and `flow.next` are separate. `flow.state: "absent"` means no current flow. An unreadable project or missing task returns an error.
+
+The CLI shows one page, normally three rows per section (`--limit` accepts 1–200). The 64 KiB page limit can shorten previews or return fewer rows. Pass `next_cursor` to `task context --cursor` until null. Use `history_cursor` with `task history` for the same task without status filters. Restart the read on `cursor_stale`. Use `task read` for task and flow field continuations. For other truncated previews, open the [full record or timeline event](api/README.md#task-context). Never use a shortened key in a write.
 
 A note adds context to any task. A log records progress on a top-level task and can pin a specific artifact revision. Task history lists changes to one task, newest first. The timeline combines changes across tasks. Logs require explicit selection. The CLI, portal and terminal attribute human actions to the owner. An agent supplies both its name and session. On commands that support them, pass the current revision as `--if-revision` and reuse `--request-key` only to retry the identical write. Re-read after a conflict.
 
@@ -266,7 +271,7 @@ For your own Node.js plugin, use [ori-api](pi/ori-api/README.md). It packages th
 
 ## Baboon services
 
-Use the [generated Rust or TypeScript clients](api/README.md) from the same revision as your daemon. The [Baboon contract](models/current.baboon) stays at version `1.0.0` and changes in place. It exposes the 52 ledger operations with camelCase names, plus `getVersionInfo`, `settings` and `streams`.
+Use the [generated Rust or TypeScript clients](api/README.md) from the same revision as your daemon. The [Baboon contract](models/current.baboon) stays at version `1.0.0` and changes in place. It exposes the 55 ledger operations with camelCase names, plus `getVersionInfo`, `settings` and `streams`.
 
 The HTTP base is `/api/`. POST to `/api/{service}/{method}` using the [service for that method](api/README.md#ori-service-bindings). For a JSON request, replace the project path and task ID with your own.
 
@@ -300,6 +305,10 @@ A flow tracks work on a task across sessions. Start with `ori flow start ORI-T-1
 
 `ori flow list` orders flows by state (waiting, running, paused, closed), newest transition first within each state. Use `ori flow list --state active` to exclude closed flows. Use `ori flow list --attention waiting` for waiting flows whose tasks do not already appear under Decisions or Blocked. The same rule applies to `counts.waiting_flows`. Use `ori task list --root --attention in_progress_roots --exclude-decisions` for active work in progress without a waiting flow. In JSON, `task_blocked` is true only for a blocked non-decision task outside archived and closed branches.
 
+On an active top-level task, `ori flow pass reserve` and `ori flow pass finish` accept `--if-flow-start-event ID` (MCP `if_flow_start_event`). Keep the `flow_start_event` from `task show` or `flow status` when linking work. The guard checks the same flow is still current even if a restored project reuses the task ID and revisions. It cannot distinguish two copies that share the original flow start. Keep the budget revision guard too.
+
+If the start cannot be verified, for example after a project transfer, use manual accounting. Never drop or replace a guard to retry a failed automatic write. An exact keyed replay returns its original receipt, not proof that dispatch is still safe. See [guarded pass writes](api/README.md#guarded-pass-writes) for the required automatic transport.
+
 `ori flow pass finish` can append `--note TEXT` and set `--next TEXT` (or clear with `--next ''`) in the same transaction. Use `--if-task-revision` for a separate task guard. The receipt includes `task_revision`. Finishing the same pass again with the same outcome does not repeat the edits.
 
 ```sh
@@ -310,6 +319,18 @@ ori flow pass finish ORI-T-1 --key evidence --outcome "Verified the SHA-256 dige
 ori flow pass assert-idle ORI-T-1
 ori flow close ORI-T-1 --outcome "Release verified"
 ```
+
+Alternatively, on a root without a current flow, start it, adopt the budget and reserve the first pass together. Then finish the open pass and reserve another on the same running task. Each command below commits all its changes or none.
+
+```sh
+ori flow start-pass ORI-T-2 --used 0 --cap 2 --key draft --assignment "Prepare the report" --request-key report-start
+ori flow pass advance ORI-T-2 --key draft --outcome "Report ready" --next-key check --assignment "Verify the report" --request-key report-check
+ori flow pass finish ORI-T-2 --key check --outcome "Report verified"
+```
+
+MCP `flow_start_pass` and `flow_pass_advance` return `project`, final `flow` and the new reservation `receipt` with `task_revision`. Instead of `if_revision`, each accepts independent guards from `task_context`: `if_flow_revision` (`flow.revision`), `if_budget_revision` (`flow.budget_revision`) and `if_task_revision` (`task.revision`). Use the corresponding `--if-flow-revision`, `--if-budget-revision` and `--if-task-revision` flags on the CLI. Retry an uncertain write with its original `request_key` and identical arguments. A pass key alone does not replay these commands.
+
+Existing adoption terms must match. Each reservation charges one round and needs a fresh key in the root budget. `advance` accepts the same `--note` and `--next` edits as `finish`. A failed reservation, including an expired deadline or exhausted cap, leaves the source open and the task unchanged. Use `finish` separately for the last pass.
 
 ## Storage and development
 

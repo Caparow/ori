@@ -19,7 +19,8 @@ export declare class Flow implements BaboonGeneratedLatest {
     private readonly _budgetRevision;
     private readonly _budget;
     private readonly _continuations;
-    constructor(project: string, taskId: string, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass>, since: string | undefined, budgetRevision: bigint | undefined, budget: Budget | undefined, continuations: Array<Continuation> | undefined);
+    private readonly _flowStartEvent;
+    constructor(project: string, taskId: string, state: string, revision: bigint, checkpoint: string | undefined, next: string | undefined, wait: Wait | undefined, outcome: string | undefined, previousState: string | undefined, openPasses: Array<OpenPass>, since: string | undefined, budgetRevision: bigint | undefined, budget: Budget | undefined, continuations: Array<Continuation> | undefined, flowStartEvent: string | undefined);
     get project(): string;
     get taskId(): string;
     get state(): string;
@@ -34,6 +35,7 @@ export declare class Flow implements BaboonGeneratedLatest {
     get budgetRevision(): bigint | undefined;
     get budget(): Budget | undefined;
     get continuations(): Array<Continuation> | undefined;
+    get flowStartEvent(): string | undefined;
     toJSON(): Record<string, unknown>;
     with(overrides: {
         project?: string;
@@ -50,6 +52,7 @@ export declare class Flow implements BaboonGeneratedLatest {
         budgetRevision?: bigint | undefined;
         budget?: Budget | undefined;
         continuations?: Array<Continuation> | undefined;
+        flowStartEvent?: string | undefined;
     }): Flow;
     static fromPlain(obj: {
         project: string;
@@ -66,6 +69,7 @@ export declare class Flow implements BaboonGeneratedLatest {
         budgetRevision: bigint | undefined;
         budget: Budget | undefined;
         continuations: Array<Continuation> | undefined;
+        flowStartEvent: string | undefined;
     }): Flow;
     static readonly BaboonDomainVersion = "1.0.0";
     baboonDomainVersion(): string;

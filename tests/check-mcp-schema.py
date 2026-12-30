@@ -49,6 +49,21 @@ def verify(binary, directory):
         assert_conforms(tools["task_delete"], preview)
         assert preview["structuredContent"]["snapshot"] in preview["content"][0]["text"]
         assert "Dry run: true" in preview["content"][0]["text"]
+        for name, request in [
+            ("flow_start_pass", dict(used=0, key="first", assignment="Check", if_budget_revision=0)),
+            ("flow_pass_advance", dict(key="first", outcome="Checked", next_key="second", assignment="Verify", next=None)),
+        ]:
+            args = dict(project=project, task=root, author=owner, **request)
+            schema = Draft202012Validator(tools[name]["inputSchema"])
+            schema.validate(args)
+            for invalid in [dict(if_revision=1), dict(if_flow_revision=-1), dict(if_task_revision="1")]:
+                assert not schema.is_valid({**args, **invalid})
+                mcp.call(name, project, task=root, author=owner, **request, **invalid, error="invalid_argument")
+            reply = mcp.send("tools/call", {"name": name, "arguments": args})
+            assert_conforms(tools[name], reply)
+            transition = reply["structuredContent"]
+            assert transition["flow"] == mcp.call("flow_status", project, task=root)
+            assert transition["receipt"]["task_revision"] == mcp.call("task_show", project, task=root)["revision"]
         waiting = mcp.add_task(project, "Waiting", "")
         mcp.call("flow_start", project, task=waiting, author=owner)
         mcp.call("flow_await", project, task=waiting, reason="Review", author=owner)
@@ -62,6 +77,9 @@ def verify(binary, directory):
             ("task_list", {"parent": rows["phase"], "exclude_decisions": True}),
             ("task_decisions", {"task": rows["root"]}),
             ("task_show", {"task": rows["root"]}),
+            ("task_context", {"task": rows["root"]}),
+            ("task_context", {"task": root}),
+            ("task_context", {"task": waiting}),
             ("search_query", {"text": "merge", "mode": "exact", "verbose": True}),
             ("task_projects", {"task": rows["root"]}),
             ("task_links", {"task": rows["root"]}),

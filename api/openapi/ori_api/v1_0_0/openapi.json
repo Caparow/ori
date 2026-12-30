@@ -690,6 +690,567 @@
           }
         }
       },
+      "ori_api_ContextBlocker" : {
+        "type" : "object",
+        "required" : [
+          "link",
+          "titleTruncated"
+        ],
+        "properties" : {
+          "link" : {
+            "$ref" : "#/components/schemas/ori_api_ListedLink"
+          },
+          "titleTruncated" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ori_api_ContextDecision" : {
+        "type" : "object",
+        "required" : [
+          "id",
+          "revision",
+          "title",
+          "titleTruncated",
+          "status",
+          "archived",
+          "ancestorHistorical",
+          "answerTruncated"
+        ],
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "revision" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "titleTruncated" : {
+            "type" : "boolean"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "archived" : {
+            "type" : "boolean"
+          },
+          "ancestorHistorical" : {
+            "type" : "boolean"
+          },
+          "resolution" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "answer" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "answerTruncated" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ori_api_ContextEvidence" : {
+        "type" : "object",
+        "required" : [
+          "taskId",
+          "eventId",
+          "type",
+          "truncated"
+        ],
+        "properties" : {
+          "taskId" : {
+            "type" : "string"
+          },
+          "eventId" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "recordedAt" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "text" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "evidence" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "artifactName" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "workingRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "truncated" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ori_api_ContextFinding" : {
+        "type" : "object",
+        "required" : [
+          "id",
+          "revision",
+          "title",
+          "titleTruncated",
+          "affected",
+          "findingKind",
+          "status"
+        ],
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "revision" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "titleTruncated" : {
+            "type" : "boolean"
+          },
+          "affected" : {
+            "type" : "string"
+          },
+          "findingKind" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "findingStatus" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "severity" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "blocking" : {
+            "oneOf" : [
+              {
+                "type" : "boolean"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
+      "ori_api_ContextFlow" : {
+        "type" : "object",
+        "required" : [
+          "state",
+          "revision",
+          "budgetRoot",
+          "budgetRevision"
+        ],
+        "properties" : {
+          "state" : {
+            "type" : "string"
+          },
+          "revision" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "since" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "wait" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_Wait"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "checkpoint" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "next" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "outcome" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "budgetRoot" : {
+            "type" : "string"
+          },
+          "budgetRevision" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "budget" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_Budget"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "continuations" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ori_api_Continuation"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
+      "ori_api_ContextPass" : {
+        "type" : "object",
+        "required" : [
+          "round",
+          "key",
+          "keyTruncated",
+          "assignment",
+          "assignmentTruncated"
+        ],
+        "properties" : {
+          "round" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "key" : {
+            "type" : "string"
+          },
+          "keyTruncated" : {
+            "type" : "boolean"
+          },
+          "assignment" : {
+            "type" : "string"
+          },
+          "assignmentTruncated" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ori_api_ContextTask" : {
+        "type" : "object",
+        "required" : [
+          "id",
+          "rootId",
+          "type",
+          "title",
+          "status",
+          "historical",
+          "archived",
+          "revision",
+          "reasonTruncated"
+        ],
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "parent" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "rootId" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "historical" : {
+            "type" : "boolean"
+          },
+          "archived" : {
+            "type" : "boolean"
+          },
+          "revision" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "desc" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "requirements" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "type" : "string"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "acceptance" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "assignee" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "next" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "workingRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "lens" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "verdict" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "revisionReviewed" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "reason" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "recordedAt" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "reasonTruncated" : {
+            "type" : "boolean"
+          },
+          "continuations" : {
+            "oneOf" : [
+              {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ori_api_Continuation"
+                }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          }
+        }
+      },
       "ori_api_Continuation" : {
         "type" : "object",
         "required" : [
@@ -2318,6 +2879,16 @@
                 "items" : {
                   "$ref" : "#/components/schemas/ori_api_Continuation"
                 }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "flowStartEvent" : {
+            "oneOf" : [
+              {
+                "type" : "string"
               },
               {
                 "type" : "null"
@@ -3968,6 +4539,16 @@
                 "items" : {
                   "$ref" : "#/components/schemas/ori_api_Continuation"
                 }
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "flowStartEvent" : {
+            "oneOf" : [
+              {
+                "type" : "string"
               },
               {
                 "type" : "null"
@@ -6856,6 +7437,134 @@
           }
         }
       },
+      "ori_api_FlowService_flowPassAdvance_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_FlowService_flowPassAdvance_in" : {
+        "type" : "object",
+        "required" : [
+          "assignment",
+          "author",
+          "key",
+          "nextKey",
+          "outcome",
+          "project",
+          "task"
+        ],
+        "properties" : {
+          "assignment" : {
+            "type" : "string"
+          },
+          "author" : {
+            "$ref" : "#/components/schemas/ori_api_Author"
+          },
+          "ifBudgetRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ifFlowRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ifTaskRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "key" : {
+            "type" : "string"
+          },
+          "next" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "nextKey" : {
+            "type" : "string"
+          },
+          "note" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "outcome" : {
+            "type" : "string"
+          },
+          "project" : {
+            "type" : "string"
+          },
+          "requestKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "task" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ori_api_FlowService_flowPassAdvance_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "flow",
+          "receipt"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "flow" : {
+            "$ref" : "#/components/schemas/ori_api_Flow"
+          },
+          "receipt" : {
+            "$ref" : "#/components/schemas/ori_api_BudgetReceipt"
+          }
+        }
+      },
       "ori_api_FlowService_flowPassAssertIdle_err" : {
         "type" : "object",
         "required" : [
@@ -6988,6 +7697,16 @@
           },
           "task" : {
             "type" : "string"
+          },
+          "ifFlowStartEvent" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },
@@ -7058,6 +7777,16 @@
           },
           "task" : {
             "type" : "string"
+          },
+          "ifFlowStartEvent" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },
@@ -7295,6 +8024,132 @@
         "properties" : {
           "flow" : {
             "$ref" : "#/components/schemas/ori_api_Flow"
+          }
+        }
+      },
+      "ori_api_FlowService_flowStartPass_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_FlowService_flowStartPass_in" : {
+        "type" : "object",
+        "required" : [
+          "assignment",
+          "author",
+          "key",
+          "project",
+          "task",
+          "used"
+        ],
+        "properties" : {
+          "assignment" : {
+            "type" : "string"
+          },
+          "author" : {
+            "$ref" : "#/components/schemas/ori_api_Author"
+          },
+          "cap" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "deadline" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ori_api_TextChange"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ifBudgetRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ifFlowRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "ifTaskRevision" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "key" : {
+            "type" : "string"
+          },
+          "project" : {
+            "type" : "string"
+          },
+          "requestKey" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "task" : {
+            "type" : "string"
+          },
+          "used" : {
+            "type" : "string",
+            "format" : "int64"
+          }
+        }
+      },
+      "ori_api_FlowService_flowStartPass_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "flow",
+          "receipt"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "flow" : {
+            "$ref" : "#/components/schemas/ori_api_Flow"
+          },
+          "receipt" : {
+            "$ref" : "#/components/schemas/ori_api_BudgetReceipt"
           }
         }
       },
@@ -8714,6 +9569,126 @@
         "properties" : {
           "task" : {
             "$ref" : "#/components/schemas/ori_api_TaskReceipt"
+          }
+        }
+      },
+      "ori_api_TaskService_taskContext_err" : {
+        "type" : "object",
+        "required" : [
+          "error"
+        ],
+        "properties" : {
+          "error" : {
+            "$ref" : "#/components/schemas/ori_api_Failure"
+          }
+        }
+      },
+      "ori_api_TaskService_taskContext_in" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "task"
+        ],
+        "properties" : {
+          "cursor" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "limit" : {
+            "oneOf" : [
+              {
+                "type" : "string",
+                "format" : "int64"
+              },
+              {
+                "type" : "null"
+              }
+            ]
+          },
+          "project" : {
+            "type" : "string"
+          },
+          "task" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ori_api_TaskService_taskContext_out" : {
+        "type" : "object",
+        "required" : [
+          "project",
+          "generation",
+          "task",
+          "flow",
+          "decisions",
+          "blockers",
+          "findings",
+          "openPasses",
+          "evidence",
+          "historyCursor"
+        ],
+        "properties" : {
+          "project" : {
+            "type" : "string"
+          },
+          "generation" : {
+            "type" : "string",
+            "format" : "int64"
+          },
+          "task" : {
+            "$ref" : "#/components/schemas/ori_api_ContextTask"
+          },
+          "flow" : {
+            "$ref" : "#/components/schemas/ori_api_ContextFlow"
+          },
+          "decisions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_ContextDecision"
+            }
+          },
+          "blockers" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_ContextBlocker"
+            }
+          },
+          "findings" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_ContextFinding"
+            }
+          },
+          "openPasses" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_ContextPass"
+            }
+          },
+          "evidence" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ori_api_ContextEvidence"
+            }
+          },
+          "historyCursor" : {
+            "type" : "string"
+          },
+          "nextCursor" : {
+            "oneOf" : [
+              {
+                "type" : "string"
+              },
+              {
+                "type" : "null"
+              }
+            ]
           }
         }
       },

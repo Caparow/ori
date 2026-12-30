@@ -22,9 +22,12 @@ def raw(mcp, tool, project, **args):
 
 
 def contracts(cli, mcp, project):
-    tools = {t["name"]: t["inputSchema"] for t in mcp.send("tools/list", {})["tools"]}
+    catalog = mcp.send("tools/list", {})["tools"]
+    tools = {t["name"]: t["inputSchema"] for t in catalog}
+    mutations = {t["name"] for t in catalog if not t["annotations"]["readOnlyHint"]}
+    unattributed = {"project_add", "project_remove", "artifact_upload_begin", "artifact_upload_chunk"}
     writes = {name for name, schema in tools.items() if "author" in schema["properties"]}
-    assert len(writes) == 26
+    assert mutations == writes | unattributed and writes.isdisjoint(unattributed), (mutations - writes, writes - mutations)
     for name in sorted(writes):
         schema = tools[name]
         args = {}

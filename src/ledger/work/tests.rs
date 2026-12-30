@@ -1,5 +1,7 @@
 use super::*;
 
+mod task_context;
+
 fn fixture() -> Result<Connection> {
     let db = Connection::open_in_memory()?;
     db.execute_batch(

@@ -2,6 +2,7 @@
 
 export * as taskadd from './taskadd/index';
 export * as taskarchive from './taskarchive/index';
+export * as taskcontext from './taskcontext/index';
 export * as taskdelete from './taskdelete/index';
 export * as taskhistory from './taskhistory/index';
 export * as tasklink from './tasklink/index';

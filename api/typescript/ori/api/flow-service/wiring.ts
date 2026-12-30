@@ -8,6 +8,8 @@ import {In_JsonCodec as flowclose_In_JsonCodec, In_UEBACodec as flowclose_In_UEB
 import {Out_JsonCodec as flowclose_Out_JsonCodec, Out_UEBACodec as flowclose_Out_UEBACodec} from './flowclose/out'
 import {In_JsonCodec as flowlist_In_JsonCodec, In_UEBACodec as flowlist_In_UEBACodec} from './flowlist/in'
 import {Out_JsonCodec as flowlist_Out_JsonCodec, Out_UEBACodec as flowlist_Out_UEBACodec} from './flowlist/out'
+import {In_JsonCodec as flowpassadvance_In_JsonCodec, In_UEBACodec as flowpassadvance_In_UEBACodec} from './flowpassadvance/in'
+import {Out_JsonCodec as flowpassadvance_Out_JsonCodec, Out_UEBACodec as flowpassadvance_Out_UEBACodec} from './flowpassadvance/out'
 import {In_JsonCodec as flowpassassertidle_In_JsonCodec, In_UEBACodec as flowpassassertidle_In_UEBACodec} from './flowpassassertidle/in'
 import {Out_JsonCodec as flowpassassertidle_Out_JsonCodec, Out_UEBACodec as flowpassassertidle_Out_UEBACodec} from './flowpassassertidle/out'
 import {In_JsonCodec as flowpassfinish_In_JsonCodec, In_UEBACodec as flowpassfinish_In_UEBACodec} from './flowpassfinish/in'
@@ -20,6 +22,8 @@ import {In_JsonCodec as flowresume_In_JsonCodec, In_UEBACodec as flowresume_In_U
 import {Out_JsonCodec as flowresume_Out_JsonCodec, Out_UEBACodec as flowresume_Out_UEBACodec} from './flowresume/out'
 import {In_JsonCodec as flowstart_In_JsonCodec, In_UEBACodec as flowstart_In_UEBACodec} from './flowstart/in'
 import {Out_JsonCodec as flowstart_Out_JsonCodec, Out_UEBACodec as flowstart_Out_UEBACodec} from './flowstart/out'
+import {In_JsonCodec as flowstartpass_In_JsonCodec, In_UEBACodec as flowstartpass_In_UEBACodec} from './flowstartpass/in'
+import {Out_JsonCodec as flowstartpass_Out_JsonCodec, Out_UEBACodec as flowstartpass_Out_UEBACodec} from './flowstartpass/out'
 import {In_JsonCodec as flowstatus_In_JsonCodec, In_UEBACodec as flowstatus_In_UEBACodec} from './flowstatus/in'
 import {Out_JsonCodec as flowstatus_Out_JsonCodec, Out_UEBACodec as flowstatus_Out_UEBACodec} from './flowstatus/out'
 import {type FlowService} from './service'
@@ -45,6 +49,11 @@ export async function invokeJson_FlowService(
             const decoded = flowstart_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
             const result = await impl.flowStart(decoded);
             return JSON.stringify(flowstart_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
+        }
+        case "flowStartPass": {
+            const decoded = flowstartpass_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
+            const result = await impl.flowStartPass(decoded);
+            return JSON.stringify(flowstartpass_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
         }
         case "flowPause": {
             const decoded = flowpause_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
@@ -80,6 +89,11 @@ export async function invokeJson_FlowService(
             const decoded = flowpassfinish_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
             const result = await impl.flowPassFinish(decoded);
             return JSON.stringify(flowpassfinish_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
+        }
+        case "flowPassAdvance": {
+            const decoded = flowpassadvance_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
+            const result = await impl.flowPassAdvance(decoded);
+            return JSON.stringify(flowpassadvance_Out_JsonCodec.instance.encode(BaboonCodecContext.Default, result));
         }
         case "flowPassAssertIdle": {
             const decoded = flowpassassertidle_In_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(data));
@@ -120,6 +134,14 @@ export async function invokeUeba_FlowService(
             const result = await impl.flowStart(decoded);
             const writer = new BaboonBinWriter();
             flowstart_Out_UEBACodec.instance.encode(ctx, result, writer);
+            return writer.toBytes();
+        }
+        case "flowStartPass": {
+            const reader = new BaboonBinReader(data);
+            const decoded = flowstartpass_In_UEBACodec.instance.decode(ctx, reader);
+            const result = await impl.flowStartPass(decoded);
+            const writer = new BaboonBinWriter();
+            flowstartpass_Out_UEBACodec.instance.encode(ctx, result, writer);
             return writer.toBytes();
         }
         case "flowPause": {
@@ -176,6 +198,14 @@ export async function invokeUeba_FlowService(
             const result = await impl.flowPassFinish(decoded);
             const writer = new BaboonBinWriter();
             flowpassfinish_Out_UEBACodec.instance.encode(ctx, result, writer);
+            return writer.toBytes();
+        }
+        case "flowPassAdvance": {
+            const reader = new BaboonBinReader(data);
+            const decoded = flowpassadvance_In_UEBACodec.instance.decode(ctx, reader);
+            const result = await impl.flowPassAdvance(decoded);
+            const writer = new BaboonBinWriter();
+            flowpassadvance_Out_UEBACodec.instance.encode(ctx, result, writer);
             return writer.toBytes();
         }
         case "flowPassAssertIdle": {

@@ -179,6 +179,66 @@ def verify(call, invalid, cli, root):
     assert call("task_show", project=str(beta), task=moved["id"])["title"] == "Transfer branch"
     invalid("task_show", "not_found", project=str(alpha), task=branch)
     cleanup(on, cli, alpha)
+    compound_passes(on, invalid, cli, alpha)
+
+
+def compound_passes(on, invalid, cli, project):
+    from support.harness import invoke
+
+    task = on("task_add", type="task", title="Release review", author=OWNER, next="Inspect")["id"]
+    source = on("task_add", type="task", title="Open dependency", author=OWNER)["id"]
+    on("task_link", task=source, relation="block", targets=[task], author=OWNER)
+    problem = on("task_add", type="defect", title="External finding", affected=task, blocking=True, author=OWNER)
+    questions = [on("task_add", type="decision", title=title, parent=task, author=OWNER)
+                 for title in ("Which release?", "Where to publish?", "When to publish?", "Notify whom?")]
+    initial = on("task_context", task=task)
+    assert json.loads(invoke(cli, project, "task", "context", task, "--json")) == initial
+    assert initial["flow"]["state"] == "absent" and initial["flow"]["budget_revision"] == 0
+    assert initial["blockers"][0]["link"]["peer"]["id"] == source
+    assert [row["id"] for row in initial["findings"]] == [problem["id"]]
+    human = invoke(cli, project, "task", "context", task)
+    assert initial["history_cursor"] in human and initial["next_cursor"] in human
+    assert questions[0]["title"] in human and questions[-1]["title"] not in human
+    tail = invoke(cli, project, "task", "context", task, "--cursor", initial["next_cursor"])
+    assert questions[-1]["title"] in tail and questions[0]["title"] not in tail
+    assert on("task_history", task=task, cursor=initial["history_cursor"]) == on("task_history", task=task)
+
+    def guarded(operation, before, **fields):
+        guards = dict(if_task_revision=before["task"]["revision"], if_flow_revision=before["flow"]["revision"],
+                      if_budget_revision=before["flow"]["budget_revision"])
+        args = dict(task=task, author=AGENT, **fields, **guards)
+        for key, value in guards.items():
+            invalid(operation, "conflict", project=str(project), **{**args, key: value + 1})
+            assert on("task_context", task=task) == before
+        return args
+
+    start = guarded("flow_start_pass", initial, used=0, cap=2, key="draft", assignment="Prepare", request_key="draft-pass")
+    invalid("flow_start_pass", "deadline_reached", project=str(project), deadline="2000-02-29T00:00:00Z", **start)
+    assert on("task_context", task=task) == initial
+    started = on("flow_start_pass", **start)
+    assert started["flow"] == on("flow_status", task=task)
+    assert started["receipt"]["used"] == 1
+    invalid("task_context", "cursor_stale", project=str(project), task=task, cursor=initial["next_cursor"])
+    invalid("task_history", "cursor_stale", project=str(project), task=task, cursor=initial["history_cursor"])
+    current = on("task_context", task=task)
+    advance = guarded("flow_pass_advance", current, key="draft", outcome="Ready", next_key="verify",
+                      assignment="Review", next=None, note="Draft prepared", request_key="verify-pass")
+    advanced = json.loads(invoke(cli, project, "flow", "pass", "advance", task, "--key", "draft", "--outcome", "Ready",
+                                "--next-key", "verify", "--assignment", "Review", "--next=", "--note", "Draft prepared",
+                                "--request-key", "verify-pass", "--author", AGENT["agent"], "--session", AGENT["session"],
+                                "--if-flow-revision", str(advance["if_flow_revision"]),
+                                "--if-task-revision", str(advance["if_task_revision"]),
+                                "--if-budget-revision", str(advance["if_budget_revision"]), "--json"))
+    assert advanced["flow"] == on("flow_status", task=task)
+    after = on("task_context", task=task)
+    assert after["task"].get("next") is None and after["task"]["revision"] == advanced["receipt"]["task_revision"]
+    assert after["flow"]["budget"]["used"] == 2 and [row["key"] for row in after["open_passes"]] == ["verify"]
+    assert on("flow_start_pass", **start) == started
+    assert on("flow_pass_advance", **advance) == advanced
+    invalid("flow_pass_advance", "budget_exhausted", project=str(project), task=task, author=AGENT,
+            key="verify", outcome="Verified", next_key="extra", assignment="Excess", next="Must roll back")
+    assert on("task_context", task=task) == after
+    on("flow_pass_finish", task=task, author=AGENT, key="verify", outcome="Verified")
 
 
 def cleanup(on, cli, project):

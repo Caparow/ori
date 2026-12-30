@@ -3,6 +3,8 @@ import {In as taskadd_In, In_JsonCodec as taskadd_In_JsonCodec, In_UEBACodec as 
 import {Out as taskadd_Out, Out_JsonCodec as taskadd_Out_JsonCodec, Out_UEBACodec as taskadd_Out_UEBACodec} from './taskadd/out'
 import {In as taskarchive_In, In_JsonCodec as taskarchive_In_JsonCodec, In_UEBACodec as taskarchive_In_UEBACodec} from './taskarchive/in'
 import {Out as taskarchive_Out, Out_JsonCodec as taskarchive_Out_JsonCodec, Out_UEBACodec as taskarchive_Out_UEBACodec} from './taskarchive/out'
+import {In as taskcontext_In, In_JsonCodec as taskcontext_In_JsonCodec, In_UEBACodec as taskcontext_In_UEBACodec} from './taskcontext/in'
+import {Out as taskcontext_Out, Out_JsonCodec as taskcontext_Out_JsonCodec, Out_UEBACodec as taskcontext_Out_UEBACodec} from './taskcontext/out'
 import {In as taskdelete_In, In_JsonCodec as taskdelete_In_JsonCodec, In_UEBACodec as taskdelete_In_UEBACodec} from './taskdelete/in'
 import {Out as taskdelete_Out, Out_JsonCodec as taskdelete_Out_JsonCodec, Out_UEBACodec as taskdelete_Out_UEBACodec} from './taskdelete/out'
 import {In as taskhistory_In, In_JsonCodec as taskhistory_In_JsonCodec, In_UEBACodec as taskhistory_In_UEBACodec} from './taskhistory/in'
@@ -69,6 +71,19 @@ export class TaskServiceClient {
         const encoded = JSON.stringify(taskshow_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
         const resp = await this.transportJson("TaskService", "taskShow", encoded);
         return taskshow_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as taskshow_Out;
+    }
+    
+    public async taskContext(arg: taskcontext_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<taskcontext_Out> {
+        const writer = new BaboonBinWriter();
+        taskcontext_In_UEBACodec.instance.encode(ctx, arg, writer);;
+        const resp = await this.transportUeba("TaskService", "taskContext", writer.toBytes());
+        return taskcontext_Out_UEBACodec.instance.decode(ctx, new BaboonBinReader(resp));
+    }
+    
+    public async taskContextJson(arg: taskcontext_In): Promise<taskcontext_Out> {
+        const encoded = JSON.stringify(taskcontext_In_JsonCodec.instance.encode(BaboonCodecContext.Default, arg));
+        const resp = await this.transportJson("TaskService", "taskContext", encoded);
+        return taskcontext_Out_JsonCodec.instance.decode(BaboonCodecContext.Default, JSON.parse(resp)) as taskcontext_Out;
     }
     
     public async taskList(arg: tasklist_In, ctx: BaboonCodecContext = BaboonCodecContext.Default): Promise<tasklist_Out> {

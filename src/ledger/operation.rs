@@ -1,7 +1,10 @@
 use super::{
     Ledger,
-    continuations::task_fields,
-    paging::{MAX_CURSOR_BYTES, PAGE_BYTES, PageBudget, WorkspaceReads, WorkspaceWords, token},
+    continuations::{
+        output::{context_output, continuations, page_output},
+        task_fields,
+    },
+    paging::{MAX_CURSOR_BYTES, PAGE_BYTES, PageBudget, WorkspaceReads, WorkspaceWords},
 };
 use crate::search::SearchEngine;
 use crate::{
@@ -19,30 +22,7 @@ fn decode<T: DeserializeOwned>(s: &str) -> Result<T> {
     );
     crate::records::opaque_decode(s).context("cursor_invalid: invalid continuation")
 }
-fn continuation(value: impl serde::Serialize) -> Result<String> {
-    let encoded = token(value);
-    ensure!(
-        encoded.len() <= MAX_CURSOR_BYTES,
-        crate::error::Refusal::CONTINUATION_TOO_LONG
-    );
-    Ok(encoded)
-}
 
-fn page_output(result: &mut Value, scope: &str) -> Result<()> {
-    if let Some(c) = result.get_mut("next_cursor").filter(|c| !c.is_null()) {
-        *c = continuation((scope, c.take()))?.into();
-    }
-    Ok(())
-}
-fn continuations(item: &mut Value) -> Result<()> {
-    if let Some(parts) = item.get_mut("continuations").and_then(Value::as_array_mut) {
-        for p in parts {
-            let cursor = continuation(("field", &*p))?;
-            *p = json!({"field":p["field"],"encoding":p["encoding"],"offset":p["offset"],"total":p["total"],"cursor":cursor});
-        }
-    }
-    Ok(())
-}
 impl Ledger {
     pub(crate) fn execute_operation(
         &self,
@@ -171,6 +151,13 @@ impl Ledger {
                 self.scoped_operation(project.as_deref().unwrap(), op, &Value::Object(args))?
             }
         };
+        if op.name == "task_context" {
+            context_output(&mut result)?;
+            return Ok(result);
+        }
+        if matches!(op.name, "flow_start_pass" | "flow_pass_advance") {
+            continuations(&mut result["flow"])?;
+        }
         task_fields(&mut result);
         for key in ["items", "events"] {
             if let Some(items) = result.get_mut(key).and_then(Value::as_array_mut) {

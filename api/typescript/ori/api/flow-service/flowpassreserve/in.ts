@@ -10,8 +10,9 @@ export class In implements BaboonGeneratedLatest {
     private readonly _project: string;
     private readonly _requestKey: string | undefined;
     private readonly _task: string;
+    private readonly _ifFlowStartEvent: string | undefined;
 
-    constructor(assignment: string, author: Author, ifRevision: bigint | undefined, key: string, project: string, requestKey: string | undefined, task: string) {
+    constructor(assignment: string, author: Author, ifRevision: bigint | undefined, key: string, project: string, requestKey: string | undefined, task: string, ifFlowStartEvent: string | undefined) {
         this._assignment = assignment
         this._author = author
         this._ifRevision = ifRevision
@@ -19,6 +20,7 @@ export class In implements BaboonGeneratedLatest {
         this._project = project
         this._requestKey = requestKey
         this._task = task
+        this._ifFlowStartEvent = ifFlowStartEvent
     }
 
     public get assignment(): string {
@@ -42,6 +44,9 @@ export class In implements BaboonGeneratedLatest {
     public get task(): string {
         return this._task;
     }
+    public get ifFlowStartEvent(): string | undefined {
+        return this._ifFlowStartEvent;
+    }
 
     public toJSON(): Record<string, unknown> {
         return {
@@ -51,11 +56,12 @@ export class In implements BaboonGeneratedLatest {
             key: this._key,
             project: this._project,
             requestKey: this._requestKey !== undefined ? this._requestKey : undefined,
-            task: this._task
+            task: this._task,
+            ifFlowStartEvent: this._ifFlowStartEvent !== undefined ? this._ifFlowStartEvent : undefined
         };
     }
 
-    public with(overrides: {assignment?: string; author?: Author; ifRevision?: bigint | undefined; key?: string; project?: string; requestKey?: string | undefined; task?: string}): In {
+    public with(overrides: {assignment?: string; author?: Author; ifRevision?: bigint | undefined; key?: string; project?: string; requestKey?: string | undefined; task?: string; ifFlowStartEvent?: string | undefined}): In {
         return new In(
             'assignment' in overrides ? overrides.assignment! : this._assignment,
             'author' in overrides ? overrides.author! : this._author,
@@ -63,11 +69,12 @@ export class In implements BaboonGeneratedLatest {
             'key' in overrides ? overrides.key! : this._key,
             'project' in overrides ? overrides.project! : this._project,
             'requestKey' in overrides ? overrides.requestKey! : this._requestKey,
-            'task' in overrides ? overrides.task! : this._task
+            'task' in overrides ? overrides.task! : this._task,
+            'ifFlowStartEvent' in overrides ? overrides.ifFlowStartEvent! : this._ifFlowStartEvent
         );
     }
 
-    public static fromPlain(obj: {assignment: string; author: Author; ifRevision: bigint | undefined; key: string; project: string; requestKey: string | undefined; task: string}): In {
+    public static fromPlain(obj: {assignment: string; author: Author; ifRevision: bigint | undefined; key: string; project: string; requestKey: string | undefined; task: string; ifFlowStartEvent: string | undefined}): In {
         return new In(
             obj.assignment,
             obj.author,
@@ -75,7 +82,8 @@ export class In implements BaboonGeneratedLatest {
             obj.key,
             obj.project,
             obj.requestKey,
-            obj.task
+            obj.task,
+            obj.ifFlowStartEvent
         );
     }
 
@@ -125,6 +133,7 @@ export class In_JsonCodec {
             "project": value.project,
             "requestKey": value.requestKey === undefined ? null : value.requestKey,
             "task": value.task,
+            "ifFlowStartEvent": value.ifFlowStartEvent === undefined ? null : value.ifFlowStartEvent,
         }
     }
     public decode(ctx: BaboonCodecContext, json: unknown): In {
@@ -141,6 +150,7 @@ export class In_JsonCodec {
             obj["project"] as string,
             obj["requestKey"] === undefined || obj["requestKey"] === null ? undefined : obj["requestKey"] === undefined || obj["requestKey"] === null ? undefined : obj["requestKey"] as string,
             obj["task"] as string,
+            obj["ifFlowStartEvent"] === undefined || obj["ifFlowStartEvent"] === null ? undefined : obj["ifFlowStartEvent"] === undefined || obj["ifFlowStartEvent"] === null ? undefined : obj["ifFlowStartEvent"] as string,
         )
     }
 
@@ -259,6 +269,22 @@ export class In_UEBACodec {
                 if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
                 BinTools.writeI32(writer, length);
             }
+            {
+                const before = buffer.position();
+                if (before > 2147483647) throw new BaboonEncoderFailure("UEBA index offset exceeds i32");
+            BinTools.writeI32(writer, before);
+                if (value.ifFlowStartEvent === undefined) {
+                BinTools.writeByte(buffer, 0);
+            } else {
+                BinTools.writeByte(buffer, 1);
+                BinTools.writeString(buffer, value.ifFlowStartEvent);
+            }
+                const after = buffer.position();
+                const length = after - before;
+                if (!(length >= 1)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                if (!(length <= 2147483647)) throw new BaboonEncoderFailure("Invalid UEBA field length: " + length);
+                BinTools.writeI32(writer, length);
+            }
             writer.writeAll(buffer.toBytes());
         } else {
             BinTools.writeByte(writer, 0x00)
@@ -279,6 +305,12 @@ export class In_UEBACodec {
                 BinTools.writeString(writer, value.requestKey);
             }
             BinTools.writeString(writer, value.task);
+            if (value.ifFlowStartEvent === undefined) {
+                BinTools.writeByte(writer, 0);
+            } else {
+                BinTools.writeByte(writer, 1);
+                BinTools.writeString(writer, value.ifFlowStartEvent);
+            }
         }
     }
     
@@ -287,8 +319,8 @@ export class In_UEBACodec {
             return In_UEBACodec.lazyInstance.value.decode(ctx, reader)
         }
     
-        const indexCount = BinTools.consumeIndex(reader, 7);
-        if (ctx.useIndices && indexCount !== 7) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
+        const indexCount = BinTools.consumeIndex(reader, 8);
+        if (ctx.useIndices && indexCount !== 8) throw new BaboonDecoderFailure("Unexpected UEBA index count: " + indexCount);
         const assignment = BinTools.readString(reader);
         const author = Author_UEBACodec.instance.decode(ctx, reader);
         const ifRevision = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readI64(reader));
@@ -296,6 +328,7 @@ export class In_UEBACodec {
         const project = BinTools.readString(reader);
         const requestKey = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         const task = BinTools.readString(reader);
+        const ifFlowStartEvent = (BinTools.readByte(reader) === 0 ? undefined : BinTools.readString(reader));
         return new In(
             assignment,
             author,
@@ -304,6 +337,7 @@ export class In_UEBACodec {
             project,
             requestKey,
             task,
+            ifFlowStartEvent,
         );
     }
 
