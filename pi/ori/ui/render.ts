@@ -11,7 +11,7 @@ import { cell, chipColour, framed, paintRow, selectedLine } from "./paint.js";
 import { drawPreview, optionMark, previewHeading, previewOf, type Preview } from "./preview.js";
 import { contentHint, fileLines, moreLine, listRows, NOTHING_NEEDS_YOU, PROJECT_LIST_ROWS, projectLabels, selectionMin } from "./rows.js";
 import { ROW_MARGIN, windowStart } from "./fit.js";
-import { actorLabel, ageLabel, clockLabel, oneLine, plain, chipText, cycle, displayStatus, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
+import { actorLabel, ageLabel, clockLabel, counted, oneLine, plain, chipText, cycle, displayStatus, shortestSuffixes, statusChip, timeZoneName } from "./vocabulary.js";
 
 export interface ActionHint {
   more?: boolean;
@@ -48,6 +48,7 @@ export interface Screen {
   message: string;
   pageFailure?: string;
   refreshFailure?: string;
+  inbox?: { count: number; stale: boolean };
   footer: Hint[];
   keysHelp?: { scroll: number };
   // The footer hints about the selected record, the first of them opens it.
@@ -240,7 +241,8 @@ function content(screen: Screen, paneWidth: number, height: number, theme: Theme
         continue;
       }
       if (section.heading) {
-        lines.push(heading(section.label) + " " + theme.fg("muted", section.body));
+        const target = diagnosis && index === 0 && height > 1 ? pinned : lines;
+        target.push(heading(section.label) + " " + theme.fg("muted", section.body));
         continue;
       }
       const shownChip = section.chip && framed(section.chip, screen.frame);
@@ -433,9 +435,9 @@ function actionMenu(menu: NonNullable<Screen["menu"]>, theme: Theme, width: numb
   return { lines: [...header, ...lines], first: start, offset: header.length };
 }
 
-function shortcuts(hints: Hint[], width: number, height: number, theme: Theme, segmentShown: boolean) {
+function shortcuts(hints: Hint[], width: number, height: number, theme: Theme, segmentShown: boolean, actions?: "notice" | "footer") {
   const controls: StripCell[][] = [];
-  const lines = fit(hints, width, height, segmentShown).map(row => {
+  const lines = fit(hints, width, height, segmentShown, actions).map(row => {
     const cells: StripCell[] = [];
     let line = "";
     for (const { index, key, label, x } of row) {
@@ -482,6 +484,28 @@ interface Notice {
   label?: string;
 }
 
+function inboxLine(screen: Screen, width: number, theme: Theme, controls: StripCell[]) {
+  const { count, stale } = screen.inbox!;
+  const project = screen.page.route.project!;
+  const dot = theme.fg("borderMuted", " · ");
+  const action = contentHint(theme, "actions", "Actions");
+  const summary = "Inbox skipped " + counted(count, "project") + (stale ? " · stale" : "");
+  if (visibleWidth(summary + dot + action) > width) {
+    const compact = `Inbox${stale ? " stale" : ""} · ${count} skipped`;
+    return theme.fg("warning", cell(visibleWidth(summary) <= width ? summary : compact, width));
+  }
+  let line = theme.fg("warning", summary);
+  if (!stale) {
+    const label = shortestSuffixes([...screen.registered, project]).get(project)!;
+    const sync = "Sync continued for " + oneLine(label).replace(/[\p{Cf}\u2028\u2029]/gu, " ");
+    if (visibleWidth(line + dot + sync + dot + action) <= width) line += dot + theme.fg("muted", sync);
+  }
+  line += dot;
+  const index = screen.footer.findIndex(item => item.id === "actions");
+  if (index !== -1) controls.push({ x: 2 + visibleWidth(line), width: visibleWidth(action), target: { kind: "hint", index } });
+  return line + action;
+}
+
 function noticeLine(screen: Screen, message: string, retry: boolean, activity: boolean, width: number, theme: Theme,
   controls: StripCell[], browsing: boolean) {
   const { list } = screen.page;
@@ -526,7 +550,7 @@ function noticeLine(screen: Screen, message: string, retry: boolean, activity: b
   return line;
 }
 
-type ListChrome = Pick<Screen, "message" | "page" | "pageFailure">;
+type ListChrome = Pick<Screen, "message" | "page" | "pageFailure" | "inbox">;
 
 // The selected record and its heading come first. Notices share a line before taking space from them.
 function layoutListChrome(screen: ListChrome, columns: number, rows: number, browsing: boolean, inspecting: boolean) {
@@ -534,7 +558,8 @@ function layoutListChrome(screen: ListChrome, columns: number, rows: number, bro
   const body = rows - FRAME_ROWS - BAR_ROWS - (rows >= RULED_ROWS ? RULES : 0) - footerRows(rows);
   const minimum = browsing ? selectionMin(page) : inspecting ? 2 : 0;
   const message = screen.pageFailure || noticeText(screen);
-  const notices = Math.min(Number(!!message) + Number(!!page.newActivity), Math.max(0, body - minimum));
+  const inbox = !message && screen.inbox && !(page.list.unavailableProjects && page.list.unreadable?.length);
+  const notices = Math.min(Number(!!message || !!inbox) + Number(!!page.newActivity), Math.max(0, body - minimum));
   const height = body - notices;
   const details = height >= (columns >= SPLIT_WIDTH ? MIN_SPLIT_ROWS : MIN_STACKED_ROWS);
   function stackedHeight(available: number, natural: number) {
@@ -542,7 +567,7 @@ function layoutListChrome(screen: ListChrome, columns: number, rows: number, bro
     const calm = page.list.calm && !page.top ? 1 : 0;
     return Math.max(minimum + calm, available - 1 - reserve);
   }
-  return { message, notices, height, details, stackedHeight };
+  return { message, notices, height, details, stackedHeight, showInbox: inbox && notices > Number(!!page.newActivity) };
 }
 
 export function roomForDetails(screen: ListChrome, columns: number, rows: number): boolean {
@@ -876,7 +901,10 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
   }
   const rule = muted("─".repeat(width));
   if (rows >= RULED_ROWS) lines.push(rule);
-  const hints = shortcuts(screen.footer, width, footerRows(rows), theme, segmentShown);
+  const inboxControls: StripCell[] = [];
+  const inbox = chrome.showInbox ? inboxLine(screen, width, theme, inboxControls) : undefined;
+  const actionsHint = inboxControls.length ? "notice" : screen.inbox ? "footer" : undefined;
+  const hints = shortcuts(screen.footer, width, footerRows(rows), theme, segmentShown, actionsHint);
   let height = chrome.height + Number(!showBar) + footerRows(rows) - hints.lines.length;
   let taskTitleShown = false;
   if (tab) {
@@ -895,7 +923,7 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
     const last = i === hints.lines.length - 1;
     hits.push(...stripHits(controls, rows - 1 - hints.lines.length + i, last ? BORDERED_BAR_HEIGHT : 1, columns));
   });
-  const drawnHints = hints.controls.flat().map(({ target }) => target);
+  const drawnHints = [...inboxControls, ...hints.controls.flat()].map(({ target }) => target);
   const recordHints = (screen.recordHints ?? []).filter(index => !drawnHints.some(target => target?.kind === "hint" && target.index === index));
   const top = lines.length + 1;
   if (layer.kind === "keys") {
@@ -904,6 +932,7 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
     placement.keysScroll = help.scroll;
     lines.push(...help.lines);
   } else if (menu?.diagnosis) {
+    hits.push({ x: 2, y: top, width, height, target: { kind: "reader" } });
     const reader = content(screen, width, height, theme, undefined, false, undefined).window(height);
     placement.reader = reader.placement;
     lines.push(...reader.lines);
@@ -1011,7 +1040,10 @@ export function render(screen: Screen, theme: Theme, columns: number, rows: numb
     // A content hint stops at the inner margin, one cell before the frame.
     hits.push(...stripHits(controls, lines.length, 1, columns - 1));
   }
-  if (noticeRows) notice(message, retry, noticeRows === 1 && !!page.newActivity);
+  if (inbox) {
+    lines.push(inbox);
+    hits.push(...stripHits(inboxControls, lines.length, 1, columns - 1));
+  } else if (noticeRows) notice(message, retry, noticeRows === 1 && !!page.newActivity);
   if (noticeRows === 2) notice("", false, true);
   const edge = muted("│");
   return {

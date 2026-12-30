@@ -10,6 +10,7 @@ import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { until } from "../../tests/fixture.mjs";
 import { loadInbox } from "../dist/inbox.js";
 import { watch } from "../dist/session.js";
+import { Sync } from "../dist/sync.js";
 
 function temporary(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ori-inbox-")));
@@ -96,7 +97,7 @@ function session(t, ...timers) {
     boundProject: git,
     revoked: false,
     generation: "1",
-    sync: async () => {},
+    sync: async () => true,
     snapshot(...projects) {
       const data = { projects: projects.map(project => ({ project, generation: 1 })) };
       stream.enqueue(Buffer.from("event: snapshot\ndata: " + JSON.stringify(data) + "\n\n"));
@@ -126,12 +127,13 @@ function session(t, ...timers) {
     },
     close() { assert.fail("Inbox owns the store"); },
   };
+  f.store = store;
   const inbox = {
     projectFor: path => f.project(path),
     questions() {
       if (f.revoked) throw new Error("Inbox session revoked");
       log.push("questions");
-      return store;
+      return f.store;
     },
   };
   class Mirror {
@@ -139,11 +141,12 @@ function session(t, ...timers) {
     run(client, signal) {
       log.push("run");
       runs.push({ ...this.scope, signal });
-      return f.sync(signal);
+      return f.sync(signal, this.scope);
     }
     close() { log.push("close mirror"); }
   }
-  f.stop = watch(ctx, daemon, inbox, dir, Mirror);
+  f.events = createEventBus();
+  f.stop = watch(ctx, daemon, inbox, dir, Mirror, f.events);
   t.after(f.stop);
   return f;
 }
@@ -210,6 +213,241 @@ function assertSkipped(f, current, ...skipped) {
   for (const path of [current, ...skipped]) assert(lines[1].includes(path), lines[1]);
   assert.doesNotMatch(lines[1], /EPERM|EACCES|[\p{Cc}\p{Cf}]/u);
 }
+
+function skipped(f, scope) {
+  const sources = [];
+  f.events.emit("ori-pony-inbox:skipped:v1", {
+    cwd: f.cwd, sessionId: f.ctx.sessionManager.getSessionId(), root: f.root, ...scope,
+    accept: source => sources.push(source),
+  });
+  assert(sources.length <= 1);
+  return sources[0];
+}
+
+function inaccessible(f, root) {
+  return path => {
+    if (path === root) throw Object.assign(new Error("denied"), { code: "EPERM" });
+    return f.git;
+  };
+}
+
+test("skipped Inbox projects outlive status replacement, not a project or session switch", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  const sibling = join(f.dir, "sib\nling\x1b[31m\u202e\u2028");
+  mkdirSync(sibling);
+  f.project = inaccessible(f, sibling);
+  await setImmediate();
+  f.snapshot(f.root, sibling);
+  await setImmediate();
+  assert.equal(f.levels.at(-1), "info");
+  f.ctx.ui.notify("Replacement", "info");
+  const source = skipped(f);
+  assert(source, "no source for the replaced Inbox notice");
+  assert.deepEqual(source.read(), { paths: [join(f.dir, "sib ling [31m  ")], stale: false });
+  assert(!skipped(f, { cwd: f.other }));
+  assert(!skipped(f, { sessionId: "different" }));
+  assert(!skipped(f, { root: f.other })?.read());
+  const seen = [];
+  source.subscribe(() => seen.push(source.read()));
+  f.resolve = async () => ({ root: f.cwd, registered: true });
+  f.snapshot(f.root, f.cwd, sibling);
+  await until(() => f.notices.length === 3, "new project fails binding");
+  assert.equal(source.read(), undefined);
+  assert(seen.includes(undefined));
+  f.resolve = async () => ({ root: f.root, registered: true });
+  f.snapshot(f.root, sibling);
+  await until(() => f.runs.length === 2, "original project again");
+  assert.equal(f.levels.at(-1), "info");
+  f.ctx.sessionManager = { getSessionId: () => "s" };
+  assert.equal(source.read(), undefined);
+  assert.equal(skipped(f), undefined);
+});
+
+test("only subscribed skipped registrations are probed; recovery and later denials are revalidated", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  const sibling = join(f.dir, "sibling");
+  mkdirSync(sibling);
+  let denied = true;
+  const lookups = [];
+  f.project = path => {
+    lookups.push(path);
+    if (path === sibling) return sibling;
+    if (path === f.other && !denied) return f.other;
+    return inaccessible(f, f.other)(path);
+  };
+  await setImmediate();
+  f.snapshot(f.root, f.other, sibling);
+  await setImmediate();
+  assertSkipped(f, f.root, f.other);
+  const source = skipped(f);
+  lookups.length = 0;
+  f.tick();
+  assert.deepEqual(lookups, []);
+  const seen = [];
+  const unsubscribe = source.subscribe(() => seen.push(source.read()));
+  f.tick();
+  await setImmediate();
+  assert.deepEqual(lookups, [f.other]);
+  assert.equal(f.runs.length, 1);
+  denied = false;
+  f.tick();
+  await setImmediate();
+  assert.equal(f.runs.length, 2);
+  assert.deepEqual(seen, [undefined]);
+  denied = true;
+  lookups.length = 0;
+  f.tick();
+  await setImmediate();
+  assert.deepEqual(lookups, []);
+  assert.equal(f.runs.length, 2);
+  f.generation = "2";
+  f.tick();
+  await setImmediate();
+  assert.equal(f.runs.length, 3);
+  assert(!lookups.includes(sibling));
+  assert.deepEqual(seen.at(-1), { paths: [f.other], stale: false });
+  assert.deepEqual(f.levels, ["info", "info"]);
+  f.project = path => { lookups.push(path); return f.git; };
+  f.tick();
+  await setImmediate();
+  assert.deepEqual(source.read(), { paths: [f.other], stale: true });
+  assert.equal(f.levels.at(-1), "warning");
+  assert.equal(f.runs.length, 3);
+  lookups.length = 0;
+  f.tick();
+  await setImmediate();
+  assert.deepEqual(lookups, [f.other]);
+  f.project = path => path === sibling ? sibling : inaccessible(f, f.other)(path);
+  f.tick();
+  await setImmediate();
+  assert.deepEqual(source.read(), { paths: [f.other], stale: false });
+  assert.equal(f.runs.length, 4);
+  unsubscribe();
+  f.project = () => f.git;
+  f.tick();
+  await setImmediate();
+  assert.equal(f.notices.length, 3);
+  source.refresh();
+  await setImmediate();
+  assert.equal(source.read().stale, true);
+  assert.equal(seen.at(-1).stale, false);
+});
+
+for (const recovering of [false, true]) test("an Inbox change during the decisions read defers " +
+  (recovering ? "clearing a stale diagnosis" : "the first skipped notice") + " until reconciliation", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  f.project = inaccessible(f, f.other);
+  f.store.list = () => [];
+  const page = { project: f.root, items: [], unavailable: [] };
+  const pending = Promise.withResolvers();
+  let hold = !recovering;
+  let reads = 0;
+  const decisions = { taskDecisionsJson: async () => {
+    reads++;
+    return hold ? pending.promise : page;
+  } };
+  let sync;
+  f.sync = (signal, scope) => {
+    sync ??= new Sync(scope);
+    return sync.run({ decisions }, signal);
+  };
+  t.after(() => sync?.close());
+  await setImmediate();
+  f.snapshot(f.root, f.other);
+  await setImmediate();
+  const source = skipped(f);
+  if (recovering) {
+    assert.deepEqual(source.read(), { paths: [f.other], stale: false });
+    f.project = path => path === f.other ? f.other : f.git;
+    hold = true;
+    f.generation = "2";
+    f.tick();
+    await setImmediate();
+  }
+  assert.equal(reads, recovering ? 2 : 1);
+  f.generation = "3";
+  pending.resolve(page);
+  await setImmediate();
+  assert.deepEqual(source.read(), recovering ? { paths: [f.other], stale: true } : undefined);
+  assert.deepEqual(f.levels, recovering ? ["info"] : []);
+  hold = false;
+  f.tick();
+  await setImmediate();
+  assert.equal(reads, recovering ? 3 : 2);
+  assert.deepEqual(source.read(), recovering ? undefined : { paths: [f.other], stale: false });
+  assert.deepEqual(f.levels, ["info"]);
+});
+
+test("online binding and sync failures retain only the last successful diagnosis in the same scope", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  const sibling = join(f.dir, "sibling");
+  mkdirSync(sibling);
+  f.project = inaccessible(f, f.other);
+  await setImmediate();
+  f.snapshot(f.root, f.other);
+  await setImmediate();
+  const source = skipped(f);
+  const stale = { paths: [f.other], stale: true };
+  f.project = () => f.git;
+  source.refresh();
+  await setImmediate();
+  assert.deepEqual(source.read(), stale);
+  assert.equal(f.runs.length, 1);
+  f.project = inaccessible(f, f.other);
+  source.refresh();
+  await setImmediate();
+  assert.deepEqual(source.read(), { ...stale, stale: false });
+  assert.deepEqual(f.levels, ["info", "warning"]);
+  f.sync = async () => { throw new Error("sync interrupted"); };
+  f.generation = "2";
+  f.tick();
+  await setImmediate();
+  assert.deepEqual(source.read(), stale);
+  f.project = inaccessible(f, sibling);
+  f.snapshot(f.root, sibling);
+  await until(() => f.runs.length === 4, "failed replacement");
+  assert.deepEqual(source.read(), stale);
+  f.sync = async () => true;
+  f.tick();
+  await setImmediate();
+  assert.deepEqual(source.read(), { paths: [sibling], stale: false });
+  assert.deepEqual(f.levels, ["info", "warning", "warning", "info"]);
+  f.store = { ...f.store, storageKey: "replacement" };
+  f.sync = async () => { throw new Error("replacement failed"); };
+  source.refresh();
+  await setImmediate();
+  assert.equal(source.read(), undefined);
+});
+
+test("an offline diagnosis expires on shutdown even if the in-flight recheck finishes late", async t => {
+  const f = session(t, "setTimeout");
+  git(f, "init", "-q", f.root);
+  denyStat(t, f.other, "EPERM");
+  await setImmediate();
+  f.snapshot(f.root, f.other);
+  await setImmediate();
+  const source = skipped(f);
+  const changes = [];
+  source.subscribe(() => changes.push(source.read()));
+  const gate = Promise.withResolvers();
+  f.sync = () => gate.promise;
+  source.refresh();
+  await setImmediate();
+  t.mock.timers.tick(45_000);
+  await setImmediate();
+  assert.deepEqual(changes, [{ paths: [f.other], stale: true }]);
+  const closing = f.stop();
+  assert.equal(source.read(), undefined);
+  assert.equal(skipped(f), undefined);
+  gate.resolve();
+  await closing;
+  assert.deepEqual(changes, [{ paths: [f.other], stale: true }, undefined]);
+  assert.deepEqual(f.levels, ["info"]);
+});
 
 test("a sandbox-denied unrelated registration does not prevent sync or hide a readable conflict", async t => {
   const f = session(t);
@@ -564,10 +802,10 @@ test("polls generation before the run, coalesces refreshes, and retries failed w
   f.tick();
   assert.equal(f.runs.length, 2);
   f.sync = async () => { throw new Error("interrupted"); };
-  gate.resolve();
+  gate.resolve(true);
   await until(() => f.notices.length === 1, "queued refresh");
   assert.equal(f.runs.length, 3);
-  f.sync = async () => {};
+  f.sync = async () => true;
   f.tick();
   await until(() => f.runs.length === 4, "retry");
   f.ctx.sessionManager = { getSessionId: () => "replacement" };

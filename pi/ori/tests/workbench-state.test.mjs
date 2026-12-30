@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as settle } from "node:timers/promises";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { SkippedProjects } from "../../ori-pony-inbox/dist/skipped.js";
+import { inboxSource } from "../dist/inbox.js";
 import { createWorkbenchSession } from "../dist/ui/index.js";
 import { FILTER_SHEETS } from "../dist/ui/filters.js";
 import { FilterForm } from "../dist/ui/form.js";
 import { initialRoute } from "../dist/ui/browse.js";
 import { previewOf } from "../dist/ui/preview.js";
-import { projectStatus, branchCounts, servedPage, browsedScreen, end, fakeTheme, frame, left, save, tab, ui } from "./ui-support.mjs";
+import { back, clickCell, enter, f1, home, projectStatus, branchCounts, servedPage, browsedScreen, end, fakeTheme, frame, left, save, tab, ui, unwrapped } from "./ui-support.mjs";
 
 const project = "/one";
 const empty = async () => servedPage([]);
@@ -26,6 +30,144 @@ async function open(t, client, session) {
   await settle();
   return view;
 }
+
+for (const bus of [false, true]) test("Inbox diagnosis survives redraw, not recovery, via " + (bus ? "Pi events" : "the in-memory source"), async t => {
+  const events = createEventBus();
+  const ctx = { cwd: project + "/src", sessionManager: { getSessionId: () => "s" } };
+  const report = new SkippedProjects();
+  const long = "/denied/" + "long/".repeat(30) + "end";
+  const last = "/hidden\npath\u202e\u2028\x1b[31m";
+  const paths = [long, ...Array.from({ length: 20 }, (_, i) => "/private/" + i), last];
+  report.synced(project, paths);
+  const requests = [];
+  const refresh = root => requests.push(root);
+  if (bus) t.after(report.listen(events, ctx.cwd, "s", () => true, refresh));
+  const inbox = root => bus ? inboxSource(events, ctx, root) : report.source(root, () => true, () => refresh(root));
+  const theme = fakeTheme("plain");
+  const v = ui(t, { project }, { inbox, theme, client: services, rows: 20 });
+  await settle();
+  const screen = width => {
+    const lines = v.pane.render(width);
+    assert(lines.every(line => visibleWidth(line) === width));
+    return lines.map(stripTerminalSequences).join("\n");
+  };
+  assert.deepEqual(requests, [project]);
+  assert(report.watched);
+  const narrow = screen(60).split("\n");
+  const y = narrow.findIndex(line => line.includes(`Inbox skipped ${paths.length}`));
+  assert(y > 0);
+  const x = narrow[y].indexOf("Actions");
+  assert(x > 0);
+  assert(!screen(60).includes("/denied"));
+  clickCell(v.pane, { x, y, width: 60, height: narrow.length, button: "left" });
+  v.send(enter);
+  assert(unwrapped(screen(60)).includes(long));
+  v.send(back, back);
+  Object.assign(theme, fakeTheme("256color"));
+  const notice = v.pane.render(140).find(line => line.includes(`Inbox skipped ${paths.length}`));
+  assert(notice.includes(theme.getFgAnsi("warning")));
+  v.send(tab);
+  await settle();
+  assert(!screen(140).includes("Inbox"));
+  v.send(f1);
+  assert(!screen(140).includes("Inbox"));
+  v.send(back, tab);
+  await settle();
+  v.send("a", enter);
+  for (const width of [60, 140]) assert(unwrapped(screen(width)).includes(long));
+  v.send(end);
+  const bottom = screen(60);
+  assert(bottom.includes("/hidden path   [31m"));
+  assert(!/[\p{Cf}\u2028]/u.test(bottom));
+  report.stale();
+  assert.match(screen(60), /stale/i);
+  assert(screen(60).includes("/hidden path"));
+  v.send(home, back);
+  assert(screen(60).includes(`(${paths.length})`));
+  v.send(enter);
+  assert.match(screen(60), /stale/i);
+  report.synced(project, ["/replacement"]);
+  assert(!screen(60).includes("/denied"));
+  assert(screen(60).includes("/replacement"));
+  report.synced(project, []);
+  assert(!screen(60).includes("/replacement"));
+  v.send(f1);
+  assert(!screen(60).includes("Inbox"));
+  v.pane.dispose();
+  report.synced(project, paths);
+  assert(!report.watched);
+});
+
+test("missing, ambiguous and late Inbox providers are not used by the pane", async t => {
+  const events = createEventBus();
+  const ctx = { cwd: project, sessionManager: { getSessionId: () => "s" } };
+  const source = new SkippedProjects();
+  source.synced(project, ["/private"]);
+  const inbox = root => inboxSource(events, ctx, root);
+  const open = async () => {
+    const v = ui(t, { project }, { inbox, client: services });
+    await settle();
+    assert(!v.screen().includes("Inbox"));
+    assert(!source.watched);
+    v.pane.dispose();
+  };
+  await open();
+  const late = events.on("ori-pony-inbox:skipped:v1", ({ accept }) => {
+    queueMicrotask(() => accept(source.source(project, () => true, () => {})));
+  });
+  await open();
+  late();
+  for (let i = 0; i < 2; i++) t.after(source.listen(events, project, "s", () => true, () => {}));
+  await open();
+});
+
+test("an offline or failed view still offers the Inbox action without displacing the failure", async t => {
+  const client = services();
+  const report = new SkippedProjects();
+  report.synced(project, ["/private"]);
+  const v = ui(t, { project }, { inbox: root => report.source(root, () => true, () => {}), client: () => client });
+  await settle();
+  client.projects.projectListJson = async () => { throw new Error("registry unavailable"); };
+  v.pane.refresh();
+  await settle();
+  const screen = () => v.pane.render(60).join("\n");
+  assert(screen().includes("registry unavailable"));
+  assert.match(screen(), /a actions/i);
+  v.pane.setOnline(false);
+  assert.match(screen(), /a actions/i);
+  v.tui.terminal.rows = 12;
+  assert.match(v.pane.render(24).join("\n"), /a actions/i);
+  v.tui.terminal.rows = 32;
+  screen();
+  v.send(f1, enter);
+  assert(screen().includes("/private"));
+  assert.match(screen(), /stale/i);
+});
+
+test("late callbacks cannot restore a diagnosis after the working root changes or the pane closes", async t => {
+  const listeners = [];
+  let root = project;
+  const client = services();
+  client.projects.projectListJson = async () => ({ projects: [project, "/next"] });
+  const inbox = root => ({
+    read: () => ({ paths: [root + "/private"], stale: false }),
+    subscribe(changed) { listeners.push(changed); return () => {}; },
+    refresh() {},
+  });
+  const v = ui(t, { project }, { currentProject: () => root, inbox, client: () => client });
+  await settle();
+  v.screen();
+  v.send("a", enter);
+  assert(v.screen().includes(project + "/private"));
+  root = "/next";
+  v.pane.setProjectResolved(true);
+  listeners[0]();
+  assert(!v.screen().includes("/private"));
+  assert(!v.screen().includes("Inbox"));
+  v.pane.dispose();
+  v.tui.requestRender = () => assert.fail("redraw after disposal");
+  listeners.at(-1)();
+});
 
 for (const kind of ["search", "filter"]) test(kind + " restores the cursor when the workbench reopens", async t => {
   const session = createWorkbenchSession();

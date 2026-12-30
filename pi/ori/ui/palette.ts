@@ -92,6 +92,15 @@ export interface Palette extends ListWindow {
   index: number;
 }
 
+export function scrollDiagnosis(reader: ReaderState, key: string | undefined) {
+  if (key === KEYS.home || key === KEYS.first) reader.scroll = 0;
+  else if (key === KEYS.end || key === KEYS.last) reader.scroll = Number.MAX_SAFE_INTEGER;
+  else if (key === KEYS.up || key === KEYS.upAlt) reader.scroll--;
+  else if (key === KEYS.down || key === KEYS.downAlt) reader.scroll++;
+  else if (key === KEYS.pageUp) reader.scroll -= PAGE_STEP;
+  else if (key === KEYS.pageDown) reader.scroll += PAGE_STEP;
+}
+
 export function createPalette(session: WorkbenchSession, host: {
   client(signal: AbortSignal): Clients;
   readonly registered: readonly string[];
@@ -246,12 +255,7 @@ export function createPalette(session: WorkbenchSession, host: {
         open.diagnosis = undefined;
         choices.refresh();
       } else if (key === KEYS.back || key === KEYS.left) open.diagnosis = undefined;
-      else if (key === KEYS.home || key === KEYS.first) reader.scroll = 0;
-      else if (key === KEYS.end || key === KEYS.last) reader.scroll = Number.MAX_SAFE_INTEGER;
-      else if (key === KEYS.up || key === KEYS.upAlt) reader.scroll--;
-      else if (key === KEYS.down || key === KEYS.downAlt) reader.scroll++;
-      else if (key === KEYS.pageUp) reader.scroll -= PAGE_STEP;
-      else if (key === KEYS.pageDown) reader.scroll += PAGE_STEP;
+      else scrollDiagnosis(reader, key);
       return;
     }
     const next = key === KEYS.more && pageAction();

@@ -620,7 +620,7 @@ export function selectionMin({ route, list, index }: Readonly<Page>) {
   return height + Number(item.section !== undefined);
 }
 
-export function contentHint(theme: Theme, action: "refresh" | "more", label: string) {
+export function contentHint(theme: Theme, action: "refresh" | "more" | "actions", label: string) {
   return theme.fg("accent", theme.bold(keyLabel(action))) + (label ? theme.fg("muted", " " + label) : "");
 }
 

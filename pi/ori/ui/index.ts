@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { ScrollView, type TuiMouseEvent, type TUI } from "@earendil-works/pi-tui";
 import { input, ProjectService, type Clients } from "ori-api";
+import { watchInbox, type InboxSource, type Skipped } from "../inbox.js";
 import { browseView } from "./browse.js";
 import { inspect } from "./inspect.js";
 import { matchesOnly, routeSegments, viewLabel, initialRoute, viewTabs, type View } from "./route.js";
@@ -11,7 +12,7 @@ import { FilterForm, Form, inputCursor, SingleLineInput } from "./form.js";
 import { activeHints, bound, recordHints, hint, HINTS, inputFor, isLeave, KEYS, keyLabel, normalizeKey, optionKeys, viewKeys, type Binding, type Hint } from "./keys.js";
 import { FILTER_SHEETS, toggleLogs } from "./filters.js";
 import { join } from "node:path";
-import { createPalette, type Palette, type PaletteItem, type Entry } from "./palette.js";
+import { createPalette, scrollDiagnosis, type Palette, type PaletteItem, type Entry } from "./palette.js";
 import { continuation, PAGE_STEP, PagedRead, readPages, selectionAfter, windowAfter, type More, type PageKey, type PageReader, type Paging, type PageRequest, type ReadFailure, type ReadKind } from "./paging.js";
 import { describe } from "./ledger.js";
 import { registrationDefault } from "./register.js";
@@ -29,6 +30,7 @@ export { createWorkbenchSession, type WorkbenchSession } from "./session.js";
 export interface WorkbenchOptions {
   client(signal: AbortSignal): Clients;
   currentProject(): string | undefined;
+  inbox?(root: string): InboxSource | undefined;
   // Whether the working directory has been resolved, so that currentProject() is known. The value at
   // construction; setProjectResolved() tells each change.
   projectResolved: boolean;
@@ -73,6 +75,15 @@ const READING = "Reading · try again when it finishes";
 const OFFLINE_SAVE = "Offline · cannot save until the daemon is reachable";
 const OFFLINE_PAGE = "Offline · retry Load more when connected";
 const PROJECT_REMOVED = "Project removed from Ori";
+const SKIPPED_INBOX = "Skipped Inbox projects";
+
+function inboxDetail({ paths, stale }: Skipped): Detail {
+  return { sections: [
+    { label: (stale ? "Stale · " : "") + SKIPPED_INBOX, body: `(${paths.length})`, heading: true },
+    { label: "", body: "Unreadable at the last successful sync:" },
+    ...paths.map(body => ({ label: "", body, location: true })),
+  ] };
+}
 
 export function createWorkbench(host: WorkbenchOptions) {
   const { session, tui, theme } = host;
@@ -113,7 +124,8 @@ export function createWorkbench(host: WorkbenchOptions) {
     index: number;
     items: Command[];
     target?: string;
-    missing?: { command: Pick<Command, "key" | "label">; refused: boolean };
+    missing?: { command: Pick<Command, "key" | "label" | "group">; refused: boolean };
+    diagnosis?: { detail: Detail; reader: Page["reader"] };
   } | undefined;
   let lastWidth = 0;
   let lastHeight = 0;
@@ -163,6 +175,11 @@ export function createWorkbench(host: WorkbenchOptions) {
     syncActions();
     if (!disposed) tui.requestRender();
   };
+  const inbox = watchInbox(host.inbox, redraw);
+  function skipped() {
+    const data = inbox.read(page.route.project);
+    return data && !online ? { ...data, stale: true } : data;
+  }
   const saveDraft = () => {
     if (form?.draft.dirty) session.drafts.set(draftKey(form.draft), form.draft);
   };
@@ -731,8 +748,12 @@ export function createWorkbench(host: WorkbenchOptions) {
     return { key, failure: failure.error === undefined ? (online ? "" : OFFLINE_PAGE) : describe(failure.error) };
   }
 
-  const listChrome = () => ({ page, message: shownMessage(), pageFailure: pageAction()?.failure,
-    refreshFailure: readMessage(activeRead().readFailure) });
+  const listChrome = () => {
+    const active = layer();
+    const data = !submission.write && (active.kind === "reader" || active.kind === "list") ? skipped() : undefined;
+    return { page, message: shownMessage(), pageFailure: pageAction()?.failure,
+      inbox: data && { count: data.paths.length, stale: data.stale }, refreshFailure: readMessage(activeRead().readFailure) };
+  };
 
   // A pane too short for them shows no details whatever the setting.
   const canShowDetails = () => !page.expanded && roomForDetails(listChrome(), lastWidth, lastHeight);
@@ -1068,8 +1089,14 @@ export function createWorkbench(host: WorkbenchOptions) {
   }
 
   // Menu-only entries have no key, so identify a command by key and label together.
-  function sameCommand(item: Command, chosen: Pick<Command, "key" | "label">) {
-    return item.key === chosen.key && item.label === chosen.label;
+  function sameCommand(item: Command, chosen: Pick<Command, "key" | "label" | "group">) {
+    return item.group === "Inbox" ? chosen.group === item.group : item.key === chosen.key && item.label === chosen.label;
+  }
+
+  function openActions(diagnosis?: Skipped) {
+    menu = { index: 0, items: [], target: current()?.key };
+    if (diagnosis) menu.diagnosis = { detail: inboxDetail(diagnosis), reader: { scroll: 0 } };
+    menu.items = actions();
   }
 
   function selectAction(index: number) {
@@ -1083,11 +1110,16 @@ export function createWorkbench(host: WorkbenchOptions) {
     const sameTarget = menu.target === current()?.key;
     const remembered = sameTarget ? menu.missing : undefined;
     const chosen = remembered?.command ?? menu.items[menu.index];
+    if (chosen.group === "Inbox") {
+      const data = skipped();
+      if (!data) { menu = undefined; return; }
+      if (menu.diagnosis) menu.diagnosis.detail = inboxDetail(data);
+    }
     menu.items = actions();
     const index = menu.items.findIndex(item => sameCommand(item, chosen));
     menu.index = index >= 0 ? index : clampIndex(menu.index, menu.items.length);
     menu.missing = index < 0 && sameTarget && (!online || reading() || unresolved())
-      ? remembered ?? { command: { key: chosen.key, label: chosen.label }, refused: false }
+      ? remembered ?? { command: { key: chosen.key, label: chosen.label, group: chosen.group }, refused: false }
       : undefined;
   }
 
@@ -1100,6 +1132,8 @@ export function createWorkbench(host: WorkbenchOptions) {
     const item = current();
     const route = page.route;
     const picker = route.view === "Projects";
+    const data = skipped();
+    if (data) add("Inbox", undefined, `${SKIPPED_INBOX} (${data.paths.length})`, () => openActions(data));
     if (listedProjects && offersWrites() && (picker || !registered.length)) add("Project", "register", "Register project…", startRegister);
     const link = focusedLink();
     const file = page.expanded && focused()?.file;
@@ -1274,10 +1308,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     }
     if (key === KEYS.actionsAlt || key === KEYS.actions) {
       if (menu) menu = undefined;
-      else {
-        menu = { index: 0, items: [], target: current()?.key };
-        menu.items = actions();
-      }
+      else openActions();
       return;
     }
     if (key === KEYS.back) {
@@ -1333,6 +1364,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     const change = hint("change");
     if (submission.write) return [close];
     if (active.kind === "keys") return [{ ...move, label: "scroll" }, back, close];
+    if (menu?.diagnosis) return [{ ...move, label: "scroll" }, back, close];
     if (pickers.current?.diagnosis) return [{ ...move, label: "scroll" }, hint("refresh", "retry"), back, close];
     if (pickers.current) {
       const continuation = paletteMatches(pickers.current)[pickers.current.index]?.more;
@@ -1406,7 +1438,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     add("status");
     add("owner");
     const taskActions = has("edit") || has("review") || get("reopen")?.id === "reopen";
-    if (taskActions) result.push(hint("actions"));
+    if (taskActions || skipped()) result.push(hint("actions"));
     add("filter");
     if (view === "Timeline") add("logs");
     add("clear");
@@ -1465,7 +1497,11 @@ export function createWorkbench(host: WorkbenchOptions) {
           if (query) open(emptyPage({ ...nextRoute("Search"), query }));
         } else active.editor.handleInput(data);
       } else if (pickers.current) paletteInput(data);
-      else if (active.kind === "filters") {
+      else if (menu?.diagnosis) {
+        const key = normalizeKey(data);
+        if (key === KEYS.back || key === KEYS.left) menu.diagnosis = undefined;
+        else scrollDiagnosis(menu.diagnosis.reader, key);
+      } else if (active.kind === "filters") {
         const { editor } = active;
         const sheet = FILTER_SHEETS[page.route.view]!;
         if (isLeave(data)) {
@@ -1624,7 +1660,8 @@ export function createWorkbench(host: WorkbenchOptions) {
         page.heldLine = undefined;
       }
       // A failed or interrupted first read leaves the saved window for the next detail reply.
-      if (reader && pickers.current?.diagnosis) pickers.current.diagnosis.reader.scroll = reader.scroll;
+      const diagnosis = pickers.current?.diagnosis ?? menu?.diagnosis;
+      if (reader && diagnosis) diagnosis.reader.scroll = reader.scroll;
       else if (reader && (detail || staged || page.list.unreadable?.length)) {
         const { viewport: window, ...position } = reader;
         viewport = window;
@@ -1689,6 +1726,7 @@ export function createWorkbench(host: WorkbenchOptions) {
     }({ render: width => paint(width, allocated ?? height()), invalidate() {} }, { scrollbar: "hidden", overscroll: "contain" });
   }
 
+  inbox.select(host.currentProject());
   refresh();
   return {
     view,
@@ -1713,6 +1751,8 @@ export function createWorkbench(host: WorkbenchOptions) {
     },
     // Returns whether reads were waiting for this.
     setProjectResolved(value: boolean) {
+      if (disposed) return false;
+      if (value) inbox.select(host.currentProject());
       if (resolved === value) return false;
       syncPaletteCommands(() => { resolved = value; });
       if (value) {
@@ -1723,10 +1763,15 @@ export function createWorkbench(host: WorkbenchOptions) {
       redraw();
       return value;
     },
-    refresh: () => changed("live"),
+    refresh() {
+      if (disposed) return;
+      inbox.select(host.currentProject());
+      changed("live");
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
+      inbox.select(undefined);
       registration?.abort();
       saveInputs();
       syncClock(false);

@@ -23,7 +23,7 @@ export default function oriPonyInbox(pi: ExtensionAPI) {
     if (ctx.mode !== "tui" || !ctx.hasUI) return;
     try {
       const inbox = loadInbox(pi, ctx);
-      if (start === revision) stop = watch(ctx, new Daemon(ORI_PORT, fetch), inbox, agentDir, Sync);
+      if (start === revision) stop = watch(ctx, new Daemon(ORI_PORT, fetch), inbox, agentDir, Sync, pi.events);
     } catch (error) {
       if (start === revision) notify(ctx, String(error));
     }

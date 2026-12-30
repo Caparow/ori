@@ -193,9 +193,10 @@ const order = Object.keys(HINTS);
 const lastDrops: Hint["id"][] = ["open", "enter", "register-here", "keys", "submit", "close-pi"];
 export type Fitted = { index: number; key: string; label: string; x: number }[][];
 
-export function fit(hints: readonly Hint[], width: number, rows: number, segmentShown = false): Fitted {
-  const shown = hints.map((hint, index) => ({ hint, index, tier: HINTS[hint.id].tier }))
-    .filter(({ hint }) => !segmentShown || hint.id !== "segment")
+export function fit(hints: readonly Hint[], width: number, rows: number, segmentShown = false, actions?: "notice" | "footer"): Fitted {
+  const shown = hints.map((hint, index) => ({ hint, index,
+    tier: actions === "footer" && hint.id === "actions" ? HINTS.keys.tier : HINTS[hint.id].tier }))
+    .filter(({ hint }) => (!segmentShown || hint.id !== "segment") && (actions !== "notice" || hint.id !== "actions"))
     .sort((a, b) => order.indexOf(a.hint.id) - order.indexOf(b.hint.id));
 
   function layout(compact: boolean, gap: number): Fitted | undefined {

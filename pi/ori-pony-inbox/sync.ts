@@ -70,7 +70,7 @@ export class Sync {
     this.links.close();
   }
 
-  async run(client: Clients, signal: AbortSignal) {
+  async run(client: Clients, signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted();
     const { project, store } = this.scope;
     const generation = store.generation();
@@ -94,7 +94,7 @@ export class Sync {
     ));
     if (results.some(page => page.unavailable.length || page.project !== project)) throw new Error("Incomplete Ori decisions");
     // A competing import may already appear in Ori but be absent from our Inbox snapshot.
-    if (generation !== store.generation()) return;
+    if (generation !== store.generation()) return false;
     const open = new Map(results.flatMap(page => page.items.map(item => [item.id, item] as const)));
     const dismissed = new Set<string>();
     for (const [q, link] of linked) {
@@ -177,6 +177,7 @@ export class Sync {
         if (this.links.first(task.id, String(task.revision))) this.scope.warn(task.id + " exceeds Inbox limits. Answer in /ori.");
       }
     }
+    return true;
   }
 
   private async write<T>(q: Question, task: string, revision: bigint | undefined, request: Promise<T>) {

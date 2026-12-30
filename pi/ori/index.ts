@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import { Changes, Daemon, input, ProjectService } from "ori-api";
 import { projectBadge } from "./badge.js";
+import { inboxSource } from "./inbox.js";
 import { workspaceAttention } from "./ui/attention.js";
 import { createWorkbench, createWorkbenchSession, type Clock, type Presentation } from "./ui/index.js";
 import { Wake } from "./wake.js";
@@ -246,6 +247,7 @@ class Session {
             tui,
             theme,
             currentProject: () => this.project,
+            inbox: root => inboxSource(this.pi.events, ctx, root),
             // A pane opened during a resolution waits for it, so that it pins the project it returns.
             projectResolved: this.resolved && !this.resolving,
             registeredProjects: () => this.changes.projects,
