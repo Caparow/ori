@@ -55,7 +55,7 @@ For a direct import use `import ./pi/package.nix { inherit pkgs; }`.
 
 Start interactive Pi in a registered Ori project with the matching daemon running. The adapters use the working directory, independent of the selected `/ori` tab. None falls back to All Projects.
 
-* **`ori-pony-cuckoo`** adds a read-only `ori` row before the checkpoints in `/cuckoo`. Press Enter to see open decisions at any depth followed by current top-level tasks. When the table is empty, look in the introduction. A `stale` label marks cached results. Checkpoint history and comments stay separate.
+* **`ori-pony-cuckoo`** adds a read-only `ori` row before the checkpoints in `/cuckoo`. Press Enter to see open decisions at any depth, current top-level tasks and observed flow activity. When the table is empty, look in the introduction. A `stale` label marks cached results. Checkpoint history and comments stay separate.
 * **`ori-pony-inbox`** publishes open Ori decisions as questions in `/inbox`, with the decision ID first. Choose with `1`–`9`, optionally edit with `e`, or write an answer with `a`. Press Ctrl+S to save. Ori records the text as an owner answer, even a literal digit. A verified owner answer in Ori also resolves a matching pending question. Use `/ori` for decisions exceeding Inbox limits.
 * **`ori-pony-campaign`** adds [`/ori-campaign`](#campaign) to link a coordinator session to one task and record evidence from available native extensions.
 
@@ -71,13 +71,21 @@ Editing only the title or options in `/ori` leaves the imported description unch
 
 If you reopen the original before publication, sync holds the replacement until you close the original. If you reopen it later, both questions can appear in Inbox. Only the replacement can answer the revised Ori decision. If sync cannot verify the edit or the answers conflict, compare both records in `/inbox` and `/ori` before answering again.
 
-Inbox shares one project across Git worktrees. Sync requires a single Ori registration for the repository, at the worktree root. After changing the Git repository or worktree layout, run `/reload` in each affected Pi session. Sync caches repository identities for other Ori roots while registrations stay unchanged. Outside Git, start Pi at the project root.
+Inbox shares one project across Git worktrees. Sync requires a single Ori registration for the repository, at the worktree root. After changing the Git repository or worktree layout, run `/reload` in each affected Pi session. Sync caches repository identities for other Ori roots while registrations stay unchanged, except for previously skipped roots, which it checks again on ordinary sync. Outside Git, start Pi at the project root.
 
 Each Pi session syncs only its current project. If inspecting another registration reports a filesystem permission denial (`EPERM` or `EACCES`), directly or through Git discovery, Pi checks the current repository’s Git common directory and linked worktree paths, including their subdirectories. Other discovery failures, including a failed Git command, stop sync. When the projects are independent, sync continues and one warning lists newly skipped registrations. Refreshes do not repeat the warning while the same registrations stay inaccessible.
+
+A later Pi status can replace the `[Ori]` notice. To see the paths again, open `/ori` on the working project and press `a` or `F1`, then select **Skipped Inbox projects**. `Bksp` returns to Actions. The list stays in memory for that session and project. While the pane is open, Inbox rechecks denied paths and updates the list on successful sync. A stale list describes the last successful sync, not current access.
 
 This check supports non-Git projects, main checkouts with their own `.git` directory and verified bare repositories. A root without `.git` but with both `objects/` and `refs/` must pass the bare repository check, even if `HEAD` is missing. Each linked worktree must point back to its metadata and its `commondir` must resolve to the same Git common directory. Conflicts, unreadable or incomplete worktree metadata, and uncertain main checkouts pause that session before it opens Inbox storage. Check the reported path and run `/reload` after restoring access. Git metadata cannot identify arbitrary aliases for inaccessible checkouts.
 
 Sync uses Inbox’s SQLite store or its configured PostgreSQL database (`PI_INBOX_POSTGRES_CONFIG`). Keep `ori-pony-inbox/links.sqlite` in Pi’s agent directory across restarts. It holds link metadata without question or answer text. To stop sync, remove the adapter and restart Pi. `/inbox off` controls Inbox’s own automation.
+
+### Flow activity in Cuckoo
+
+`/cuckoo` shows up to eight active flows. **Partial** means discovery cannot certify a complete project-wide snapshot. The detail for each task uses its own pinned history. An em dash means the available pages or timestamps do not establish a value. A disconnected snapshot is marked stale and its times stop advancing.
+
+Elapsed, waiting and paused times use wall-clock timestamps. **Pass activity** counts the time with at least one local reservation open. Overlaps count once, including open passes up to observation time. A pass may span a pause or wait; these times are not additive and do not measure CPU or worker execution. Local rounds exclude previously adopted usage; the budget can be shared with other tasks. Review counts use recorded verdicts, not free-form comments.
 
 ### Campaign
 
@@ -85,10 +93,16 @@ Use `ori task list` or the `/ori` workbench to find an active top-level task in 
 
 | Command | Effect |
 | --- | --- |
-| `/ori-campaign ORI-T-1` | Link this session to the task and associate the current Pi goal, if present. |
+| `/ori-campaign ORI-T-1` | Link this session to the task and associate the current Pi goal, if present. Pass accounting stays manual. |
+| `/ori-campaign ORI-T-1 --passes` | Opt this link into automatic pass accounting for coordinator dispatches. |
 | `/ori-campaign` | Check the full project path, task, flow, goal and retryable or held writes by project and task. While linked, check which sources are available and whether `verify_review` has a receipt. |
+| `/ori-campaign --revision REV --authors 2,3` | Check whether an earlier reviewer can review `REV` again. Supply all current author IDs, including test and fix authors. |
 | `/ori-campaign off` | Stop collection and submission. Hold pending writes for their original task. Already submitted writes may have committed. |
 | `/ori-campaign retry` | Retry pending writes for the selected task, including unconfirmed submissions. |
+
+Use `--passes` only in a saved session with the native runs source and an active root task with a running flow, a verifiable flow start and an adopted budget. Linking never starts the flow or allocates a budget. The adapter reserves before dispatch. One assistant message that starts one or more assignments counts as one round, including nested work. Do not reserve or finish that same round manually. A review vote is not a terminal outcome or approval.
+
+If reservation cannot be confirmed, dispatch is held. Check `/ori-campaign` before continuing. `retry` submits eligible queued writes with their original keys; it does not launch workers. Incomplete coverage, a changed task or flow, and unverifiable requests require reconciliation in Ori. Check open passes and recorded outcomes before taking action. A new flow needs a new opt-in. If the start cannot be verified, use manual accounting. Automatic writes use Compact UEBA and never retry as unguarded JSON.
 
 Even without a campaign link, guidance in a registered project directs the coordinator to use Ori for project work and outcomes. Cuckoo tracks session objectives. Check assignments and reuse existing tasks. When authorized, create a task if needed and record the outcome in Ori. Pure Q&A needs no task. Linking remains explicit.
 
@@ -96,7 +110,9 @@ After selection, prompts include the task, available flow checkpoint, next step 
 
 Pi can defer saving a new session until conversation starts. An unsaved link cannot survive restart. When resuming or navigating the session tree, check status before dispatch. A fork needs its own explicit link. To continue in a different session, select the same task and check its latest goal evidence and current flow checkpoint. The link grants no budget or permission to dispatch work.
 
-The adapter appends guarded task logs through `ori-api`. It never claims or creates tasks, advances flows, changes verdicts or dispatches work. Each native source is optional.
+The adapter appends guarded task logs through `ori-api`. Only `--passes` reserves or finishes passes. The adapter never claims or creates tasks, changes flow state, changes verdicts or dispatches work. Each native source is optional for evidence-only links.
+
+To request a reviewer suggestion, record an [assignment in supplemental evidence](ori-api/README.md#supplemental-evidence-across-revisions) on the campaign root. Set the reviewed task’s working revision to the current candidate. Ask the coordinator to refresh the original reader’s status with `read_agent` or the full `list_agents` result, then use `--revision` with `--authors`. The IDs are the coordinator’s short agent IDs. A suggestion is not a dispatch or approval. If history, authorship or availability cannot be verified, the campaign offers a handoff instead. Gate decisions are historical only. A busy project can invalidate a partially read history; retry status when the ledger is quiet.
 
 * **Runs and gates.** `ponygirls-subagents:runs-v1` supplies committed assignments, follow-ups, checks, reviews, repairs and outcomes. A review vote does not establish the terminal outcome. Individual approval reruns lack separate receipts. Collection starts at selection. Late evidence for a proven run stays with its original task after a switch. Turning collection off interrupts coverage. Re-enabling skips the disabled interval.
 * **Goals.** `ponygirls-codex-goals:state-v1` supplies committed goal changes. Logs include the objective text and status with the existing flow and checkpoint when available. After interruption the latest snapshot may omit intermediate edits. Switching tasks with a linked live goal leaves the original link intact. To move the goal deliberately, use `/ori-campaign off` before selecting the other task.
@@ -104,7 +120,7 @@ The adapter appends guarded task logs through `ori-api`. It never claims or crea
 
 Goal objectives and bounded reviewer findings can contain sensitive text. They enter the project log. Raw check output and transcripts stay out of the log. Keep `ori-pony-campaign/delivery.sqlite` private in Pi’s agent directory. It stores pending evidence, request arguments, associations and cursors.
 
-After a lost reply or restart, use the original profile, Pi session, daemon and project. Select the original task and run `/ori-campaign retry`. The adapter reuses the original request key and arguments for unconfirmed writes. A deferred write holds later evidence for that task until retry. While a stale warning is queued locally, `/ori-campaign` and the coordinator prompt identify the affected revision even after you switch away and reselect the task. Reselecting alone leaves the writes queued.
+After a lost reply or restart, use the original profile, Pi session, daemon and project. Select the original task (include `--passes` for pass writes to the same verified flow) and run `/ori-campaign retry`. The adapter reuses the original request key and arguments for unconfirmed writes. A deferred evidence delivery holds later evidence for that task until retry. A pass held for reconciliation does not block independent evidence deliveries. While a stale warning is queued locally, `/ori-campaign` and the coordinator prompt identify the affected revision even after you switch away and reselect the task. Reselecting alone leaves the writes queued.
 
 A confirmed change in project or task identity stops collection. Inspect the current task with `ori task list` or `/ori` and select it explicitly. Evidence for the old task stays held even if a new task reuses the ID.
 
@@ -298,7 +314,9 @@ ORI_PONY_CAMPAIGN="$PWD/pi/ori-pony-campaign/dist/index.js" \
 node --test pi/tests/campaign.mjs
 ```
 
-The terminal check uses `tmux` and stock Pi. Set `TUI_TMUX` to select a different tmux executable. It runs fullscreen without MCP and regular mode with Ori MCP. Set `ORI_TEST_CAPTURES` to a directory for text and ANSI snapshots. Set `ORI_PI_EXTENSION` to the absolute packaged entry point to exercise a Nix build.
+With the same campaign environment, `node --test pi/tests/pony-terminal.mjs` exercises all three companions in private terminals at 60 and 140 columns. Set `TUI_TMUX` to a private-socket-capable tmux executable. To check refusal of guarded writes by a pre-guard daemon, set `ORI_LEGACY_BIN` to that older executable and run `node --test pi/ori-pony-campaign/tests/guard-legacy.mjs`.
+
+The workbench terminal check uses `tmux` and stock Pi. Set `TUI_TMUX` to select a different tmux executable. It runs fullscreen without MCP and regular mode with Ori MCP. Set `ORI_TEST_CAPTURES` to a directory for text and ANSI snapshots. Set `ORI_PI_EXTENSION` to the absolute packaged entry point to exercise a Nix build.
 
 The [host adapter](ori/index.ts) owns session lifecycle and shares a change stream between the pane and watches. The [workbench](ori/ui/index.ts) owns navigation and drafts. [Ledger reads](ori/ui/ledger.ts) project complete fields for the pane and [writes](ori/ui/edit.ts) bind reviewed values to the request key and to the revision of the record shown. Links and unlinks whose source is another task bind only the request key, because Pi has not read that task's revision. [Watch verification](ori/watches.ts) and [delivery](ori/wake.ts) use the session journal independently of the pane.
 
