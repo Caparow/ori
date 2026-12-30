@@ -21,7 +21,11 @@ export async function until(check, label) {
 
 const LISTENING = /Ori listening on (http:\/\/127\.0\.0\.1:\d+)\//;
 
-export async function fixture(t) {
+export function fixture(t) {
+  return fixtureWithBinary(t, process.env.ORI_BIN);
+}
+
+export async function fixtureWithBinary(t, binary, existingProject) {
   const root = await mkdtemp(join(tmpdir(), "ori-pi-"));
   let stop;
   t.after(async () => {
@@ -32,9 +36,9 @@ export async function fixture(t) {
     }
   });
   const dir = await realpath(root);
-  const project = join(dir, "project");
-  await mkdir(project);
-  const proc = spawn(process.env.ORI_BIN, ["--port", "0", "serve"], {
+  const project = existingProject ?? join(dir, "project");
+  if (!existingProject) await mkdir(project);
+  const proc = spawn(binary, ["--port", "0", "serve"], {
     env: { ORI_HOME: join(dir, "home"), HOME: dir },
     stdio: ["ignore", "ignore", "pipe"],
   });

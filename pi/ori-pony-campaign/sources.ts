@@ -2,6 +2,7 @@ import type { ExtensionAPI, ToolCallEvent } from "@earendil-works/pi-coding-agen
 import type { Binding, Delivery } from "./delivery.js";
 import { Goals, goalSnapshot, type GoalFeed } from "./goals.js";
 import { Runs, type RunActivity, type RunFeed } from "./runs.js";
+import { PassError } from "./passes.js";
 
 export { GoalConflict } from "./goals.js";
 
@@ -23,13 +24,17 @@ function channel<T extends Observable>(pi: ExtensionAPI, name: string, rootSessi
       wake();
     }
   });
+  function probe() {
+    const replies: T[] = [];
+    pi.events.emit(name, { rootSessionId, respond: (feed: T) => replies.push(feed) });
+    if (replies.length === 1) return replies[0];
+  }
   return {
+    probe,
     connect() {
       if (!active) {
-        const replies: T[] = [];
-        pi.events.emit(name, { rootSessionId, respond: (feed: T) => replies.push(feed) });
-        if (replies.length !== 1) return;
-        const feed = replies[0];
+        const feed = probe();
+        if (!feed) return;
         unsubscribe = feed.subscribe(() => { if (active === feed) wake(); });
         active = feed;
       }
@@ -53,7 +58,7 @@ export class Sources {
   private goalStatus = "Goal off";
 
   constructor(pi: ExtensionAPI, delivery: Delivery, wake: () => void, warn: (message: string) => void,
-      writer: () => void, current: () => Binding | undefined) {
+      writer: () => void, private readonly current: () => Binding | undefined) {
     this.delivery = delivery;
     this.wake = wake;
     this.warn = warn;
@@ -96,13 +101,54 @@ export class Sources {
       this.runStatus = "Runs unavailable";
       return;
     }
+    if (this.current()?.passes) this.watermark();
     const result = this.runs.page(feed, activity);
     this.runStatus = result.eof ? "Runs available" : "Runs pending";
     return result;
   }
 
+  get passes() { return this.runs.passes; }
+
+  // Probe again: cached access alone cannot establish a unique, live source.
+  watermark() {
+    const end = this.runSource.probe()?.watermark();
+    if (end === undefined || !Number.isSafeInteger(end) || end < 0 || this.runSource.connect()?.watermark() !== end)
+      throw new PassError("Check the native run feed in /ori-campaign");
+    return end;
+  }
+
+  runFeed() {
+    try {
+      this.watermark();
+      return this.runSource.connect();
+    } catch {
+      this.runSource.disconnect();
+    }
+  }
+
+  synchronize(binding: Binding) {
+    const end = this.watermark();
+    do {
+      const activity = { writing: false };
+      try {
+        this.delivery.transaction(() => {
+          if (this.current() !== binding || this.watermark() !== end || !this.page(activity))
+            throw new PassError("Run coverage changed");
+        });
+      } finally {
+        if (activity.writing) this.writer();
+      }
+    } while (!this.runs.caughtUp(end));
+    return end;
+  }
+
+  verify(end: number) {
+    if (this.watermark() !== end || !this.runs.caughtUp(end)) throw new PassError("Run coverage changed");
+  }
+
   // The host commits selection, goal association and initial journal cutoff together.
   select(binding: Binding) {
+    if (binding.passes) this.watermark();
     this.captureGoal(binding, true);
     this.page();
   }
@@ -110,6 +156,10 @@ export class Sources {
   restore(binding: Binding) {
     this.captureGoal(binding, false);
     this.page();
+  }
+
+  admit(binding: Binding, event: ToolCallEvent, after: number) {
+    this.runs.call(binding, event, after);
   }
 
   call(binding: Binding, event: ToolCallEvent) {

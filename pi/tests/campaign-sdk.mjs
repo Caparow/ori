@@ -95,7 +95,7 @@ export async function profile(t, { dir, project, port }) {
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { [worker.provider]: childProvider } }));
   writeFileSync(join(agentDir, "subagents-policy.json"), JSON.stringify({ allowedModels: [worker] }));
 
-  async function run(manager, paths, start, check) {
+  async function run(manager, paths, start, check, configure) {
     const settingsManager = pi.SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
     const notices = [], commands = [], prompts = [], reviews = [], inputs = [];
     let bus;
@@ -104,6 +104,7 @@ export async function profile(t, { dir, project, port }) {
       noPromptTemplates: true, noContextFiles: true, additionalExtensionPaths: paths,
       extensionFactories: [api => {
         bus = api.events;
+        configure?.(api);
         api.on("tool_call", event => {
           if (event.toolName === "bash") commands.push(event);
         });
@@ -144,7 +145,7 @@ export async function profile(t, { dir, project, port }) {
         const stream = createAssistantMessageEventStream();
         const stopReason = response ? "toolUse" : "stop";
         const message = { role: "assistant", provider: current.provider, model: current.id, api: current.api, timestamp: Date.now(),
-          content: [response ?? { type: "text", text: "done" }], stopReason,
+          content: Array.isArray(response) ? response : [response ?? { type: "text", text: "done" }], stopReason,
           usage: { input: 2, output: 1, totalTokens: 3, cacheRead: 0, cacheWrite: 0, cost: { ...model.cost, total: 0 } } };
         queueMicrotask(() => {
           stream.push({ type: "start", partial: message });

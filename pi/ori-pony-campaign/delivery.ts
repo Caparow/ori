@@ -7,7 +7,7 @@ import {
   type Clients, type Daemon, type TaskDetail,
 } from "ori-api";
 
-const ADAPTER = "ori-pony-campaign";
+export const ADAPTER = "ori-pony-campaign";
 const DEFAULT_PORT = 7319;
 const BATCH = 32;
 
@@ -19,9 +19,19 @@ export interface Destination {
 
 export interface Binding extends Destination {
   association: string;
+  passes?: boolean;
+  flowStartEvent?: string;
 }
 
 export class InvalidTask extends Error {}
+
+export class UnverifiedFlow extends Error {}
+
+export function requireStart(expected: string | undefined, observed: string | undefined) {
+  if (typeof expected !== "string" || !expected.trim() || expected !== observed)
+    throw new UnverifiedFlow("Flow start missing or changed · check Ori and link again with --passes");
+  return expected;
+}
 
 export interface Evidence {
   key: string;
@@ -38,7 +48,7 @@ export function sameTarget(a: Destination, b: Destination) {
   return a.project === b.project && a.task === b.task && a.creation === b.creation;
 }
 
-function digest(...values: unknown[]) {
+export function digest(...values: unknown[]) {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
 }
 
@@ -69,8 +79,20 @@ async function show(client: Clients, project: string, task: string) {
   }
 }
 
+export async function taskSnapshot(client: Clients, project: string, task: string) {
+  const row = await show(client, project, task);
+  return { target: destination(row, project, task), revision: row.revision, flowStartEvent: row.flowStartEvent };
+}
+
 export async function readTask(client: Clients, project: string, task: string): Promise<Destination> {
-  return destination(await show(client, project, task), project, task);
+  return (await taskSnapshot(client, project, task)).target;
+}
+
+export async function taskRevision(client: Clients, target: Destination & Pick<Binding, "passes" | "flowStartEvent">) {
+  const snapshot = await taskSnapshot(client, target.project, target.task);
+  if (!sameTarget(target, snapshot.target)) throw new InvalidTask("Campaign task identity changed");
+  if (target.passes) requireStart(target.flowStartEvent, snapshot.flowStartEvent);
+  return snapshot.revision;
 }
 
 async function flowReference(client: Clients, { project, task }: Destination) {
@@ -211,15 +233,14 @@ export class Delivery {
     for (let attempt = 0; ; attempt++) {
       if (await resolveProject(client, project) !== project) throw new Error("Campaign project changed");
       signal.throwIfAborted();
-      const current = await show(client, project, task);
+      const revision = await taskRevision(client, binding);
       signal.throwIfAborted();
-      if (!sameTarget(binding, destination(current, project, task))) throw new InvalidTask("Campaign task identity changed");
       if (!request || attempt) {
         if (!request && event.goal) text += await flowReference(client, binding);
         signal.throwIfAborted();
         const next = input(type, {
           project, task, text, author: new Author("agent", ADAPTER, this.session),
-          ifRevision: current.revision, requestKey: ADAPTER + ":" + digest(row.origin, String(current.revision)),
+          ifRevision: revision, requestKey: ADAPTER + ":" + digest(row.origin, String(revision)),
           lens: event.lens, verdict: event.verdict, revisionReviewed: event.revisionReviewed,
           workingRevision: event.workingRevision, evidence: event.evidence,
         });

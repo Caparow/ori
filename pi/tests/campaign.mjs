@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { ActivityService, Author, FlowService, TaskService, input, pages } from "ori-api";
+import { ActivityService, Author, FlowService, TaskService, encodeEvidence, input, pages } from "ori-api";
 import { fixture, until } from "./fixture.mjs";
 import { call, profile, required, worker } from "./campaign-sdk.mjs";
 
@@ -116,6 +116,67 @@ test("adapter first · goal before the first prompt, conflict, restart, fork and
   await checkState();
 });
 
+test("saved pass link · native nested and mixed assignments, restart, cap veto and evidence-only mode", async t => {
+  const { sdk, client, project, other: task, logs } = await setup(t);
+  const fields = { project, task, author: new Author("owner", undefined, undefined) };
+  const status = async () => (await client.flows.flowStatusJson(input(FlowService.methods.flowstatus.In, { project, task }))).flow;
+  const link = campaign + " " + task;
+  const manager = sdk.fresh();
+  const assignment = name => ({ task_name: name, message: "private assignment", profile: "reader", notify: "none", model: worker });
+  const wrapper = api => api.registerTool({
+    name: "delegate", label: "Delegate", description: "Delegate a read", parameters: { type: "object", properties: {} },
+    async execute(id, _args, _signal, _update, ctx) {
+      const nested = await ctx.executeTool("spawn_agent", assignment(id));
+      return { ...nested.result, isError: nested.isError };
+    },
+  });
+  await sdk.run(manager, sdk.adapterFirst, undefined, async ({ command, prompt, session }) => {
+    await prompt("Save session");
+    await command(link + " --passes");
+    assert.equal((await status()).state, "absent");
+    await client.flows.flowStartJson(input(FlowService.methods.flowstart.In, fields));
+    await command(link + " --passes");
+    assert.equal((await status()).budget, undefined);
+    await client.flows.flowBudgetAdoptJson(input(FlowService.methods.flowbudgetadopt.In, { ...fields, used: 0n, cap: 2n }));
+    await command(link + " --passes");
+    assert.equal((await status()).budget.used, 0n);
+    await prompt("Nested only", call("first", "delegate", {}));
+    const first = result(session, "first");
+    await until(async () => {
+      const flow = await status();
+      return flow.budget.used === 1n && flow.openPasses.length === 0;
+    }, "nested-only round finished");
+    await prompt("Mixed calls", [call("more", "delegate", {}), call("next", "send_message", {
+      target: first.agentId, mode: "task", message: "private follow-up", notify: "none",
+    })]);
+    result(session, "more");
+    assert.notEqual(result(session, "next").taskRunId, first.taskRunId);
+    await until(async () => {
+      const flow = await status();
+      return flow.budget.used === 2n && flow.openPasses.length === 0;
+    }, "one mixed round finished");
+    await until(async () => (await logs(task)).filter(e => e.payload.text.includes('"task.terminal"')).length === 3,
+      "all three native outcomes reached the original ledger");
+  }, wrapper);
+  await sdk.run(sdk.open(manager.getSessionFile()), sdk.nativeFirst, undefined, async ({ command, prompt, feed, session }) => {
+    const before = feed(runs).watermark();
+    await prompt("Cap reached", call("denied", "spawn_agent", assignment("denied")));
+    assert(session.messages.find(m => m.role === "toolResult" && m.toolCallId === "denied").isError);
+    assert.equal(feed(runs).watermark(), before, "no native dispatch despite an otherwise valid assignment");
+    await command(link);
+    await prompt("Evidence only", call("allowed", "spawn_agent", assignment("allowed")));
+    result(session, "allowed");
+    await until(async () => (await logs(task)).some(e => e.payload.text.includes("tool:allowed")), "evidence still enabled");
+    assert.equal((await status()).budget.used, 2n);
+    const events = (await pages(cursor => client.tasks.taskHistoryJson(input(TaskService.methods.taskhistory.In,
+      { project, task, cursor })))).flatMap(page => page.events);
+    const passes = events.filter(e => e.type_.startsWith("flow_pass_"));
+    assert.equal(passes.length, 4);
+    assert.equal(new Set(passes.map(e => e.payload.key)).size, 2);
+    assert.doesNotMatch(JSON.stringify(passes, (_, value) => typeof value === "bigint" ? String(value) : value), /private assignment|private follow-up/);
+  });
+});
+
 function result(session, id) {
   const message = session.messages.find(m => m.role === "toolResult" && m.toolCallId === id);
   assert.ok(message, id);
@@ -138,6 +199,94 @@ function readRun(feed, requestId) {
   assert.ok(start, requestId);
   return events.filter(e => e.taskRunId === start.taskRunId);
 }
+
+test("reviewer status joins native short references to explicit ledger assignments and fresh author exclusions", async t => {
+  const { sdk, task, other, project, client, logs, checkState } = await setup(t);
+  const manager = sdk.fresh();
+  const link = campaign + " " + task;
+  const author = new Author("owner", undefined, undefined);
+  const current = "corrected-revision";
+  const revision = async () => (await client.tasks.taskShowJson(input(TaskService.methods.taskshow.In, { project, task }))).task.revision;
+  let reader, writer;
+  const check = () => `${campaign} --revision ${current} --authors ${writer.agentId}`;
+  const suggestion = () => `Consider ${reader.agentId}`;
+  async function record(taskRunId, revisionReviewed) {
+    const assignment = { rootSessionId: manager.getSessionId(), agentId: reader.agentId, taskRunId,
+      lens: "independent-parser-review", revisionReviewed, findings: [] };
+    const evidence = encodeEvidence({ version: 1, project, root: task, subject: task, revision: revisionReviewed,
+      inputs: [], claims: [{ id: "parser-review", kind: "verdict", definitionDigest: "definition", scopeDigest: "scope",
+        coverageComplete: true, inputIds: [], prerequisiteIds: [], outcome: "unknown", assignment }] });
+    const receipt = await client.tasks.taskLogJson(input(TaskService.methods.tasklog.In, {
+      project, task, author, evidence, text: "Independent review", ifRevision: await revision(), requestKey: "assignment-" + taskRunId,
+    }));
+    return receipt.eventId;
+  }
+  async function settled(feed, id) {
+    await until(async () => {
+      const events = readRun(feed, "tool:" + id);
+      const terminal = events.find(event => event.kind === "task.terminal");
+      if (!terminal || (id === "writer" && !events.some(event => event.kind === "task.facts"))) return false;
+      assert.equal(terminal.outcome, "succeeded");
+      return (await logs(task)).some(item => item.payload.text.startsWith("Pi run ") &&
+        JSON.parse(item.payload.text.slice("Pi run ".length)).seq === events.at(-1).seq);
+    }, "native outcome logged for " + id);
+  }
+  await sdk.run(manager, sdk.adapterFirst, undefined, async ({ command, prompt, feed, session }) => {
+    await prompt("Start saved session");
+    await command(link);
+    const source = feed(runs);
+    await prompt("Assign implementation and independent review", ["writer", "reader"].map(profile => call(profile, "spawn_agent", {
+      task_name: profile, profile, isolation: "none", message: "Private fixture assignment", model: worker, notify: "none",
+    })));
+    writer = result(session, "writer");
+    reader = result(session, "reader");
+    assert.notEqual(reader.agentId, writer.agentId);
+    await settled(source, "writer");
+    await settled(source, "reader");
+    assert.equal(source.writing(), false);
+    await client.tasks.taskUpdateJson(input(TaskService.methods.taskupdate.In, {
+      project, task, author, workingRevision: current, ifRevision: await revision(), requestKey: "after-review",
+    }));
+    const event = await record(reader.taskRunId, "before-correction");
+    assert(!(await command(check())).includes(suggestion()), "no live observation yet");
+    await prompt("Inspect the original reviewer", call("observe", "read_agent", { target: reader.agentId, view: "status" }));
+    assert.equal(result(session, "observe").status.currentTaskRunId, reader.taskRunId);
+    const before = source.watermark();
+    const available = await command(check());
+    assert(available.includes(suggestion()) && available.includes(event), available);
+    assert(!(await command(campaign)).includes(suggestion()), "author exclusions do not persist");
+    assert(!(await command(check() + "," + reader.agentId)).includes(suggestion()), "the reviewer authored a later correction");
+    assert(!(await command(check().replace(current, "older"))).includes(suggestion()));
+    assert(!(await command(check() + ",")).includes(suggestion()));
+    assert((await command(check())).includes(suggestion()), "invalid flags did not change the association");
+    assert.equal(source.watermark(), before, "status never dispatches");
+    await command(campaign + " " + other);
+    assert(!(await command(check())).includes(event));
+    await command(link);
+    assert(!(await command(check())).includes(suggestion()), "selection invalidates the observation");
+    await prompt("Refresh the tree", call("tree", "list_agents", {}));
+    assert((await command(check())).includes(suggestion()));
+  });
+  await sdk.run(sdk.open(manager.getSessionFile()), sdk.nativeFirst, undefined, async ({ command, prompt, feed, session }) => {
+    assert(!(await command(check())).includes(suggestion()), "restored history is not live status");
+    const observe = id => prompt("Refresh the reader", call(id, "read_agent", { target: reader.agentId, view: "status" }));
+    await observe("resumed");
+    const resumed = await command(check());
+    assert(resumed.includes(suggestion()), resumed);
+    await prompt("Request recheck", call("recheck", "send_message", {
+      target: reader.agentId, message: "Private follow-up", mode: "task", notify: "none",
+    }));
+    const next = result(session, "recheck");
+    assert.notEqual(next.taskRunId, reader.taskRunId);
+    await settled(feed(runs), "recheck");
+    await observe("after-recheck");
+    assert(!(await command(check())).includes(suggestion()), "the prior assignment cannot authenticate a new run");
+    const event = await record(next.taskRunId, current);
+    const updated = await command(check());
+    assert(updated.includes(suggestion()) && updated.includes(event), updated);
+  });
+  await checkState();
+});
 
 test("native first · review receipts, edit invalidation and a gated follow-up on a reused writer", async t => {
   const { sdk, task, other, project, logs, checkState } = await setup(t);
@@ -214,6 +363,12 @@ test("native first · review receipts, edit invalidation and a gated follow-up o
     assert(second.some(event => event.kind === "gate.decision" && event.decision === "approve" &&
       event.candidateId === candidate.candidateId && second[0].reviewerIds.includes(event.reviewerId)));
     assert(!(await logs(task)).some(event => event.payload.text.includes(second[0].taskRunId)));
+    const gate = await command(campaign);
+    const decision = second.find(event => event.kind === "gate.decision");
+    assert(gate.includes(decision.reviewerId) && gate.includes(decision.taskRunId), gate);
+    assert(!gate.includes("Consider "));
+    await command(campaign + " " + task);
+    assert(!(await command(campaign)).includes(decision.reviewerId));
   });
   await checkState();
 });

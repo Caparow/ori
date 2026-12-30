@@ -1,20 +1,22 @@
 import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { Binding, Delivery } from "./delivery.js";
+import { Passes } from "./passes.js";
+import { recordGateReview } from "./reviewer-observations.js";
 
 const PAGE = 64;
-interface Origin {
+export interface Origin {
   from: string;
   fromTaskRunId: string | null;
   requestId: string;
 }
 
-interface Assignment {
+export interface Assignment {
   profile: "reader" | "writer";
   isolation: "none" | "sandbox" | "worktree";
   shared: boolean;
 }
 
-type RunEvent = { rootSessionId: string; seq: number; at: string; agentId: string; taskRunId: string } & (
+export type RunEvent = { rootSessionId: string; seq: number; at: string; agentId: string; taskRunId: string } & (
   | ({ kind: "agent.spawned" | "mailbox.accepted"; origin: Origin } & Assignment)
   | ({ kind: "gate.registered"; origin: Origin | null; linkedFrom: string | null; mode: "gate" | "review";
        reviewerIds: string[]; omitted: number } & Assignment)
@@ -48,13 +50,18 @@ export interface RunActivity {
 }
 
 export class Runs {
+  readonly passes: Passes;
   private readonly delivery: Delivery;
 
   constructor(delivery: Delivery) {
     this.delivery = delivery;
+    this.passes = new Passes(delivery);
     delivery.db.exec(`
       CREATE TABLE IF NOT EXISTS campaign_cursors (
         scope TEXT PRIMARY KEY, seq INTEGER, interrupted INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS campaign_disabled (
+        scope TEXT PRIMARY KEY, seq INTEGER NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS campaign_intents (
         scope TEXT NOT NULL, request TEXT NOT NULL, operation TEXT NOT NULL, afterSeq INTEGER NOT NULL,
@@ -67,8 +74,19 @@ export class Runs {
     `);
   }
 
+  private resume(afterSeq: number) {
+    const { db, scope } = this.delivery;
+    const cut = db.prepare("DELETE FROM campaign_disabled WHERE scope=? RETURNING seq").get(scope);
+    if (cut && cut.seq !== afterSeq) {
+      db.prepare("UPDATE campaign_cursors SET interrupted=1 WHERE scope=?").run(scope);
+      this.passes.interruptAll();
+    }
+  }
+
   call(binding: Binding, event: ToolCallEvent, afterSeq: number) {
     const { db, scope } = this.delivery;
+    if (!binding.passes && this.passes.forCall("tool:" + event.toolCallId)) return;
+    this.resume(afterSeq);
     // A newly announced source can accept a dispatch before the first scheduled refresh.
     db.prepare(`INSERT INTO campaign_cursors VALUES (?, ?, 0)
       ON CONFLICT(scope) DO UPDATE SET seq=excluded.seq WHERE seq IS NULL`).run(scope, afterSeq);
@@ -80,8 +98,13 @@ export class Runs {
 
   private binding(run: string, agent: string) {
     const { db, scope } = this.delivery;
-    return db.prepare("SELECT binding FROM campaign_runs WHERE scope=? AND run=? AND agent=?")
+    const binding = db.prepare("SELECT binding FROM campaign_runs WHERE scope=? AND run=? AND agent=?")
       .get(scope, run, agent)?.binding;
+    if (!binding) {
+      const mismatch = this.passes.forRun(run);
+      if (mismatch) this.passes.interrupt(mismatch);
+    }
+    return binding;
   }
 
   private accept(event: Extract<RunEvent, { origin: Origin | null }>) {
@@ -91,36 +114,72 @@ export class Runs {
     const operation = event.kind === "agent.spawned" ? "spawn_agent" : "send_message";
     let binding;
     let key;
-    if (linked && !event.origin) {
+    let pass: string | undefined;
+    let request: string | null = null;
+    if (linked) {
       binding = this.binding(linked, agentId);
+      pass = this.passes.forRun(linked);
+      if (!binding || event.origin) {
+        if (pass) this.passes.interrupt(pass);
+        const previous = this.passes.forRun(taskRunId);
+        if (previous) this.passes.interrupt(previous);
+        return;
+      }
       key = JSON.stringify(["retry", linked, taskRunId]);
     } else if (!linked && event.origin) {
       const { from, fromTaskRunId, requestId } = event.origin;
-      if (!from || !requestId) return;
+      if (!from || !requestId) {
+        const parent = fromTaskRunId && this.passes.forRun(fromTaskRunId);
+        if (parent) this.passes.interrupt(parent);
+        return;
+      }
       key = JSON.stringify([from, fromTaskRunId, requestId, operation]);
       if (from === "governor" && fromTaskRunId === null) {
+        request = requestId;
+        pass = this.passes.forCall(requestId);
         binding = db.prepare(`SELECT binding FROM campaign_intents
           WHERE scope=? AND request=? AND operation=? AND afterSeq<?`)
           .get(scope, requestId, operation, event.seq)?.binding;
+        if (!binding && pass) this.passes.interrupt(pass);
       } else if (from !== "governor" && fromTaskRunId) {
         binding = this.binding(fromTaskRunId, from);
+        pass = this.passes.forRun(fromTaskRunId);
       }
     } else if (!linked && event.kind === "gate.registered") {
       return this.binding(taskRunId, agentId);
     }
-    if (typeof binding !== "string" || !key) return;
+    if (typeof binding !== "string" || !key) {
+      const previous = this.passes.forRun(taskRunId);
+      if (previous) this.passes.interrupt(previous);
+      return;
+    }
     // Gated follow-ups register before mailbox acceptance, possibly in a different page.
     db.prepare(`INSERT INTO campaign_runs (scope,run,agent,origin,binding) VALUES (?,?,?,?,?)
       ON CONFLICT DO NOTHING`).run(scope, taskRunId, agentId, key, binding);
-    return db.prepare("SELECT binding FROM campaign_runs WHERE scope=? AND run=? AND agent=? AND origin=?")
+    const assigned = db.prepare("SELECT binding FROM campaign_runs WHERE scope=? AND run=? AND agent=? AND origin=?")
       .get(scope, taskRunId, agentId, key)?.binding;
+    if (assigned !== binding) {
+      const previous = this.passes.forRun(taskRunId);
+      if (previous) this.passes.interrupt(previous);
+      if (pass) this.passes.interrupt(pass);
+      return;
+    }
+    if (pass) this.passes.member(pass, taskRunId, request, !!linked || event.kind !== "gate.registered");
+    return assigned;
+  }
+
+  caughtUp(end: number) {
+    const { db, scope } = this.delivery;
+    return db.prepare("SELECT seq FROM campaign_cursors WHERE scope=?").get(scope)?.seq === end;
   }
 
   page(feed: RunFeed, activity: RunActivity | undefined) {
     const { db, scope, session } = this.delivery;
     const cursor = db.prepare("SELECT seq FROM campaign_cursors WHERE scope=?").get(scope);
     const end = feed.watermark();
+    if (!Number.isSafeInteger(end) || end < 0) throw new Error("Invalid run watermark");
     const after = Number(cursor?.seq ?? end);
+    if (cursor?.seq === null) this.resume(end);
     const { events, nextSeq, eof } = feed.read(after, PAGE);
     if (!Number.isSafeInteger(nextSeq) || nextSeq < after || nextSeq > after + PAGE || nextSeq > end ||
         eof !== (nextSeq === end) || (!eof && nextSeq === after)) throw new Error("Invalid run cursor");
@@ -137,8 +196,11 @@ export class Runs {
       if (typeof binding !== "string") continue;
       if (event.kind === "task.terminal") {
         db.prepare("UPDATE campaign_runs SET terminal=1 WHERE scope=? AND run=?").run(scope, taskRunId);
+        this.passes.terminal(taskRunId, event.outcome);
       }
-      this.delivery.enqueue(JSON.parse(binding), { key: "run:" + seq, text: "Pi run " + JSON.stringify(event, fields) });
+      const target: Binding = JSON.parse(binding);
+      recordGateReview(this.delivery, target, event);
+      this.delivery.enqueue(target, { key: "run:" + seq, text: "Pi run " + JSON.stringify(event, fields) });
     }
     db.prepare(`INSERT INTO campaign_cursors VALUES (?, ?, 0)
       ON CONFLICT(scope) DO UPDATE SET seq=excluded.seq`).run(scope, nextSeq);
@@ -153,9 +215,16 @@ export class Runs {
   off(caughtUp: boolean) {
     const { db, scope } = this.delivery;
     const active = db.prepare("SELECT 1 FROM campaign_runs WHERE scope=? AND terminal=0 LIMIT 1").get(scope);
+    if (caughtUp) {
+      db.prepare(`INSERT OR REPLACE INTO campaign_disabled SELECT scope,seq FROM campaign_cursors
+        WHERE scope=? AND seq IS NOT NULL`).run(scope);
+      db.prepare("UPDATE campaign_passes SET gap=1 WHERE scope=? AND phase='open'").run(scope);
+    } else this.passes.interruptAll();
     db.prepare("UPDATE campaign_cursors SET seq=NULL, interrupted=max(interrupted,?) WHERE scope=?")
       .run(Number(!caughtUp || !!active), scope);
-    db.prepare("DELETE FROM campaign_intents WHERE scope=?").run(scope);
-    db.prepare("DELETE FROM campaign_runs WHERE scope=?").run(scope);
+    db.prepare(`DELETE FROM campaign_intents WHERE scope=? AND request NOT IN
+      (SELECT request FROM campaign_pass_calls WHERE scope=? AND admitted=1)`).run(scope, scope);
+    db.prepare(`DELETE FROM campaign_runs WHERE scope=? AND run NOT IN
+      (SELECT run FROM campaign_pass_runs WHERE scope=?)`).run(scope, scope);
   }
 }

@@ -928,6 +928,108 @@ for (const peer of ["link", "link then off", "off again"]) test("a delayed selec
   }
 });
 
+for (const action of ["", "--revision head --authors 3"]) {
+  test("a user shell during the reviewer lookup supersedes a passing receipt in " + (action || "plain status"), async t => {
+    const f = fixture(t);
+    const { active, delivery } = f.open("session");
+    f.pi.getActiveTools = () => ["verify_review"];
+    f.client.tasks.taskLogJson = async ({ project, task }) => ({ project, taskId: task, eventId: "original" });
+    f.client.activity.timelineJson = async () => ({ items: [], unavailable: [] });
+    await active.command(f.task);
+    const revision = recordReview(active, f.project);
+    await setImmediate();
+    assert.deepEqual(delivery.pending(), []);
+    const began = Promise.withResolvers(), resume = Promise.withResolvers();
+    let initial = true;
+    f.client.tasks.taskContextJson = async ({ project, task }) => {
+      // Exercise both ends of the reviewer history read.
+      if (!action || !initial) {
+        began.resolve();
+        await resume.promise;
+      }
+      initial = false;
+      return { project, task: { id: task, rootId: task }, historyCursor: "snapshot" };
+    };
+    const reading = active.command(action);
+    await began.promise;
+    active.capture((_, _sources, review) => review.invalidate("user shell"));
+    assert.equal(delivery.pending()[0].count, 1);
+    resume.resolve();
+    await reading;
+    const summary = f.notices.at(-1);
+    assert(summary.includes(revision.slice(0, 12)) && summary.includes("1 retryable"), summary);
+    assert.doesNotMatch(summary, /verify_review passed/);
+  });
+}
+
+for (const action of ["retry", "", "--revision head --authors 3"]) {
+  test("a queued " + (action || "status") + " cannot inherit a pending change of selection", async t => {
+    const f = fixture(t);
+    const { active, delivery } = f.open("session");
+    const other = "EX-T-3";
+    const writes = [];
+    f.client.tasks.taskLogJson = async ({ project, task, text }) => {
+      writes.push({ task, text });
+      return { project, taskId: task, eventId: "confirmed" };
+    };
+    const show = async ({ task }) => ({ task: { ...f.row, root: { id: task }, id: task } });
+    f.client.tasks.taskShowJson = show;
+    const target = await readTask(f.client, f.project, other);
+    delivery.enqueue({ ...target, association: "retired" }, { key: "held", text: "other evidence" });
+    await active.command(f.task);
+    const began = Promise.withResolvers(), resume = Promise.withResolvers();
+    f.client.tasks.taskShowJson = async request => {
+      if (request.task === other) { began.resolve(); await resume.promise; }
+      return show(request);
+    };
+    const switching = active.command(other);
+    await began.promise;
+    const queued = active.command(action);
+    resume.resolve();
+    await Promise.all([switching, queued]);
+    assert.deepEqual(writes, []);
+    assert.equal(delivery.pending()[0].task, other);
+    assert.equal(f.levels.at(-1), "warning");
+    assert.match(f.notices.at(-1), /^Changed /);
+    await active.command("retry");
+    assert.deepEqual(writes, [{ task: other, text: "other evidence" }]);
+  });
+}
+
+test("a missing task with --passes requests link help rather than reviewer options", async t => {
+  const f = fixture(t);
+  const { active } = f.open("session");
+  await active.command(f.task);
+  const help = async action => { await active.command(action); return f.notices.at(-1); };
+  const missing = await help("--passes");
+  assert.equal(missing, await help(f.task + " --other"));
+  assert.notEqual(missing, await help("--revision incomplete"));
+  assert.equal(f.branch.length, 1);
+});
+
+test("a reviewer status lookup cannot publish after a peer retires the link during the history read", async t => {
+  const f = fixture(t);
+  const first = f.open("session");
+  await first.active.command(f.task);
+  const peer = f.open("session", f.branch.slice());
+  try {
+    await peer.active.restore();
+    let noticesAtRetirement;
+    f.client.tasks.taskContextJson = async ({ project, task }) => {
+      if (noticesAtRetirement === undefined) {
+        await peer.active.command("off");
+        noticesAtRetirement = f.notices.length;
+      }
+      return { project, task: { id: task, rootId: task }, historyCursor: "snapshot" };
+    };
+    f.client.activity.timelineJson = async () => ({ items: [], unavailable: [] });
+    await first.active.command("--revision candidate --authors 3,4");
+    assert.equal(f.notices.length, noticesAtRetirement);
+  } finally {
+    await first.active.stop("session shutdown");
+  }
+});
+
 test("off while preparing a prompt suppresses the previous task and unlinked status omits host states", async t => {
   const f = fixture(t);
   const first = f.open("session");
