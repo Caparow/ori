@@ -8,6 +8,7 @@ import provider from "../dist/index.js";
 const root = "/example/work";
 const cwd = root + "/src";
 const sessionId = "one";
+const noFlows = { heading: "Flows · partial", lines: ["No flows observed"] };
 
 function task(id, status) {
   return { project: root, id, status, title: "Title " + id, type: "task", revision: 1, tags: [], archived: false,
@@ -31,6 +32,7 @@ function host(t) {
     root, registered: true, generation: 1,
     tasks: () => ({ items: [] }),
     decisions: () => ({ items: [] }),
+    flowList: () => ({ items: [] }),
   };
   t.mock.method(globalThis, "fetch", async (url, { signal, body }) => {
     const method = new URL(url).pathname.split("/").at(-1);
@@ -46,7 +48,8 @@ function host(t) {
       }), { headers: { "Content-Type": "text/event-stream" } });
     }
     if (method === "projectResolve") return Response.json({ root: state.root, registered: state.registered });
-    const output = method === "taskList" ? await state.tasks(input) : await state.decisions(input);
+    const read = method === "taskList" ? state.tasks : method === "taskDecisions" ? state.decisions : state[method];
+    const output = await read(input);
     if (output instanceof Response) return output;
     return Response.json({ project: input.project, generation: state.generation, unavailable: [], ...output });
   });
@@ -193,7 +196,7 @@ test("read failure marks the previous complete snapshot stale and retries on a q
   assert.deepEqual(source.read().sections, []);
   await until(() => attempts === 2, "expected a retry without a second change event");
   await until(() => !source.read().stale, "successful retry");
-  assert.deepEqual(source.read().sections, [{ heading: "Tasks", lines: ["T-1 PLANNED Title T-1"] }]);
+  assert.deepEqual(source.read().sections, [{ heading: "Tasks", lines: ["T-1 PLANNED Title T-1"] }, noFlows]);
   assert.equal(source.read().counts, "1 task · 0 decisions");
 });
 
@@ -218,14 +221,15 @@ test("only the matching TUI session gets the current root tasks and all open dec
     ? { items: [q] }
     : { items: [decision("Q-12", "T-4")], nextCursor: "more questions" };
   await h.connect(1);
-  await until(() => source.read(), "complete snapshot");
-  assert.equal(changed.mock.callCount(), 1);
+  await until(() => source.read()?.sections.length === 3, "complete snapshot");
+  assert.equal(changed.mock.callCount(), 2);
   assert.deepEqual(source.read(), {
     label: "ori", title: "Ori · work", summary: "work", counts: "6 tasks · 2 decisions", stale: false,
     sections: [
       { heading: "Decisions", lines: ["Q-2 DECISION Title Q-2", "Q-12 DECISION Title Q-12"] },
       { heading: "Tasks", lines: ["T-3 BLOCKED Title T-3", "T-10 BLOCKED Title T-10", "T-5 IN-PROGRESS Title T-5",
         "T-7 PLANNED Title T-7", "T-6 PAUSED Title T-6", "T-1 CLOSED Title T-1"] },
+      noFlows,
     ],
   });
   const inputs = method => h.requests.filter(request => request.method === method).map(request => request.input);
@@ -240,7 +244,7 @@ test("only the matching TUI session gets the current root tasks and all open dec
   h.state.registered = false;
   h.change();
   await until(() => !source.read(), "unbound source");
-  assert.equal(changed.mock.callCount(), 1);
+  assert.equal(changed.mock.callCount(), 2);
   assert.equal(inputs("taskList").length, 2);
   assert.equal(inputs("taskDecisions").length, 2);
 });
@@ -268,7 +272,7 @@ test("coalesced changes cancel obsolete reads, even when the old response arrive
   await until(() => source.read()?.summary === "src", "second scope");
   delayed.resolve({ items: [task("A-T-1", "planned")] });
   await settle();
-  assert.deepEqual(source.read().sections, [{ heading: "Tasks", lines: ["B-T-1 PLANNED Title B-T-1"] }]);
+  assert.deepEqual(source.read().sections, [{ heading: "Tasks", lines: ["B-T-1 PLANNED Title B-T-1"] }, noFlows]);
   assert.equal(reads().length, 3);
   h.start("tui", "two");
   assert.equal(source.read(), undefined);
@@ -286,6 +290,119 @@ test("coalesced changes cancel obsolete reads, even when the old response arrive
   assert.equal(h.open(cwd, "two"), undefined);
   assert.equal(replacement.read(), undefined);
   assert(h.requests.filter(r => r.method === "events").every(r => r.signal.aborted));
+});
+
+function running(h) {
+  const taskId = "T-1";
+  const since = new Date(Date.now() - 60_000).toISOString();
+  const flow = { state: "running", revision: 2, since };
+  h.state.tasks = () => ({ items: [task(taskId, "planned")] });
+  h.state.flowList = () => ({ items: [{ ...flow, taskId, title: "T", ancestors: [], ancestorsOmitted: 0 }] });
+  h.state.taskContext = () => ({
+    task: { ...task(taskId, "planned"), historical: false, rootId: taskId, reasonTruncated: false },
+    flow: { ...flow, budgetRoot: taskId, budgetRevision: 3, budget: { adopted: 0, used: 1, open: 1 } },
+    decisions: [], blockers: [], findings: [], evidence: [], historyCursor: "current",
+    openPasses: [{ key: "p", round: 1, assignment: "Look", assignmentTruncated: false, keyTruncated: false }],
+  });
+  h.state.taskHistory = () => ({ taskId, events: [
+    { id: 2, taskId, recordedAt: since, type: "flow_pass_reserve", payload: { Pass: { key: "p", round: 1, assignment: "Look" } } },
+    { id: 1, taskId, recordedAt: since, type: "flow_start", payload: { FlowChange: { instance: 1, previousState: "absent", state: "running" } } },
+  ] });
+}
+
+test("decisions and tasks publish before slow history; refresh keeps observations until replacement", async t => {
+  const h = host(t);
+  running(h);
+  h.state.decisions = () => ({ items: [decision("Q-2", "T-1")] });
+  const history = h.state.taskHistory();
+  const slow = Promise.withResolvers();
+  h.state.taskHistory = () => slow.promise;
+  h.start("tui", sessionId);
+  const source = h.open(cwd, sessionId);
+  const snapshots = [];
+  source.subscribe(() => snapshots.push(source.read()));
+  const reads = () => h.requests.filter(r => r.method === "taskHistory");
+  await h.connect(1);
+  await until(() => reads().length === 1, "history in flight");
+  assert.deepEqual(source.read()?.sections, [
+    { heading: "Decisions", lines: ["Q-2 DECISION Title Q-2"] },
+    { heading: "Tasks", lines: ["T-1 PLANNED Title T-1"] },
+  ]);
+  slow.resolve(history);
+  await until(() => source.read()?.sections.length === 3, "enriched snapshot");
+  const shown = source.read();
+  const next = Promise.withResolvers();
+  h.state.taskHistory = () => next.promise;
+  h.open(cwd, sessionId);
+  await until(() => reads().length === 2, "same-project redraw");
+  assert.equal(source.read(), shown);
+  assert.equal(snapshots.length, 2);
+  h.state.registered = false;
+  h.change();
+  await until(() => !source.read(), "released project");
+  next.resolve(history);
+  await settle();
+  assert.equal(source.read(), undefined);
+});
+
+test("a delayed pinned history does not extend open activity past a finish awaiting notification", async t => {
+  const minute = 60_000;
+  const cutoff = new Date(2026, 2, 9, 14, 30).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: cutoff });
+  const h = host(t);
+  running(h);
+  const pinned = h.state.taskHistory();
+  const held = Promise.withResolvers();
+  h.state.taskHistory = () => held.promise;
+  h.start("tui", sessionId);
+  const source = h.open(cwd, sessionId);
+  await h.connect(1);
+  await until(() => h.requests.some(r => r.method === "taskHistory" && r.input.cursor === "current"), "pinned history");
+
+  t.mock.timers.setTime(cutoff + minute);
+  const context = h.state.taskContext();
+  context.openPasses = [];
+  context.flow.budget.open = 0;
+  context.flow.budgetRevision++;
+  context.historyCursor = "finished";
+  h.state.taskContext = () => context;
+  const finish = { id: 3, taskId: pinned.taskId, recordedAt: new Date().toISOString(), type: "flow_pass_finish",
+    payload: { Pass: { ...pinned.events[0].payload.Pass, outcome: "Done" } } };
+  h.state.taskHistory = () => ({ taskId: pinned.taskId, events: [finish, ...pinned.events] });
+  t.mock.timers.setTime(cutoff + 10 * minute);
+  held.resolve(pinned);
+  await until(() => source.read()?.sections.length === 2, "delivered old observation");
+  const prior = source.read().sections.at(-1);
+  assert.match(prior.lines.join("\n"), /1 open.*Elapsed 1m .*Pass activity 1m /s);
+  assert.match(prior.heading, /observed 14:30/);
+
+  h.change();
+  await until(() => source.read()?.sections.at(-1).lines[0].endsWith("0 open"), "finish notification");
+  const refreshed = source.read().sections.at(-1);
+  assert.match(refreshed.heading, /observed 14:40/);
+  assert.match(refreshed.lines.join("\n"), /Elapsed 11m .*Pass activity 2m /s);
+});
+
+test("disconnect aborts flow pagination and freezes elapsed and open-pass activity", async t => {
+  const h = host(t);
+  running(h);
+  h.start("tui", sessionId);
+  const source = h.open(cwd, sessionId);
+  await h.connect(1);
+  await until(() => source.read()?.sections.length === 2, "active flow");
+  const before = source.read();
+  assert.match(before.sections.at(-1).lines.join("\n"), /Elapsed 1m.*\nPass activity 1m/);
+  const pending = Promise.withResolvers();
+  h.state.taskHistory = () => pending.promise;
+  h.change();
+  const reads = () => h.requests.filter(r => r.method === "taskHistory");
+  await until(() => reads().length === 2, "pending history");
+  h.streams[0].close();
+  await until(() => reads().at(-1).signal.aborted, "cancelled history");
+  pending.resolve({ taskId: "T-1", events: [], nextCursor: "obsolete" });
+  await settle();
+  assert.equal(reads().length, 2);
+  assert.deepEqual(source.read(), { ...before, stale: true });
 });
 
 test("disconnect keeps a stale snapshot until the stream reconnects", async t => {

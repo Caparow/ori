@@ -1,7 +1,9 @@
 import { basename } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Changes, Daemon, DecisionService, ProjectService, READ_RETRY_MS, Refusal, TaskService,
   input, pages, transient, type Clients } from "ori-api";
+import { flowSection } from "./flows.js";
 
 interface ProjectSnapshot {
   label: string;
@@ -21,7 +23,7 @@ function counted(count: number, noun: string) {
   return `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-async function snapshot(client: Clients, project: string): Promise<ProjectSnapshot> {
+async function baseSnapshot(client: Clients, project: string) {
   const [roots, open] = await Promise.all([
     pages(cursor => client.tasks.taskListJson(input(TaskService.methods.tasklist.In,
       { project, root: true, view: "current", cursor }))),
@@ -42,13 +44,15 @@ async function snapshot(client: Clients, project: string): Promise<ProjectSnapsh
     .map(({ id, title, status }) => ({ id, title, status: status.toUpperCase() }))
     .sort((a, b) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status) || ids.compare(a.id, b.id))
     .map(item => `${item.id} ${item.status} ${item.title}`);
+  const sections = [{ heading: "Decisions", lines: decisions }, { heading: "Tasks", lines: tasks }]
+    .filter(section => section.lines.length);
   const summary = basename(project) || project;
-  return {
+  const value: ProjectSnapshot = {
     label: "ori", title: "Ori · " + summary, summary, stale: false,
     counts: counted(tasks.length, "task") + " · " + counted(decisions.length, "decision"),
-    sections: [{ heading: "Decisions", lines: decisions }, { heading: "Tasks", lines: tasks }]
-      .filter(section => section.lines.length),
+    sections,
   };
+  return { value, generation: roots[0].generation };
 }
 
 function start(pi: ExtensionAPI, ctx: ExtensionContext, request: typeof fetch) {
@@ -86,6 +90,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, request: typeof fetch) {
   // Pagination and stream reconnection can start requests between observer callbacks.
   const daemon = new Daemon(process.env.ORI_PORT, async (url, init) => {
     if (!active()) throw new DOMException("Cuckoo session ended", "AbortError");
+    init?.signal?.throwIfAborted();
     return request(url, init);
   });
 
@@ -119,10 +124,15 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, request: typeof fetch) {
       if (project !== resolved) publish(undefined);
       project = resolved;
       if (!project) return;
-      const value = await snapshot(client, project);
+      const { value, generation } = await baseSnapshot(client, project);
       if (signal.aborted || !active()) return;
       failures = 0;
-      publish(value);
+      // Keep existing observations on screen when the base hasn't changed.
+      if (!current || current.counts !== value.counts || !isDeepStrictEqual(current.sections.slice(0, value.sections.length), value.sections))
+        publish(value);
+      const flows = await flowSection({ client, project, generation, signal, populated: value.sections.length > 0 });
+      if (signal.aborted || !active()) return;
+      publish(flows ? { ...value, sections: [...value.sections, flows] } : value);
     } catch (error) {
       if (signal.aborted || !active()) return;
       cancel();
@@ -152,6 +162,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, request: typeof fetch) {
       if (!active()) return;
       cancel();
       if (project && !changes.projects.includes(project)) publish(undefined);
+      else stale();
     },
     changed: refresh,
   });
