@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { mixColors, parseColor, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import type { Component, TUI } from "@earendil-works/pi-tui";
 import { Changes, Daemon, input, ProjectService } from "ori-api";
-import { UNREADABLE_TAB, workspaceAttention } from "./ui/attention.js";
+import { projectBadge } from "./badge.js";
+import { workspaceAttention } from "./ui/attention.js";
 import { createWorkbench, createWorkbenchSession, type Clock, type Presentation } from "./ui/index.js";
 import { Wake } from "./wake.js";
 import { CREATE } from "./watches.js";
@@ -9,10 +10,7 @@ import { CREATE } from "./watches.js";
 type Workbench = ReturnType<typeof createWorkbench>;
 const LAUNCHER = "ori";
 const BORDER_ORDER = 55;
-const ICON = "🧙";
-const WIDE_BORDER = 120;
-const SURFACE = { light: parseColor("#f7f6f6"), dark: parseColor("#21252c") };
-const BORDER_TINT = 0.2;
+const SHORTCUT = { key: "ctrl+alt+o", label: "⌃⌥O" } as const;
 
 type BorderUI = ExtensionContext["ui"] & {
   setWidget(key: string, factory: (tui: TUI, theme: Theme) => Component,
@@ -30,24 +28,13 @@ function presentationOptions(ui: ExtensionContext["ui"], mode: Presentation) {
 }
 
 function launcher(ui: ExtensionContext["ui"], toggle: () => void) {
-  let label = ICON;
+  let badge = projectBadge();
   let repaint: () => void;
   if (hasOrderedBorder(ui)) ui.setWidget(LAUNCHER, (tui, theme) => {
     repaint = () => tui.requestRender();
-    function compact(width: number) {
-      if (width < visibleWidth(ICON)) return "";
-      return visibleWidth(label) <= width ? label : ICON;
-    }
-    function badge(width: number) {
-      if (width < visibleWidth(label) + 2) return compact(width);
-      const padded = " " + label + " ";
-      if (width < WIDE_BORDER) return padded;
-      const bg = mixColors(SURFACE[theme.appearance], theme.colors.border, BORDER_TINT, "srgb");
-      return theme.style(padded, { fg: "text", bg });
-    }
     return {
-      render: width => [badge(width)],
-      renderCompact: compact,
+      render: width => [badge.render(theme, width, SHORTCUT.label)],
+      renderCompact: (width: number) => badge.render(theme, width),
       invalidate() {},
       handleMouse(event: { type: string; button: string }) {
         if (event.type !== "click" || event.button !== "left") return;
@@ -57,14 +44,14 @@ function launcher(ui: ExtensionContext["ui"], toggle: () => void) {
     };
   }, { placement: "borderBottomLeft", order: BORDER_ORDER });
   else {
-    repaint = () => ui.setStatus(LAUNCHER, label + " /ori");
+    repaint = () => ui.setStatus(LAUNCHER, badge.plain + " /ori");
     repaint();
   }
   return {
-    update(count?: bigint, unavailable?: bigint) {
-      const next = ICON + (count && count > 0n ? " " + count : "") + (unavailable && unavailable > 0n ? " " + UNREADABLE_TAB : "");
-      if (next === label) return;
-      label = next;
+    update(read?: Awaited<ReturnType<typeof workspaceAttention>>) {
+      const next = projectBadge(read);
+      if (next.plain === badge.plain) return;
+      badge = next;
       repaint();
     },
     dispose() {
@@ -172,7 +159,10 @@ class Session {
       this.directoryError = message;
     }
     this.resolving = undefined;
-    if (project !== this.project) this.cancelAttention();
+    if (project !== this.project) {
+      this.cancelAttention();
+      this.badge.update();
+    }
     this.project = project;
     this.release?.();
     this.release = undefined;
@@ -201,7 +191,7 @@ class Session {
           controller.signal.throwIfAborted();
           continue;
         }
-        this.badge.update(result.count, result.unavailable);
+        this.badge.update(result);
         return result;
       }
     };
@@ -336,6 +326,10 @@ export default function ori(pi: ExtensionAPI) {
   pi.on("agent_before_settle", event => session?.wake?.boundary(event));
   pi.on("agent_settled", event => session?.wake?.settled(event.aborted));
 
+  pi.registerShortcut(SHORTCUT.key, {
+    description: "Open Ori tasks and decisions",
+    handler: async () => session?.open(),
+  });
   pi.registerCommand("ori", {
     description: "Ori tasks and decisions. /ori wake on|off|retry controls answer notices.",
     async handler(args, ctx) {

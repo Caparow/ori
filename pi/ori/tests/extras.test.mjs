@@ -31,12 +31,12 @@ test("tabs show attention badges", async t => {
   assert(header().includes("lost (!)"), header());
 });
 
-test("the tab count matches the badge in project scope", async t => {
+test("the project tab includes blocked tasks and waiting flows in attention", async t => {
   const fx = await attentionProject(t);
   const { client, project } = fx;
   await startFlow(client, project, "Waiting job", "crew");
   const scoped = await workspaceAttention(client, project);
-  assert.equal(scoped.count, 3n);
+  assert.equal(scoped.status.counts.attention, 3n);
   const view = ui(t, fx, { workspaceAttention: () => workspaceAttention(client, project) });
   await view.ready("Which?");
   await view.ready("project (3)");

@@ -250,7 +250,7 @@ Run `ori tui PATH` or `ori --project PATH tui` to open the Tasks view of PATH or
 
 ### Pi
 
-Open [the Ori extension](pi/README.md) with `/ori` in Pi 1.10.0 or click 🧙 on supported editor borders. Ori opens the registered project containing your working directory, or All Projects if none matches. While browsing, `Tab` and `Shift+Tab` switch projects.
+Open [the Ori extension](pi/README.md) with `/ori` or Ctrl+Alt+O in Pi 1.10.0, or click 🧙 on supported editor borders. Ori opens the registered project containing your working directory, or All Projects if none matches. While browsing, `Tab` and `Shift+Tab` switch projects.
 
 Press `Enter` on a task to open Work. `Tab` and `Shift+Tab` now cycle Work, Decisions, Files, Log (top-level tasks), Flow (when present) and Timeline. Click a project tab or press `p` or `P` to switch projects. `←` or `Bksp` returns to the previous reader or list.
 

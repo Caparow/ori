@@ -4,9 +4,8 @@ import { UNREADABLE_TAB, type UnreadableSource, ALL_PROJECTS_KEY } from "./page.
 export async function workspaceAttention(client: Clients, project?: string) {
   const scope = project ? { project } : { all: true };
   const status = await client.projects.projectStatusJson(input(ProjectService.methods.projectstatus.In, scope));
-  const count = status.counts.attention;
   const unavailable = BigInt(status.projects.filter(isUnreadable).length);
-  return { status, count, unavailable, project };
+  return { status, unavailable, project };
 }
 
 type Attention = Awaited<ReturnType<typeof workspaceAttention>>;

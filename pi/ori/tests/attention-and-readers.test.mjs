@@ -83,7 +83,7 @@ test("all projects attention total is shown and marked when a project is unreada
   });
   const client = { projects: { projectStatusJson: async () => status } };
   const attention = await workspaceAttention(client);
-  assert.equal(attention.count, 9n);
+  assert.equal(attention.status.counts.attention, 9n);
   assert.deepEqual(tabCounts(attention), {
     attention: { "": "(9)", "/a": "(!)", "/b": "(7)" }, decisions: { "": "(4)", "/b": "(3)" },
   });

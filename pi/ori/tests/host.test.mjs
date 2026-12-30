@@ -15,13 +15,14 @@ import {
   SessionManager,
   SettingsManager,
   ModelRuntime,
+  Theme,
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { ActivityService, DecisionService, ProjectService, TaskService, Author, Answer_Literal, input } from "ori-api";
 import { workspaceAttention } from "../dist/ui/browse.js";
 import { fixture, until } from "../../tests/fixture.mjs";
 import ori from "../dist/index.js";
-import { registerProject, projectStatus, servedPage, enter, esc, f4, fakeTheme, owner, save } from "./ui-support.mjs";
+import { add, startFlow, registerProject, projectStatus, servedPage, enter, esc, f4, fakeTheme, owner, save } from "./ui-support.mjs";
 
 const CREATE = "mcp__ori__task_add";
 const model = {
@@ -98,7 +99,7 @@ test("change observations use complete stream events across chunk boundaries", a
 async function setup(
   t,
   { mcp = true, hooks = [], exposure = "direct", mode = "tui", tokens = 0, cold = false, earlier, later, border = false,
-    directory = f => f.project } = {},
+    directory = f => f.project, theme = fakeTheme("plain") } = {},
 ) {
   const f = await fixture(t);
   const cwd = directory(f);
@@ -201,7 +202,6 @@ async function setup(
   const statuses = [];
   const views = [];
   let badge;
-  const theme = fakeTheme("plain");
   const tui = { terminal: { rows: 40 }, requestRender() {} };
   const uiContext = {
     ...(border ? {
@@ -324,7 +324,7 @@ test("stock pane saves a choice and CLI answers after reopening and toggling wak
   await f.client.tasks.taskReopenJson(
     new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "again", undefined, id),
   );
-  await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "reopened question while wake is disabled");
+  await until(() => f.statuses.at(-1)[1] === "🧙 💬 1 /ori", "reopened question while wake is disabled");
   execFileSync(process.env.ORI_BIN, [
     "--port",
     f.port,
@@ -371,10 +371,11 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
     await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
       { project, author: owner, type: "decision", title: project === other ? "Other question" : "Local question" }));
   }
+  await add(f.client, other, "Other work");
   const { pane, close } = await f.open("Local question");
   const screen = () => pane.render(140).join("\n");
-  const badge = () => f.badge.renderCompact(8);
-  await until(() => badge() === (local ? "🧙 1" : "🧙 2"), "scoped counter");
+  const badge = () => f.badge.renderCompact(20);
+  assert.equal(badge(), local ? "🧙 💬 1" : "🧙");
   assert(screen().includes(local ? "[1 Needs you (1)]" : "[1 Needs you (2)]"), screen());
   assert.equal(screen().includes("Other question"), !local);
   assert(screen().includes(local ? "All Projects  [project" : "[All Projects]"));
@@ -386,32 +387,37 @@ for (const local of [true, false]) test("opening scope and badge in " + (local ?
   if (local) {
     pane.handleInput("2");
     await until(() => screen().includes("Other question"), "workspace decisions");
-    assert.equal(badge(), "🧙 1");
+    assert.equal(badge(), "🧙 💬 1");
     // The pane reads all projects here; the badge follows the change stream on its own.
     const { task: late } = await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
       { project: f.project, author: owner, type: "decision", title: "Late question" }));
-    await until(() => badge() === "🧙 2" && screen().includes("Late question"), "badge after a change in All Projects");
+    await until(() => badge() === "🧙 💬 2" && screen().includes("Late question"), "badge after a change in All Projects");
     await answer(f, late.id);
-    await until(() => badge() === "🧙 1", "badge after an answer in All Projects");
+    await until(() => badge() === "🧙 💬 1", "badge after an answer in All Projects");
     pane.handleInput("\t");
     await until(() => screen().includes("Local question") && !screen().includes("Other question"), "local decisions");
   } else {
     assert(!screen().includes("[All Projects]  project"));
   }
-  await close();
   await answer(f, "ORI-Q-1");
-  await until(() => badge() === (local ? "🧙" : "🧙 1"), "remaining scoped count");
+  await until(() => screen().includes(local ? "[2 Decisions]" : "1 Needs you (1)"), "answer reflected on view tabs");
+  assert.equal(badge(), "🧙");
+  await close();
 });
 
 test("the badge marks an unreadable project in an unregistered directory", async t => {
-  const f = await setup(t, { border: true, mcp: false, directory: f => f.dir });
+  const theme = await editorTheme("light");
+  const f = await setup(t, { border: true, mcp: false, directory: f => f.dir, theme });
   const lost = join(f.dir, "lost");
   await registerProject(f, lost, "LOST");
   await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title: "Local question" }));
   await rename(lost, lost + "-moved");
   const { close } = await f.open("Local question");
-  await until(() => f.badge.renderCompact(12) === "🧙 1 (!)", "badge with unreadable mark");
+  await until(() => stripTerminalSequences(f.badge.renderCompact(20)) === "🧙 (!)", "badge with unreadable mark");
+  checkBorder(f.badge, theme, "🧙 (!)");
+  assert.equal(stripTerminalSequences(f.badge.renderCompact(6)), "🧙 (!)");
+  assert.equal(f.badge.renderCompact(5), "🧙");
   await close();
 });
 
@@ -419,6 +425,8 @@ test("registering a deeper project during refresh keeps parent rows out of the n
   const request = fetch;
   const gate = gateFor(t);
   const completed = Promise.withResolvers();
+  const nested = gateFor(t);
+  let readingNested = false;
   let held;
   let refresh;
   let hold = false;
@@ -432,6 +440,10 @@ test("registering a deeper project during refresh keeps parent rows out of the n
         }
       });
     }
+    if (held && String(url).endsWith("/projectStatus") && JSON.parse(options.body).project === join(f.project, "nested")) {
+      readingNested = true;
+      await nested.promise;
+    }
     if (hold && String(url).endsWith("/projectStatus")) {
       hold = false;
       held = JSON.parse(options.body).project;
@@ -444,7 +456,7 @@ test("registering a deeper project during refresh keeps parent rows out of the n
   const view = await f.open("Nothing needs you right now");
   await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title: "Parent question" }));
-  await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori" && view.pane.render(140).join("\n").includes("Parent question"),
+  await until(() => f.statuses.at(-1)[1] === "🧙 💬 1 /ori" && view.pane.render(140).join("\n").includes("Parent question"),
     "parent scope");
   refresh = () => {
     hold = true;
@@ -453,7 +465,9 @@ test("registering a deeper project during refresh keeps parent rows out of the n
   await f.client.projects.projectAddJson(new ProjectService.methods.projectadd.In("NEST", join(f.project, "nested")));
   await until(() => held !== undefined, "held project status");
   assert.equal(held, f.project);
-  await until(() => f.statuses.at(-1)[1] === "🧙 /ori", "scope moved to the nested project");
+  await until(() => readingNested, "held status for the nested project");
+  assert.equal(f.statuses.at(-1)[1], "🧙 /ori");
+  nested.resolve();
   assert(view.pane.render(140).join("\n").includes("[project"));
   await view.close();
   const fresh = await f.open("[nested");
@@ -499,54 +513,74 @@ test("a registered project with an unreadable ledger stays scoped", async t => {
   }
 });
 
-test("renaming the working directory keeps the pane open and warns once while using workspace counts", async t => {
+test("renaming the working directory keeps the pane open, hides counters and warns once until recovery", async t => {
   const directory = f => join(f.project, "src");
   const f = await setup(t, { border: true, mcp: false, directory });
   const other = join(f.dir, "second");
   await registerProject(f, other, "SECOND");
   const ask = (project, title) => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project, author: owner, type: "decision", title }));
-  const badge = () => f.badge.renderCompact(8);
+  const badge = () => f.badge.renderCompact(20);
   await ask(f.project, "Local question");
+  await add(f.client, f.project, "Work");
   const local = await f.open("Local question");
-  await until(() => badge() === "🧙 1", "initial project count");
+  await until(() => badge() === "🧙 1 💬 1", "initial project counts");
   const moved = join(f.project, "moved");
   await rename(directory(f), moved);
   await ask(other, "Other question");
-  await until(() => badge() === "🧙 2", "workspace count after rename");
+  await until(() => f.warnings.some(message => message.includes(directory(f))), "resolution failed after rename");
+  assert.equal(badge(), "🧙");
   assert(local.pane.render(140).join("\n").includes("All Projects  [project"));
   await local.close();
   const workspace = await f.open("Other question");
   assert(workspace.pane.render(140).join("\n").includes("[All Projects]"));
-  await workspace.close();
   await answer(f, "ORI-Q-1");
-  await until(() => badge() === "🧙 1", "further workspace change");
+  await until(() => workspace.pane.render(140).join("\n").includes("[1 Needs you (1)]"), "further workspace change");
+  assert.equal(badge(), "🧙");
+  await workspace.close();
   assert.equal(f.warnings.filter(message => message.includes(directory(f))).length, 1);
   await rename(moved, directory(f));
   await ask(other, "Another question");
-  await until(() => badge() === "🧙", "working project count after restore");
+  await until(() => badge() === "🧙 1", "working project count after restore");
   await ask(f.project, "Restored question");
   const restored = await f.open("Restored question");
+  assert.equal(badge(), "🧙 1 💬 1");
   assert(restored.pane.render(140).join("\n").includes("All Projects  [project"));
   await restored.close();
 });
 
-test("removing the working project moves the badge to workspace counts without warnings", async t => {
-  const f = await setup(t, { border: true, mcp: false });
+test("removing the working project hides counters before the workspace read finishes without warnings", async t => {
+  const request = fetch;
+  const gate = gateFor(t);
+  let readingAll = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/projectStatus") && JSON.parse(options.body).all) {
+      readingAll = true;
+      await gate.promise;
+    }
+    return request(url, options);
+  });
+  const f = await setup(t, { border: true });
   const other = join(f.dir, "second");
   await registerProject(f, other, "SECOND");
   const ask = (project, title) => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project, author: owner, type: "decision", title }));
-  const badge = () => f.badge.renderCompact(8);
+  const badge = () => f.badge.renderCompact(20);
   await ask(other, "Other question");
   await ask(other, "Second question");
   await ask(f.project, "Local question");
-  await until(() => badge() === "🧙 1", "project count");
+  await until(() => badge() === "🧙 💬 1", "project count");
   await f.client.projects.projectRemoveJson(new ProjectService.methods.projectremove.In(f.project));
-  await until(() => badge() === "🧙 2" || f.warnings.length > 0, "refresh after removal");
+  await until(() => readingAll, "workspace read after removal");
+  assert.equal(badge(), "🧙");
+  gate.resolve();
+  const view = await f.open("Second question");
+  assert.equal(badge(), "🧙");
   assert.deepEqual(f.warnings, []);
   await ask(other, "Third question");
-  await until(() => badge() === "🧙 3", "later workspace change");
+  await until(() => view.pane.render(140).join("\n").includes("Third question"), "later workspace change");
+  assert.equal(badge(), "🧙");
+  await view.close();
   assert.deepEqual(f.warnings, []);
 });
 
@@ -627,10 +661,11 @@ test("the live badge shares project reads, toggles inline and preserves editing 
   const shows = text => f.pane?.render(120).join("\n").includes(text);
   await until(() => shows("Nothing needs you right now"), "initial attention");
   assert.equal(reads, 1);
-  assert.equal(f.badge.renderCompact(4), "🧙");
+  assert.equal(f.badge.renderCompact(8), "🧙");
   const { task } = await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
     { project: f.project, author: owner, type: "decision", title: "Which bridge?" }));
-  await until(() => f.badge.renderCompact(4) === "🧙 1" && shows("w write answer"), "decision count");
+  await until(() => f.badge.renderCompact(7) === "🧙 💬 1" && shows("w write answer"), "decision count");
+  assert.equal(f.badge.renderCompact(6), "🧙");
   assert.equal(f.badge.renderCompact(2), "🧙");
   assert.equal(reads, 2);
   for (const key of "wWest") f.pane.handleInput(key);
@@ -644,7 +679,7 @@ test("the live badge shares project reads, toggles inline and preserves editing 
   await until(() => !f.pane, "badge closed pane");
   assert.equal(reads, 2);
   await answer(f, task.id);
-  await until(() => f.badge.renderCompact(4) === "🧙", "badge clears after the last decision");
+  await until(() => f.badge.renderCompact(8) === "🧙", "badge clears after the last decision");
   assert.equal(reads, 3);
   assert.deepEqual(f.requests, []);
 });
@@ -684,13 +719,13 @@ test("changes during a workspace read coalesce without publishing the stale coun
   }
   assert.equal(reads, initial + 1);
   gate.resolve();
-  await until(() => f.statuses.at(-1)[1] === "🧙 3 /ori", "current workspace count");
+  await until(() => f.statuses.at(-1)[1] === "🧙 💬 3 /ori", "current project count");
   assert.equal(reads, initial + 2);
-  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"], ["ori", "🧙 3 /ori"]]);
+  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"], ["ori", "🧙 💬 3 /ori"]]);
   await close();
 });
 
-test("the badge shows the attention total of the server whatever the flow pages hold", async () => {
+test("workspace attention uses the server total without reading flow pages", async () => {
   const status = projectStatus({ counts: { openDecisions: 15n, blocked: 2n, attention: 19n }, projects: [] });
   const second = servedPage([{}]);
   let flowReads = 0;
@@ -703,7 +738,7 @@ test("the badge shows the attention total of the server whatever the flow pages 
       return cursor ? second : servedPage([{}], "next");
     } },
   };
-  const count = async () => (await workspaceAttention(client)).count;
+  const count = async () => (await workspaceAttention(client)).status.counts.attention;
   assert.equal(await count(), 19n);
   status.countsComplete = false;
   assert.equal(await count(), 19n);
@@ -742,17 +777,50 @@ test("a change frame invalidates a delayed badge before the coalesced refresh", 
   await observed(held.promise, "held badge response");
   release = true;
   await add("Second");
-  await until(() => f.statuses.at(-1)[1] === "🧙 2 /ori", "current workspace count");
-  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"], ["ori", "🧙 2 /ori"]]);
+  await until(() => f.statuses.at(-1)[1] === "🧙 💬 2 /ori", "current project count");
+  assert.deepEqual(f.statuses, [["ori", "🧙 /ori"], ["ori", "🧙 💬 2 /ori"]]);
   await close();
 });
 
-test("ordered editor launcher shares one pane and retires its callbacks with the session", async t => {
+async function editorTheme(name) {
+  const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+  const { getThemeByName } = await import(new URL("./modes/interactive/theme/theme.js", sdk));
+  return getThemeByName(name);
+}
+
+function checkBorder(widget, theme, label) {
+  const [narrow] = widget.render(119);
+  assert.equal(stripTerminalSequences(narrow), " " + label + " ");
+  assert(!narrow.includes("\x1b[48;"));
+  for (const width of [120, 160]) {
+    const [wide] = widget.render(width);
+    assert.equal(stripTerminalSequences(wide), " " + label + " · ⌃⌥O ");
+    assert(visibleWidth(wide) <= width);
+    assert.doesNotMatch(wide, /\x1b\[[12]m/);
+    const ink = text => {
+      const at = wide.indexOf(text);
+      assert(at >= 0, text);
+      const fg = wide.slice(0, at).match(/\x1b\[(?:38;[\d;]+|39|0)m/g)?.at(-1);
+      assert.match(fg, /^\x1b\[38;/);
+      return fg;
+    };
+    const muted = ink("⌃⌥O");
+    assert.notEqual(muted, theme.getFgAnsi("text"));
+    assert.equal(ink("·"), muted);
+    const tasks = label.match(/^🧙 (\d+)/)?.[1];
+    if (tasks) assert.equal(ink(tasks + "\x1b"), muted);
+    if (label.includes("(!)")) assert.equal(ink("(!)"), muted);
+    if (label.includes("💬")) assert.notEqual(ink(label.slice(label.indexOf("💬"))), muted);
+    assert(wide.indexOf("\x1b[48;") >= 0 && wide.indexOf("\x1b[48;") < wide.indexOf("🧙"));
+    assert(wide.indexOf("\x1b[49m") > wide.indexOf("⌃⌥O"));
+  }
+}
+
+test("shortcut, command and ordered editor launcher share one pane in the current session", async t => {
   const isolated = await fixture(t);
   hostEnvironment(t, isolated.port, isolated.dir);
   const hooks = new Map();
-  const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
-  const { getThemeByName } = await import(new URL("./modes/interactive/theme/theme.js", sdk));
+  const theme = await editorTheme("light");
   const widgets = [];
   const messages = [];
   const pending = [];
@@ -762,7 +830,7 @@ test("ordered editor launcher shares one pane and retires its callbacks with the
     setFooterOptions() {},
     setStatus() { assert.fail("Expected the launcher on the ordered editor border"); },
     setWidget(key, factory, options) {
-      widgets.push({ key, widget: factory?.({}, getThemeByName("light")), options });
+      widgets.push({ key, widget: factory?.({}, theme), options });
     },
     custom(factory) {
       const gate = gateFor(t);
@@ -775,9 +843,11 @@ test("ordered editor launcher shares one pane and retires its callbacks with the
     ui, mode: "tui", sessionManager: { getSessionId: () => "local", getEntries: () => [] },
   };
   let command;
+  const shortcuts = new Map();
   ori({
     on(event, handler) { hooks.set(event, handler); },
     registerCommand(_, spec) { command = spec.handler; },
+    registerShortcut(key, spec) { shortcuts.set(key, spec.handler); },
     getAllTools: () => [{ name: CREATE }],
   });
   const start = () => hooks.get("session_start")({}, ctx);
@@ -790,21 +860,18 @@ test("ordered editor launcher shares one pane and retires its callbacks with the
     assert.deepEqual(widget.render(width), [width === 4 ? " 🧙 " : label]);
     assert.equal(widget.renderCompact(width), label);
   }
-  const [wide] = widget.render(160);
-  assert.equal(stripTerminalSequences(wide), " 🧙 ");
-  assert.equal(visibleWidth(wide), 4);
-  assert.match(wide, /\x1b\[48;/);
-  assert.match(wide, /\x1b\[49m/);
+  checkBorder(widget, theme, "🧙");
+  const shortcut = shortcuts.get("ctrl+alt+o");
   assert.equal(widget.handleMouse({ type: "click", button: "right" }), undefined);
   assert.equal(widget.handleMouse({ type: "press", button: "left" }), undefined);
   assert.equal(pending.length, 0);
   const click = current => current.handleMouse({ type: "click", button: "left" });
   assert(click(widget).handled);
-  const duplicate = command("", ctx);
+  const duplicates = Promise.all([command("", ctx), shortcut(ctx)]);
   assert.equal(pending.length, 1);
+  await observed(duplicates, "command and shortcut while opening by click");
   pending[0].reject(new Error("cannot open"));
   await until(() => messages.some(message => message.includes("cannot open")), "click failure");
-  await duplicate;
   click(widget);
   assert.equal(pending.length, 2);
   start();
@@ -812,12 +879,22 @@ test("ordered editor launcher shares one pane and retires its callbacks with the
   click(widget);
   assert.equal(pending.length, 2);
   pending[1].factory({}, {}, {}, pending[1].resolve);
-  await pending[1].promise;
+  await observed(pending[1].promise, "old session released its pane");
   assert.equal(request.mock.callCount(), 2);
+  const opening = shortcut(ctx);
+  assert.equal(pending.length, 3);
+  const repeats = Promise.all([shortcut(ctx), command("", ctx)]);
+  assert.equal(pending.length, 3);
+  await observed(repeats, "shortcut and command while opening by shortcut");
+  click(widgets[2].widget);
+  pending[2].factory({}, {}, {}, pending[2].resolve);
+  await observed(opening, "click closed the shortcut pane");
   hooks.get("session_shutdown")();
   assert(request.mock.calls.every(call => call.arguments[1].signal.aborted));
   click(widgets[2].widget);
-  assert.equal(pending.length, 2);
+  const retired = shortcut(ctx);
+  assert.equal(pending.length, 3);
+  await observed(retired, "shortcut after shutdown");
   assert.equal(widgets[3].widget, undefined);
   assert.deepEqual(widgets.map(item => item.key), ["ori", "ori", "ori", "ori"]);
 });
@@ -975,7 +1052,7 @@ for (const mode of ["abort", "error"]) {
         }),
     });
     await f.ask();
-    await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "open question before settlement");
+    await until(() => f.statuses.at(-1)[1] === "🧙 💬 1 /ori", "open question before settlement");
     slow = true;
     const release = gateFor(t);
     f.steps.push(async signal => {
@@ -1146,7 +1223,7 @@ test("idle disconnect cancels attention and blocks writes until a fresh snapshot
   await add("Second decision");
   await until(() => streams.length === 2, "retry");
   snapshot();
-  await until(() => f.statuses.at(-1)[1] === "🧙 2 /ori", "same generation reread with both decisions open");
+  await until(() => f.statuses.at(-1)[1] === "🧙 💬 2 /ori", "same generation reread with both decisions open");
   gate.resolve();
   await settle();
   assert.doesNotMatch(screen(), /Offline · cannot save/);
@@ -1224,7 +1301,7 @@ test("manual compaction reconciles an answer received during the summary", async
     ],
   });
   await f.ask();
-  await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "open question before summary");
+  await until(() => f.statuses.at(-1)[1] === "🧙 💬 1 /ori", "open question before summary");
   await f.session.prompt("a".repeat(90000));
   await f.session.prompt("b".repeat(90000));
   await f.session.compact();
@@ -1283,7 +1360,7 @@ test("a pending turn waits for a fresh snapshot before checking answers after di
   await f.ask();
   await f.ask();
   const [a, b] = f.entries("ori-watch-v1").map(entry => entry.data.id);
-  await until(() => f.statuses.at(-1)?.[1] === "🧙 2 /ori", "two pending decisions");
+  await until(() => f.statuses.at(-1)?.[1] === "🧙 💬 2 /ori", "two pending decisions");
   const started = Promise.withResolvers();
   f.steps.push(async () => {
     started.resolve();
@@ -1485,7 +1562,7 @@ for (const during of [false, true])
         }),
     });
     await f.ask();
-    await until(() => f.statuses.at(-1)[1] === "🧙 1 /ori", "open question before abort");
+    await until(() => f.statuses.at(-1)[1] === "🧙 💬 1 /ori", "open question before abort");
     armed = true;
     await f.session.prompt("Independent work");
     await f.session.waitForIdle();
@@ -1592,11 +1669,66 @@ test("abort cancels verification backoff and leaves no unverified watch", async 
   assert.deepEqual(f.errors, []);
 });
 
-test("the badge counts open decisions and blocked tasks", async t => {
-  const f = await setup(t, { border: true, mcp: false });
-  await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
-    { project: f.project, author: owner, type: "decision", title: "Which bridge?" }));
-  await f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
-    { project: f.project, author: owner, type: "task", status: "blocked", title: "Stuck" }));
-  await until(() => f.badge.renderCompact(8) === "🧙 2", "decision plus blocked task");
+test("the badge separates active roots and pending decisions from tab attention", async t => {
+  const theme = await editorTheme("light");
+  const f = await setup(t, { border: true, mcp: false, theme });
+  const { client, project, badge } = f;
+  const fill = () => badge.render(120)[0].match(/\x1b\[48;[\d;]+m/)[0];
+  const settled = fill();
+  const root = await add(client, project, "Bridge");
+  await add(client, project, "Child", { parent: root.id });
+  await add(client, project, "Stuck", { status: "blocked" });
+  await startFlow(client, project, "Waiting", "crew");
+  await add(client, project, "Pier");
+  const question = await add(client, project, "Which bridge?", { type: "decision", parent: root.id });
+  const view = await f.open("Which bridge?");
+  assert(view.pane.render(140).join("\n").includes("[1 Needs you (3)]"));
+  checkBorder(badge, theme, "🧙 4 💬 1");
+  assert.notEqual(fill(), settled);
+  const compact = width => stripTerminalSequences(badge.renderCompact(width));
+  assert.equal(compact(9), "🧙 4 💬 1");
+  assert.equal(compact(8), "🧙 💬 1");
+  for (const label of [badge.render(80)[0], badge.renderCompact(9)]) {
+    assert(label.includes(theme.fg("muted", "4")));
+    assert(label.includes(theme.fg("warning", "💬 1")));
+  }
+  await answer(f, question.id);
+  await until(() => compact(9) === "🧙 4", "tasks remain after answer");
+  checkBorder(badge, theme, "🧙 4");
+  assert.equal(fill(), settled);
+  assert.equal(compact(3), "🧙");
+  await add(client, project, "Road");
+  await until(() => compact(9) === "🧙 5", "another root without new attention");
+  await view.close();
+});
+
+test("the ordered badge keeps whole numbers and prioritizes pending decisions in tight spaces", async t => {
+  const theme = await editorTheme("dark");
+  const { client, project, badge } = await setup(t, { border: true, mcp: false, theme });
+  for (let i = 0; i < 12; i++) await add(client, project, "Task " + i);
+  for (let i = 0; i < 34; i++) await add(client, project, "Question " + i, { type: "decision" });
+  await until(() => stripTerminalSequences(badge.renderCompact(160)).endsWith("34"), "all decisions counted");
+  checkBorder(badge, theme, "🧙 12 💬 34");
+  assert.equal(stripTerminalSequences(badge.renderCompact(160)), "🧙 12 💬 34");
+  for (const [width, text] of [[11, "🧙 12 💬 34"], [10, "🧙 💬 34"], [8, "🧙 💬 34"], [7, "🧙"], [1, ""]]) {
+    for (const line of [badge.renderCompact(width), badge.render(width)[0]]) {
+      assert.equal(stripTerminalSequences(line), text);
+      assert(visibleWidth(line) <= width);
+    }
+  }
+});
+
+for (const warning of ["", 7]) test(`terminal-defined warning ${JSON.stringify(warning)} keeps the full badge hit span`, async t => {
+  const base = await editorTheme("dark");
+  const colors = Object.fromEntries(Object.keys(base.colors).map(key => [key, "#abcdef"]));
+  const theme = new Theme({ ...colors, warning }, {}, "truecolor", { appearance: "dark", dim: warning === "" ? ["warning"] : [] });
+  const { client, project, badge } = await setup(t, { border: true, mcp: false, theme });
+  assert.match(badge.render(120)[0], /\x1b\[48;/, "unused warning does not suppress the settled fill");
+  await add(client, project, "Which route?", { type: "decision" });
+  await until(() => stripTerminalSequences(badge.renderCompact(20)).endsWith("1"), "pending decision");
+  const [line] = badge.render(120);
+  assert.doesNotMatch(line, /\x1b\[48;/);
+  assert.equal(stripTerminalSequences(line.trimEnd()), " 🧙 💬 1 · ⌃⌥O ");
+  assert(line.includes(theme.fg("warning", "💬 1")));
+  assert(line.includes(theme.fg("muted", " · ⌃⌥O")));
 });

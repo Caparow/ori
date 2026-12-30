@@ -72,12 +72,9 @@ async function terminal(fx, mode, mcp, scenario, expected) {
     }
     const key = name => tm("send-keys", name);
     const type = text => tm("send-keys", "-l", "--", text);
-    async function launch() {
+    async function open() {
       await start("w write answer");
       await see("Which crossing?");
-    }
-    async function open() {
-      await launch();
       await see("F4 Maximize");
       key("F4");
       await see("F4 Restore");
@@ -120,7 +117,7 @@ async function terminal(fx, mode, mcp, scenario, expected) {
       await until(() => tm("display-message", "-p", "#{pane_dead}").trim() === "1", "Pi shutdown");
       assert.equal(tm("display-message", "-p", "#{pane_dead_status}").trim(), "0");
     }
-    if (scenario === "crossing") await see("🧙 1 /ori");
+    if (scenario === "crossing") await see("🧙 1 💬 1 /ori");
     await see("Ready for commands");
     await capture("status");
     if (scenario === "archive") {
@@ -374,7 +371,9 @@ async function terminal(fx, mode, mcp, scenario, expected) {
       await quit("Later work");
       return;
     }
-    await launch();
+    key("M-C-o");
+    await see("w write answer");
+    await see("Which crossing?");
     await capture("initial");
     await dismiss("inline");
     await open();
