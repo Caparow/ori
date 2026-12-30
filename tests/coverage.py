@@ -71,6 +71,8 @@ def rust_lines(output, binary, tests):
     for path in (ROOT / "src").rglob("*.rs"):
         if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
             continue
+        if "tests" in path.relative_to(ROOT / "src").parts[:-1] and unit.get(path):
+            continue
         if not public.get(path) and re.search(r"\bfn\s+\w+\s*\(", path.read_text()):
             raise RuntimeError(f"production Rust file missing from coverage map: {path}")
     return public
@@ -148,6 +150,10 @@ def main():
         command = [runtime, suite, binary]
         run(command, env=dict(env, LLVM_PROFILE_FILE=str(output / "public/%m.profraw")))
 
+    write_report(output, binary, tests, suites, versions, args.measure)
+
+
+def write_report(output, binary, tests, suites, versions, measure):
     data = rust_lines(output, binary, tests) | js_lines(output)
     files = {str(p.relative_to(ROOT)): {"covered": sum(c > 0 for c in lines.values()),
              "lines": len(lines), "missed": [n for n, c in lines.items() if c == 0]}
@@ -166,7 +172,7 @@ def main():
         hits, count = sum(r["covered"] for r in rows), sum(r["lines"] for r in rows)
         print(f"{'/'.join(sorted(suffixes))}: {hits}/{count} ({100 * hits / count:.2f}%)")
     print(f"Total: {covered}/{total} ({100 * covered / total:.2f}%). Report: {output / 'coverage.json'}")
-    if not args.measure and covered * 100 < THRESHOLD * total:
+    if not measure and covered * 100 < THRESHOLD * total:
         raise SystemExit(f"coverage below {THRESHOLD}%")
 
 
