@@ -4,6 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Changes, input, ProjectService, type Daemon } from "ori-api";
 import type { Inbox, Questions } from "./inbox.js";
 import type { Sync } from "./sync.js";
+import { contains, worktrees } from "./worktrees.js";
 
 const POLL_MS = 1000; // Same cadence as /inbox.
 const PRIVATE = 0o700;
@@ -23,6 +24,18 @@ interface Binding {
   sync: Sync;
 }
 
+function permissionDenied(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && "code" in error && (error.code === "EPERM" || error.code === "EACCES");
+}
+
+function lookupDenied(error: unknown) {
+  if (permissionDenied(error)) return true;
+  // Native Git discovery wraps filesystem errors after git rev-parse. A failed Git process is not a denied root.
+  if (!(error instanceof Error) || "code" in error || !permissionDenied(error.cause)) return false;
+  const { path, syscall } = error.cause;
+  return typeof path === "string" && (syscall === "stat" || syscall === "lstat" || syscall === "realpath" || syscall === "readlink");
+}
+
 export function notify(ctx: ExtensionContext, message: string) {
   ctx.ui.notify("Ori Inbox: " + message.replace(/[\p{Cc}\p{Cf}]/gu, " "), "warning");
 }
@@ -39,7 +52,14 @@ export function watch(ctx: ExtensionContext, daemon: Daemon, inbox: Inbox, agent
   let generation: string | undefined;
   let failure: string | undefined;
   let registry: readonly string[] = [];
+  let skipped = new Set<string>();
   const identities = new Map<string, string>();
+  let layout: ReturnType<typeof worktrees> | undefined;
+
+  function clearIdentities() {
+    identities.clear();
+    layout = undefined;
+  }
 
   function current() {
     if (stopped) return false;
@@ -82,23 +102,48 @@ export function watch(ctx: ExtensionContext, daemon: Daemon, inbox: Inbox, agent
       return pause("The working directory and Ori root belong to different Inbox projects: " + project);
     if (nativeProject !== project && !existsSync(join(project, ".git")))
       return pause("Register the Git worktree root in Ori before syncing " + project);
+    const denied: string[] = [];
     for (const other of registry) {
       if (other === project) continue;
       // Native Git discovery starts a process. Reuse other roots' identities until the registry changes.
       if (!identities.has(other)) {
-        if (!statSync(other, { throwIfNoEntry: false })) continue;
-        identities.set(other, inbox.projectFor(other));
+        try {
+          if (!statSync(other, { throwIfNoEntry: false })) continue;
+          identities.set(other, inbox.projectFor(other));
+        } catch (error) {
+          if (!lookupDenied(error)) throw error;
+          denied.push(other);
+          continue;
+        }
       }
       if (identities.get(other) === nativeProject)
         return pause("Multiple Ori projects share one Inbox: " + project + " and " + other);
     }
+    if (denied.length) {
+      let conflict;
+      try {
+        const current = layout?.project === project && layout.common === nativeProject ? layout : worktrees(project, nativeProject);
+        conflict = denied.find(path => current.roots.some(root => contains(root, path)));
+        if (!conflict && current !== layout) {
+          current.verify(denied);
+          layout = current;
+        }
+      } catch (error) {
+        if (permissionDenied(error))
+          return pause(`Sync paused for ${project}. Pi cannot read ${error.path ?? project} to verify Git worktrees. Check access and run /reload.`);
+        return pause(`Cannot verify Git worktrees for ${project}: ${error}. Check the Git layout and run /reload.`);
+      }
+      if (conflict) return pause("Multiple Ori projects share one Inbox: " + project + " and " + conflict);
+    }
     const store = inbox.questions();
     if (store.project !== nativeProject)
       return pause("The Inbox project changed. Use /reload before syncing " + project);
-    if (binding && binding.project === project && binding.store === store) return binding;
-    release();
-    const sync = new Mirror({ project, store, path: metadataPath(agentDir), warn });
-    return binding = { project, store, sync };
+    if (!binding || binding.project !== project || binding.store !== store) {
+      release();
+      const sync = new Mirror({ project, store, path: metadataPath(agentDir), warn });
+      binding = { project, store, sync };
+    }
+    return { ...binding, denied };
   }
 
   async function run() {
@@ -120,8 +165,13 @@ export function watch(ctx: ExtensionContext, daemon: Daemon, inbox: Inbox, agent
       if (!bound) return;
       const before = bound.store.generation();
       await bound.sync.run(client, signal);
+      if (signal.aborted || !current()) return;
       generation = before;
       failure = undefined;
+      const newlySkipped = bound.denied.filter(path => !skipped.has(path));
+      skipped = new Set(bound.denied);
+      if (newlySkipped.length)
+        warn(`Sync continued for ${root}. Skipped inaccessible Ori projects: ${newlySkipped.join(", ")}.`);
     } catch (error) {
       if (!signal.aborted) {
         retry = true;
@@ -143,17 +193,17 @@ export function watch(ctx: ExtensionContext, daemon: Daemon, inbox: Inbox, agent
 
   const changes = new Changes(daemon, {
     online(online, error) {
-      identities.clear();
+      clearIdentities();
       if (online) refresh();
       else {
         active?.abort();
-        failed("Ori offline: " + error);
+        if (error !== undefined) failed("Ori offline: " + error);
       }
     },
     invalidate() {
       const projects = changes.projects;
       if (projects.length !== registry.length || projects.some((root, i) => root !== registry[i])) {
-        identities.clear();
+        clearIdentities();
         active?.abort();
       }
     },

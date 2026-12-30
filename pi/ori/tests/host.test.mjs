@@ -1086,6 +1086,77 @@ test("deferred MCP decisions bind when discovered through stock tool search", as
   assert.deepEqual(f.errors, []);
 });
 
+function streamTimeout(t) {
+  const schedule = setTimeout;
+  let expire;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (ms === 45_000) expire = callback;
+    return schedule(callback, ms, ...args);
+  });
+  return () => expire();
+}
+
+test("idle disconnect cancels attention and blocks writes until a fresh snapshot, but retry failures warn", async t => {
+  const request = fetch;
+  const idle = streamTimeout(t);
+  const streams = [];
+  const gate = gateFor(t);
+  let hold, pending;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url instanceof URL && options?.method === undefined) {
+      if (streams.length === 2) throw new Error("reconnect refused");
+      return new Response(new ReadableStream({
+        start(controller) {
+          streams.push(controller);
+          options.signal.addEventListener("abort", () => controller.error(options.signal.reason), { once: true });
+        },
+      }), { headers: { "Content-Type": "text/event-stream" } });
+    }
+    if (hold && String(url).endsWith("/projectStatus")) {
+      pending = options.signal;
+      await gate.promise;
+    }
+    return request(url, options);
+  });
+  const f = await setup(t, { mcp: false });
+  const add = title => f.client.tasks.taskAddJson(input(TaskService.methods.taskadd.In,
+    { project: f.project, author: owner, type: "decision", title }));
+  const snapshot = () => streams.at(-1).enqueue(Buffer.from("event: snapshot\ndata: " +
+    JSON.stringify({ projects: [{ project: f.project, generation: 1 }] }) + "\n\n"));
+  await add("First decision");
+  await until(() => streams.length === 1, "subscribed");
+  snapshot();
+  const { pane } = await f.open("w write answer");
+  const screen = () => pane.render(140).join("\n");
+  for (const key of "wYes") pane.handleInput(key);
+  pane.handleInput(save);
+  await until(() => screen().includes("Ctrl+S confirm"), "answer review");
+  const notices = f.warnings.length;
+  hold = true;
+  snapshot();
+  await until(() => pending, "pending badge read");
+  idle();
+  await settle();
+  assert(pending.aborted);
+  assert.equal(f.statuses.at(-1)[1], "🧙 /ori");
+  pane.handleInput(save);
+  assert.match(screen(), /Offline · cannot save/);
+  assert.equal(f.warnings.length, notices);
+  hold = false;
+  await add("Second decision");
+  await until(() => streams.length === 2, "retry");
+  snapshot();
+  await until(() => f.statuses.at(-1)[1] === "🧙 2 /ori", "same generation reread with both decisions open");
+  gate.resolve();
+  await settle();
+  assert.doesNotMatch(screen(), /Offline · cannot save/);
+  assert.equal(f.warnings.length, notices);
+  idle();
+  await until(() => f.warnings.some(text => text.includes("reconnect refused")), "retry warning");
+  assert.equal(f.warnings.length, notices + 1);
+  assert.deepEqual(f.errors, []);
+});
+
 test("one stream per session survives repeated opens and closes on shutdown", async t => {
   const streams = [];
   const request = fetch;
@@ -1194,8 +1265,57 @@ test("a transient taskShow failure retries reads on a healthy subscription", asy
   assert.equal(f.requests.length, 3);
 });
 
-test("change frame invalidates an idle read immediately, before a coalesced refresh", async t => {
+test("a pending turn waits for a fresh snapshot before checking answers after disconnect", async t => {
   const request = fetch;
+  const idle = streamTimeout(t);
+  const reconnect = gateFor(t);
+  const finish = gateFor(t);
+  let stream;
+  let offlineReads = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url instanceof URL && init.method === undefined) {
+      if (stream) await reconnect.promise;
+      stream = init.signal;
+    } else if (stream?.aborted && String(url).endsWith("/taskShow")) offlineReads++;
+    return request(url, init);
+  });
+  const f = await setup(t);
+  await f.ask();
+  await f.ask();
+  const [a, b] = f.entries("ori-watch-v1").map(entry => entry.data.id);
+  await until(() => f.statuses.at(-1)?.[1] === "🧙 2 /ori", "two pending decisions");
+  const started = Promise.withResolvers();
+  f.steps.push(async () => {
+    started.resolve();
+    await finish.promise;
+    return [{ type: "text", text: "done" }];
+  });
+  const turn = f.session.prompt("Continue");
+  await observed(started.promise, "turn started");
+  await answer(f, a);
+  await answer(f, b);
+  await until(() => f.statuses.at(-1)?.[1] === "🧙 /ori", "answers observed during turn");
+  idle();
+  await until(() => stream.aborted, "stream disconnected");
+  await settle();
+  finish.resolve();
+  await turn;
+  assert.equal(offlineReads, 0);
+  assert.deepEqual(f.entries("ori-attempt-v1"), []);
+  await f.client.tasks.taskReopenJson(
+    new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "again", undefined, a),
+  );
+  reconnect.resolve();
+  await until(() => f.entries("ori-answer-v1").length, "revalidated notice");
+  await f.session.waitForIdle();
+  assert.deepEqual(f.entries("ori-answer-v1").flatMap(entry => entry.details.map(d => d.id)), [b]);
+  assert.deepEqual(f.errors, []);
+});
+
+for (const event of ["change frame", "idle disconnect"]) test(event + " invalidates an idle read immediately, before refresh", async t => {
+  const request = fetch;
+  const idle = streamTimeout(t);
+  let connection;
   let armed = false;
   let checkReopen = false;
   const counts = new Map();
@@ -1205,6 +1325,7 @@ test("change frame invalidates an idle read immediately, before a coalesced refr
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const response = await request(url, init);
     if (url instanceof URL && init.method === undefined) {
+      connection = init.signal;
       return observeChanges(response, project => {
         if (checkReopen && project === f.project) observed = true;
       });
@@ -1226,11 +1347,16 @@ test("change frame invalidates an idle read immediately, before a coalesced refr
   armed = true;
   await f.session.prompt("/ori wake on");
   await until(() => counts.get(a) === 2 && counts.get(b) === 2, "both answers verified");
-  checkReopen = true;
+  if (event === "idle disconnect") {
+    idle();
+    await until(() => connection.aborted, "stream disconnected");
+    await settle();
+  } else checkReopen = true;
   await f.client.tasks.taskReopenJson(
     new TaskService.methods.taskreopen.In(owner, undefined, undefined, f.project, "again", undefined, a),
   );
-  await until(() => observed, "SSE change");
+  if (checkReopen) await until(() => observed, "SSE change");
+  else assert(connection.aborted);
   await settle();
   hold.resolve();
   await until(() => f.entries("ori-answer-v1").length > 0, "fresh notice");

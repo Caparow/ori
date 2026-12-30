@@ -108,7 +108,7 @@ class Session {
     private readonly animate: boolean,
   ) {
     try {
-      this.wake = new Wake(pi, ctx, signal => daemon.client(signal), this.lifetime.signal);
+      this.wake = new Wake(pi, ctx, signal => daemon.client(signal), this.lifetime.signal, () => this.changes.online);
     } catch (error) {
       ctx.ui.notify("Ori wakes unavailable: " + String(error), "error");
     }
@@ -124,11 +124,12 @@ class Session {
           this.wake?.changed();
           void this.refreshAttention();
         } else {
+          this.wake?.invalidate();
           this.resolving?.abort();
           this.resolved = false;
           this.cancelAttention();
           this.badge.update();
-          if (this.offline !== error) ctx.ui.notify("Ori offline: " + error, "warning");
+          if (error !== undefined && this.offline !== error) ctx.ui.notify("Ori offline: " + error, "warning");
         }
         this.pane?.setOnline(online);
         if (!online) this.pane?.setProjectResolved(false);
@@ -175,7 +176,7 @@ class Session {
     this.project = project;
     this.release?.();
     this.release = undefined;
-    if (!this.reading) void this.readAttention().catch(error => {
+    if (!this.reading) this.readAttention(error => {
       if (this.changes.online && project === this.project) this.ctx.ui.notify("Ori attention: " + String(error), "warning");
     });
     this.resolved = true;
@@ -183,35 +184,39 @@ class Session {
     if (!this.pane?.setProjectResolved(true)) this.pane?.refresh();
   }
 
-  private readAttention() {
+  private readAttention(warn?: (error: unknown) => void) {
     if (this.attention) return this.attention;
     const controller = new AbortController();
     this.reading = controller;
     const client = this.daemon.client(controller.signal);
     const read = async () => {
-      try {
-        for (;;) {
-          this.pending = undefined;
-          const result = await workspaceAttention(client, this.project).catch(error => {
-            if (!this.pending) throw error;
-          });
+      for (;;) {
+        this.pending = undefined;
+        const result = await workspaceAttention(client, this.project).catch(error => {
+          if (!this.pending) throw error;
+        });
+        controller.signal.throwIfAborted();
+        if (!result || this.pending) {
+          await this.pending;
           controller.signal.throwIfAborted();
-          if (!result || this.pending) {
-            await this.pending;
-            controller.signal.throwIfAborted();
-            continue;
-          }
-          this.badge.update(result.count, result.unavailable);
-          return result;
+          continue;
         }
-      } catch (error) {
-        if (!controller.signal.aborted) this.badge.update();
-        throw error;
-      } finally {
-        if (this.reading === controller) this.cancelAttention();
+        this.badge.update(result.count, result.unavailable);
+        return result;
       }
     };
-    return this.attention = read();
+    const finish = () => {
+      if (this.reading === controller) this.cancelAttention();
+    };
+    const attention = read();
+    void attention.then(finish, error => {
+      if (!controller.signal.aborted) {
+        this.badge.update();
+        warn?.(error);
+      }
+      finish();
+    });
+    return this.attention = attention;
   }
 
   dispose() {

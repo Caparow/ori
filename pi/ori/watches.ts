@@ -62,16 +62,19 @@ function eligible(task: TaskDetail) {
 export async function answer(
   client: Clients,
   origin: Watch,
+  signal: AbortSignal,
 ): Promise<{ delivery: Delivery; recordedAt: string | undefined } | undefined> {
   const { project, id, session } = origin;
   try {
+    signal.throwIfAborted();
     const current = await verify(client, origin, project);
-    if (!eligible(current)) return;
+    if (signal.aborted || !eligible(current)) return;
     let cursor: string | undefined;
     do {
       const page = await client.activity.timelineJson(
         input(ActivityService.methods.timeline.In, { project, task: id, cursor, event: ["task_answer"] }),
       );
+      if (signal.aborted) return;
       const latest = page.items[0];
       if (latest) {
         if (
@@ -87,7 +90,7 @@ export async function answer(
         )
           return;
         const confirmed = await verify(client, origin, project);
-        if (!eligible(confirmed) || confirmed.revision !== current.revision) return;
+        if (signal.aborted || !eligible(confirmed) || confirmed.revision !== current.revision) return;
         return { delivery: { project, id, session, eventId: latest.eventId }, recordedAt: latest.recordedAt };
       }
       cursor = page.nextCursor;

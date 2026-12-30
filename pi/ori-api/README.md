@@ -53,7 +53,13 @@ For [bulk changes and permanent deletion](../../api/README.md#batch-changes-and-
 import { Changes } from "ori-api";
 
 const subscription = new Changes(daemon, {
-  online(connected, error) { console.log(connected ? subscription.projects : error); },
+  online(connected, error) {
+    if (connected) console.log("Refresh", subscription.projects);
+    else {
+      console.log("Offline: cancel pending reads");
+      if (error !== undefined) console.warn(error);
+    }
+  },
   invalidate() { console.log("Discard pending reads"); },
   changed() { console.log("Read the latest state"); },
 });
@@ -62,4 +68,6 @@ subscription.setActive(true);
 subscription.setActive(false);
 ```
 
-Share one subscription among callers. The `Observer.online` callback reports snapshots and disconnections. Read `subscription.online` for the current connection state. The `Changes.projects` getter returns the latest known project paths as a read-only array, or an empty array while disconnected. Read it again in `changed` to pick up new registrations. `invalidate` runs immediately on a changed generation, then `changed` coalesces refreshes. Deactivation cancels the stream and reconnect timers. The caller decides which records to read again.
+Share one subscription among callers. `Observer.online(true)` signals the first valid snapshot on each connection. Refresh even if project generations look unchanged. After 45 seconds of inactivity on an established stream, `online(false, undefined)` signals a disconnect without a warning. Cancel pending reads and disable writes on every disconnect. A stream error, failed reconnect or 45-second timeout waiting for the first snapshot supplies an error string. Keepalives extend only an established connection.
+
+Read `subscription.online` for the current connection state. The `Changes.projects` getter returns the latest known project paths as a read-only array, or an empty array while disconnected. Read it again in `changed` to pick up new registrations. `invalidate` runs immediately on a changed generation, then `changed` coalesces refreshes. Deactivation cancels the stream and reconnect timers. The caller decides which records to read again.

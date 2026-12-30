@@ -30,7 +30,7 @@ async function* messages(body: ReadableStream<Uint8Array>) {
         data = event = "";
       }
     }
-    yield undefined; // Keepalive and partial frames also reset the inactivity timer.
+    yield undefined; // Keepalives and partial frames count as activity after the snapshot.
   }
   throw new Error("Ori event stream closed");
 }
@@ -93,13 +93,14 @@ export class Changes {
         const known = this.known;
         for await (const message of messages(body)) {
           active.throwIfAborted();
-          timeout.refresh();
+          if (this.connected || message) timeout.refresh();
           if (!message) continue;
           const { event, data } = message;
           if (event !== "snapshot" && (event !== "change" || !this.connected)) {
             throw new Error("Unexpected Ori event: " + event);
           }
           const stamps: Stamp[] = event === "snapshot" ? JSON.parse(data).projects : [JSON.parse(data)];
+          if (!Array.isArray(stamps)) throw new Error("Invalid Ori snapshot");
           if (event === "snapshot") known.clear();
           let refresh = event === "snapshot";
           for (const { project, generation, error } of stamps) {
@@ -118,8 +119,10 @@ export class Changes {
         }
       } catch (error) {
         if (signal.aborted) return;
+        const failure = !connection.signal.aborted ? String(error) :
+          this.connected ? undefined : "Timed out waiting for the Ori snapshot. Check that the daemon is running.";
         this.connected = false;
-        this.observer.online(false, String(error));
+        this.observer.online(false, failure);
       } finally {
         connection.abort();
         clearTimeout(timeout);

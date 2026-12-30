@@ -4,6 +4,8 @@ Use `/ori` in the interactive terminal to inspect projects and write as the owne
 
 Ori opens inline. Stock Pi shows 🧙 and `/ori` in the status line. On hosts with ordered editor borders, click 🧙 on the lower left border to open or close Ori. The number counts open decisions, blocked tasks and waiting flows in the deepest registered project containing your working directory, or across all projects if none matches. Switching tabs leaves that scope unchanged. The count covers readable projects. `(!)` marks incomplete totals, even at zero. The number disappears at zero, while offline or when space runs out. The badge and workbench share one change stream while the interactive session runs.
 
+After 45 seconds without stream activity, for example while the machine sleeps, Ori goes offline and reconnects without a warning. Writes stay disabled until a fresh snapshot arrives. A failed reconnect or a timeout waiting for the snapshot still warns.
+
 ## Start
 
 Use Node 24 and Pi 1.10.0. Build the [daemon](../README.md#start) and extension from the same Ori checkout. The v1 wire model changes in place, so a version string alone cannot verify compatibility. Upgrade or roll back both together. [Back up](../docs/storage.md#back-up-and-restore) before opening older projects. A rollback to a daemon that cannot read format 3 also requires a compatible project backup.
@@ -68,6 +70,10 @@ Editing only the title or options in `/ori` leaves the imported description unch
 If you reopen the original before publication, sync holds the replacement until you close the original. If you reopen it later, both questions can appear in Inbox. Only the replacement can answer the revised Ori decision. If sync cannot verify the edit or the answers conflict, compare both records in `/inbox` and `/ori` before answering again.
 
 Inbox shares one project across Git worktrees. Sync requires a single Ori registration for the repository, at the worktree root. After changing the Git repository or worktree layout, run `/reload` in each affected Pi session. Sync caches repository identities for other Ori roots while registrations stay unchanged. Outside Git, start Pi at the project root.
+
+Each Pi session syncs only its current project. If inspecting another registration reports a filesystem permission denial (`EPERM` or `EACCES`), directly or through Git discovery, Pi checks the current repository’s Git common directory and linked worktree paths, including their subdirectories. Other discovery failures, including a failed Git command, stop sync. When the projects are independent, sync continues and one warning lists newly skipped registrations. Refreshes do not repeat the warning while the same registrations stay inaccessible.
+
+This check supports non-Git projects, main checkouts with their own `.git` directory and verified bare repositories. A root without `.git` but with both `objects/` and `refs/` must pass the bare repository check, even if `HEAD` is missing. Each linked worktree must point back to its metadata and its `commondir` must resolve to the same Git common directory. Conflicts, unreadable or incomplete worktree metadata, and uncertain main checkouts pause that session before it opens Inbox storage. Check the reported path and run `/reload` after restoring access. Git metadata cannot identify arbitrary aliases for inaccessible checkouts.
 
 Sync uses Inbox’s SQLite store or its configured PostgreSQL database (`PI_INBOX_POSTGRES_CONFIG`). Keep `ori-pony-inbox/links.sqlite` in Pi’s agent directory across restarts. It holds link metadata without question or answer text. To stop sync, remove the adapter and restart Pi. `/inbox off` controls Inbox’s own automation.
 
@@ -263,7 +269,7 @@ If another extension replaces Pi’s entire system prompt after Ori runs, retain
 
 ## Verification
 
-Set `ORI_BIN` to an absolute path to the matching executable. Tests use private daemons, isolated sessions and scripted model responses.
+Set `ORI_BIN` to an absolute path to the matching executable. Tests require Git on PATH with `git worktree add --orphan` support. They use private daemons, isolated sessions and scripted model responses.
 
 ```sh
 export ORI_BIN="$PWD/result/bin/ori"

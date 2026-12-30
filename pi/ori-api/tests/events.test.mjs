@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { Changes, Daemon, TaskService, ProjectService, input, Refusal } from "ori-api";
 import { fixture, until } from "../../tests/fixture.mjs";
 
@@ -113,6 +114,88 @@ test("a session shares its subscription, reconnects and ignores duplicate genera
   changes.setActive(true);
   await until(() => streams.length === 3, "fresh subscription");
   assert.equal(signals.filter(signal => !signal.aborted).length, 1);
+});
+
+async function subscription(t) {
+  const connections = [];
+  let stream, expire, refresh;
+  const schedule = setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    const timer = schedule(callback, ms, ...args);
+    if (ms === 45_000) {
+      expire = callback;
+      refresh = t.mock.method(timer, "refresh");
+    }
+    return timer;
+  });
+  const changes = new Changes({
+    client: () => ({ status: { streamsJson: async () => ({ events: "/events" }) } }),
+    events: (_, signal) => new ReadableStream({
+      start(controller) {
+        stream = controller;
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+      },
+    }),
+  }, {
+    online(online, error) { connections.push({ online, error, projects: changes.projects }); },
+    invalidate() {}, changed() {},
+  });
+  t.after(() => changes.setActive(false));
+  changes.setActive(true);
+  await setImmediate();
+  return { changes, connections, stream, expire, refresh, async emit(text) {
+    stream.enqueue(Buffer.from(text));
+    await setImmediate();
+  } };
+}
+
+test("keepalives and partial frames cannot postpone the first snapshot indefinitely", async t => {
+  const f = await subscription(t);
+  await f.emit(": heartbeat\n\nevent: snap");
+  assert.equal(f.refresh.mock.callCount(), 0);
+  f.expire();
+  await setImmediate();
+  assert.equal(f.connections.length, 1);
+  assert.equal(f.connections[0].online, false);
+  assert.match(f.connections[0].error, /snapshot/i);
+});
+
+test("a non-array project list cannot establish a snapshot", async t => {
+  const f = await subscription(t);
+  await f.emit('event: snapshot\ndata: {"projects":""}\n\n');
+  assert.equal(f.connections[0].online, false);
+  assert(f.connections[0].error);
+});
+
+const snapshot = 'event: snapshot\ndata: {"projects":[{"project":"/p","generation":1}]}\n\n';
+
+test("activity extends an established stream, idle clears projects and shutdown cancels backoff", async t => {
+  const f = await subscription(t);
+  await f.emit(snapshot);
+  const before = f.refresh.mock.callCount();
+  await f.emit(": heartbeat\n\nevent: cha");
+  assert(f.refresh.mock.callCount() > before);
+  f.expire();
+  await setImmediate();
+  assert.deepEqual(f.connections, [
+    { online: true, error: undefined, projects: ["/p"] },
+    { online: false, error: undefined, projects: [] },
+  ]);
+  f.changes.setActive(false);
+  await setImmediate();
+  assert.equal(f.connections.length, 2);
+});
+
+for (const failure of ["abort", "close", "malformed"]) test("reports an established stream failure: " + failure, async t => {
+  const f = await subscription(t);
+  await f.emit(snapshot);
+  if (failure === "abort") f.stream.error(new DOMException("transport cancelled", "AbortError"));
+  else if (failure === "close") f.stream.close();
+  else await f.emit('event: change\ndata: {"project":"/p"}\n\n');
+  await setImmediate();
+  assert.equal(f.connections.length, 2);
+  assert.equal(f.connections[1].online, false);
+  assert.match(f.connections[1].error, failure === "abort" ? /transport cancelled/ : failure === "close" ? /closed/ : /generation/);
 });
 
 test("a change with generation 0 removes the project until it is registered again", async t => {

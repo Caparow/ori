@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import fs, { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
@@ -71,8 +73,8 @@ test("discovery requires exactly one synchronous response from the current provi
   assert.throws(request, /supporting ponygirls-inbox:questions:v1/);
 });
 
-function session(t) {
-  t.mock.timers.enable({ apis: ["setInterval"] });
+function session(t, ...timers) {
+  t.mock.timers.enable({ apis: ["setInterval", ...timers] });
   const dir = temporary(t);
   const root = join(dir, "repo");
   const cwd = join(root, "src");
@@ -84,7 +86,7 @@ function session(t) {
   const ctx = { mode: "tui", hasUI: true, cwd, sessionManager, ui: { notify: text => notices.push(text) } };
   let stream;
   const f = {
-    notices, log, runs, root, cwd, other, git, ctx, dir,
+    notices, log, runs, root, cwd, other, git, ctx, dir, connections: 0,
     resolve: async () => ({ root, registered: true }),
     project: () => git,
     boundProject: git,
@@ -104,6 +106,7 @@ function session(t) {
     }),
     events: (_, signal) => new ReadableStream({
       start(controller) {
+        f.connections++;
         stream = controller;
         signal.addEventListener("abort", () => controller.error(signal.reason));
       },
@@ -165,6 +168,313 @@ test("unregistered and ambiguous projects never open Inbox, including a ledger i
   assert.equal(f.runs[0].project, f.root);
   assert.equal(f.runs[0].store.project, f.git);
   assert.equal(statSync(join(f.runs[0].path, "..")).mode & 0o777, 0o700);
+});
+
+function git(f, ...args) {
+  execFileSync("git", ["-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null", ...args], {
+    cwd: f.dir,
+    env: { HOME: f.dir, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_TEMPLATE_DIR: "" },
+  });
+}
+
+function addWorktree(f, main, linked) {
+  git(f, "-C", main, "worktree", "add", "-q", "--orphan", "-b", "other", linked);
+}
+
+function denyAccess(t, operation, directory, code) {
+  const stat = fs[operation];
+  const mock = t.mock.method(fs, operation, (path, options) => {
+    if (path === directory) throw Object.assign(new Error(`${code}: ${operation} '${path}'`), { code, path });
+    return stat(path, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+}
+
+function denyStat(t, directory, code) {
+  denyAccess(t, "statSync", directory, code);
+}
+
+function assertSkipped(f, current, ...skipped) {
+  assert.equal(f.notices.length, 1);
+  for (const path of [current, ...skipped]) assert(f.notices[0].includes(path), f.notices[0]);
+  assert.doesNotMatch(f.notices[0], /EPERM|EACCES/);
+}
+
+test("a sandbox-denied unrelated registration does not prevent sync or hide a readable conflict", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  denyStat(t, f.other, "EPERM");
+  f.project = path => { assert.notEqual(path, f.other); return f.git; };
+  await setImmediate();
+  f.snapshot(f.root, f.other);
+  await setImmediate();
+  assertSkipped(f, f.root, f.other);
+  assert.equal(f.runs.length, 1);
+  f.generation = "2";
+  f.tick();
+  await setImmediate();
+  assert.equal(f.runs.length, 2);
+  assert.equal(f.notices.length, 1);
+  f.snapshot(f.root, f.other, f.cwd);
+  await until(() => f.notices.length === 2, "shared project");
+  assert.match(f.notices[1], /Multiple Ori/);
+  assert.equal(f.runs.length, 2);
+});
+
+for (const wrapped of [false, true]) test((wrapped ? "wrapped" : "direct") +
+  " permission failures during Git discovery and stat are reported together after independent sync", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  const sibling = join(f.dir, "sibling");
+  denyStat(t, sibling, "EPERM");
+  f.project = path => {
+    if (path === f.other) {
+      const cause = Object.assign(new Error("lstat failed"), { code: "EACCES", syscall: "lstat", path: join(path, ".git") });
+      throw wrapped ? new Error("Git discovery failed", { cause }) : cause;
+    }
+    return f.git;
+  };
+  await setImmediate();
+  f.snapshot(f.root, f.other, sibling);
+  await setImmediate();
+  assert.equal(f.runs.length, 1);
+  assertSkipped(f, f.root, f.other, sibling);
+  f.project = () => f.git;
+  f.generation = "2";
+  f.tick();
+  await setImmediate();
+  assert.equal(f.runs.length, 1);
+  assert.match(f.notices[1], /Multiple Ori/);
+});
+
+test("denied worktree metadata pauses only this sync and identifies the inaccessible path", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  addWorktree(f, f.root, f.other);
+  const sibling = join(f.dir, "sibling");
+  denyStat(t, sibling, "EPERM");
+  denyAccess(t, "lstatSync", f.other, "EACCES");
+  await setImmediate();
+  f.snapshot(f.root, sibling);
+  await setImmediate();
+  assert.deepEqual(f.log, []);
+  assert.equal(f.notices.length, 1);
+  assert(f.notices[0].includes(f.other));
+  assert.doesNotMatch(f.notices[0], /EACCES/);
+  f.snapshot(f.root);
+  await until(() => f.runs.length === 1, "sync after inaccessible registration removed");
+});
+
+test("an unreadable linked worktree still prevents binding the shared Inbox", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  addWorktree(f, f.root, f.other);
+  denyStat(t, f.other, "EACCES");
+  await setImmediate();
+  f.snapshot(f.root, f.other);
+  await setImmediate();
+  assert.deepEqual(f.log, []);
+  assert.match(f.notices[0], /Multiple Ori/);
+});
+
+for (const scope of ["linked child", "common directory"]) test("a denied registration in the " + scope + " still shares Inbox", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  addWorktree(f, f.root, f.other);
+  const denied = scope === "linked child" ? join(f.other, "child") : f.git;
+  denyStat(t, denied, "EPERM");
+  await setImmediate();
+  f.snapshot(f.root, denied);
+  await setImmediate();
+  assert.deepEqual(f.log, []);
+  assert.match(f.notices[0], /Multiple Ori/);
+});
+
+for (const separate of [false, true]) test("a linked checkout cannot rule out a denied main checkout" +
+  (separate ? " with a separate Git directory" : ""), async t => {
+  const f = session(t);
+  const common = join(separate ? join(f.dir, "meta") : f.other, ".git");
+  if (separate) mkdirSync(dirname(common));
+  git(f, "init", "-q", ...(separate ? ["--separate-git-dir=" + common] : []), f.other);
+  rmSync(f.root, { recursive: true });
+  addWorktree(f, f.other, f.root);
+  mkdirSync(f.cwd);
+  f.project = () => common;
+  f.boundProject = common;
+  denyStat(t, f.other, "EACCES");
+  await setImmediate();
+  f.snapshot(f.root, f.other);
+  await setImmediate();
+  assert.deepEqual(f.log, []);
+  assert.equal(f.notices.length, 1);
+  assert.doesNotMatch(f.notices[0], /EACCES/);
+});
+
+for (const damage of ["missing", "malformed", "stale", "reused"]) test("a " + damage + " Git backlink pauses sync without polling", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  addWorktree(f, f.root, f.other);
+  const backlink = join(f.git, "worktrees", "worktree", "gitdir");
+  const denied = damage === "stale" || damage === "reused" ? join(f.dir, "moved") : f.other;
+  if (damage === "missing") rmSync(backlink);
+  else if (damage === "malformed") writeFileSync(backlink, f.other + "\n");
+  else {
+    fs.renameSync(f.other, denied);
+    if (damage === "reused") git(f, "init", "-q", "--separate-git-dir=" + join(f.dir, "elsewhere"), f.other);
+  }
+  let lookups = 0;
+  f.project = () => { lookups++; return f.git; };
+  denyStat(t, denied, "EPERM");
+  await setImmediate();
+  f.snapshot(f.root, denied);
+  await setImmediate();
+  const before = lookups;
+  f.tick();
+  await setImmediate();
+  assert.equal(lookups, before);
+  assert.deepEqual(f.log, []);
+  assert.equal(f.notices.length, 1);
+  assert.doesNotMatch(f.notices[0], /EPERM/);
+  if (damage === "stale" || damage === "reused") assert(f.notices[0].includes(f.other), f.notices[0]);
+  f.snapshot(f.root);
+  await until(() => f.runs.length === 1, "unique registration after removal");
+});
+
+for (const damage of ["missing", "unreadable", "misdirected"]) test(damage + " commondir pauses sync before opening Inbox", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  addWorktree(f, f.root, f.other);
+  const file = join(f.git, "worktrees", "worktree", "commondir");
+  if (damage === "missing") rmSync(file);
+  else if (damage === "unreadable") denyAccess(t, "lstatSync", file, "EACCES");
+  else {
+    const other = join(f.dir, "other.git");
+    git(f, "init", "--bare", "-q", other);
+    writeFileSync(file, other + "\n");
+  }
+  const denied = join(f.dir, "denied");
+  denyStat(t, denied, "EPERM");
+  await setImmediate();
+  f.snapshot(f.root, denied);
+  await setImmediate();
+  assert.deepEqual(f.log, []);
+  assert(f.notices[0].includes(file), f.notices[0]);
+});
+
+for (const pointer of ["relative", "absolute"]) test(pointer + " gitdir pointers and relative backlinks respect path boundaries and registry changes", async t => {
+  const f = session(t);
+  git(f, "init", "-q", f.root);
+  const linked = join(f.dir, "linked tree ");
+  addWorktree(f, f.root, linked);
+  const metadata = join(f.git, "worktrees");
+  const entry = join(metadata, fs.readdirSync(metadata)[0]);
+  const pointTo = path => writeFileSync(join(entry, "gitdir"), relative(entry, join(path, ".git")) + "\n");
+  pointTo(linked);
+  if (pointer === "relative") writeFileSync(join(linked, ".git"), "gitdir: " + relative(linked, entry) + "\n");
+  else writeFileSync(join(entry, "commondir"), f.git + "\n");
+  const denied = linked + "sibling";
+  denyStat(t, denied, "EPERM");
+  await setImmediate();
+  f.snapshot(f.root, denied);
+  await setImmediate();
+  assertSkipped(f, f.root, denied);
+  assert.equal(f.runs.length, 1);
+  pointTo(denied);
+  f.generation = "2";
+  f.tick();
+  await setImmediate();
+  assert.equal(f.runs.length, 2);
+  f.snapshot(f.root, denied, join(f.dir, "missing"));
+  await until(() => f.notices.length === 2, "changed worktree");
+  assert.match(f.notices[1], /Multiple Ori/);
+  assert.equal(f.runs.length, 2);
+});
+
+test("a bare repository missing HEAD cannot share Inbox with a denied worktree", async t => {
+  const f = session(t);
+  git(f, "init", "--bare", "-q", f.cwd);
+  addWorktree(f, f.cwd, f.other);
+  rmSync(join(f.cwd, "HEAD"));
+  f.resolve = async () => ({ root: f.cwd, registered: true });
+  f.project = () => f.cwd;
+  f.boundProject = f.cwd;
+  denyStat(t, f.other, "EACCES");
+  await setImmediate();
+  f.snapshot(f.cwd, f.other);
+  await setImmediate();
+  assert.deepEqual(f.log, []);
+  assert.equal(f.notices.length, 1);
+});
+
+for (const layout of ["bare Git", "non-Git", "non-Git with HEAD", "non-Git with worktrees"]) test("sync with a denied sibling: " + layout, async t => {
+  const f = session(t);
+  rmSync(f.git, { recursive: true });
+  if (layout === "non-Git with HEAD") writeFileSync(join(f.cwd, "HEAD"), "ordinary file\n");
+  if (layout === "non-Git with worktrees") mkdirSync(join(f.cwd, "worktrees"));
+  if (layout === "bare Git") {
+    git(f, "init", "--bare", "-q", f.cwd);
+    const previous = process.env.GIT_COMMON_DIR;
+    process.env.GIT_COMMON_DIR = f.other;
+    t.after(() => {
+      if (previous === undefined) delete process.env.GIT_COMMON_DIR;
+      else process.env.GIT_COMMON_DIR = previous;
+    });
+  }
+  f.resolve = async () => ({ root: f.cwd, registered: true });
+  f.project = path => path;
+  f.boundProject = f.cwd;
+  denyStat(t, f.other, "EACCES");
+  await setImmediate();
+  f.snapshot(f.cwd, f.other);
+  await setImmediate();
+  assertSkipped(f, f.cwd, f.other);
+  assert.equal(f.runs.length, 1);
+});
+
+for (const failure of ["stat", "native other", "native current", "wrapped EIO", "spawn"]) test("a " + failure + " error still blocks sync", async t => {
+  const f = session(t);
+  if (failure === "stat") denyStat(t, f.other, "EIO");
+  else f.project = path => {
+    if (path === f.other && (failure === "wrapped EIO" || failure === "spawn")) {
+      const cause = failure === "spawn" ? { code: "EACCES", syscall: "spawnSync git", path: "git" } :
+        { code: "EIO", syscall: "stat", path: join(path, ".git") };
+      throw new Error("native failure", { cause: Object.assign(new Error(), cause) });
+    }
+    if (path === (failure === "native current" ? f.root : f.other))
+      throw Object.assign(new Error("native failure"), { code: failure === "native current" ? "EPERM" : "EIO" });
+    return f.git;
+  };
+  await setImmediate();
+  f.snapshot(f.root, f.other);
+  await setImmediate();
+  assert.deepEqual(f.log, []);
+  assert.match(f.notices[0], failure === "stat" ? /EIO/ : /native failure/);
+});
+
+test("an idle stream after suspension reconnects quietly but a stalled reconnect warns", async t => {
+  const f = session(t, "setTimeout");
+  const idle = 45_000;
+  f.sync = signal => new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+  await setImmediate();
+  f.snapshot(f.root);
+  await setImmediate();
+  assert.equal(f.runs.length, 1);
+  t.mock.timers.tick(idle);
+  await setImmediate();
+  assert(f.runs[0].signal.aborted);
+  assert.deepEqual(f.notices, []);
+  await until(() => f.connections === 2, "reconnect after suspension");
+  f.snapshot(f.root);
+  await setImmediate();
+  assert.equal(f.runs.length, 2);
+  assert.deepEqual(f.notices, []);
+  t.mock.timers.tick(idle);
+  await until(() => f.connections === 3, "retry after another idle period");
+  t.mock.timers.tick(idle);
+  await setImmediate();
+  assert.equal(f.notices.length, 1);
+  assert.doesNotMatch(f.notices[0], /AbortError/);
 });
 
 test("non-Git subdirectories and nested checkouts never import questions from another native project", async t => {

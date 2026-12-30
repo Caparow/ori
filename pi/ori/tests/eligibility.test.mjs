@@ -37,6 +37,7 @@ test("a parent closed during timeline verification disqualifies an otherwise unc
       } },
     },
     { project, id: q.id, agent: "pi", session: "fixture", revision: Number(q.revision) },
+    t.signal,
   );
   const { task: current } = await client.tasks.taskShowJson(new TaskService.methods.taskshow.In(project, q.id));
   assert.equal(current.revision, answered.revision);

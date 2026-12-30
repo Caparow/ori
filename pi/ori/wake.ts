@@ -24,7 +24,7 @@ export class Wake {
   private queue = Promise.resolve();
   private pending = false;
   private idleScheduled = false;
-  private invalidation = 0;
+  private checks = new AbortController();
   private readonly authorized = new Set<string>();
   private readonly warned = new Set<string>();
   private failed = false;
@@ -39,6 +39,7 @@ export class Wake {
     private readonly ctx: ExtensionContext,
     private readonly connect: (signal: AbortSignal) => Clients,
     private readonly signal: AbortSignal,
+    private readonly online: () => boolean,
   ) {
     this.journal = new Journal(ctx.sessionManager.getSessionId(), pi);
     this.checkReceipt();
@@ -73,6 +74,9 @@ export class Wake {
   }
   get active() {
     return this.current && this.journal.enabled && this.journal.watches.size > 0;
+  }
+  private get canCheckAnswers() {
+    return this.active && this.online();
   }
   get enabled() {
     return this.journal.enabled;
@@ -138,7 +142,8 @@ export class Wake {
   }
 
   invalidate() {
-    this.invalidation++;
+    this.checks.abort();
+    this.checks = new AbortController();
   }
 
   private cancel() {
@@ -164,8 +169,8 @@ export class Wake {
   }
 
   changed() {
-    if (!this.active) return;
-    this.invalidation++;
+    if (!this.canCheckAnswers) return;
+    this.invalidate();
     this.pending = true;
     if (!this.idle || this.idleScheduled) return;
     this.idleScheduled = true;
@@ -195,16 +200,15 @@ export class Wake {
       this.cancel();
       return;
     }
-    if (!this.active || (!this.pending && !this.idleScheduled)) return;
+    if (!this.canCheckAnswers || (!this.pending && !this.idleScheduled)) return;
     // A sibling's custom continuation can forbid the decision read. Keep the check pending.
     if (event.continue && event.entries.some(entry => entry.type === "custom_message")) return;
     return this.serialize(event);
   }
 
   private serialize(event: Boundary | undefined) {
-    const version = this.invalidation;
-    const signal = this.readSignal(event ? this.ctx.signal : undefined);
-    const stale = () => signal.aborted || version !== this.invalidation || !this.active;
+    const signal = AbortSignal.any([this.checks.signal, this.readSignal(event ? this.ctx.signal : undefined)]);
+    const stale = () => signal.aborted || !this.canCheckAnswers;
     const work = this.queue
       .then(async () => {
         if (stale() || !this.pending) return;
@@ -215,7 +219,7 @@ export class Wake {
         const watches = [...this.journal.watches.values()];
         for (let offset = 0; offset < watches.length; offset += BATCH) {
           const results = await Promise.allSettled(
-            watches.slice(offset, offset + BATCH).map(watch => answer(client, watch)),
+            watches.slice(offset, offset + BATCH).map(watch => answer(client, watch, signal)),
           );
           if (stale()) return;
           for (const result of results) {

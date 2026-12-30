@@ -20,12 +20,12 @@ const decision = id => ({
   author: { kind: "agent", agent: "pi", session },
 });
 
-test("a watch requests only answer events for its project and decision", async () => {
+test("a watch requests only answer events for its project and decision", async t => {
   const requests = [];
   await answer({
     tasks: { taskShowJson: async () => ({ task: decision("A") }) },
     activity: { timelineJson: async request => { requests.push(request); return timeline([]); } },
-  }, { project: "/fixture", id: "A", session, agent: "pi", revision: 1 });
+  }, { project: "/fixture", id: "A", session, agent: "pi", revision: 1 }, t.signal);
   assert.deepEqual(requests.map(r => [r.project, r.task, r.event, r.groups]), [["/fixture", "A", ["task_answer"], undefined]]);
 });
 
@@ -61,8 +61,12 @@ function watcher(t, idle, read) {
   };
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
-  const wake = new Wake(pi, ctx, () => client, lifetime.signal);
-  return { wake, sent, warnings, journal, ctx, lifetime, pi };
+  const connection = { online: true };
+  const wake = new Wake(pi, ctx, signal => {
+    connection.signal = signal;
+    return client;
+  }, lifetime.signal, () => connection.online);
+  return { wake, sent, warnings, journal, ctx, lifetime, pi, connection, client };
 }
 
 const boundary = { outcome: "completed", entries: [] };
@@ -379,6 +383,60 @@ for (const reset of ["interruption", "explicit retry", "successful read"]) {
     assert.equal(warnings.length, 2);
   });
 }
+
+for (const stage of ["taskShow", "timeline"]) {
+  test("disconnect during " + stage + " stops answer verification even across a new snapshot", async t => {
+    const { wake, journal, connection, client } = watcher(t, false, decision);
+    const held = Promise.withResolvers();
+    const show = client.tasks.taskShowJson;
+    const page = client.activity.timelineJson;
+    const reads = [];
+    client.tasks.taskShowJson = async request => {
+      reads.push("taskShow");
+      if (stage === "taskShow") await held.promise;
+      return show(request);
+    };
+    client.activity.timelineJson = async request => {
+      reads.push("timeline");
+      if (stage === "timeline") await held.promise;
+      return page(request);
+    };
+    wake.changed();
+    const pending = wake.boundary(boundary);
+    await settle();
+    assert.equal(reads.at(-1), stage);
+    const before = reads.length;
+    connection.online = false;
+    wake.invalidate();
+    connection.online = true;
+    wake.changed();
+    held.resolve();
+    assert.equal(await pending, undefined);
+    assert.equal(reads.length, before);
+    assert(connection.signal.aborted);
+    assert.equal(journal.length, 2);
+    const result = await wake.boundary(boundary);
+    assert.deepEqual(result.entries[0].details.map(item => item.id), ["A", "B"]);
+  });
+}
+
+test("offline idle checks defer an approved retry until the next snapshot", async t => {
+  const reads = [];
+  const { wake, journal, connection, sent } = watcher(t, true, id => {
+    reads.push(id);
+    return id === "A" ? decision(id) : { ...decision(id), resolution: "open" };
+  });
+  journal.push(attempt("A"));
+  connection.online = false;
+  wake.retryUncertain(wake.uncertain);
+  await settle();
+  assert.deepEqual(reads, []);
+  assert.deepEqual(sent, []);
+  connection.online = true;
+  wake.changed();
+  await settle();
+  assert.deepEqual(sent.flatMap(message => message.details.map(item => item.id)), ["A"]);
+});
 
 test("permission is limited to uncertain keys known before confirmation and consumed once", async t => {
   const { wake, journal } = watcher(t, false, decision);
