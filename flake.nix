@@ -4,6 +4,7 @@
 
   inputs.nixpkgs-intel.url = "github:NixOS/nixpkgs/4f20addfa414fa0a4a02818ed93f9f0c755d257b";
 
+  inputs.crane.url = "github:ipetkov/crane/v0.24.0";
   inputs.mudyla.url = "github:7mind/mudyla/v0.6.1";
   inputs.mudyla.inputs.nixpkgs.follows = "nixpkgs";
   inputs.baboon.url = "github:7mind/baboon/v0.0.200";
@@ -11,27 +12,32 @@
   inputs.baboon.inputs.mudyla.follows = "mudyla";
   inputs.baboon.inputs.flake-utils.follows = "mudyla/flake-utils";
 
-  outputs = { self, nixpkgs, nixpkgs-intel, baboon, mudyla }:
+  outputs = { self, nixpkgs, nixpkgs-intel, crane, baboon, mudyla }:
     let
       forSystems = nixpkgs.lib.genAttrs [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
       packagesFor = system: (if system == "x86_64-darwin" then nixpkgs-intel else nixpkgs).legacyPackages.${system};
       model = pkgs: import ./model.nix { inherit pkgs; };
-      package = pkgs: pkgs.rustPlatform.buildRustPackage {
-        pname = "ori";
-        version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
-        src = pkgs.lib.fileset.toSource {
-          root = ./.;
-          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./api/Cargo.toml ./api/lib.rs ./api/openapi ./api/rust ./api/browser.mjs ./models ./notices ./tests/fixtures ];
-        };
-        cargoLock.lockFile = ./Cargo.lock;
-        nativeBuildInputs = [ pkgs.pkg-config ];
-        buildInputs = [ pkgs.sqlite ];
-        ORI_MODEL_DIR = model pkgs;
-        postInstall = ''
-          install -Dm644 -t "$out/share/licenses/ori/" notices/*
-        '';
-        meta.mainProgram = "ori";
-      };
+      package = pkgs:
+        let
+          craneLib = crane.mkLib pkgs;
+          commonArgs = {
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./api/Cargo.toml ./api/lib.rs ./api/openapi ./api/rust ./api/browser.mjs ./models ./notices ./tests/fixtures ];
+            };
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sqlite ];
+          };
+        in craneLib.buildPackage (commonArgs // {
+          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+          env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+          ORI_MODEL_DIR = model pkgs;
+          postInstall = ''
+            install -Dm644 -t "$out/share/licenses/ori/" notices/*
+          '';
+          meta.mainProgram = "ori";
+        });
     in {
       lib.ponyExtensions = import ./pi/pony-extensions.nix { inherit packagesFor; inherit (self) packages; };
       packages = forSystems (system: let pkgs = packagesFor system; in rec {
