@@ -88,6 +88,7 @@ const clickPoint = (expression, label) => wait(() => evaluate(`(()=>{
     return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
   })()`), "Clickable " + label);
 const mouse = (type, point) => cdp("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+const touch = (type, point) => cdp("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
 
 async function press(expression, label) {
   const point = await clickPoint(expression, label);
@@ -3223,8 +3224,8 @@ async function drawerStickyDay(project, root, width) {
 
 /** The tab strip shows its fade only where tabs are cut, keeps the selected tab visible and scrolls by touch. */
 async function drawerTabStrip(width) {
-  const { height: phone, touch } = await checkTabFade("at " + width);
-  assert(width <= PHONE_VIEWPORT_WIDTH ? Math.abs(phone - touch) <= 1 : phone < touch, "Tab height at " + width + ": " + phone);
+  const { height: phone, touch: touchHeight } = await checkTabFade("at " + width);
+  assert(width <= PHONE_VIEWPORT_WIDTH ? Math.abs(phone - touchHeight) <= 1 : phone < touchHeight, "Tab height at " + width + ": " + phone);
   if (width > PHONE_DEVICE_WIDTH) return;
   assert((await tabFadeState()).earlier, "The Timeline tab is revealed with earlier tabs cut at " + width);
   await session.secondaryDialogReturns(() => actions("Add a subtask"), async () => {
@@ -3271,13 +3272,19 @@ async function drawerTabStrip(width) {
   try {
     const [box] = await session.rects(TAB_STRIP);
     const before = await evaluate(query(TAB_STRIP) + ".scrollLeft");
-    await cdp("Input.synthesizeScrollGesture", { x:box.left + box.width / 2, y:box.top + box.height / 2,
-      xDistance:600, gestureSourceType:"touch" });
-    await wait(async () => await evaluate(query(TAB_STRIP) + ".scrollLeft") < before, "Touch scroll moved the strip at " + width);
+    const inset = 1, steps = 12;
+    const start = box.left + inset, end = box.right - inset, y = box.top + box.height / 2;
+    await touch("touchStart", { x: start, y });
+    for (let i = 1; i <= steps; i++) await touch("touchMove", { x: start + (end - start) * i / steps, y });
+    await touch("touchEnd", null);
+    await wait(async () => {
+      const left = await evaluate(query(TAB_STRIP) + ".scrollLeft");
+      return left < before && left === 0;
+    }, "Touch scroll moved the strip at " + width);
     await checkTabFade("after touch scroll at " + width, true);
     const [first] = await session.rects(tab("work"));
-    await cdp("Input.dispatchTouchEvent", { type:"touchStart", touchPoints:[{ x:first.left + first.width / 2, y:first.top + first.height / 2 }] });
-    await cdp("Input.dispatchTouchEvent", { type:"touchEnd", touchPoints:[] });
+    await touch("touchStart", { x: first.left + first.width / 2, y: first.top + first.height / 2 });
+    await touch("touchEnd", null);
     await wait(async () => (await attr(TASK,"data-tab")) === "work", "Tap on a tab at the edge selects it");
   } finally {
     await cdp("Emulation.setTouchEmulationEnabled", { enabled:false });
@@ -3599,7 +3606,6 @@ async function scrollWaitKey() {
       assert(await evaluate("document.activeElement==="+query(taskRow(task))));
       if (width !== 320) continue;
       await cdp("Emulation.setTouchEmulationEnabled",{enabled:true});
-      const touch = (type,point) => cdp("Input.dispatchTouchEvent",{type,touchPoints:point?[point]:[]});
       try {
         await touch("touchStart",await pos(info));
         await touch("touchEnd",null);

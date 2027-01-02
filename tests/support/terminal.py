@@ -331,23 +331,23 @@ class Terminal:
                     and (loaded is None or loaded(screen)))
         return self.frame(matches, f"Missing {heading!r} and {hint!r}", plain=plain)
 
+    def selected_row(self, screen):
+        width = self.size[0]
+        rail = rail_columns(width)
+        end = width - rail - 1 if rail else width
+        return next((line[:end] for line in screen.splitlines()
+                     if re.search(r"(?:^|│) *▌", line[:end])), None)
+
     def select_row(self, matches, limit, *, first=None):
         """Move from Home and wait for a distinct selected row after each Down."""
-        def selected():
-            width = self.size[0]
-            rail = rail_columns(width)
-            end = width - rail - 1 if rail else width
-            return next((line[:end] for line in self.screen().splitlines()
-                         if re.search(r"(?:^|│) *▌", line[:end])), None)
-
         self.keys("Home")
-        row = poll(lambda: line if (line := selected()) and (not first or first(line)) else None, self.screen)
+        row = poll(lambda: line if (line := self.selected_row(self.screen())) and (not first or first(line)) else None, self.screen)
         for index in range(limit):
             if matches(row):
                 return
             if index + 1 < limit:
                 self.keys("Down")
-                row = poll(lambda: new if (new := selected()) and new != row else None, self.screen)
+                row = poll(lambda: new if (new := self.selected_row(self.screen())) and new != row else None, self.screen)
         raise AssertionError(self.screen())
 
     def wait_row(self, *needles, footer="", full_screen=False):
@@ -377,15 +377,17 @@ def plain_capture(ansi):
 
 def select_link(terminal, peer):
     screen = terminal.screen()
-    if "▌" not in screen:
+    if not terminal.selected_row(screen):
         terminal.keys("Home")
-        screen = terminal.wait("▌")
+        screen = terminal.frame(terminal.selected_row, "Missing selection")
     target = re.compile(rf"▌ {re.escape(peer)} · (?:Blocked by|Blocks|Relates to|Duplicates|Duplicated by)\b")
     for _ in range(55):
-        if target.search(screen):
+        row = terminal.selected_row(screen)
+        if target.search(row):
             return
         terminal.keys("Down")
-        screen = terminal.frame(lambda s: s != screen and "▌" in s, f"Selection stopped before link to {peer}")
+        screen = terminal.frame(lambda s: (new := terminal.selected_row(s)) and new != row,
+                                f"Selection stopped before link to {peer}")
     raise AssertionError(screen)
 
 

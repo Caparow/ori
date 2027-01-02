@@ -754,8 +754,9 @@ def check_needs(terminal, fixture, binary, directory, stack):
         seen=set()
         previous=None
         for position in range(limit+8):
-            selected=terminal.frame(lambda s:any("▌" in row.split("│")[0] and row!=previous for row in s.splitlines()),"Selection unavailable")
-            row=next(row for row in selected.splitlines() if "▌" in row.split("│")[0])
+            selected = terminal.frame(lambda s: (new := terminal.selected_row(s)) and new != previous,
+                                      "Selection unavailable")
+            row = terminal.selected_row(selected)
             if position == limit:
                 assert "Load more" in row, selected
                 assert selected.splitlines()[-1].rstrip().endswith(f"{limit}/{limit+7}+"), selected

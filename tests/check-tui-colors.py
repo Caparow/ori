@@ -234,6 +234,9 @@ def main():
                         capture = terminal.ready(heading, loaded=tui.project_picker)
                     elif view == "decisions":
                         capture = terminal.decisions_ready()
+                    elif view == "all-flows":
+                        capture = terminal.ready(heading, loaded=lambda s: "1/" in s.splitlines()[-1]
+                                                 and all(label in s.splitlines()[1] for label in ("Active", "Waiting", "Running")))
                     else:
                         capture = terminal.ready(heading, hint)
                     screen = tui.plain_capture(capture)

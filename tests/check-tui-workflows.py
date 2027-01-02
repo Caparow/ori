@@ -197,6 +197,7 @@ def link_and_note(terminal, admin, fixture):
     assert "Remove this link?" not in archive and "Archived as" not in archive, archive
     assert "Archive is not available yet:" in archive, archive
     terminal.keys("Escape")
+    terminal.gone(f"Archive {root}")
     tui.select_link(terminal, peer)
     terminal.keys("u")
     terminal.wait("Remove this link?")

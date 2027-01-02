@@ -283,17 +283,21 @@ async function debounce(fixture) {
 }
 
 async function scrollAfterSearch(fixture) {
-  await navigate(url(fixture));
-  await ready("#view [data-view=needs] .queue [data-group]");
-  let held = false;
+  let dashboardIntercepted = false;
+  let holdSearch = false;
   const hold = await session.interceptRequests("*" + SETTINGS_PATH, () => {
-    held = true;
-    return "hold";
+    if (holdSearch) return "hold";
+    dashboardIntercepted = true;
+    return "continue";
   });
   try {
+    await navigate(url(fixture));
+    await ready("#view [data-view=needs] .queue [data-group]");
+    assert(dashboardIntercepted, "Dashboard settings intercepted");
+    holdSearch = true;
     await key("/");
     await ready(INPUT);
-    await wait(() => held, "Search settings held");
+    await wait(() => hold.held() === 1, "Search settings held");
     await type(PHRASE);
     await key("Escape");
     await gone(MODAL);
